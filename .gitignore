@@ -1,2 +1,3 @@
 zstd-rs/
 target/
+Cargo.lock

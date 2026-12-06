@@ -26,48 +26,45 @@ pub struct FrameHeader {
 ///
 /// # Errors
 /// Returns an error if the bytes are too short or malformed.
-pub fn parse_header(mut bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error> {
+pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error> {
     let err = || io::Error::new(io::ErrorKind::InvalidData, "invalid frame header");
-    let &descriptor = bytes.first().ok_or_else(err)?;
+    let [descriptor, bytes @ ..] = bytes else {
+        return Err(err());
+    };
+    let descriptor = *descriptor;
     if descriptor & 0x08 != 0 {
         return Err(err());
     }
-    bytes = &bytes[1..];
     let dict_code = descriptor & 0x03;
     let checksum = checksum_flag(descriptor);
     let single_segment = (descriptor >> 5) & 1 == 1;
     let fcs_id = descriptor >> 6;
 
-    let mut window_size = if single_segment {
-        0u64
+    let (mut window_size, bytes) = if single_segment {
+        (0u64, bytes)
     } else {
-        let [wl, ..] = bytes else { return Err(err()) };
-        bytes = &bytes[1..];
+        let [wl, bytes @ ..] = bytes else {
+            return Err(err());
+        };
         let window_log = 10 + u32::from(wl >> 3);
         let window_base = 1u64 << window_log;
-        window_base + (window_base >> 3) * u64::from(wl & 0x07)
+        (
+            window_base + (window_base >> 3) * u64::from(wl & 0x07),
+            bytes,
+        )
     };
-    let dict_id = match dict_code {
-        0 => None,
+    let (dict_id, bytes) = match dict_code {
+        0 => (None, bytes),
         1 => match bytes {
-            [b0, ..] => {
-                bytes = &bytes[1..];
-                Some(u32::from(*b0))
-            }
+            [b0, bytes @ ..] => (Some(u32::from(*b0)), bytes),
             _ => return Err(err()),
         },
         2 => match bytes {
-            [b0, b1, ..] => {
-                bytes = &bytes[2..];
-                Some(u32::from(u16::from_le_bytes([*b0, *b1])))
-            }
+            [b0, b1, bytes @ ..] => (Some(u32::from(u16::from_le_bytes([*b0, *b1]))), bytes),
             _ => return Err(err()),
         },
         3 => match bytes {
-            [b0, b1, b2, b3, ..] => {
-                bytes = &bytes[4..];
-                Some(u32::from_le_bytes([*b0, *b1, *b2, *b3]))
-            }
+            [b0, b1, b2, b3, bytes @ ..] => (Some(u32::from_le_bytes([*b0, *b1, *b2, *b3])), bytes),
             _ => return Err(err()),
         },
         _ => return Err(err()),
@@ -81,7 +78,7 @@ pub fn parse_header(mut bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error>
         3 => 8,
         _ => return Err(err()),
     };
-    bytes = bytes.get(usize::from(fcs_field_size)..).ok_or_else(err)?;
+    let bytes = bytes.get(usize::from(fcs_field_size)..).ok_or_else(err)?;
 
     if single_segment {
         let Some(size) = content_size else {

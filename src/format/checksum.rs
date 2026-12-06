@@ -5,7 +5,7 @@ use xxhash_rust::xxh32::xxh32;
 
 /// Returns whether the checksum flag is set in the frame header descriptor.
 #[must_use]
-pub fn checksum_flag(descriptor: u8) -> bool {
+pub const fn checksum_flag(descriptor: u8) -> bool {
     (descriptor >> 2) & 1 == 1
 }
 

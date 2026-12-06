@@ -45,9 +45,9 @@ pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<Option<u64>, i
             _ => Err(err()),
         },
         3 => match bytes {
-            &[b0, b1, b2, b3, b4, b5, b6, b7, ..] => Ok(Some(u64::from_le_bytes([
-                b0, b1, b2, b3, b4, b5, b6, b7,
-            ]))),
+            &[b0, b1, b2, b3, b4, b5, b6, b7, ..] => {
+                Ok(Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])))
+            }
             _ => Err(err()),
         },
         _ => Err(err()),

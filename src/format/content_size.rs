@@ -27,8 +27,8 @@ pub fn parse_content_size(
     single_segment: bool,
     fcs_id: u8,
     bytes: &[u8],
-) -> Result<(Option<u64>, &[u8]), Error> {
-    let err = || Error::InvalidContentSize;
+) -> Result<(Option<u64>, &[u8]), std::io::Error> {
+    let err = || std::io::Error::from(Error::InvalidContentSize);
     match fcs_id {
         0 => {
             if single_segment {
@@ -75,11 +75,11 @@ pub fn write_content_size(
     size: Option<u64>,
     single_segment: bool,
     out: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<(), std::io::Error> {
     let Some(s) = size else {
         return Ok(());
     };
-    let err = || Error::ContentSizeOutOfRange;
+    let err = || std::io::Error::from(Error::ContentSizeOutOfRange);
     if s < 256 {
         if single_segment {
             out.push(u8::try_from(s).map_err(|_| err())?);
@@ -176,15 +176,15 @@ mod tests {
 
     #[test]
     fn parse_rejects_invalid_fcs() {
-        assert_matches!(parse_content_size(false, 4, &[]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 4, &[]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
     }
 
     #[test]
     fn parse_rejects_short_bytes() {
-        assert_matches!(parse_content_size(true, 0, &[]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(false, 1, &[0]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(false, 2, &[0, 0]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(false, 3, &[0; 7]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(true, 0, &[]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 1, &[0]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 2, &[0, 0]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 3, &[0; 7]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
     }
 
     #[test]

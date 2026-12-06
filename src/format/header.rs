@@ -27,8 +27,8 @@ pub struct FrameHeader {
 ///
 /// # Errors
 /// Returns an error if the bytes are too short or malformed.
-pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
-    let err = || Error::InvalidHeader;
+pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), std::io::Error> {
+    let err = || Error::InvalidHeader.into();
     let [descriptor, bytes @ ..] = bytes else {
         return Err(err());
     };
@@ -100,8 +100,8 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
 ///
 /// # Errors
 /// Returns an error if the header cannot be encoded.
-pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error> {
-    let err = || Error::InvalidHeader;
+pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), std::io::Error> {
+    let err = || Error::InvalidHeader.into();
     if header.single_segment {
         if header.content_size.is_none() {
             return Err(err());
@@ -249,13 +249,13 @@ mod tests {
     #[test]
     fn parse_rejects_reserved_bit() {
         let bytes = [0x08, 0x00];
-        assert_matches!(parse_header(&bytes), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
+        assert_matches!(parse_header(&bytes), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }
 
     #[test]
     fn parse_rejects_short() {
-        assert_matches!(parse_header(&[]), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
-        assert_matches!(parse_header(&[0x00]), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"); // missing window descriptor
+        assert_matches!(parse_header(&[]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
+        assert_matches!(parse_header(&[0x00]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"); // missing window descriptor
     }
 
     #[test]
@@ -268,35 +268,35 @@ mod tests {
             dict_id: None,
         };
         let mut out = Vec::new();
-        assert_matches!(write_header(&h, &mut out), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
+        assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }
 
     #[test]
     fn write_rejects_small_size_non_single_segment() {
         let h = header_non_single(1 << 20, Some(42), None, false);
         let mut out = Vec::new();
-        assert_matches!(write_header(&h, &mut out), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
+        assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }
 
     #[test]
     fn write_rejects_non_representable_window() {
         let h = header_non_single(1025, None, None, false);
         let mut out = Vec::new();
-        assert_matches!(write_header(&h, &mut out), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
+        assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }
 
     #[test]
     fn write_rejects_tiny_window() {
         let h = header_non_single(100, None, None, false);
         let mut out = Vec::new();
-        assert_matches!(write_header(&h, &mut out), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
+        assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }
 
     #[test]
     fn write_rejects_oversized_window() {
         let h = header_non_single((1u64 << 41) + 8 * (1u64 << 38), None, None, false);
         let mut out = Vec::new();
-        assert_matches!(write_header(&h, &mut out), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
+        assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }
 
     #[test]

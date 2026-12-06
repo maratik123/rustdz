@@ -9,11 +9,11 @@ pub const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 ///
 /// # Errors
 /// Returns an error if `bytes` is shorter than 4 bytes or does not start with the magic.
-pub fn check_magic(bytes: &[u8]) -> Result<(), Error> {
+pub fn check_magic(bytes: &[u8]) -> Result<(), std::io::Error> {
     if bytes.starts_with(&MAGIC) {
         Ok(())
     } else {
-        Err(Error::InvalidMagic)
+        Err(Error::InvalidMagic.into())
     }
 }
 
@@ -41,9 +41,9 @@ mod tests {
 
     #[test]
     fn check_magic_rejects_bad() {
-        assert_matches!(check_magic(&[0x00, 0x00, 0x00, 0x00]), Err(e) if matches!(e, Error::InvalidMagic) && e.to_string() == "invalid magic bytes");
-        assert_matches!(check_magic(&[0x28, 0xB5]), Err(e) if matches!(e, Error::InvalidMagic) && e.to_string() == "invalid magic bytes");
-        assert_matches!(check_magic(&[]), Err(e) if matches!(e, Error::InvalidMagic) && e.to_string() == "invalid magic bytes");
+        assert_matches!(check_magic(&[0x00, 0x00, 0x00, 0x00]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid magic bytes");
+        assert_matches!(check_magic(&[0x28, 0xB5]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid magic bytes");
+        assert_matches!(check_magic(&[]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid magic bytes");
     }
 
     #[test]

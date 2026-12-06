@@ -21,4 +21,46 @@ pub enum Error {
     /// Checksum does not match.
     #[error("checksum mismatch")]
     ChecksumMismatch,
+    /// Out of memory.
+    #[error("out of memory")]
+    OutOfMemory,
+}
+
+impl From<Error> for std::io::Error {
+    fn from(e: Error) -> Self {
+        let kind = match e {
+            Error::OutOfMemory => std::io::ErrorKind::OutOfMemory,
+            _ => std::io::ErrorKind::InvalidData,
+        };
+        Self::new(kind, e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_parse_variants_to_invalid_data() {
+        let cases = [
+            (Error::InvalidMagic, "invalid magic bytes"),
+            (Error::InvalidHeader, "invalid frame header"),
+            (Error::InvalidContentSize, "invalid content size"),
+            (Error::ContentSizeOutOfRange, "content size out of range"),
+            (Error::InvalidChecksum, "invalid checksum"),
+            (Error::ChecksumMismatch, "checksum mismatch"),
+        ];
+        for (e, msg) in cases {
+            let io = std::io::Error::from(e);
+            assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(io.to_string(), msg);
+        }
+    }
+
+    #[test]
+    fn maps_out_of_memory() {
+        let io = std::io::Error::from(Error::OutOfMemory);
+        assert_eq!(io.kind(), std::io::ErrorKind::OutOfMemory);
+        assert_eq!(io.to_string(), "out of memory");
+    }
 }

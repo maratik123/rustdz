@@ -15,7 +15,7 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
 - Use range bounds for range checks: `!(a..=b).contains(&x)` instead of `x < a || x > b`.
 
 - `unsafe` is forbidden (`forbid(unsafe_code)`), no exceptions.
-- No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are `std::io::Error` (as in zstd-rs).
+- No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Format-module functions return the public `Error` enum; `std::io::Error` is used only at the zstd-rs compatibility boundary (1.3).
 - No C/FFI — pure Rust only.
 
 ## Lints (workspace.lints in Cargo.toml)
@@ -64,4 +64,4 @@ not as `src/module1.rs` next to `src/module1/submodule1.rs`. Module names are no
 ## Testing
 
 - When checking that a collection (Vec/slice/String) is empty, use `assert_eq!(collection, [])` — not `assert_eq!(collection.len(), 0)` and not `assert!(collection.is_empty())` (clippy's `assert_is_empty` lint rejects it).
-- When asserting an error, use `assert_matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "<message>")` — not `assert!(result.is_err())`. Check both the error kind and the message.
+- When asserting an error, use `assert_matches!(result, Err(e) if matches!(e, Error::<Variant>) && e.to_string() == "<message>")` — not `assert!(result.is_err())`. Check both the variant and the message. (At the zstd-rs compatibility boundary, assert `e.kind() == io::ErrorKind::<Kind>` and the message.)

@@ -13,7 +13,7 @@
 - `compress` — hash tables, match finding, entropy coding (Huffman/FSE/tANS).
 - `decompress` — decoding.
 - `dict` — dictionary.
-- `error` — errors (`std::io::Error`, as in zstd-rs).
+- `error` — errors (`thiserror` enum internally; `std::io::Error` at the zstd-rs compatibility boundary).
 - `tests/` — ported zstd-rs tests + Zstandard test vectors.
 
 ## Status

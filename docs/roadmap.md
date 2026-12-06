@@ -9,7 +9,7 @@ Approach: top-down — API first (Phase 1), then decompression, compression, dic
 ## Phase 1: Foundation
 
 - [x] `format` — magic, frame header, content size, checksum. ([1.1-format.md](1.1-format.md))
-- [ ] `error` — error type (`std::io::Error`, as in zstd-rs). ([1.2-error.md](1.2-error.md))
+- [ ] `error` — error type (`thiserror` enum; `std::io::Error` at the zstd-rs compatibility boundary). ([1.2-error.md](1.2-error.md))
 - [ ] `lib` — public API scaffold (compress/decompress, Compressor/Decompressor, dict API). ([1.3-lib.md](1.3-lib.md))
 - [ ] At least one ported test per phase (e.g. empty-frame round-trip). ([1.4-tests.md](1.4-tests.md))
 

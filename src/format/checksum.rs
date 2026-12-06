@@ -46,7 +46,7 @@ pub fn verify_checksum(data: &[u8], expected: u32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn flag_bit() {
         assert!(checksum_flag(0x04));
@@ -102,6 +102,9 @@ mod tests {
     #[test]
     fn verify_checksum_mismatch() {
         let data = b"hello";
-        assert_eq!(verify_checksum(data, checksum(data) ^ 1), Err(Error::ChecksumMismatch));
+        assert_eq!(
+            verify_checksum(data, checksum(data) ^ 1),
+            Err(Error::ChecksumMismatch)
+        );
     }
 }

@@ -46,9 +46,10 @@ pub fn parse_content_size(
             }
         }
         1 => match bytes {
-            [b0, b1, bytes @ ..] => {
-                Ok((Some(u64::from(u16::from_le_bytes([*b0, *b1])) + FCS_2BYTE_MIN), bytes))
-            }
+            [b0, b1, bytes @ ..] => Ok((
+                Some(u64::from(u16::from_le_bytes([*b0, *b1])) + FCS_2BYTE_MIN),
+                bytes,
+            )),
             _ => Err(Error::InvalidContentSize),
         },
         2 => match bytes {
@@ -87,15 +88,15 @@ pub fn write_content_size(
     match s {
         0..FCS_2BYTE_MIN => {
             if single_segment {
-                out.push(u8::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?);
+                out.push(u8::try_from(s).map_err(Error::ContentSizeOutOfRange)?);
             }
         }
         FCS_2BYTE_MIN..FCS_4BYTE_MIN => {
-            let v = u16::try_from(s - FCS_2BYTE_MIN).map_err(|_| Error::ContentSizeOutOfRange)?;
+            let v = u16::try_from(s - FCS_2BYTE_MIN).map_err(Error::ContentSizeOutOfRange)?;
             out.extend_from_slice(&v.to_le_bytes());
         }
         FCS_4BYTE_MIN..FCS_8BYTE_MIN => {
-            let v = u32::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?;
+            let v = u32::try_from(s).map_err(Error::ContentSizeOutOfRange)?;
             out.extend_from_slice(&v.to_le_bytes());
         }
         _ => out.extend_from_slice(&s.to_le_bytes()),

@@ -25,7 +25,7 @@ pub fn write_magic(out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn magic_bytes_match_constant() {
         assert_eq!(MAGIC, [0x28, 0xB5, 0x2F, 0xFD]);
@@ -40,7 +40,10 @@ mod tests {
 
     #[test]
     fn check_magic_rejects_bad() {
-        assert_eq!(check_magic(&[0x00, 0x00, 0x00, 0x00]), Err(Error::InvalidMagic));
+        assert_eq!(
+            check_magic(&[0x00, 0x00, 0x00, 0x00]),
+            Err(Error::InvalidMagic)
+        );
         assert_eq!(check_magic(&[0x28, 0xB5]), Err(Error::InvalidMagic));
         assert_eq!(check_magic(&[]), Err(Error::InvalidMagic));
     }

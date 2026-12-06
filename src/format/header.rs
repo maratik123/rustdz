@@ -2,6 +2,9 @@
 
 use crate::Error;
 
+#[cfg(test)]
+use std::assert_matches;
+
 use super::checksum::checksum_flag;
 use super::content_size::{content_size_fcs, parse_content_size, write_content_size};
 
@@ -143,16 +146,20 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
             return Err(Error::InvalidHeader);
         }
         out.push(
-            u8::try_from(window_log - 10).map_err(|_| Error::InvalidHeader)? << 3
-                | u8::try_from(mantissa).map_err(|_| Error::InvalidHeader)?,
+            u8::try_from(window_log - 10).map_err(Error::InvalidHeaderConversion)? << 3
+                | u8::try_from(mantissa).map_err(Error::InvalidHeaderConversion)?,
         );
     }
 
     match header.dict_id {
         None | Some(0) => {}
-        Some(id) if id < 256 => out.push(u8::try_from(id).map_err(|_| Error::InvalidHeader)?),
+        Some(id) if id < 256 => out.push(u8::try_from(id).map_err(Error::InvalidHeaderConversion)?),
         Some(id) if id < 65536 => {
-            out.extend_from_slice(&u16::try_from(id).map_err(|_| Error::InvalidHeader)?.to_le_bytes());
+            out.extend_from_slice(
+                &u16::try_from(id)
+                    .map_err(Error::InvalidHeaderConversion)?
+                    .to_le_bytes(),
+            );
         }
         Some(id) => out.extend_from_slice(&id.to_le_bytes()),
     }
@@ -163,7 +170,7 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     fn header_non_single(
         window_size: u64,
         content_size: Option<u64>,
@@ -246,13 +253,13 @@ mod tests {
     #[test]
     fn parse_rejects_reserved_bit() {
         let bytes = [0x08, 0x00];
-        assert_eq!(parse_header(&bytes), Err(Error::InvalidHeader));
+        assert_matches!(parse_header(&bytes), Err(Error::InvalidHeader));
     }
 
     #[test]
     fn parse_rejects_short() {
-        assert_eq!(parse_header(&[]), Err(Error::InvalidHeader));
-        assert_eq!(parse_header(&[0x00]), Err(Error::InvalidHeader)); // missing window descriptor
+        assert_matches!(parse_header(&[]), Err(Error::InvalidHeader));
+        assert_matches!(parse_header(&[0x00]), Err(Error::InvalidHeader)); // missing window descriptor
     }
 
     #[test]
@@ -265,35 +272,35 @@ mod tests {
             dict_id: None,
         };
         let mut out = Vec::new();
-        assert_eq!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
 
     #[test]
     fn write_rejects_small_size_non_single_segment() {
         let h = header_non_single(1 << 20, Some(42), None, false);
         let mut out = Vec::new();
-        assert_eq!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
 
     #[test]
     fn write_rejects_non_representable_window() {
         let h = header_non_single(1025, None, None, false);
         let mut out = Vec::new();
-        assert_eq!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
 
     #[test]
     fn write_rejects_tiny_window() {
         let h = header_non_single(100, None, None, false);
         let mut out = Vec::new();
-        assert_eq!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
 
     #[test]
     fn write_rejects_oversized_window() {
         let h = header_non_single((1u64 << 41) + 8 * (1u64 << 38), None, None, false);
         let mut out = Vec::new();
-        assert_eq!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
 
     #[test]

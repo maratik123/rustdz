@@ -2,7 +2,7 @@
 
 use crate::Error;
 
-const FCS2_MIN: u64 = 65536 + 256;
+const FCS_4BYTE_MIN: u64 = 65536 + 256;
 
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///
@@ -11,8 +11,8 @@ const FCS2_MIN: u64 = 65536 + 256;
 pub const fn content_size_fcs(size: Option<u64>) -> u8 {
     match size {
         None | Some(0..256) => 0,
-        Some(256..FCS2_MIN) => 1,
-        Some(FCS2_MIN..0xFFFF_FFFF) => 2,
+        Some(256..FCS_4BYTE_MIN) => 1,
+        Some(FCS_4BYTE_MIN..0xFFFF_FFFF) => 2,
         Some(_) => 3,
     }
 }
@@ -88,11 +88,11 @@ pub fn write_content_size(
                 out.push(u8::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?);
             }
         }
-        256..FCS2_MIN => {
+        256..FCS_4BYTE_MIN => {
             let v = u16::try_from(s - 256).map_err(|_| Error::ContentSizeOutOfRange)?;
             out.extend_from_slice(&v.to_le_bytes());
         }
-        FCS2_MIN..0xFFFF_FFFF => {
+        FCS_4BYTE_MIN..0xFFFF_FFFF => {
             let v = u32::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?;
             out.extend_from_slice(&v.to_le_bytes());
         }

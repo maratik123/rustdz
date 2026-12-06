@@ -13,10 +13,10 @@ pub const fn checksum_flag(descriptor: u8) -> bool {
 ///
 /// # Errors
 /// Returns an error if `bytes` is shorter than 4 bytes.
-pub fn parse_checksum(bytes: &[u8]) -> Result<u32, std::io::Error> {
+pub const fn parse_checksum(bytes: &[u8]) -> Result<u32, Error> {
     match bytes {
         &[b0, b1, b2, b3, ..] => Ok(u32::from_le_bytes([b0, b1, b2, b3])),
-        _ => Err(Error::InvalidChecksum.into()),
+        _ => Err(Error::InvalidChecksum),
     }
 }
 
@@ -35,11 +35,11 @@ pub fn checksum(data: &[u8]) -> u32 {
 ///
 /// # Errors
 /// Returns an error if the checksum does not match.
-pub fn verify_checksum(data: &[u8], expected: u32) -> Result<(), std::io::Error> {
+pub fn verify_checksum(data: &[u8], expected: u32) -> Result<(), Error> {
     if checksum(data) == expected {
         Ok(())
     } else {
-        Err(Error::ChecksumMismatch.into())
+        Err(Error::ChecksumMismatch)
     }
 }
 
@@ -67,8 +67,8 @@ mod tests {
 
     #[test]
     fn parse_checksum_rejects_short() {
-        assert_matches!(parse_checksum(&[0, 0, 0]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid checksum");
-        assert_matches!(parse_checksum(&[]), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid checksum");
+        assert_matches!(parse_checksum(&[0, 0, 0]), Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum");
+        assert_matches!(parse_checksum(&[]), Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum");
     }
 
     #[test]
@@ -103,6 +103,6 @@ mod tests {
     #[test]
     fn verify_checksum_mismatch() {
         let data = b"hello";
-        assert_matches!(verify_checksum(data, checksum(data) ^ 1), Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "checksum mismatch");
+        assert_matches!(verify_checksum(data, checksum(data) ^ 1), Err(e) if matches!(e, Error::ChecksumMismatch) && e.to_string() == "checksum mismatch");
     }
 }

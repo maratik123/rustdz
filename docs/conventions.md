@@ -25,7 +25,7 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
   `unnecessary_rest_pattern = warn`, `unimplemented = warn`, `missing_errors_doc = warn`,
   `missing_panics_doc = warn`, `must_use_candidate = warn`, `module_name_repetitions = allow`,
   `cast_precision_loss = warn`, `option_option = warn`, `items_after_statements = warn`,
-  `single_match_else = allow`, `unwrap_used = deny`, `expect_used = deny`,
+  `single_match_else = allow`, `unwrap_used = deny`, `expect_used = deny`, `len_zero = deny`,
   `panic = deny`, `dbg_macro = deny`, `large_stack_frames = deny`,
   `large_stack_arrays = deny`, `return_self_not_must_use = allow`,
   `missing_const_for_fn = allow`, `option_if_let_else = allow`,

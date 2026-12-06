@@ -1,0 +1,3 @@
+//! Decompression.
+
+pub mod block;

@@ -24,6 +24,9 @@ pub enum Error {
     /// Checksum does not match.
     #[error("checksum mismatch")]
     ChecksumMismatch,
+    /// Block header is invalid.
+    #[error("invalid block")]
+    InvalidBlock,
     /// Out of memory.
     #[error("out of memory: {0}")]
     OutOfMemory(#[source] std::collections::TryReserveError),

@@ -13,6 +13,7 @@ mod io_map;
 pub use error::Error;
 
 pub mod bulk;
+pub mod decompress;
 pub mod dict;
 pub mod format;
 pub mod stream;

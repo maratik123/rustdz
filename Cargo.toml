@@ -62,4 +62,5 @@ significant_drop_tightening = "allow"
 redundant_pub_crate = "allow"
 
 [dependencies]
+thiserror = "2"
 xxhash-rust = { version = "0.8", features = ["xxh32"] }

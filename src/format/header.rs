@@ -22,7 +22,8 @@ pub struct FrameHeader {
 
 /// Parses a frame header from `bytes` (starting at the frame header descriptor byte).
 ///
-/// Returns the parsed header and the remaining bytes.
+/// Returns the parsed header and the remaining bytes. `single_segment` with FCS > 0
+/// is accepted (the FCS field is read regardless of the single-segment flag).
 ///
 /// # Errors
 /// Returns an error if the bytes are too short or malformed.
@@ -93,6 +94,10 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error> {
 
 /// Serializes `header` into `out`.
 ///
+/// `window_size` must be representable as `base + mantissa * (base >> 3)` with
+/// `base = 1 << ilog2(window_size)` and `mantissa <= 7`; otherwise an error is returned.
+/// `single_segment` with a content size >= 256 is allowed (FCS > 0).
+///
 /// # Errors
 /// Returns an error if the header cannot be encoded.
 pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), io::Error> {
@@ -103,6 +108,12 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), io::E
         }
     } else {
         if !(1024..=(1u64 << 41) + 7 * (1u64 << 38)).contains(&header.window_size) {
+            return Err(err());
+        }
+        let window_log = header.window_size.ilog2();
+        let window_base = 1u64 << window_log;
+        let mantissa_raw = header.window_size - window_base;
+        if !mantissa_raw.is_multiple_of(window_base >> 3) || mantissa_raw / (window_base >> 3) > 7 {
             return Err(err());
         }
         if let Some(size) = header.content_size
@@ -263,6 +274,13 @@ mod tests {
     #[test]
     fn write_rejects_small_size_non_single_segment() {
         let h = header_non_single(1 << 20, Some(42), None, false);
+        let mut out = Vec::new();
+        assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
+    }
+
+    #[test]
+    fn write_rejects_non_representable_window() {
+        let h = header_non_single(1025, None, None, false);
         let mut out = Vec::new();
         assert_matches!(write_header(&h, &mut out), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header");
     }

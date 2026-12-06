@@ -116,6 +116,7 @@ mod tests {
         assert_eq!(content_size_fcs(Some(255)), 0);
         assert_eq!(content_size_fcs(Some(256)), 1);
         assert_eq!(content_size_fcs(Some(65535 + 256)), 1);
+        assert_eq!(content_size_fcs(Some(65536 + 256)), 2);
         assert_eq!(content_size_fcs(Some(65535 + 256 + 1)), 2);
         assert_eq!(content_size_fcs(Some(0xFFFF_FFFE)), 2);
         assert_eq!(content_size_fcs(Some(0xFFFF_FFFF)), 3);

@@ -2,25 +2,21 @@
 
 use std::io;
 
-const MAGIC_0: u8 = 0x28;
-const MAGIC_1: u8 = 0xB5;
-const MAGIC_2: u8 = 0x2F;
-const MAGIC_3: u8 = 0xFD;
-
 /// 4 magic bytes.
-pub const MAGIC: [u8; 4] = [MAGIC_0, MAGIC_1, MAGIC_2, MAGIC_3];
+pub const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 /// Checks that `bytes` begins with the magic bytes.
 ///
 /// # Errors
 /// Returns an error if `bytes` is shorter than 4 bytes or does not start with the magic.
 pub fn check_magic(bytes: &[u8]) -> Result<(), io::Error> {
-    match bytes {
-        &[MAGIC_0, MAGIC_1, MAGIC_2, MAGIC_3, ..] => Ok(()),
-        _ => Err(io::Error::new(
+    if bytes.starts_with(&MAGIC) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid magic bytes",
-        )),
+        ))
     }
 }
 

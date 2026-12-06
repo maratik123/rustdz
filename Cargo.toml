@@ -59,3 +59,6 @@ missing_const_for_fn = "allow"
 option_if_let_else = "allow"
 significant_drop_tightening = "allow"
 redundant_pub_crate = "allow"
+
+[dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh32"] }

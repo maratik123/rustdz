@@ -1,0 +1,10 @@
+[package]
+name = "rustdz"
+version = "0.1.0"
+edition = "2024"
+authors = ["Marat Bukharov <marat.buharov@gmail.com>"]
+description = "Pure rust zstd compression library implementation"
+rust-version = "1.100"
+license = "BSD-3-Clause"
+
+[dependencies]

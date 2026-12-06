@@ -27,12 +27,10 @@ pub fn write_checksum(checksum: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(&checksum.to_le_bytes());
 }
 
-/// Computes the frame checksum for `data` (XXH64, low 32 bits).
+/// Computes the frame checksum for `data` (XXH32, seed 0).
 #[must_use]
 pub fn checksum(data: &[u8]) -> u32 {
-    let h = xxh64(data, 0);
-    let bytes = h.to_le_bytes();
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    xxh32(data, 0)
 }
 
 /// Verifies that `data` matches the expected checksum.
@@ -50,102 +48,68 @@ pub fn verify_checksum(data: &[u8], expected: u32) -> Result<(), io::Error> {
     }
 }
 
-const XXH64_PRIME1: u64 = 0x9E37_79B1_85EB_CA87;
-const XXH64_PRIME2: u64 = 0xC2B2_AE3D_27D4_EB4F;
-const XXH64_PRIME3: u64 = 0x1656_67B1_9E37_79F9;
-const XXH64_PRIME4: u64 = 0x85EB_CA77_C2B2_AE63;
-const XXH64_PRIME5: u64 = 0x27D4_EB2F_1656_67C5;
+const PRIME32_1: u32 = 0x9E37_79B1;
+const PRIME32_2: u32 = 0x85EB_CA77;
+const PRIME32_3: u32 = 0xC2B2_AE3D;
+const PRIME32_4: u32 = 0x27D4_EB2F;
+const PRIME32_5: u32 = 0x1656_67B1;
 
-fn xxh64_round(acc: u64, input: u64) -> u64 {
-    let acc = acc.wrapping_add(input.wrapping_mul(XXH64_PRIME2));
-    acc.rotate_left(31).wrapping_mul(XXH64_PRIME1)
+fn xxh32_round(acc: u32, input: u32) -> u32 {
+    acc.wrapping_add(input.wrapping_mul(PRIME32_2))
+        .rotate_left(13)
+        .wrapping_mul(PRIME32_1)
 }
 
-fn xxh64_merge(h: u64, v: u64) -> u64 {
-    (h ^ xxh64_round(0, v))
-        .wrapping_mul(XXH64_PRIME1)
-        .wrapping_add(XXH64_PRIME4)
+fn xxh32_avalanche(mut hash: u32) -> u32 {
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(PRIME32_2);
+    hash ^= hash >> 13;
+    hash = hash.wrapping_mul(PRIME32_3);
+    hash ^= hash >> 16;
+    hash
 }
 
-fn read_u64(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn read_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-fn xxh64_process_chunks(data: &[u8], seed: u64) -> u64 {
-    let mut v1 = seed.wrapping_add(XXH64_PRIME1).wrapping_add(XXH64_PRIME2);
-    let mut v2 = seed.wrapping_add(XXH64_PRIME2);
-    let mut v3 = seed;
-    let mut v4 = seed.wrapping_sub(XXH64_PRIME1);
-    let mut remaining = data;
-    while remaining.len() >= 32 {
-        v1 = xxh64_round(v1, read_u64(&remaining[0..8]));
-        v2 = xxh64_round(v2, read_u64(&remaining[8..16]));
-        v3 = xxh64_round(v3, read_u64(&remaining[16..24]));
-        v4 = xxh64_round(v4, read_u64(&remaining[24..32]));
-        remaining = &remaining[32..];
-    }
-    let mut h = v1
-        .rotate_left(1)
-        .wrapping_add(v2.rotate_left(7))
-        .wrapping_add(v3.rotate_left(12))
-        .wrapping_add(v4.rotate_left(18));
-    h = xxh64_merge(h, v1);
-    h = xxh64_merge(h, v2);
-    h = xxh64_merge(h, v3);
-    h = xxh64_merge(h, v4);
-    h
-}
-
-fn xxh64_tail(remaining: &[u8], mut h: u64) -> u64 {
+fn xxh32_finalize(mut hash: u32, remaining: &[u8]) -> u32 {
     let mut remaining = remaining;
-    while remaining.len() >= 8 {
-        let k = xxh64_round(0, read_u64(&remaining[0..8]));
-        h ^= k;
-        h = h
-            .rotate_left(27)
-            .wrapping_mul(XXH64_PRIME1)
-            .wrapping_add(XXH64_PRIME4);
-        remaining = &remaining[8..];
-    }
-    if remaining.len() >= 4 {
-        h ^= u64::from(u32::from_le_bytes([
-            remaining[0],
-            remaining[1],
-            remaining[2],
-            remaining[3],
-        ]))
-        .wrapping_mul(XXH64_PRIME1);
-        h = h
-            .rotate_left(23)
-            .wrapping_mul(XXH64_PRIME2)
-            .wrapping_add(XXH64_PRIME3);
+    while remaining.len() >= 4 {
+        hash = hash.wrapping_add(read_u32(&remaining[0..4]).wrapping_mul(PRIME32_3));
+        hash = hash.rotate_left(17).wrapping_mul(PRIME32_4);
         remaining = &remaining[4..];
     }
     for &b in remaining {
-        h ^= u64::from(b).wrapping_mul(XXH64_PRIME5);
-        h = h.rotate_left(11).wrapping_mul(XXH64_PRIME1);
+        hash = hash.wrapping_add(u32::from(b).wrapping_mul(PRIME32_5));
+        hash = hash.rotate_left(11).wrapping_mul(PRIME32_1);
     }
-    h ^= h >> 33;
-    h = h.wrapping_mul(XXH64_PRIME2);
-    h ^= h >> 29;
-    h = h.wrapping_mul(XXH64_PRIME3);
-    h ^= h >> 32;
-    h
+    xxh32_avalanche(hash)
 }
 
-fn xxh64(data: &[u8], seed: u64) -> u64 {
+fn xxh32(data: &[u8], seed: u32) -> u32 {
     let mut remaining = data;
-    let h = if remaining.len() >= 32 {
-        let h = xxh64_process_chunks(remaining, seed);
-        remaining = &remaining[(remaining.len() / 32) * 32..];
-        h
+    let mut h32 = if remaining.len() >= 16 {
+        let mut v1 = seed.wrapping_add(PRIME32_1).wrapping_add(PRIME32_2);
+        let mut v2 = seed.wrapping_add(PRIME32_2);
+        let mut v3 = seed;
+        let mut v4 = seed.wrapping_sub(PRIME32_1);
+        while remaining.len() > 15 {
+            v1 = xxh32_round(v1, read_u32(&remaining[0..4]));
+            v2 = xxh32_round(v2, read_u32(&remaining[4..8]));
+            v3 = xxh32_round(v3, read_u32(&remaining[8..12]));
+            v4 = xxh32_round(v4, read_u32(&remaining[12..16]));
+            remaining = &remaining[16..];
+        }
+        v1.rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18))
     } else {
-        seed.wrapping_add(XXH64_PRIME5)
+        seed.wrapping_add(PRIME32_5)
     };
-    let h = h.wrapping_add(data.len() as u64);
-    xxh64_tail(remaining, h)
+    h32 = h32.wrapping_add(u32::try_from(data.len()).unwrap_or(u32::MAX));
+    xxh32_finalize(h32, remaining)
 }
 
 #[cfg(test)]
@@ -184,13 +148,17 @@ mod tests {
 
     #[test]
     fn checksum_known_vectors() {
-        assert_eq!(checksum(b""), 0x51d8_e999);
-        assert_eq!(checksum(b"hello"), 0x889f_6da3);
+        assert_eq!(checksum(b""), 0x02cc_5d05);
+        assert_eq!(checksum(b"hello"), 0xfb00_77f9);
         assert_eq!(
             checksum(b"The quick brown fox jumps over the lazy dog"),
-            0x1fda_71bc
+            0xe85e_a4de
         );
-        assert_eq!(checksum(b"a"), 0xa98c_6e5b);
+        assert_eq!(checksum(b"a"), 0x550d_7456);
+        assert_eq!(
+            checksum(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"),
+            0x3ac2_9e22
+        );
     }
 
     #[test]

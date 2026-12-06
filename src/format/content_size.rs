@@ -2,8 +2,7 @@
 
 use crate::Error;
 
-const FCS1_MAX: u64 = 65535 + 256;
-const FCS2_MIN: u64 = FCS1_MAX + 1;
+const FCS2_MIN: u64 = 65536 + 256;
 
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///

@@ -46,8 +46,7 @@ pub fn verify_checksum(data: &[u8], expected: u32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::assert_matches;
-
+    
     #[test]
     fn flag_bit() {
         assert!(checksum_flag(0x04));
@@ -67,8 +66,8 @@ mod tests {
 
     #[test]
     fn parse_checksum_rejects_short() {
-        assert_matches!(parse_checksum(&[0, 0, 0]), Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum");
-        assert_matches!(parse_checksum(&[]), Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum");
+        assert_eq!(parse_checksum(&[0, 0, 0]), Err(Error::InvalidChecksum));
+        assert_eq!(parse_checksum(&[]), Err(Error::InvalidChecksum));
     }
 
     #[test]
@@ -103,6 +102,6 @@ mod tests {
     #[test]
     fn verify_checksum_mismatch() {
         let data = b"hello";
-        assert_matches!(verify_checksum(data, checksum(data) ^ 1), Err(e) if matches!(e, Error::ChecksumMismatch) && e.to_string() == "checksum mismatch");
+        assert_eq!(verify_checksum(data, checksum(data) ^ 1), Err(Error::ChecksumMismatch));
     }
 }

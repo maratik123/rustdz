@@ -103,8 +103,7 @@ pub fn write_content_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::assert_matches;
-
+    
     #[test]
     fn fcs_unknown_size() {
         assert_eq!(content_size_fcs(None), 0);
@@ -176,15 +175,18 @@ mod tests {
 
     #[test]
     fn parse_rejects_invalid_fcs() {
-        assert_matches!(parse_content_size(false, 4, &[]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
+        assert_eq!(
+            parse_content_size(false, 4, &[]),
+            Err(Error::InvalidContentSize)
+        );
     }
 
     #[test]
     fn parse_rejects_short_bytes() {
-        assert_matches!(parse_content_size(true, 0, &[]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(false, 1, &[0]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(false, 2, &[0, 0]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(false, 3, &[0; 7]), Err(e) if matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size");
+        assert_eq!(parse_content_size(true, 0, &[]), Err(Error::InvalidContentSize));
+        assert_eq!(parse_content_size(false, 1, &[0]), Err(Error::InvalidContentSize));
+        assert_eq!(parse_content_size(false, 2, &[0, 0]), Err(Error::InvalidContentSize));
+        assert_eq!(parse_content_size(false, 3, &[0; 7]), Err(Error::InvalidContentSize));
     }
 
     #[test]

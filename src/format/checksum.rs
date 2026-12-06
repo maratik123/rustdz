@@ -51,6 +51,7 @@ pub fn verify_checksum(data: &[u8], expected: u32) -> Result<(), io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn flag_bit() {
@@ -71,8 +72,8 @@ mod tests {
 
     #[test]
     fn parse_checksum_rejects_short() {
-        assert!(parse_checksum(&[0, 0, 0]).is_err());
-        assert!(parse_checksum(&[]).is_err());
+        assert_matches!(parse_checksum(&[0, 0, 0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid checksum");
+        assert_matches!(parse_checksum(&[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid checksum");
     }
 
     #[test]
@@ -107,6 +108,6 @@ mod tests {
     #[test]
     fn verify_checksum_mismatch() {
         let data = b"hello";
-        assert!(verify_checksum(data, checksum(data) ^ 1).is_err());
+        assert_matches!(verify_checksum(data, checksum(data) ^ 1), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "checksum mismatch");
     }
 }

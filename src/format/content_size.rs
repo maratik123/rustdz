@@ -103,6 +103,7 @@ pub fn write_content_size(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const DESC_SS_FCS0: u8 = 0x20;
     const DESC_NS_FCS0: u8 = 0;
@@ -171,15 +172,15 @@ mod tests {
 
     #[test]
     fn parse_rejects_invalid_fcs() {
-        assert!(parse_content_size(0xC0, &[]).is_err());
+        assert_matches!(parse_content_size(0xC0, &[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
     }
 
     #[test]
     fn parse_rejects_short_bytes() {
-        assert!(parse_content_size(DESC_SS_FCS0, &[]).is_err());
-        assert!(parse_content_size(DESC_NS_FCS1, &[0]).is_err());
-        assert!(parse_content_size(DESC_NS_FCS2, &[0, 0]).is_err());
-        assert!(parse_content_size(DESC_NS_FCS3, &[0; 7]).is_err());
+        assert_matches!(parse_content_size(DESC_SS_FCS0, &[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(DESC_NS_FCS1, &[0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(DESC_NS_FCS2, &[0, 0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(DESC_NS_FCS3, &[0; 7]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
     }
 
     #[test]

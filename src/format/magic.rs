@@ -33,6 +33,7 @@ pub fn write_magic(out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn magic_bytes_match_constant() {
@@ -49,9 +50,9 @@ mod tests {
 
     #[test]
     fn check_magic_rejects_bad() {
-        assert!(check_magic(&[0x00, 0x00, 0x00, 0x00]).is_err());
-        assert!(check_magic(&[0x28, 0xB5]).is_err());
-        assert!(check_magic(&[]).is_err());
+        assert_matches!(check_magic(&[0x00, 0x00, 0x00, 0x00]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid magic bytes");
+        assert_matches!(check_magic(&[0x28, 0xB5]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid magic bytes");
+        assert_matches!(check_magic(&[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid magic bytes");
     }
 
     #[test]

@@ -9,6 +9,10 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
 - Paths to embedded data: build with `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/..."))`, not relative literals.
 - Dependency versions follow semver-minimized rules: `0.x.y` → `0.x`, `x.y.z` → `x`; package's own `version` and `rust-version` are exempt.
 - `LazyLock` deref is not free; hoist it into a local `&T` before a hot loop.
+- Prefer ecosystem crates over hand-rolled code (e.g. `xxhash-rust` for XXH32, not a hand-written implementation).
+- Prefer pattern-matching over `.get(...)`/`.len()` + indexing on slices (e.g. `match bytes { &[b0, b1, ..] => ..., _ => Err(err()) }`).
+- Prefer slice offset via `bytes = &bytes[n..]` over incrementing a `pos` index.
+- Use range bounds for range checks: `!(a..=b).contains(&x)` instead of `x < a || x > b`.
 
 - `unsafe` is forbidden (`forbid(unsafe_code)`), no exceptions.
 - No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are `std::io::Error` (as in zstd-rs).

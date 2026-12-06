@@ -32,6 +32,7 @@ Work TDD: write/port the failing test first, then implement.
 ## Conventions
 
 - Keep the public API identical to zstd-rs; do not invent new names.
+- The library is not published on crates.io/docs.rs yet — it has no consumers, so the internal API is not stabilized. Breaking changes are allowed; do not add compat shims.
 - No C/FFI in rustdz itself — pure Rust only.
 - zstd-rs is a read-only reference for API shape and behavior; port its tests rather than copying code.
 - `unsafe` is forbidden (`forbid(unsafe_code)`); no exceptions.

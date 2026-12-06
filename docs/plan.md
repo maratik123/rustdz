@@ -22,4 +22,4 @@ Early development. See `docs/conventions.md` for lints, product-code rules and v
 
 ## Roadmap
 
-See `docs/roadmap.md` for the phased plan (foundation → decompression → compression → dictionary (tests ported per phase) → full DoD).
+See `docs/roadmap.md` for the phased plan (foundation → decompression → compression → dictionary → feature parity с zstd-rs → full DoD).

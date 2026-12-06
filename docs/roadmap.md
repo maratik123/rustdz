@@ -36,7 +36,16 @@ DoD: compress → decompress round-trip.
 
 DoD: compress/decompress with dictionary.
 
-## Phase 5: Tests and DoD
+## Phase 5: Feature parity с zstd-rs
+
+- [ ] Bulk/stream WriteBuf-реализация ([5-parity.md](5-parity.md))
+- [ ] `set_parameter` generic
+- [ ] dict-типы: `as_cdict`/`as_ddict`/`from_cdict`
+- [ ] Полный parity-аудит public API
+
+DoD: все заглушки 1.3 реализованы (или осознанно отложены); public API rustdz совпадает с zstd-rs.
+
+## Phase 6: Tests and DoD
 
 - [ ] Port every test that passes via the zstd-rs API.
 - [ ] Port every Zstandard test.

@@ -2,14 +2,13 @@
 
 use std::io;
 
-/// Zstandard magic number (little-endian).
-pub const MAGIC: u32 = 0xFD2F_B528;
+const MAGIC_0: u8 = 0x28;
+const MAGIC_1: u8 = 0xB5;
+const MAGIC_2: u8 = 0x2F;
+const MAGIC_3: u8 = 0xFD;
 
-/// Returns the 4 magic bytes.
-#[must_use]
-pub fn magic_bytes() -> [u8; 4] {
-    MAGIC.to_le_bytes()
-}
+/// 4 magic bytes.
+pub const MAGIC: [u8; 4] = [MAGIC_0, MAGIC_1, MAGIC_2, MAGIC_3];
 
 /// Checks that `bytes` begins with the magic bytes.
 ///
@@ -17,7 +16,7 @@ pub fn magic_bytes() -> [u8; 4] {
 /// Returns an error if `bytes` is shorter than 4 bytes or does not start with the magic.
 pub fn check_magic(bytes: &[u8]) -> Result<(), io::Error> {
     match bytes {
-        &[b0, b1, b2, b3, ..] if [b0, b1, b2, b3] == MAGIC.to_le_bytes() => Ok(()),
+        &[MAGIC_0, MAGIC_1, MAGIC_2, MAGIC_3, ..] => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid magic bytes",
@@ -27,7 +26,7 @@ pub fn check_magic(bytes: &[u8]) -> Result<(), io::Error> {
 
 /// Appends the magic bytes to `out`.
 pub fn write_magic(out: &mut Vec<u8>) {
-    out.extend_from_slice(&MAGIC.to_le_bytes());
+    out.extend_from_slice(&MAGIC);
 }
 
 #[cfg(test)]
@@ -37,13 +36,12 @@ mod tests {
 
     #[test]
     fn magic_bytes_match_constant() {
-        assert_eq!(magic_bytes(), MAGIC.to_le_bytes());
-        assert_eq!(magic_bytes(), [0x28, 0xB5, 0x2F, 0xFD]);
+        assert_eq!(MAGIC, [0x28, 0xB5, 0x2F, 0xFD]);
     }
 
     #[test]
     fn check_magic_accepts_valid() {
-        let mut buf = magic_bytes().to_vec();
+        let mut buf = MAGIC.to_vec();
         buf.extend_from_slice(&[0, 0, 0, 0]);
         assert!(check_magic(&buf).is_ok());
     }
@@ -59,7 +57,7 @@ mod tests {
     fn write_magic_appends_bytes() {
         let mut out = Vec::new();
         write_magic(&mut out);
-        assert_eq!(out, MAGIC.to_le_bytes());
+        assert_eq!(out, MAGIC);
         let mut out2 = vec![1, 2];
         write_magic(&mut out2);
         assert_eq!(out2, [1, 2, 0x28, 0xB5, 0x2F, 0xFD]);

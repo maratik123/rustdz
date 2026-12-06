@@ -24,6 +24,7 @@ pub(crate) fn vec_with_capacity(capacity: usize) -> io::Result<Vec<u8>> {
 }
 
 /// Scaffold — bulk context creation lands in Phase 2/3.
+#[expect(dead_code, reason = "scaffold helper used once Phase 2/3 lands")]
 pub(crate) fn create_bulk_context() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

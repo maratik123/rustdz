@@ -24,12 +24,16 @@ pub enum Error {
     /// Out of memory.
     #[error("out of memory")]
     OutOfMemory,
+    /// Operation is not supported.
+    #[error("not implemented")]
+    Unsupported,
 }
 
 impl From<Error> for std::io::Error {
     fn from(e: Error) -> Self {
         let kind = match e {
             Error::OutOfMemory => std::io::ErrorKind::OutOfMemory,
+            Error::Unsupported => std::io::ErrorKind::Unsupported,
             _ => std::io::ErrorKind::InvalidData,
         };
         Self::new(kind, e.to_string())

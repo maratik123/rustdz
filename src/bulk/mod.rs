@@ -1,14 +1,12 @@
 //! Compress and decompress data in bulk.
 
+mod compressor;
+mod decompressor;
+
+pub use self::compressor::Compressor;
+pub use self::decompressor::Decompressor;
+
 use std::io;
-
-use crate::io_map::{create_bulk_context, vec_with_capacity};
-
-/// A bulk compressor. Scaffold — not implemented yet.
-pub struct Compressor;
-
-/// A bulk decompressor. Scaffold — not implemented yet.
-pub struct Decompressor;
 
 /// Compresses a single block of data to the given destination buffer.
 ///
@@ -17,12 +15,8 @@ pub struct Decompressor;
 /// # Errors
 ///
 /// Always returns an error (not implemented).
-pub fn compress_to_buffer(
-    _source: &[u8],
-    _destination: &mut [u8],
-    _level: i32,
-) -> io::Result<usize> {
-    create_bulk_context().map(|()| 0)
+pub fn compress_to_buffer(source: &[u8], destination: &mut [u8], level: i32) -> io::Result<usize> {
+    Compressor::new(level)?.compress_to_buffer(source, destination)
 }
 
 /// Compresses a block of data and returns the compressed result.
@@ -32,8 +26,8 @@ pub fn compress_to_buffer(
 /// # Errors
 ///
 /// Always returns an error (not implemented).
-pub fn compress(_data: &[u8], _level: i32) -> io::Result<Vec<u8>> {
-    create_bulk_context().map(|()| Vec::new())
+pub fn compress(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
+    Compressor::new(level)?.compress(data)
 }
 
 /// Decompresses a single block of data to the given destination buffer.
@@ -43,8 +37,8 @@ pub fn compress(_data: &[u8], _level: i32) -> io::Result<Vec<u8>> {
 /// # Errors
 ///
 /// Always returns an error (not implemented).
-pub fn decompress_to_buffer(_source: &[u8], _destination: &mut [u8]) -> io::Result<usize> {
-    create_bulk_context().map(|()| 0)
+pub fn decompress_to_buffer(source: &[u8], destination: &mut [u8]) -> io::Result<usize> {
+    Decompressor::new()?.decompress_to_buffer(source, destination)
 }
 
 /// Decompresses a block of data and returns the decompressed result.
@@ -54,8 +48,6 @@ pub fn decompress_to_buffer(_source: &[u8], _destination: &mut [u8]) -> io::Resu
 /// # Errors
 ///
 /// Always returns an error (not implemented).
-pub fn decompress(_data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
-    let out = vec_with_capacity(capacity)?;
-    create_bulk_context()?;
-    Ok(out)
+pub fn decompress(data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
+    Decompressor::new()?.decompress(data, capacity)
 }

@@ -22,63 +22,58 @@ pub struct FrameHeader {
 
 /// Parses a frame header from `bytes` (starting at the frame header descriptor byte).
 ///
-/// Returns the parsed header and the number of bytes consumed.
+/// Returns the parsed header and the remaining bytes.
 ///
 /// # Errors
 /// Returns an error if the bytes are too short or malformed.
-pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, usize), io::Error> {
+pub fn parse_header(mut bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error> {
     let err = || io::Error::new(io::ErrorKind::InvalidData, "invalid frame header");
-    let Some(&descriptor) = bytes.first() else {
-        return Err(err());
-    };
+    let &descriptor = bytes.first().ok_or_else(err)?;
     if descriptor & 0x08 != 0 {
         return Err(err());
     }
+    bytes = &bytes[1..];
     let dict_code = descriptor & 0x03;
     let checksum = checksum_flag(descriptor);
     let single_segment = (descriptor >> 5) & 1 == 1;
     let fcs_id = descriptor >> 6;
-    let mut pos = 1usize;
 
     let mut window_size = if single_segment {
         0u64
     } else {
-        let Some(&wl) = bytes.get(pos) else {
-            return Err(err());
-        };
-        pos += 1;
+        let [wl, ..] = bytes else { return Err(err()) };
+        bytes = &bytes[1..];
         let window_log = 10 + u32::from(wl >> 3);
         let window_base = 1u64 << window_log;
         window_base + (window_base >> 3) * u64::from(wl & 0x07)
     };
-
     let dict_id = match dict_code {
         0 => None,
-        1 => {
-            let Some(&b) = bytes.get(pos) else {
-                return Err(err());
-            };
-            pos += 1;
-            Some(u32::from(b))
-        }
-        2 => {
-            let Some(slice) = bytes.get(pos..pos + 2) else {
-                return Err(err());
-            };
-            pos += 2;
-            Some(u32::from(u16::from_le_bytes([slice[0], slice[1]])))
-        }
-        3 => {
-            let Some(slice) = bytes.get(pos..pos + 4) else {
-                return Err(err());
-            };
-            pos += 4;
-            Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-        }
+        1 => match bytes {
+            [b0, ..] => {
+                bytes = &bytes[1..];
+                Some(u32::from(*b0))
+            }
+            _ => return Err(err()),
+        },
+        2 => match bytes {
+            [b0, b1, ..] => {
+                bytes = &bytes[2..];
+                Some(u32::from(u16::from_le_bytes([*b0, *b1])))
+            }
+            _ => return Err(err()),
+        },
+        3 => match bytes {
+            [b0, b1, b2, b3, ..] => {
+                bytes = &bytes[4..];
+                Some(u32::from_le_bytes([*b0, *b1, *b2, *b3]))
+            }
+            _ => return Err(err()),
+        },
         _ => return Err(err()),
     };
 
-    let content_size = parse_content_size(descriptor, &bytes[pos..])?;
+    let content_size = parse_content_size(descriptor, bytes)?;
     let fcs_field_size = match fcs_id {
         0 => u8::from(single_segment),
         1 => 2,
@@ -86,7 +81,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, usize), io::Error> {
         3 => 8,
         _ => return Err(err()),
     };
-    pos += usize::from(fcs_field_size);
+    bytes = bytes.get(usize::from(fcs_field_size)..).ok_or_else(err)?;
 
     if single_segment {
         let Some(size) = content_size else {
@@ -103,7 +98,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, usize), io::Error> {
             content_size,
             dict_id,
         },
-        pos,
+        bytes,
     ))
 }
 
@@ -113,11 +108,12 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, usize), io::Error> {
 /// Returns an error if the header cannot be encoded.
 pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), io::Error> {
     let err = || io::Error::new(io::ErrorKind::InvalidData, "invalid frame header");
-    if header.single_segment && header.content_size.is_none() {
-        return Err(err());
-    }
-    if !header.single_segment {
-        if header.window_size < 1024 || header.window_size > (1u64 << 41) + 7 * (1u64 << 38) {
+    if header.single_segment {
+        if header.content_size.is_none() {
+            return Err(err());
+        }
+    } else {
+        if !(1024..=(1u64 << 41) + 7 * (1u64 << 38)).contains(&header.window_size) {
             return Err(err());
         }
         if let Some(size) = header.content_size
@@ -191,8 +187,8 @@ mod tests {
         let h = header_non_single(1 << 20, None, None, false);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
-        let (parsed, consumed) = parse_header(&out).unwrap();
-        assert_eq!(consumed, out.len());
+        let (parsed, rest) = parse_header(&out).unwrap();
+        assert_eq!(rest, []);
         assert_eq!(parsed, h);
     }
 
@@ -201,8 +197,8 @@ mod tests {
         let h = header_non_single(1 << 20, Some(1 << 20), None, true);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
-        let (parsed, consumed) = parse_header(&out).unwrap();
-        assert_eq!(consumed, out.len());
+        let (parsed, rest) = parse_header(&out).unwrap();
+        assert_eq!(rest, []);
         assert_eq!(parsed, h);
     }
 
@@ -212,8 +208,8 @@ mod tests {
             let h = header_non_single(1 << 20, None, Some(id), false);
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
-            let (parsed, consumed) = parse_header(&out).unwrap();
-            assert_eq!(consumed, out.len());
+            let (parsed, rest) = parse_header(&out).unwrap();
+            assert_eq!(rest, []);
             assert_eq!(parsed, h);
         }
     }
@@ -229,8 +225,8 @@ mod tests {
         };
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
-        let (parsed, consumed) = parse_header(&out).unwrap();
-        assert_eq!(consumed, out.len());
+        let (parsed, rest) = parse_header(&out).unwrap();
+        assert_eq!(rest, []);
         assert_eq!(parsed, h);
     }
 
@@ -245,8 +241,8 @@ mod tests {
         };
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
-        let (parsed, consumed) = parse_header(&out).unwrap();
-        assert_eq!(consumed, out.len());
+        let (parsed, rest) = parse_header(&out).unwrap();
+        assert_eq!(rest, []);
         assert_eq!(parsed, h);
     }
 
@@ -303,8 +299,8 @@ mod tests {
         write_header(&h, &mut out).unwrap();
         let mut full = out.clone();
         full.extend_from_slice(&[0xAA, 0xBB]);
-        let (parsed, consumed) = parse_header(&full).unwrap();
-        assert_eq!(consumed, out.len());
+        let (parsed, rest) = parse_header(&full).unwrap();
+        assert_eq!(rest, [0xAA, 0xBB]);
         assert_eq!(parsed, h);
     }
 }

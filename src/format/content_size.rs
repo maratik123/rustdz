@@ -19,9 +19,11 @@ pub fn content_size_fcs(size: Option<u64>) -> u8 {
 /// selects the single-segment flag. `bytes` is the content-size field (after the window log byte
 /// and dictID).
 ///
+/// Returns the parsed size and the remaining bytes.
+///
 /// # Errors
 /// Returns an error if the FCS ID is invalid or the bytes are too short.
-pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<Option<u64>, io::Error> {
+pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<(Option<u64>, &[u8]), io::Error> {
     let fcs_id = descriptor >> 6;
     let single_segment = (descriptor >> 5) & 1 == 1;
     let err = || io::Error::new(io::ErrorKind::InvalidData, "invalid content size");
@@ -29,25 +31,32 @@ pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<Option<u64>, i
         0 => {
             if single_segment {
                 match bytes {
-                    &[b0, ..] => Ok(Some(u64::from(b0))),
+                    &[b0, ..] => Ok((Some(u64::from(b0)), &bytes[1..])),
                     _ => Err(err()),
                 }
             } else {
-                Ok(None)
+                Ok((None, bytes))
             }
         }
         1 => match bytes {
-            &[b0, b1, ..] => Ok(Some(u64::from(u16::from_le_bytes([b0, b1])) + 256)),
+            &[b0, b1, ..] => Ok((
+                Some(u64::from(u16::from_le_bytes([b0, b1])) + 256),
+                &bytes[2..],
+            )),
             _ => Err(err()),
         },
         2 => match bytes {
-            &[b0, b1, b2, b3, ..] => Ok(Some(u64::from(u32::from_le_bytes([b0, b1, b2, b3])))),
+            &[b0, b1, b2, b3, ..] => Ok((
+                Some(u64::from(u32::from_le_bytes([b0, b1, b2, b3]))),
+                &bytes[4..],
+            )),
             _ => Err(err()),
         },
         3 => match bytes {
-            &[b0, b1, b2, b3, b4, b5, b6, b7, ..] => {
-                Ok(Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])))
-            }
+            &[b0, b1, b2, b3, b4, b5, b6, b7, ..] => Ok((
+                Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])),
+                &bytes[8..],
+            )),
             _ => Err(err()),
         },
         _ => Err(err()),
@@ -120,24 +129,33 @@ mod tests {
 
     #[test]
     fn parse_unknown_non_single_segment() {
-        assert_eq!(parse_content_size(DESC_NS_FCS0, &[]).unwrap(), None);
+        assert_eq!(
+            parse_content_size(DESC_NS_FCS0, &[]).unwrap(),
+            (None, &[][..])
+        );
     }
 
     #[test]
     fn parse_single_segment_small() {
-        assert_eq!(parse_content_size(DESC_SS_FCS0, &[42]).unwrap(), Some(42));
-        assert_eq!(parse_content_size(DESC_SS_FCS0, &[0]).unwrap(), Some(0));
+        assert_eq!(
+            parse_content_size(DESC_SS_FCS0, &[42]).unwrap(),
+            (Some(42), &[][..])
+        );
+        assert_eq!(
+            parse_content_size(DESC_SS_FCS0, &[0]).unwrap(),
+            (Some(0), &[][..])
+        );
     }
 
     #[test]
     fn parse_two_byte() {
         assert_eq!(
             parse_content_size(DESC_NS_FCS1, &[0, 0]).unwrap(),
-            Some(256)
+            (Some(256), &[][..])
         );
         assert_eq!(
             parse_content_size(DESC_NS_FCS1, &[0xFF, 0xFF]).unwrap(),
-            Some(256 + 65535)
+            (Some(256 + 65535), &[][..])
         );
     }
 
@@ -145,18 +163,21 @@ mod tests {
     fn parse_four_byte() {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&[0xFF, 0xFF]);
-        assert_eq!(parse_content_size(DESC_NS_FCS2, &b).unwrap(), Some(65535));
+        assert_eq!(
+            parse_content_size(DESC_NS_FCS2, &b).unwrap(),
+            (Some(65535), &[][..])
+        );
     }
 
     #[test]
     fn parse_eight_byte() {
         assert_eq!(
             parse_content_size(DESC_NS_FCS3, &[1, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
-            Some(1)
+            (Some(1), &[][..])
         );
         assert_eq!(
             parse_content_size(DESC_NS_FCS3, &u64::MAX.to_le_bytes()).unwrap(),
-            Some(u64::MAX)
+            (Some(u64::MAX), &[][..])
         );
     }
 
@@ -236,7 +257,10 @@ mod tests {
             let mut out = Vec::new();
             write_content_size(Some(size), single_segment, &mut out).unwrap();
             let descriptor = u8::from(single_segment) << 5 | fcs << 6;
-            assert_eq!(parse_content_size(descriptor, &out).unwrap(), Some(size));
+            assert_eq!(
+                parse_content_size(descriptor, &out).unwrap(),
+                (Some(size), &[][..])
+            );
         }
     }
 }

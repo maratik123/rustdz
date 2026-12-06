@@ -38,7 +38,6 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error> {
     let dict_code = descriptor & 0x03;
     let checksum = checksum_flag(descriptor);
     let single_segment = (descriptor >> 5) & 1 == 1;
-    let fcs_id = descriptor >> 6;
 
     let (mut window_size, bytes) = if single_segment {
         (0u64, bytes)
@@ -70,15 +69,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), io::Error> {
         _ => return Err(err()),
     };
 
-    let content_size = parse_content_size(descriptor, bytes)?;
-    let fcs_field_size = match fcs_id {
-        0 => u8::from(single_segment),
-        1 => 2,
-        2 => 4,
-        3 => 8,
-        _ => return Err(err()),
-    };
-    let bytes = bytes.get(usize::from(fcs_field_size)..).ok_or_else(err)?;
+    let (content_size, bytes) = parse_content_size(descriptor, bytes)?;
 
     if single_segment {
         let Some(size) = content_size else {

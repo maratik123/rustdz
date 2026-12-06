@@ -1,0 +1,72 @@
+# rustdz
+
+Pure-Rust implementation of zstd. API-compatible with `zstd-rs` (the `zstd` crate).
+
+## Layout
+
+- `src/` — the library itself (`rustdz`, crate name `rustdz`, edition 2024, rust-version 1.100).
+- `zstd-rs/` — reference implementation (gitignored, NOT part of the library, read-only: do not modify or depend on it). Contains the `zstd` crate (`zstd-rs/src`) and `zstd-safe`/`zstd-sys` (including the C reference in `zstd-rs/zstd-safe/zstd-sys/zstd`).
+- `docs/` — project documentation: `README.md` (index), `plan.md` (goals, structure, status), `conventions.md` (lints, product-code rules, verification) and `roadmap.md` (phased plan).
+- `Cargo.toml` must be self-contained; do not depend on or reference `zstd-rs/`.
+
+## Tracked files
+
+`AGENTS.md` and `docs/` are tracked by git. `.gitignore` covers `zstd-rs/`, `target/` and `Cargo.lock`.
+
+## Goal (DoD)
+
+1. Every test that passes via the zstd-rs API must pass via rustdz — port the tests from `zstd-rs/tests` and `zstd-rs/src` (unit tests), not copy them.
+2. Every Zstandard test must pass in rustdz — port the official Zstandard test vectors (see `docs/roadmap.md`, Phase 5).
+
+Work TDD: write/port the failing test first, then implement.
+
+## Commands
+
+- Build/check: `cargo check` / `cargo test` (from repo root)
+- Run a single test: `cargo test <name>`
+- Reference tests (read-only, do not edit): `cd zstd-rs && cargo test` (requires building the C lib via zstd-sys; heavy)
+- Full verification: `./checks.sh`
+- Shell files: run `shellcheck` (e.g. `shellcheck checks.sh`)
+- CI workflow files: run `actionlint`
+
+## Conventions
+
+- Keep the public API identical to zstd-rs; do not invent new names.
+- No C/FFI in rustdz itself — pure Rust only.
+- zstd-rs is a read-only reference for API shape and behavior; port its tests rather than copying code.
+- `unsafe` is forbidden (`forbid(unsafe_code)`); no exceptions.
+- No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are `std::io::Error` (as in zstd-rs).
+- Dev-deps (e.g. `proptest`, `criterion`, `rand`) are allowed.
+- Dependency versions follow semver-minimized rules: `0.x.y` is written as `0.x` (e.g. `env_logger = "0.11"`), and `x.y.z` is written as `x` (e.g. `serde = { version = "1", ... }`). The package's own `version` and `rust-version` are exempt.
+- `LazyLock` deref is not free (atomic load + branch); hoist it into a local `&T` before a hot loop rather than dereferencing inside it.
+- Public API: only the entry points consumers actually call plus the types (recursively, including fields) they return. Everything else is private. No `pub` on helpers, fields, or modules that consumers don't need.
+- Comments: keep only why-comments that the code can't express; never re-state the code; minimize them.
+- Paths to embedded data: build with `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/..."))`, not relative literals.
+- Detailed lints and product-code rules: `docs/conventions.md`.
+
+## CI
+
+`checks.sh` is the local CI-like verification. When CI workflow files change, run `actionlint`; when shell files change, run `shellcheck`.
+
+## Subagents
+
+Subagents (any kind) are always launched sequentially, never in parallel. Each subagent commits its own work at the end of its task.
+
+## Git workflow
+
+Commit yourself as you work — do not wait for owner permission to commit. Commit after each logically completed change (file/plan step). Never push without explicit owner permission; pushing is the action that requires owner approval.
+
+## Planning docs
+
+- `docs/README.md` — index of the development plan; read it before starting work and pick a subtask, without touching other phases.
+- After completing a subtask: mark its `[x]` checkbox in the parent doc (e.g. `docs/1.5-...md`) and set `Статус: done` in the subtask doc (e.g. `docs/1.5.2-...md`).
+- When a top-level task is created, add it to `docs/README.md` (e.g. 6.3); subtasks (e.g. 6.3.1) are not added. Do not check the parent task's checkbox (e.g. 1.5) until all its subtasks are done; mark the top-level task done in `docs/README.md` only when the whole task/phase is closed.
+
+## Final plan format (for handoff to Build)
+
+- Plan should specify exact files, structures and signatures for each step.
+- Each plan step must specify strictly 1–2 files to change, so the executor can close the plan one file at a time without rescanning the whole repository.
+
+## Verification
+
+After making changes, run `./checks.sh`. Do not commit unrelated files.

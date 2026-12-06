@@ -1,0 +1,58 @@
+# Conventions: rustdz
+
+Detailed rules for the project. See `docs/plan.md` for goals and structure.
+
+## Product code
+
+- Public API: only the entry points consumers actually call plus the types (recursively, including fields) they return. Everything else is private; no `pub` on helpers, fields, or modules consumers don't need.
+- Comments: keep only why-comments that the code can't express; never re-state the code; minimize them.
+- Paths to embedded data: build with `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/..."))`, not relative literals.
+- Dependency versions follow semver-minimized rules: `0.x.y` → `0.x`, `x.y.z` → `x`; package's own `version` and `rust-version` are exempt.
+- `LazyLock` deref is not free; hoist it into a local `&T` before a hot loop.
+
+- `unsafe` is forbidden (`forbid(unsafe_code)`), no exceptions.
+- No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are `std::io::Error` (as in zstd-rs).
+- No C/FFI — pure Rust only.
+
+## Lints (workspace.lints in Cargo.toml)
+
+- `rust`: `unsafe_code = "forbid"`, `unreachable_pub = "deny"`, `trivial_casts = "warn"`,
+  `trivial_numeric_casts = "warn"`, `raw_borrows_via_references = "warn"`,
+  `unused_qualifications = "warn"`, `missing_docs = "warn"`.
+- `rustdoc`: `broken_intra_doc_links = "deny"`, `private_intra_doc_links = "deny"`.
+- `clippy`: `pedantic = warn`, `nursery = warn`, `allow_attributes = warn`,
+  `allow_attributes_without_reason = warn`, `todo = warn`, `inline_modules = warn`,
+  `unnecessary_rest_pattern = warn`, `unimplemented = warn`, `missing_errors_doc = warn`,
+  `missing_panics_doc = warn`, `must_use_candidate = warn`, `module_name_repetitions = allow`,
+  `cast_precision_loss = warn`, `option_option = warn`, `items_after_statements = warn`,
+  `single_match_else = allow`, `unwrap_used = deny`, `expect_used = deny`,
+  `panic = deny`, `dbg_macro = deny`, `large_stack_frames = deny`,
+  `large_stack_arrays = deny`, `return_self_not_must_use = allow`,
+  `missing_const_for_fn = allow`, `option_if_let_else = allow`,
+  `significant_drop_tightening = allow`, `redundant_pub_crate = allow`.
+- `cargo`: `pedantic = warn`, `non_kebab_case_bins = allow`, `non_kebab_case_features = warn`.
+
+## clippy.toml
+
+- `stack-size-threshold = 512000`, `array-size-threshold = 16384`, `future-size-threshold = 16384`
+  (legitimate zstd buffers).
+- `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, `allow-print-in-tests = true`,
+  `allow-dbg-in-tests = true`.
+
+## Verification
+
+- `./checks.sh`: `cargo check`, `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test` (+ doc tests).
+- After making changes, run `./checks.sh` and commit.
+
+## Module organization
+
+Modules are organized as directories with `mod.rs` when they have submodules:
+
+```
+src/module1/mod.rs
+src/module1/submodule1.rs
+src/module2.rs
+```
+
+not as `src/module1.rs` next to `src/module1/submodule1.rs`. Module names are not tied to a single file name; docs and roadmap reference modules, not files.

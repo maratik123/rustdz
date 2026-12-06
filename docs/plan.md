@@ -1,0 +1,25 @@
+# Plan: pure-Rust zstd (rustdz)
+
+## Goals
+
+- API-compatible with `zstd` (zstd-rs): same names and behavior.
+- 100% safe Rust, no C/FFI.
+- DoD: every test that passes via the zstd-rs API passes via rustdz; every Zstandard test passes.
+
+## Structure
+
+- `lib` — public API (compress/decompress, Compressor/Decompressor, dict API).
+- `format` — Zstandard format (magic, frame header, content size, checksum).
+- `compress` — hash tables, match finding, entropy coding (Huffman/FSE/tANS).
+- `decompress` — decoding.
+- `dict` — dictionary.
+- `error` — errors (`std::io::Error`, as in zstd-rs).
+- `tests/` — ported zstd-rs tests + Zstandard test vectors.
+
+## Status
+
+Early development. See `docs/conventions.md` for lints, product-code rules and verification.
+
+## Roadmap
+
+See `docs/roadmap.md` for the phased plan (foundation → decompression → compression → dictionary (tests ported per phase) → full DoD).

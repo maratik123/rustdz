@@ -1,0 +1,44 @@
+# Roadmap: rustdz
+
+Phased plan for the pure-Rust zstd implementation. See `docs/plan.md` for goals and structure, `docs/conventions.md` for rules.
+
+Workflow: after completing a phase, mark its `[x]` checkbox here; mark a phase done in `docs/README.md` only when the whole phase is closed.
+
+Approach: top-down — API first (Phase 1), then decompression, compression, dictionary; tests are ported per phase, not deferred to the end.
+
+## Phase 1: Foundation
+
+- [ ] `format` — magic, frame header, content size, checksum. ([1.1-format.md](1.1-format.md))
+- [ ] `error` — error type (`std::io::Error`, as in zstd-rs). ([1.2-error.md](1.2-error.md))
+- [ ] `lib` — public API scaffold (compress/decompress, Compressor/Decompressor, dict API). ([1.3-lib.md](1.3-lib.md))
+- [ ] At least one ported test per phase (e.g. empty-frame round-trip). ([1.4-tests.md](1.4-tests.md))
+
+DoD: frame header parsing/serialization works; empty-frame round-trip.
+
+## Phase 2: Decompression
+
+- [ ] `decompress` — FSE/Huffman decoding, literals and repeat blocks.
+- [ ] Port tests for decompression (valid frames decode; round-trip with known vectors).
+
+DoD: valid frames decode; round-trip with known vectors.
+
+## Phase 3: Compression
+
+- [ ] `compress` — hash tables, match finding, entropy coding (Huffman/FSE/tANS).
+- [ ] Port tests for compression (compress → decompress round-trip).
+
+DoD: compress → decompress round-trip.
+
+## Phase 4: Dictionary API
+
+- [ ] `dict` — dictionary compression/decompression.
+- [ ] Port tests for dictionary compression/decompression.
+
+DoD: compress/decompress with dictionary.
+
+## Phase 5: Tests and DoD
+
+- [ ] Port every test that passes via the zstd-rs API.
+- [ ] Port every Zstandard test.
+
+DoD: all zstd-rs tests and all Zstandard tests pass in rustdz.

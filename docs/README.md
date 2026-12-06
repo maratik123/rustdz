@@ -3,8 +3,6 @@
 - `plan.md` — goals, structure, status.
 - `conventions.md` — lints, product-code rules, verification.
 - `roadmap.md` — phased plan (Phase 1–6).
-- `5-parity.md` — Phase 5: feature parity с zstd-rs (bulk/stream WriteBuf, set_parameter, dict-типы, parity-аудит).
-- `2-decompression.md` — Phase 2: decompression (FSE/Huffman, literals/repeat blocks; ported tests).
 
 ## Workflow
 

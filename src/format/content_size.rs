@@ -2,14 +2,19 @@
 
 use crate::Error;
 
+const FCS1_MAX: u64 = 65535 + 256;
+const FCS2_MIN: u64 = 65536 + 256;
+
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///
 /// Returns 0 for an unknown size.
 #[must_use]
-pub fn content_size_fcs(size: Option<u64>) -> u8 {
+pub const fn content_size_fcs(size: Option<u64>) -> u8 {
     match size {
-        None => 0,
-        Some(s) => u8::from(s >= 256) + u8::from(s >= 65536 + 256) + u8::from(s >= 0xFFFF_FFFF),
+        None | Some(0..=255) => 0,
+        Some(256..=FCS1_MAX) => 1,
+        Some(FCS2_MIN..=0xFFFF_FFFE) => 2,
+        Some(_) => 3,
     }
 }
 
@@ -78,23 +83,22 @@ pub fn write_content_size(
     let Some(s) = size else {
         return Ok(());
     };
-    if s < 256 {
-        if single_segment {
-            out.push(u8::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?);
+    match s {
+        0..=255 => {
+            if single_segment {
+                out.push(u8::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?);
+            }
         }
-        return Ok(());
+        256..=FCS1_MAX => {
+            let v = u16::try_from(s - 256).map_err(|_| Error::ContentSizeOutOfRange)?;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        FCS2_MIN..=0xFFFF_FFFE => {
+            let v = u32::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        _ => out.extend_from_slice(&s.to_le_bytes()),
     }
-    if s < 65536 + 256 {
-        let v = u16::try_from(s - 256).map_err(|_| Error::ContentSizeOutOfRange)?;
-        out.extend_from_slice(&v.to_le_bytes());
-        return Ok(());
-    }
-    if s < 0xFFFF_FFFF {
-        let v = u32::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?;
-        out.extend_from_slice(&v.to_le_bytes());
-        return Ok(());
-    }
-    out.extend_from_slice(&s.to_le_bytes());
     Ok(())
 }
 

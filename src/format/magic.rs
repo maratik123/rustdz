@@ -16,13 +16,13 @@ pub fn magic_bytes() -> [u8; 4] {
 /// # Errors
 /// Returns an error if `bytes` is shorter than 4 bytes or does not start with the magic.
 pub fn check_magic(bytes: &[u8]) -> Result<(), io::Error> {
-    if bytes.len() < 4 || bytes[..4] != MAGIC.to_le_bytes() {
-        return Err(io::Error::new(
+    match bytes {
+        &[b0, b1, b2, b3, ..] if [b0, b1, b2, b3] == MAGIC.to_le_bytes() => Ok(()),
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid magic bytes",
-        ));
+        )),
     }
-    Ok(())
 }
 
 /// Appends the magic bytes to `out`.

@@ -1,6 +1,7 @@
 //! Frame checksum handling (optional 4-byte field at the end of the frame).
 
 use std::io;
+use xxhash_rust::xxh32::xxh32;
 
 /// Returns whether the checksum flag is set in the frame header descriptor.
 #[must_use]
@@ -13,13 +14,13 @@ pub fn checksum_flag(descriptor: u8) -> bool {
 /// # Errors
 /// Returns an error if `bytes` is shorter than 4 bytes.
 pub fn parse_checksum(bytes: &[u8]) -> Result<u32, io::Error> {
-    if bytes.len() < 4 {
-        return Err(io::Error::new(
+    match bytes {
+        &[b0, b1, b2, b3, ..] => Ok(u32::from_le_bytes([b0, b1, b2, b3])),
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid checksum",
-        ));
+        )),
     }
-    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 /// Appends the checksum bytes to `out`.
@@ -30,7 +31,7 @@ pub fn write_checksum(checksum: u32, out: &mut Vec<u8>) {
 /// Computes the frame checksum for `data` (XXH32, seed 0).
 #[must_use]
 pub fn checksum(data: &[u8]) -> u32 {
-    xxhash_rust::xxh32::xxh32(data, 0)
+    xxh32(data, 0)
 }
 
 /// Verifies that `data` matches the expected checksum.

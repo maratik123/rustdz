@@ -28,13 +28,12 @@ pub fn parse_content_size(
     fcs_id: u8,
     bytes: &[u8],
 ) -> Result<(Option<u64>, &[u8]), Error> {
-    let err = || Error::InvalidContentSize;
     match fcs_id {
         0 => {
             if single_segment {
                 match bytes {
                     [b0, bytes @ ..] => Ok((Some(u64::from(*b0)), bytes)),
-                    _ => Err(err()),
+                    _ => Err(Error::InvalidContentSize),
                 }
             } else {
                 Ok((None, bytes))
@@ -44,23 +43,23 @@ pub fn parse_content_size(
             [b0, b1, bytes @ ..] => {
                 Ok((Some(u64::from(u16::from_le_bytes([*b0, *b1])) + 256), bytes))
             }
-            _ => Err(err()),
+            _ => Err(Error::InvalidContentSize),
         },
         2 => match bytes {
             [b0, b1, b2, b3, bytes @ ..] => Ok((
                 Some(u64::from(u32::from_le_bytes([*b0, *b1, *b2, *b3]))),
                 bytes,
             )),
-            _ => Err(err()),
+            _ => Err(Error::InvalidContentSize),
         },
         3 => match bytes {
             [b0, b1, b2, b3, b4, b5, b6, b7, bytes @ ..] => Ok((
                 Some(u64::from_le_bytes([*b0, *b1, *b2, *b3, *b4, *b5, *b6, *b7])),
                 bytes,
             )),
-            _ => Err(err()),
+            _ => Err(Error::InvalidContentSize),
         },
-        _ => Err(err()),
+        _ => Err(Error::InvalidContentSize),
     }
 }
 
@@ -79,20 +78,19 @@ pub fn write_content_size(
     let Some(s) = size else {
         return Ok(());
     };
-    let err = || Error::ContentSizeOutOfRange;
     if s < 256 {
         if single_segment {
-            out.push(u8::try_from(s).map_err(|_| err())?);
+            out.push(u8::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?);
         }
         return Ok(());
     }
     if s < 65536 + 256 {
-        let v = u16::try_from(s - 256).map_err(|_| err())?;
+        let v = u16::try_from(s - 256).map_err(|_| Error::ContentSizeOutOfRange)?;
         out.extend_from_slice(&v.to_le_bytes());
         return Ok(());
     }
     if s < 0xFFFF_FFFF {
-        let v = u32::try_from(s).map_err(|_| err())?;
+        let v = u32::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?;
         out.extend_from_slice(&v.to_le_bytes());
         return Ok(());
     }
@@ -103,7 +101,7 @@ pub fn write_content_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn fcs_unknown_size() {
         assert_eq!(content_size_fcs(None), 0);
@@ -183,10 +181,22 @@ mod tests {
 
     #[test]
     fn parse_rejects_short_bytes() {
-        assert_eq!(parse_content_size(true, 0, &[]), Err(Error::InvalidContentSize));
-        assert_eq!(parse_content_size(false, 1, &[0]), Err(Error::InvalidContentSize));
-        assert_eq!(parse_content_size(false, 2, &[0, 0]), Err(Error::InvalidContentSize));
-        assert_eq!(parse_content_size(false, 3, &[0; 7]), Err(Error::InvalidContentSize));
+        assert_eq!(
+            parse_content_size(true, 0, &[]),
+            Err(Error::InvalidContentSize)
+        );
+        assert_eq!(
+            parse_content_size(false, 1, &[0]),
+            Err(Error::InvalidContentSize)
+        );
+        assert_eq!(
+            parse_content_size(false, 2, &[0, 0]),
+            Err(Error::InvalidContentSize)
+        );
+        assert_eq!(
+            parse_content_size(false, 3, &[0; 7]),
+            Err(Error::InvalidContentSize)
+        );
     }
 
     #[test]

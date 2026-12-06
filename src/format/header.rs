@@ -28,13 +28,12 @@ pub struct FrameHeader {
 /// # Errors
 /// Returns an error if the bytes are too short or malformed.
 pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
-    let err = || Error::InvalidHeader;
     let [descriptor, bytes @ ..] = bytes else {
-        return Err(err());
+        return Err(Error::InvalidHeader);
     };
     let descriptor = *descriptor;
     if descriptor & 0x08 != 0 {
-        return Err(err());
+        return Err(Error::InvalidHeader);
     }
     let dict_code = descriptor & 0x03;
     let checksum = checksum_flag(descriptor);
@@ -45,7 +44,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
         (0u64, bytes)
     } else {
         let [wl, bytes @ ..] = bytes else {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         };
         let window_log = 10 + u32::from(wl >> 3);
         let window_base = 1u64 << window_log;
@@ -58,24 +57,24 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
         0 => (None, bytes),
         1 => match bytes {
             [b0, bytes @ ..] => (Some(u32::from(*b0)), bytes),
-            _ => return Err(err()),
+            _ => return Err(Error::InvalidHeader),
         },
         2 => match bytes {
             [b0, b1, bytes @ ..] => (Some(u32::from(u16::from_le_bytes([*b0, *b1]))), bytes),
-            _ => return Err(err()),
+            _ => return Err(Error::InvalidHeader),
         },
         3 => match bytes {
             [b0, b1, b2, b3, bytes @ ..] => (Some(u32::from_le_bytes([*b0, *b1, *b2, *b3])), bytes),
-            _ => return Err(err()),
+            _ => return Err(Error::InvalidHeader),
         },
-        _ => return Err(err()),
+        _ => return Err(Error::InvalidHeader),
     };
 
     let (content_size, bytes) = parse_content_size(single_segment, fcs_id, bytes)?;
 
     if single_segment {
         let Some(size) = content_size else {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         };
         window_size = size;
     }
@@ -101,25 +100,24 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
 /// # Errors
 /// Returns an error if the header cannot be encoded.
 pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error> {
-    let err = || Error::InvalidHeader;
     if header.single_segment {
         if header.content_size.is_none() {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         }
     } else {
         if !(1024..=(1u64 << 41) + 7 * (1u64 << 38)).contains(&header.window_size) {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         }
         let window_log = header.window_size.ilog2();
         let window_base = 1u64 << window_log;
         let mantissa_raw = header.window_size - window_base;
         if !mantissa_raw.is_multiple_of(window_base >> 3) || mantissa_raw / (window_base >> 3) > 7 {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         }
         if let Some(size) = header.content_size
             && size < 256
         {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         }
     }
 
@@ -142,19 +140,19 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
         let window_base = 1u64 << window_log;
         let mantissa = (header.window_size - window_base) / (window_base >> 3);
         if mantissa > 7 {
-            return Err(err());
+            return Err(Error::InvalidHeader);
         }
         out.push(
-            u8::try_from(window_log - 10).map_err(|_| err())? << 3
-                | u8::try_from(mantissa).map_err(|_| err())?,
+            u8::try_from(window_log - 10).map_err(|_| Error::InvalidHeader)? << 3
+                | u8::try_from(mantissa).map_err(|_| Error::InvalidHeader)?,
         );
     }
 
     match header.dict_id {
         None | Some(0) => {}
-        Some(id) if id < 256 => out.push(u8::try_from(id).map_err(|_| err())?),
+        Some(id) if id < 256 => out.push(u8::try_from(id).map_err(|_| Error::InvalidHeader)?),
         Some(id) if id < 65536 => {
-            out.extend_from_slice(&u16::try_from(id).map_err(|_| err())?.to_le_bytes());
+            out.extend_from_slice(&u16::try_from(id).map_err(|_| Error::InvalidHeader)?.to_le_bytes());
         }
         Some(id) => out.extend_from_slice(&id.to_le_bytes()),
     }

@@ -31,7 +31,7 @@ pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<(Option<u64>, 
         0 => {
             if single_segment {
                 match bytes {
-                    &[b0, ..] => Ok((Some(u64::from(b0)), &bytes[1..])),
+                    [b0, bytes @ ..] => Ok((Some(u64::from(*b0)), bytes)),
                     _ => Err(err()),
                 }
             } else {
@@ -39,23 +39,22 @@ pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<(Option<u64>, 
             }
         }
         1 => match bytes {
-            &[b0, b1, ..] => Ok((
-                Some(u64::from(u16::from_le_bytes([b0, b1])) + 256),
-                &bytes[2..],
-            )),
+            [b0, b1, bytes @ ..] => {
+                Ok((Some(u64::from(u16::from_le_bytes([*b0, *b1])) + 256), bytes))
+            }
             _ => Err(err()),
         },
         2 => match bytes {
-            &[b0, b1, b2, b3, ..] => Ok((
-                Some(u64::from(u32::from_le_bytes([b0, b1, b2, b3]))),
-                &bytes[4..],
+            [b0, b1, b2, b3, bytes @ ..] => Ok((
+                Some(u64::from(u32::from_le_bytes([*b0, *b1, *b2, *b3]))),
+                bytes,
             )),
             _ => Err(err()),
         },
         3 => match bytes {
-            &[b0, b1, b2, b3, b4, b5, b6, b7, ..] => Ok((
-                Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])),
-                &bytes[8..],
+            [b0, b1, b2, b3, b4, b5, b6, b7, bytes @ ..] => Ok((
+                Some(u64::from_le_bytes([*b0, *b1, *b2, *b3, *b4, *b5, *b6, *b7])),
+                bytes,
             )),
             _ => Err(err()),
         },

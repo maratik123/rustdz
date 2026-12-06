@@ -5,7 +5,7 @@ use std::io;
 /// Returns whether the checksum flag is set in the frame header descriptor.
 #[must_use]
 pub fn checksum_flag(descriptor: u8) -> bool {
-    (descriptor >> 4) & 1 == 1
+    (descriptor >> 2) & 1 == 1
 }
 
 /// Parses the 4-byte checksum from `bytes`.
@@ -118,10 +118,10 @@ mod tests {
 
     #[test]
     fn flag_bit() {
-        assert!(checksum_flag(0x10));
+        assert!(checksum_flag(0x04));
         assert!(!checksum_flag(0x00));
-        assert!(checksum_flag(0x10 | 0x20 | 0xC0));
-        assert!(!checksum_flag(0x0F | 0x20 | 0xC0));
+        assert!(checksum_flag(0x04 | 0x20 | 0xC0));
+        assert!(!checksum_flag(0x01 | 0x20 | 0xC0));
     }
 
     #[test]

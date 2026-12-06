@@ -1,0 +1,55 @@
+//! Format-layer integration tests.
+use rustdz::format::checksum::{checksum, parse_checksum, verify_checksum, write_checksum};
+use rustdz::format::content_size::{content_size_fcs, parse_content_size, write_content_size};
+use rustdz::format::header::{FrameHeader, parse_header, write_header};
+use rustdz::format::magic::{check_magic, write_magic};
+
+#[test]
+fn header_roundtrip() {
+    let header = FrameHeader {
+        window_size: 1 << 20,
+        single_segment: false,
+        checksum: false,
+        content_size: Some(1 << 20),
+        dict_id: None,
+    };
+    let mut out = Vec::new();
+    write_magic(&mut out);
+    write_header(&header, &mut out).unwrap();
+    check_magic(&out).unwrap();
+    let (parsed, rest) = parse_header(&out[4..]).unwrap();
+    assert_eq!(rest, []);
+    assert_eq!(parsed, header);
+}
+
+#[test]
+fn content_size_roundtrip() {
+    // (size, single_segment): small sizes only round-trip via single_segment.
+    let cases = [
+        (None, false),
+        (Some(42), true),
+        (Some(256), false),
+        (Some(65536 + 256), false),
+        (Some(0xFFFF_FFFF), false),
+        (Some(u64::MAX), false),
+    ];
+    for (size, single_segment) in cases {
+        let fcs = content_size_fcs(size);
+        let mut out = Vec::new();
+        write_content_size(size, single_segment, &mut out).unwrap();
+        let (parsed, rest) = parse_content_size(single_segment, fcs, &out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed, size);
+    }
+}
+
+#[test]
+fn checksum_roundtrip() {
+    let data = b"hello";
+    let c = checksum(data);
+    let mut out = Vec::new();
+    write_checksum(c, &mut out);
+    assert_eq!(parse_checksum(&out).unwrap(), c);
+    assert!(verify_checksum(data, c).is_ok());
+    assert!(verify_checksum(data, c ^ 1).is_err());
+}

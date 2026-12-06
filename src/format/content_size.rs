@@ -2,7 +2,9 @@
 
 use crate::Error;
 
+const FCS_2BYTE_MIN: u64 = 256;
 const FCS_4BYTE_MIN: u64 = 65536 + 256;
+const FCS_8BYTE_MIN: u64 = 0xFFFF_FFFF;
 
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///
@@ -10,9 +12,9 @@ const FCS_4BYTE_MIN: u64 = 65536 + 256;
 #[must_use]
 pub const fn content_size_fcs(size: Option<u64>) -> u8 {
     match size {
-        None | Some(0..256) => 0,
-        Some(256..FCS_4BYTE_MIN) => 1,
-        Some(FCS_4BYTE_MIN..0xFFFF_FFFF) => 2,
+        None | Some(0..FCS_2BYTE_MIN) => 0,
+        Some(FCS_2BYTE_MIN..FCS_4BYTE_MIN) => 1,
+        Some(FCS_4BYTE_MIN..FCS_8BYTE_MIN) => 2,
         Some(_) => 3,
     }
 }
@@ -45,7 +47,7 @@ pub fn parse_content_size(
         }
         1 => match bytes {
             [b0, b1, bytes @ ..] => {
-                Ok((Some(u64::from(u16::from_le_bytes([*b0, *b1])) + 256), bytes))
+                Ok((Some(u64::from(u16::from_le_bytes([*b0, *b1])) + FCS_2BYTE_MIN), bytes))
             }
             _ => Err(Error::InvalidContentSize),
         },
@@ -83,16 +85,16 @@ pub fn write_content_size(
         return Ok(());
     };
     match s {
-        0..256 => {
+        0..FCS_2BYTE_MIN => {
             if single_segment {
                 out.push(u8::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?);
             }
         }
-        256..FCS_4BYTE_MIN => {
-            let v = u16::try_from(s - 256).map_err(|_| Error::ContentSizeOutOfRange)?;
+        FCS_2BYTE_MIN..FCS_4BYTE_MIN => {
+            let v = u16::try_from(s - FCS_2BYTE_MIN).map_err(|_| Error::ContentSizeOutOfRange)?;
             out.extend_from_slice(&v.to_le_bytes());
         }
-        FCS_4BYTE_MIN..0xFFFF_FFFF => {
+        FCS_4BYTE_MIN..FCS_8BYTE_MIN => {
             let v = u32::try_from(s).map_err(|_| Error::ContentSizeOutOfRange)?;
             out.extend_from_slice(&v.to_le_bytes());
         }

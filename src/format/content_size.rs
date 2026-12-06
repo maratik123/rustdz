@@ -186,7 +186,7 @@ mod tests {
     fn write_unknown_appends_nothing() {
         let mut out = Vec::new();
         write_content_size(None, false, &mut out).unwrap();
-        assert_eq!(out.len(), 0);
+        assert_eq!(out, []);
     }
 
     #[test]
@@ -200,7 +200,7 @@ mod tests {
     fn write_small_non_single_segment_appends_nothing() {
         let mut out = Vec::new();
         write_content_size(Some(42), false, &mut out).unwrap();
-        assert_eq!(out.len(), 0);
+        assert_eq!(out, []);
     }
 
     #[test]

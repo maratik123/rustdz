@@ -56,3 +56,7 @@ src/module2.rs
 ```
 
 not as `src/module1.rs` next to `src/module1/submodule1.rs`. Module names are not tied to a single file name; docs and roadmap reference modules, not files.
+
+## Testing
+
+- When checking that a collection (Vec/slice/String) is empty, use `assert_eq!(collection, [])` — not `assert_eq!(collection.len(), 0)` or `assert!(collection.is_empty())`.

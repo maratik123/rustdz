@@ -1,3 +1,7 @@
+//! Pure-Rust implementation of zstd. API-compatible with `zstd-rs`.
+
+/// Adds two numbers.
+#[must_use]
 pub fn add(left: u64, right: u64) -> u64 {
     left + right
 }

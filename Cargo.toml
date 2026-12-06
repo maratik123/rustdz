@@ -7,4 +7,55 @@ description = "Pure rust zstd compression library implementation"
 rust-version = "1.100"
 license = "BSD-3-Clause"
 
-[dependencies]
+[lints]
+workspace = true
+
+[workspace]
+resolver = "3"
+
+[workspace.lints.cargo]
+pedantic = { level = "warn", priority = -1 }
+non_kebab_case_bins = "allow"
+non_kebab_case_features = "warn"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "deny"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+raw_borrows_via_references = "warn"
+unused_qualifications = "warn"
+missing_docs = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[workspace.lints.clippy]
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+todo = "warn"
+inline_modules = "warn"
+unnecessary_rest_pattern = "warn"
+unimplemented = "warn"
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+must_use_candidate = "warn"
+return_self_not_must_use = "allow"
+module_name_repetitions = "allow"
+cast_precision_loss = "warn"
+option_option = "warn"
+items_after_statements = "warn"
+single_match_else = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+large_stack_frames = "deny"
+large_stack_arrays = "deny"
+nursery = { level = "warn", priority = -1 }
+missing_const_for_fn = "allow"
+option_if_let_else = "allow"
+significant_drop_tightening = "allow"
+redundant_pub_crate = "allow"

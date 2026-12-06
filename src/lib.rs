@@ -9,6 +9,7 @@
 #![deny(missing_docs)]
 
 mod error;
+mod io_map;
 pub use error::Error;
 
 pub mod bulk;

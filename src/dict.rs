@@ -2,6 +2,8 @@
 
 use std::io;
 
+use crate::io_map::create_dict_context;
+
 /// Prepared dictionary for compression. Scaffold — not implemented yet.
 pub struct EncoderDictionary<'a> {
     _marker: std::marker::PhantomData<&'a [u8]>,
@@ -24,10 +26,7 @@ pub fn from_continuous(
     _sample_sizes: &[usize],
     _max_size: usize,
 ) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_dict_context().map(|()| Vec::new())
 }
 
 /// Trains a dictionary from multiple samples.
@@ -38,10 +37,7 @@ pub fn from_continuous(
 ///
 /// Always returns an error (not implemented).
 pub fn from_samples<S: AsRef<[u8]>>(_samples: &[S], _max_size: usize) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_dict_context().map(|()| Vec::new())
 }
 
 /// Trains a dictionary from an iterator of samples.
@@ -56,10 +52,7 @@ where
     I: IntoIterator<Item = io::Result<R>>,
     R: io::Read,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_dict_context().map(|()| Vec::new())
 }
 
 /// Trains a dictionary from a list of files.
@@ -74,8 +67,5 @@ where
     P: AsRef<std::path::Path>,
     I: IntoIterator<Item = P>,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_dict_context().map(|()| Vec::new())
 }

@@ -2,6 +2,8 @@
 
 use std::io;
 
+use crate::io_map::create_stream_context;
+
 /// A stream encoder. Scaffold — not implemented yet.
 pub struct Encoder;
 
@@ -24,10 +26,7 @@ pub const fn decompressed_size(_data: &[u8]) -> Option<u64> {
 ///
 /// Always returns an error (not implemented).
 pub fn decode_all<R: io::Read>(_source: R) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context().map(|()| Vec::new())
 }
 
 /// Copies decompressed data from source to destination.
@@ -42,10 +41,7 @@ where
     R: io::Read,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context()
 }
 
 /// Compresses all data from the given source and returns the result.
@@ -56,10 +52,7 @@ where
 ///
 /// Always returns an error (not implemented).
 pub fn encode_all<R: io::Read>(_source: R, _level: i32) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context().map(|()| Vec::new())
 }
 
 /// Copies compressed data from source to destination.
@@ -74,10 +67,7 @@ where
     R: io::Read,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context()
 }
 
 /// Compresses a source of known size and returns the result.
@@ -88,10 +78,7 @@ where
 ///
 /// Always returns an error (not implemented).
 pub fn compress_sized<R: io::Read>(_source: R, _level: i32, _size: u64) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context().map(|()| Vec::new())
 }
 
 /// Compresses a source of known size into a destination.
@@ -111,10 +98,7 @@ where
     R: io::Read,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context()
 }
 
 /// Compresses a file and returns the result.
@@ -125,10 +109,7 @@ where
 ///
 /// Always returns an error (not implemented).
 pub fn compress_file<P: AsRef<std::path::Path>>(_path: P, _level: i32) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context().map(|()| Vec::new())
 }
 
 /// Compresses a file into a destination.
@@ -143,8 +124,5 @@ where
     P: AsRef<std::path::Path>,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    create_stream_context()
 }

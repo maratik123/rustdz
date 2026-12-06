@@ -4,7 +4,7 @@ use std::io;
 
 /// Decompresses a frame and returns the decompressed size, if recorded.
 ///
-/// Scaffold — not implemented yet.
+/// Scaffold — not implemented yet; always returns `None`.
 #[must_use]
 pub const fn decompressed_size(_data: &[u8]) -> Option<u64> {
     None

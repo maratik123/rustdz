@@ -53,3 +53,55 @@ fn checksum_roundtrip() {
     assert!(verify_checksum(data, c).is_ok());
     assert!(verify_checksum(data, c ^ 1).is_err());
 }
+
+#[test]
+fn header_roundtrip_single_segment_and_dict_id() {
+    let header = FrameHeader {
+        window_size: 42,
+        single_segment: true,
+        checksum: true,
+        content_size: Some(42),
+        dict_id: Some(7),
+    };
+    let mut out = Vec::new();
+    write_magic(&mut out);
+    write_header(&header, &mut out).unwrap();
+    let (parsed, rest) = parse_header(&out[4..]).unwrap();
+    assert_eq!(rest, []);
+    assert_eq!(parsed, header);
+}
+
+#[test]
+fn header_roundtrip_large_content_size_and_checksum() {
+    let header = FrameHeader {
+        window_size: 1 << 20,
+        single_segment: false,
+        checksum: true,
+        content_size: Some(0xFFFF_FFFF),
+        dict_id: Some(0xFFFF_FFFF),
+    };
+    let mut out = Vec::new();
+    write_header(&header, &mut out).unwrap();
+    let (parsed, rest) = parse_header(&out).unwrap();
+    assert_eq!(rest, []);
+    assert_eq!(parsed, header);
+}
+
+#[test]
+fn header_parse_rejects_unknown_size_non_single_segment() {
+    // FCS=0 with non-single-segment must yield content_size = None, not Some(0).
+    let bytes = [0x00, 0x00]; // descriptor: no dict, no checksum, no single segment, FCS=0; window descriptor 0
+    let (parsed, rest) = parse_header(&bytes).unwrap();
+    assert_eq!(rest, []);
+    assert_eq!(parsed.content_size, None);
+    assert!(!parsed.single_segment);
+}
+
+#[test]
+fn content_size_non_single_segment_small_size_is_unknown() {
+    // Known sizes < 256 cannot be encoded in non-single-segment frames.
+    assert_eq!(content_size_fcs(Some(42)), 0);
+    let mut out = Vec::new();
+    write_content_size(Some(42), false, &mut out).unwrap();
+    assert_eq!(out, []);
+}

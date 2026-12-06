@@ -5,13 +5,8 @@ use std::io;
 use crate::Error;
 
 /// Maps an internal `Error` to `std::io::Error`.
-///
-/// `OutOfMemory` is returned unwrapped (kind = `OutOfMemory`), matching zstd-rs.
 pub(crate) fn map_error_code(err: Error) -> io::Error {
-    match err {
-        Error::OutOfMemory => io::Error::from(io::ErrorKind::OutOfMemory),
-        _ => io::Error::from(err),
-    }
+    io::Error::from(err)
 }
 
 /// Allocates a `Vec<u8>` with the given capacity, returning an `OutOfMemory`
@@ -54,7 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn out_of_memory_is_not_wrapped() {
+    fn out_of_memory_keeps_message_and_kind() {
         let io = map_error_code(Error::OutOfMemory);
         assert_eq!(io.kind(), io::ErrorKind::OutOfMemory);
         assert_eq!(io.to_string(), "out of memory");

@@ -1,6 +1,9 @@
 //! Frame checksum handling (optional 4-byte field at the end of the frame).
 
 use crate::Error;
+
+#[cfg(test)]
+use std::assert_matches;
 use xxhash_rust::xxh32::xxh32;
 
 /// Returns whether the checksum flag is set in the frame header descriptor.
@@ -66,8 +69,8 @@ mod tests {
 
     #[test]
     fn parse_checksum_rejects_short() {
-        assert_eq!(parse_checksum(&[0, 0, 0]), Err(Error::InvalidChecksum));
-        assert_eq!(parse_checksum(&[]), Err(Error::InvalidChecksum));
+        assert_matches!(parse_checksum(&[0, 0, 0]), Err(Error::InvalidChecksum));
+        assert_matches!(parse_checksum(&[]), Err(Error::InvalidChecksum));
     }
 
     #[test]
@@ -102,7 +105,7 @@ mod tests {
     #[test]
     fn verify_checksum_mismatch() {
         let data = b"hello";
-        assert_eq!(
+        assert_matches!(
             verify_checksum(data, checksum(data) ^ 1),
             Err(Error::ChecksumMismatch)
         );

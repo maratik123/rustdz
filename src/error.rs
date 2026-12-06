@@ -1,7 +1,7 @@
 //! Public error type.
 
 /// Errors returned by rustdz.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Magic bytes are invalid.
     #[error("invalid magic bytes")]

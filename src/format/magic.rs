@@ -2,6 +2,9 @@
 
 use crate::Error;
 
+#[cfg(test)]
+use std::assert_matches;
+
 /// 4 magic bytes.
 pub const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
@@ -40,12 +43,12 @@ mod tests {
 
     #[test]
     fn check_magic_rejects_bad() {
-        assert_eq!(
+        assert_matches!(
             check_magic(&[0x00, 0x00, 0x00, 0x00]),
             Err(Error::InvalidMagic)
         );
-        assert_eq!(check_magic(&[0x28, 0xB5]), Err(Error::InvalidMagic));
-        assert_eq!(check_magic(&[]), Err(Error::InvalidMagic));
+        assert_matches!(check_magic(&[0x28, 0xB5]), Err(Error::InvalidMagic));
+        assert_matches!(check_magic(&[]), Err(Error::InvalidMagic));
     }
 
     #[test]

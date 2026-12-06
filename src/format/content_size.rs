@@ -2,6 +2,9 @@
 
 use crate::Error;
 
+#[cfg(test)]
+use std::assert_matches;
+
 const FCS_2BYTE_MIN: u64 = 256;
 const FCS_4BYTE_MIN: u64 = 65536 + 256;
 const FCS_8BYTE_MIN: u64 = 0xFFFF_FFFF;
@@ -179,7 +182,7 @@ mod tests {
 
     #[test]
     fn parse_rejects_invalid_fcs() {
-        assert_eq!(
+        assert_matches!(
             parse_content_size(false, 4, &[]),
             Err(Error::InvalidContentSize)
         );
@@ -187,19 +190,19 @@ mod tests {
 
     #[test]
     fn parse_rejects_short_bytes() {
-        assert_eq!(
+        assert_matches!(
             parse_content_size(true, 0, &[]),
             Err(Error::InvalidContentSize)
         );
-        assert_eq!(
+        assert_matches!(
             parse_content_size(false, 1, &[0]),
             Err(Error::InvalidContentSize)
         );
-        assert_eq!(
+        assert_matches!(
             parse_content_size(false, 2, &[0, 0]),
             Err(Error::InvalidContentSize)
         );
-        assert_eq!(
+        assert_matches!(
             parse_content_size(false, 3, &[0; 7]),
             Err(Error::InvalidContentSize)
         );

@@ -15,17 +15,19 @@ pub fn content_size_fcs(size: Option<u64>) -> u8 {
 
 /// Parses the content size from the FCS ID and the bytes following the dictID.
 ///
-/// `descriptor` is the frame header descriptor byte; its bits 6-7 select the FCS ID and bit 5
-/// selects the single-segment flag. `bytes` is the content-size field (after the window log byte
-/// and dictID).
+/// `single_segment` selects the single-segment flag (bit 5 of the frame header descriptor) and
+/// `fcs_id` selects the FCS ID (bits 6-7). `bytes` is the content-size field (after the window log
+/// byte and dictID).
 ///
 /// Returns the parsed size and the remaining bytes.
 ///
 /// # Errors
 /// Returns an error if the FCS ID is invalid or the bytes are too short.
-pub fn parse_content_size(descriptor: u8, bytes: &[u8]) -> Result<(Option<u64>, &[u8]), io::Error> {
-    let fcs_id = descriptor >> 6;
-    let single_segment = (descriptor >> 5) & 1 == 1;
+pub fn parse_content_size(
+    single_segment: bool,
+    fcs_id: u8,
+    bytes: &[u8],
+) -> Result<(Option<u64>, &[u8]), io::Error> {
     let err = || io::Error::new(io::ErrorKind::InvalidData, "invalid content size");
     match fcs_id {
         0 => {
@@ -103,12 +105,6 @@ mod tests {
     use super::*;
     use std::assert_matches;
 
-    const DESC_SS_FCS0: u8 = 0x20;
-    const DESC_NS_FCS0: u8 = 0;
-    const DESC_NS_FCS1: u8 = 1 << 6;
-    const DESC_NS_FCS2: u8 = 2 << 6;
-    const DESC_NS_FCS3: u8 = 3 << 6;
-
     #[test]
     fn fcs_unknown_size() {
         assert_eq!(content_size_fcs(None), 0);
@@ -128,20 +124,17 @@ mod tests {
 
     #[test]
     fn parse_unknown_non_single_segment() {
-        assert_eq!(
-            parse_content_size(DESC_NS_FCS0, &[]).unwrap(),
-            (None, &[][..])
-        );
+        assert_eq!(parse_content_size(false, 0, &[]).unwrap(), (None, &[][..]));
     }
 
     #[test]
     fn parse_single_segment_small() {
         assert_eq!(
-            parse_content_size(DESC_SS_FCS0, &[42]).unwrap(),
+            parse_content_size(true, 0, &[42]).unwrap(),
             (Some(42), &[][..])
         );
         assert_eq!(
-            parse_content_size(DESC_SS_FCS0, &[0]).unwrap(),
+            parse_content_size(true, 0, &[0]).unwrap(),
             (Some(0), &[][..])
         );
     }
@@ -149,11 +142,11 @@ mod tests {
     #[test]
     fn parse_two_byte() {
         assert_eq!(
-            parse_content_size(DESC_NS_FCS1, &[0, 0]).unwrap(),
+            parse_content_size(false, 1, &[0, 0]).unwrap(),
             (Some(256), &[][..])
         );
         assert_eq!(
-            parse_content_size(DESC_NS_FCS1, &[0xFF, 0xFF]).unwrap(),
+            parse_content_size(false, 1, &[0xFF, 0xFF]).unwrap(),
             (Some(256 + 65535), &[][..])
         );
     }
@@ -163,7 +156,7 @@ mod tests {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&[0xFF, 0xFF]);
         assert_eq!(
-            parse_content_size(DESC_NS_FCS2, &b).unwrap(),
+            parse_content_size(false, 2, &b).unwrap(),
             (Some(65535), &[][..])
         );
     }
@@ -171,26 +164,26 @@ mod tests {
     #[test]
     fn parse_eight_byte() {
         assert_eq!(
-            parse_content_size(DESC_NS_FCS3, &[1, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
+            parse_content_size(false, 3, &[1, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
             (Some(1), &[][..])
         );
         assert_eq!(
-            parse_content_size(DESC_NS_FCS3, &u64::MAX.to_le_bytes()).unwrap(),
+            parse_content_size(false, 3, &u64::MAX.to_le_bytes()).unwrap(),
             (Some(u64::MAX), &[][..])
         );
     }
 
     #[test]
     fn parse_rejects_invalid_fcs() {
-        assert_matches!(parse_content_size(0xC0, &[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 4, &[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
     }
 
     #[test]
     fn parse_rejects_short_bytes() {
-        assert_matches!(parse_content_size(DESC_SS_FCS0, &[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(DESC_NS_FCS1, &[0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(DESC_NS_FCS2, &[0, 0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
-        assert_matches!(parse_content_size(DESC_NS_FCS3, &[0; 7]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(true, 0, &[]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 1, &[0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 2, &[0, 0]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
+        assert_matches!(parse_content_size(false, 3, &[0; 7]), Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid content size");
     }
 
     #[test]
@@ -255,9 +248,8 @@ mod tests {
             let single_segment = fcs == 0;
             let mut out = Vec::new();
             write_content_size(Some(size), single_segment, &mut out).unwrap();
-            let descriptor = u8::from(single_segment) << 5 | fcs << 6;
             assert_eq!(
-                parse_content_size(descriptor, &out).unwrap(),
+                parse_content_size(single_segment, fcs, &out).unwrap(),
                 (Some(size), &[][..])
             );
         }

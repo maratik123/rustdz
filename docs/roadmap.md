@@ -9,9 +9,9 @@ Approach: top-down — API first (Phase 1), then decompression, compression, dic
 ## Phase 1: Foundation
 
 - [x] `format` — magic, frame header, content size, checksum. ([1.1-format.md](1.1-format.md))
-- [ ] `error` — error type (`thiserror` enum; `std::io::Error` at the zstd-rs compatibility boundary). ([1.2-error.md](1.2-error.md))
+- [x] `error` — error type (`thiserror` enum; `std::io::Error` at the zstd-rs compatibility boundary). ([1.2-error.md](1.2-error.md))
 - [x] `lib` — public API scaffold (compress/decompress, Compressor/Decompressor, dict API). ([1.3-lib.md](1.3-lib.md))
-- [ ] At least one ported test per phase (format-level; empty-frame round-trip moved to Phase 3). ([1.4-tests.md](1.4-tests.md))
+- [x] At least one ported test per phase (format-level; empty-frame round-trip moved to Phase 3). ([1.4-tests.md](1.4-tests.md))
 
 DoD: frame header parsing/serialization works; at least one ported test passes.
 

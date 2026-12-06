@@ -18,7 +18,7 @@
 
 ## Status
 
-Early development. See `docs/conventions.md` for lints, product-code rules and verification.
+Phase 1 (Foundation) done. See `docs/conventions.md` for lints, product-code rules and verification.
 
 ## Roadmap
 

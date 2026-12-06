@@ -59,4 +59,4 @@ not as `src/module1.rs` next to `src/module1/submodule1.rs`. Module names are no
 
 ## Testing
 
-- When checking that a collection (Vec/slice/String) is empty, use `assert_eq!(collection, [])` — not `assert_eq!(collection.len(), 0)` or `assert!(collection.is_empty())`.
+- When checking that a collection (Vec/slice/String) is empty, use `assert_eq!(collection, [])` — not `assert_eq!(collection.len(), 0)` and not `assert!(collection.is_empty())` (clippy's `assert_is_empty` lint rejects it).

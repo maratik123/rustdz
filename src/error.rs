@@ -27,6 +27,15 @@ pub enum Error {
     /// Block header is invalid.
     #[error("invalid block")]
     InvalidBlock,
+    /// Huffman table is invalid.
+    #[error("invalid huffman table")]
+    InvalidHuffmanTable,
+    /// Huffman code is invalid.
+    #[error("invalid huffman code")]
+    InvalidHuffmanCode,
+    /// Bit stream ended unexpectedly.
+    #[error("unexpected end of bit stream")]
+    UnexpectedEof,
     /// Out of memory.
     #[error("out of memory: {0}")]
     OutOfMemory(#[source] std::collections::TryReserveError),

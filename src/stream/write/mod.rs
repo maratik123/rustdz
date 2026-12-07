@@ -16,9 +16,11 @@ pub struct Decoder<'a, W> {
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
-/// A wrapper around an `Encoder<W>` that finishes the stream on drop.
+/// A wrapper around an `Encoder<W>` that is intended to finish the stream on drop.
 ///
-/// Scaffold — the drop behavior does not finish the stream yet.
+/// **Scaffold (Phase 3):** the `Drop` impl is a documented no-op — it does NOT finish
+/// the stream and does NOT invoke the `on_finish` callback. The callback is stored but
+/// never called. Do not rely on drop behavior until Phase 3.
 pub struct AutoFinishEncoder<'a, W, F: FnMut(io::Result<W>) = Box<dyn Send + FnMut(io::Result<W>)>>
 where
     W: Write,
@@ -27,9 +29,11 @@ where
     on_finish: Option<F>,
 }
 
-/// A wrapper around a `Decoder<W>` that flushes the stream on drop.
+/// A wrapper around a `Decoder<W>` that is intended to flush the stream on drop.
 ///
-/// Scaffold — the drop behavior does not flush the stream yet.
+/// **Scaffold (Phase 3):** the `Drop` impl is a documented no-op — it does NOT flush
+/// the stream and does NOT invoke the `on_flush` callback. The callback is stored but
+/// never called. Do not rely on drop behavior until Phase 3.
 pub struct AutoFlushDecoder<'a, W, F: FnMut(io::Result<()>) = Box<dyn Send + FnMut(io::Result<()>)>>
 where
     W: Write,
@@ -62,9 +66,12 @@ impl<W: Write, F: FnMut(io::Result<()>)> AutoFlushDecoder<'_, W, F> {
     }
 }
 
+/// **Scaffold (Phase 3):** no-op — does not finish the stream and does not invoke the
+/// `on_finish` callback. Documented explicitly so callers do not mistake it for real
+/// finishing behavior.
 impl<W: Write, F: FnMut(io::Result<W>)> Drop for AutoFinishEncoder<'_, W, F> {
     fn drop(&mut self) {
-        // Scaffold: does not finish the stream yet.
+        // No-op by design (scaffold). The callback is dropped, not invoked.
         let _ = self.on_finish.take();
     }
 }
@@ -79,9 +86,12 @@ impl<W: Write, F: FnMut(io::Result<W>)> Write for AutoFinishEncoder<'_, W, F> {
     }
 }
 
+/// **Scaffold (Phase 3):** no-op — does not flush the stream and does not invoke the
+/// `on_flush` callback. Documented explicitly so callers do not mistake it for real
+/// flushing behavior.
 impl<W: Write, F: FnMut(io::Result<()>)> Drop for AutoFlushDecoder<'_, W, F> {
     fn drop(&mut self) {
-        // Scaffold: does not flush the stream yet.
+        // No-op by design (scaffold). The callback is dropped, not invoked.
         let _ = self.on_flush.take();
     }
 }
@@ -212,9 +222,10 @@ impl<'a, W: Write> Encoder<'a, W> {
         ))
     }
 
-    /// Returns a wrapper around `self` that will finish the stream on drop.
+    /// Returns a wrapper around `self` that is intended to finish the stream on drop.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — the wrapper's `Drop` is a documented no-op and the stream is NOT
+    /// finished on drop (Phase 3).
     pub fn auto_finish(self) -> AutoFinishEncoder<'a, W> {
         AutoFinishEncoder {
             encoder: self,
@@ -222,9 +233,10 @@ impl<'a, W: Write> Encoder<'a, W> {
         }
     }
 
-    /// Returns an encoder that will finish the stream on drop.
+    /// Returns an encoder that is intended to finish the stream on drop.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — the wrapper's `Drop` is a documented no-op; the callback is stored
+    /// but never invoked (Phase 3).
     pub const fn on_finish<F: FnMut(io::Result<W>)>(self, f: F) -> AutoFinishEncoder<'a, W, F> {
         AutoFinishEncoder {
             encoder: self,
@@ -579,9 +591,10 @@ impl<'a, W: Write> Decoder<'a, W> {
         0
     }
 
-    /// Returns a wrapper around `self` that will flush the stream on drop.
+    /// Returns a wrapper around `self` that is intended to flush the stream on drop.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — the wrapper's `Drop` is a documented no-op and the stream is NOT
+    /// flushed on drop (Phase 3).
     pub fn auto_flush(self) -> AutoFlushDecoder<'a, W> {
         AutoFlushDecoder {
             decoder: self,
@@ -589,9 +602,10 @@ impl<'a, W: Write> Decoder<'a, W> {
         }
     }
 
-    /// Returns a decoder that will flush the stream on drop.
+    /// Returns a decoder that is intended to flush the stream on drop.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — the wrapper's `Drop` is a documented no-op; the callback is stored
+    /// but never invoked (Phase 3).
     pub const fn on_flush<F: FnMut(io::Result<()>)>(self, f: F) -> AutoFlushDecoder<'a, W, F> {
         AutoFlushDecoder {
             decoder: self,
@@ -669,5 +683,72 @@ impl<W: Write> Write for Decoder<'_, W> {
             io::ErrorKind::Unsupported,
             "not implemented",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoder_finish_returns_unsupported() {
+        let mut buf = Vec::new();
+        let enc = Encoder::with_writer(&mut buf);
+        assert!(enc.finish().is_err());
+    }
+
+    #[test]
+    fn encoder_do_finish_returns_unsupported() {
+        let mut buf = Vec::new();
+        let mut enc = Encoder::with_writer(&mut buf);
+        let err = enc.do_finish().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn encoder_try_finish_returns_unsupported_and_returns_self() {
+        let mut buf = Vec::new();
+        let enc = Encoder::with_writer(&mut buf);
+        let (_enc, err) = enc.try_finish().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn decoder_finish_returns_unsupported() {
+        let mut buf = Vec::new();
+        let dec = Decoder::with_writer(&mut buf);
+        assert!(dec.finish().is_err());
+    }
+
+    #[test]
+    fn decoder_do_finish_returns_unsupported() {
+        let mut buf = Vec::new();
+        let mut dec = Decoder::with_writer(&mut buf);
+        let err = dec.do_finish().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn auto_finish_encoder_drop_does_not_invoke_callback() {
+        use std::sync::{Arc, Mutex};
+        let called = Arc::new(Mutex::new(false));
+        let called2 = called.clone();
+        let mut buf = Vec::new();
+        let enc = Encoder::with_writer(&mut buf);
+        let wrapper = enc.on_finish(move |_| *called2.lock().unwrap() = true);
+        drop(wrapper);
+        assert!(!*called.lock().unwrap());
+    }
+
+    #[test]
+    fn auto_flush_decoder_drop_does_not_invoke_callback() {
+        use std::sync::{Arc, Mutex};
+        let called = Arc::new(Mutex::new(false));
+        let called2 = called.clone();
+        let mut buf = Vec::new();
+        let dec = Decoder::with_writer(&mut buf);
+        let wrapper = dec.on_flush(move |_| *called2.lock().unwrap() = true);
+        drop(wrapper);
+        assert!(!*called.lock().unwrap());
     }
 }

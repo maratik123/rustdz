@@ -271,7 +271,29 @@ mod tests {
         write_header(&header, &mut out).unwrap();
         out.extend_from_slice(&block_header(true, 0, 3));
         out.extend_from_slice(b"abc");
-        assert_eq!(Decompressor::upper_bound(&out), None);
+        assert_eq!(Decompressor::upper_bound(&out), Some(3));
+    }
+
+    #[test]
+    fn upper_bound_compressed_block_regenerated_size() {
+        // non-single-segment frame, no content size, compressed block with RLE literals:
+        // regenerated size (30) exceeds compressed size (3)
+        let header = FrameHeader {
+            window_size: 1024,
+            single_segment: false,
+            checksum: false,
+            content_size: None,
+            dict_id: None,
+        };
+        let mut out = Vec::new();
+        write_magic(&mut out);
+        write_header(&header, &mut out).unwrap();
+        out.extend_from_slice(&block_header(true, 2, 3));
+        // literals header: kind=1 (RLE), size_format=0, size=30
+        out.push((30u8 << 3) | 1);
+        out.push(0xAB);
+        out.push(0x00); // no sequences
+        assert_eq!(Decompressor::upper_bound(&out), Some(30));
     }
 
     fn compressed_frame(content: &[u8]) -> Vec<u8> {

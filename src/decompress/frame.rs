@@ -150,9 +150,8 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
         }
         check_magic(rest).ok()?;
         let (header, header_rest) = parse_header(&rest[4..]).ok()?;
-        let size = header.content_size?;
-        total = total.checked_add(size)?;
         let mut r = header_rest;
+        let mut frame_total = 0u64;
         loop {
             let (block, r2) = parse_block_header(r, header.window_size).ok()?;
             r = r2;
@@ -163,11 +162,21 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
             if r.len() < consumed {
                 return None;
             }
+            let regenerated = match block.kind {
+                BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
+                BlockKind::Compressed => {
+                    let (_, regenerated, _, _) = parse_literals_header(r).ok()?;
+                    u64::from(regenerated)
+                }
+            };
+            frame_total = frame_total.checked_add(regenerated)?;
             r = &r[consumed..];
             if block.last_block {
                 break;
             }
         }
+        let size = header.content_size.unwrap_or(frame_total);
+        total = total.checked_add(size)?;
         let mut len = rest.len() - r.len();
         if header.checksum {
             if r.len() < 4 {

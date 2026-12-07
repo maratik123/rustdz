@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::decompress::huffman::{HuffmanDecoder, decode_stream};
+use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
 
 /// Literals block type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,20 +134,17 @@ pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
     ))
 }
 
-/// Decodes 1-stream Huffman-coded literals.
+/// Decodes Huffman-coded literals (1-stream for `regenerated_size <= 128`,
+/// 4-stream otherwise).
 ///
 /// # Errors
-/// Returns `Unsupported` if `regenerated_size > 128` (4-stream path, part 2c),
-/// `InvalidHuffmanTable` for a bad tree, `UnexpectedEof`/`InvalidHuffmanCode`
+/// Returns `InvalidHuffmanTable` for a bad tree, `UnexpectedEof`/`InvalidHuffmanCode`
 /// for truncated or invalid streams.
 pub fn decode_compressed_literals(
     src: &[u8],
     regenerated_size: u32,
     compressed_size: u32,
 ) -> Result<(Vec<u8>, &[u8]), Error> {
-    if regenerated_size > 128 {
-        return Err(Error::Unsupported);
-    }
     let (_log, weights, rest) = parse_huffman_tree(src)?;
     let tree_size = src.len() - rest.len();
     let compressed_size = compressed_size as usize;
@@ -156,6 +153,31 @@ pub fn decode_compressed_literals(
     }
     let stream = &src[tree_size..compressed_size];
     let decoder = HuffmanDecoder::new(&weights)?;
+    let literals = if regenerated_size > 128 {
+        decode_stream_4(&decoder, stream, regenerated_size as usize)?
+    } else {
+        decode_stream(&decoder, stream, regenerated_size as usize)?
+    };
+    Ok((literals, &src[compressed_size..]))
+}
+
+/// Decodes Treeless Huffman-coded literals using the default Huffman tree
+/// (all 256 symbols with weight 1).
+///
+/// # Errors
+/// Returns `UnexpectedEof`/`InvalidHuffmanCode` for truncated or invalid streams.
+pub fn decode_treeless_literals(
+    src: &[u8],
+    regenerated_size: u32,
+    compressed_size: u32,
+) -> Result<(Vec<u8>, &[u8]), Error> {
+    let compressed_size = compressed_size as usize;
+    if src.len() < compressed_size {
+        return Err(Error::UnexpectedEof);
+    }
+    let weights = [1u8; 256];
+    let decoder = HuffmanDecoder::new(&weights)?;
+    let stream = &src[..compressed_size];
     let literals = decode_stream(&decoder, stream, regenerated_size as usize)?;
     Ok((literals, &src[compressed_size..]))
 }
@@ -453,17 +475,130 @@ mod tests {
         assert_eq!(rest, &[0xAA, 0xBB]);
     }
 
+    fn encode_4stream(weights: &[u8], segments: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let encoded: Vec<Vec<u8>> = segments
+            .iter()
+            .map(|seg| encode_stream(weights, seg))
+            .collect();
+        let mut lengths = [0u16; 3];
+        for (i, e) in encoded.iter().enumerate().take(3) {
+            lengths[i] = u16::try_from(e.len()).unwrap();
+        }
+        out.extend_from_slice(&lengths[0].to_le_bytes());
+        out.extend_from_slice(&lengths[1].to_le_bytes());
+        out.extend_from_slice(&lengths[2].to_le_bytes());
+        for e in &encoded {
+            out.extend_from_slice(e);
+        }
+        out
+    }
+
     #[test]
-    fn decode_compressed_literals_unsupported_4_stream() {
+    fn decode_compressed_literals_4_stream() {
         let weights = [1u8, 1u8];
         let tree = tree_desc(5, &weights);
-        let stream = encode_stream(&weights, &[0, 1]);
+        let seg1: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg2: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg3: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg4: Vec<u8> = (0..30u8).map(|i| i % 2).collect();
+        let stream = encode_4stream(&weights, &[&seg1, &seg2, &seg3, &seg4]);
         let mut src = tree;
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
+        let (literals, rest) = decode_compressed_literals(&src, 129, compressed_size).unwrap();
+        assert_eq!(literals.len(), 129);
+        assert_eq!(rest, []);
+    }
+
+    #[test]
+    fn decode_compressed_literals_4_stream_rest_points_past_section() {
+        let weights = [1u8, 1u8];
+        let tree = tree_desc(5, &weights);
+        let seg1: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg2: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg3: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg4: Vec<u8> = (0..30u8).map(|i| i % 2).collect();
+        let stream = encode_4stream(&weights, &[&seg1, &seg2, &seg3, &seg4]);
+        let mut src = tree;
+        src.extend_from_slice(&stream);
+        let compressed_size = u32::try_from(src.len()).unwrap();
+        src.extend_from_slice(&[0xAA, 0xBB]);
+        let (literals, rest) = decode_compressed_literals(&src, 129, compressed_size).unwrap();
+        assert_eq!(literals.len(), 129);
+        assert_eq!(rest, &[0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn decode_compressed_literals_4_stream_truncated() {
+        let weights = [1u8, 1u8];
+        let tree = tree_desc(5, &weights);
+        let seg1: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg2: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg3: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
+        let seg4: Vec<u8> = (0..30u8).map(|i| i % 2).collect();
+        let stream = encode_4stream(&weights, &[&seg1, &seg2, &seg3, &seg4]);
+        let truncated = &stream[..stream.len() - 1];
+        let mut src = tree;
+        src.extend_from_slice(truncated);
+        let compressed_size = u32::try_from(src.len()).unwrap();
         assert_matches!(
             decode_compressed_literals(&src, 129, compressed_size),
-            Err(Error::Unsupported)
+            Err(Error::UnexpectedEof | Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn decode_compressed_literals_4_stream_invalid_jump_table() {
+        let weights = [1u8, 1u8];
+        let tree = tree_desc(5, &weights);
+        let mut src = tree;
+        // jump table claiming 100 bytes per stream, but only 4 bytes present
+        src.extend_from_slice(&100u16.to_le_bytes());
+        src.extend_from_slice(&100u16.to_le_bytes());
+        src.extend_from_slice(&100u16.to_le_bytes());
+        src.extend_from_slice(&[0u8; 4]);
+        let compressed_size = u32::try_from(src.len()).unwrap();
+        assert_matches!(
+            decode_compressed_literals(&src, 129, compressed_size),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn decode_treeless_literals_default_tree() {
+        let weights = [1u8; 256];
+        let symbols = [0u8, 1, 2, 3, 4, 5];
+        let stream = encode_stream(&weights, &symbols);
+        let compressed_size = u32::try_from(stream.len()).unwrap();
+        let (literals, rest) = decode_treeless_literals(&stream, 6, compressed_size).unwrap();
+        assert_eq!(literals, symbols);
+        assert_eq!(rest, []);
+    }
+
+    #[test]
+    fn decode_treeless_literals_rest_points_past_section() {
+        let weights = [1u8; 256];
+        let symbols = [0u8, 1];
+        let stream = encode_stream(&weights, &symbols);
+        let compressed_size = u32::try_from(stream.len()).unwrap();
+        let mut src = stream;
+        src.extend_from_slice(&[0xAA, 0xBB]);
+        let (literals, rest) = decode_treeless_literals(&src, 2, compressed_size).unwrap();
+        assert_eq!(literals, symbols);
+        assert_eq!(rest, &[0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn decode_treeless_literals_truncated() {
+        let weights = [1u8; 256];
+        let symbols = [0u8, 1, 2, 3];
+        let stream = encode_stream(&weights, &symbols);
+        let truncated = &stream[..stream.len() - 1];
+        let compressed_size = u32::try_from(truncated.len()).unwrap();
+        assert_matches!(
+            decode_treeless_literals(truncated, 4, compressed_size),
+            Err(Error::UnexpectedEof | Error::InvalidHuffmanCode)
         );
     }
 

@@ -4,6 +4,12 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
 use crate::decompress::block::{BlockKind, parse_block_header};
+use crate::decompress::compressed::{
+    LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
+    decode_treeless_literals, parse_literals_header, parse_sequences_header,
+};
+use crate::decompress::literals::execute as execute_literals;
+use crate::decompress::sequences::decode_sequences;
 use crate::dict::{DecoderDictionary, EncoderDictionary};
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
@@ -56,7 +62,34 @@ fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
                 rest = &rest[1..];
                 out.extend(std::iter::repeat_n(byte, block.size as usize));
             }
-            BlockKind::Compressed => return Err(Error::Unsupported),
+            BlockKind::Compressed => {
+                let (lit_kind, regenerated, compressed, lit_rest) =
+                    parse_literals_header(rest).map_err(|_| Error::InvalidBlock)?;
+                let (literals, seq_rest) = match lit_kind {
+                    LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
+                    LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
+                    LiteralBlockKind::Compressed => {
+                        decode_compressed_literals(lit_rest, regenerated, compressed)
+                    }
+                    LiteralBlockKind::Treeless => {
+                        decode_treeless_literals(lit_rest, regenerated, compressed)
+                    }
+                }
+                .map_err(|_| Error::InvalidBlock)?;
+                let (seq_count, modes, seq_rest) =
+                    parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
+                let (sequences, seq_rest_after) = if seq_count == 0 {
+                    (Vec::new(), seq_rest)
+                } else {
+                    let (sequences, rest) = decode_sequences(seq_rest, seq_count, modes)?;
+                    let consumed = seq_rest.len() - rest.len();
+                    (sequences, &seq_rest[consumed..])
+                };
+                let block_out =
+                    execute_literals(&literals, &sequences).map_err(|_| Error::InvalidBlock)?;
+                out.extend_from_slice(&block_out);
+                rest = seq_rest_after;
+            }
         }
         if block.last_block {
             break;
@@ -614,6 +647,39 @@ mod tests {
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"buffered");
+    }
+
+    fn compressed_frame(content: &[u8]) -> Vec<u8> {
+        let mut out = single_segment_header(content, false);
+        out.extend_from_slice(&block_header(
+            true,
+            2,
+            u32::try_from(content.len()).unwrap(),
+        ));
+        let v = u32::try_from(content.len()).unwrap() << 3;
+        out.push(u8::try_from(v).unwrap());
+        out.extend_from_slice(content);
+        out.push(0);
+        out
+    }
+
+    #[test]
+    fn compressed_frame_reads() {
+        let frame = compressed_frame(b"hello");
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"hello");
+    }
+
+    #[test]
+    fn malformed_compressed_frame_errors() {
+        let mut frame = compressed_frame(b"hello");
+        let n = frame.len();
+        frame[n - 1] = 1;
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut out = Vec::new();
+        assert!(d.read_to_end(&mut out).is_err());
     }
 
     #[test]

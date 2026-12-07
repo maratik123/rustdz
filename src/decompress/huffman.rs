@@ -206,24 +206,85 @@ impl BitReader for StreamBitReader<'_> {
         if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
             return None;
         }
-        if self.bits_consumed + u32::from(n) > 64 {
-            return None;
-        }
-        let shift = 64 - self.bits_consumed - u32::from(n);
-        let v = u32::try_from(self.container >> shift).ok()?;
-        Some(v & ((1u32 << n) - 1))
+        let reg_mask = 63u32;
+        let v =
+            (self.container << (self.bits_consumed & reg_mask)) >> ((64 - u32::from(n)) & reg_mask);
+        Some(u32::try_from(v).ok()? & ((1u32 << n) - 1))
     }
 
     fn skip_bits(&mut self, n: u8) -> Option<()> {
         if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
             return None;
         }
-        if self.bits_consumed + u32::from(n) > 64 {
-            return None;
-        }
         self.bits_consumed += u32::from(n);
         Some(())
     }
+}
+
+/// Decodes a 4-stream Huffman-coded literals block (RFC 8878 §4.2.2, §3.1.1.3.1.6).
+///
+/// The input is a jump table (3 little-endian u16 lengths) followed by 4
+/// Huffman-coded streams, one per output segment of size `(dst_size+3)/4`.
+///
+/// # Errors
+/// Returns `InvalidHuffmanCode` if the jump table is inconsistent, the stream
+/// is too small, or a stream is not fully consumed; `UnexpectedEof` if a stream
+/// ends mid-code.
+pub fn decode_stream_4(
+    decoder: &HuffmanDecoder,
+    src: &[u8],
+    dst_size: usize,
+) -> Result<Vec<u8>, Error> {
+    if dst_size < 6 {
+        return Err(Error::InvalidHuffmanCode);
+    }
+    if src.len() < 10 {
+        return Err(Error::InvalidHuffmanCode);
+    }
+    let length1 =
+        u16::from_le_bytes(src[0..2].try_into().map_err(|_| Error::UnexpectedEof)?) as usize;
+    let length2 =
+        u16::from_le_bytes(src[2..4].try_into().map_err(|_| Error::UnexpectedEof)?) as usize;
+    let length3 =
+        u16::from_le_bytes(src[4..6].try_into().map_err(|_| Error::UnexpectedEof)?) as usize;
+    let length4 = src
+        .len()
+        .checked_sub(length1 + length2 + length3 + 6)
+        .ok_or(Error::InvalidHuffmanCode)?;
+    let istart1 = 6;
+    let istart2 = istart1 + length1;
+    let istart3 = istart2 + length2;
+    let istart4 = istart3 + length3;
+    if istart4 + length4 != src.len() {
+        return Err(Error::InvalidHuffmanCode);
+    }
+    let segment_size = dst_size.div_ceil(4);
+    let mut out = Vec::with_capacity(dst_size);
+    let mut offset = 0usize;
+    for (start, len) in [
+        (istart1, length1),
+        (istart2, length2),
+        (istart3, length3),
+        (istart4, length4),
+    ] {
+        let remaining = dst_size - offset;
+        let seg_len = remaining.min(segment_size);
+        let slice = src
+            .get(start..start + len)
+            .ok_or(Error::InvalidHuffmanCode)?;
+        let mut reader = StreamBitReader::new(slice)?;
+        for _ in 0..seg_len {
+            out.push(decoder.decode(&mut reader)?);
+        }
+        if !reader.is_end_of_stream() {
+            return Err(Error::InvalidHuffmanCode);
+        }
+        offset += seg_len;
+    }
+    if out.len() != dst_size {
+        return Err(Error::InvalidHuffmanCode);
+    }
+    Ok(out)
 }
 
 /// Decodes a 1-stream Huffman-coded literals block.
@@ -463,6 +524,96 @@ mod tests {
         assert_matches!(
             decode_stream(&decoder, truncated, 4),
             Err(Error::UnexpectedEof)
+        );
+    }
+
+    // --- 4-stream tests ---
+
+    fn encode_4stream(weights: &[u8], segments: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let encoded: Vec<Vec<u8>> = segments
+            .iter()
+            .map(|seg| encode_stream(weights, seg))
+            .collect();
+        let mut lengths = [0u16; 3];
+        for (i, e) in encoded.iter().enumerate().take(3) {
+            lengths[i] = u16::try_from(e.len()).unwrap();
+        }
+        out.extend_from_slice(&lengths[0].to_le_bytes());
+        out.extend_from_slice(&lengths[1].to_le_bytes());
+        out.extend_from_slice(&lengths[2].to_le_bytes());
+        for e in &encoded {
+            out.extend_from_slice(e);
+        }
+        out
+    }
+
+    #[test]
+    fn four_stream_decodes_with_jump_table() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        let seg1 = [0u8, 1, 4, 5];
+        let seg2 = [0u8, 1, 4, 5];
+        let seg3 = [0u8, 1, 4, 5];
+        let seg4 = [0u8];
+        let src = encode_4stream(&weights, &[&seg1, &seg2, &seg3, &seg4]);
+        let out = decode_stream_4(&decoder, &src, 13).unwrap();
+        assert_eq!(out, vec![0, 1, 4, 5, 0, 1, 4, 5, 0, 1, 4, 5, 0]);
+    }
+
+    #[test]
+    fn four_stream_rejects_too_small_dst() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        let src = encode_4stream(&weights, &[&[0, 1], &[4, 5], &[0, 1], &[0, 1]]);
+        assert_matches!(
+            decode_stream_4(&decoder, &src, 5),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn four_stream_rejects_short_src() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        assert_matches!(
+            decode_stream_4(&decoder, &[0u8; 9], 8),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn four_stream_rejects_overflow_length4() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        // jump table claims lengths exceeding src
+        let mut src = Vec::new();
+        src.extend_from_slice(&100u16.to_le_bytes());
+        src.extend_from_slice(&100u16.to_le_bytes());
+        src.extend_from_slice(&100u16.to_le_bytes());
+        src.extend_from_slice(&[0u8; 4]);
+        assert_matches!(
+            decode_stream_4(&decoder, &src, 8),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn four_stream_rejects_bad_stream_end() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        // stream 1 with zero last byte -> endMark missing
+        let mut src = Vec::new();
+        src.extend_from_slice(&1u16.to_le_bytes());
+        src.extend_from_slice(&1u16.to_le_bytes());
+        src.extend_from_slice(&1u16.to_le_bytes());
+        src.push(0x00);
+        src.push(0x01);
+        src.push(0x01);
+        src.push(0x01);
+        assert_matches!(
+            decode_stream_4(&decoder, &src, 8),
+            Err(Error::InvalidHuffmanCode)
         );
     }
 }

@@ -8,6 +8,7 @@
 
 - Phase 1 (Foundation): done.
 - Phase 2 (Decompression): done. Round-trip tests deferred to Phase 3.
+- Phase 3 (Compression): in progress.
 
 ## Workflow
 

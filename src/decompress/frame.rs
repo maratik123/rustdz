@@ -125,6 +125,9 @@ pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>,
 }
 
 pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
+    if data.is_empty() {
+        return None;
+    }
     let mut total = 0u64;
     let mut rest = data;
     while !rest.is_empty() {

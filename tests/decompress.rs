@@ -226,3 +226,56 @@ fn bulk_decodes_compressed_frame() {
     let out = d.decompress(&frame, 5).unwrap();
     assert_eq!(out, b"hello");
 }
+
+#[test]
+fn bulk_upper_bound_invalid_data_returns_none() {
+    assert_eq!(Decompressor::upper_bound(&[0xFF; 32]), None);
+}
+
+#[test]
+fn bulk_upper_bound_empty_data_returns_none() {
+    assert_eq!(Decompressor::upper_bound(&[]), None);
+}
+
+#[test]
+fn bulk_upper_bound_truncated_frame_returns_none() {
+    let frame = raw_frame(b"hello world", false);
+    let truncated = &frame[..frame.len() - 1];
+    assert_eq!(Decompressor::upper_bound(truncated), None);
+}
+
+#[test]
+fn bulk_decompress_capacity_below_content_size_errors() {
+    let frame = raw_frame(b"hello world", false);
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(&frame, 5).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    let msg = err.to_string();
+    assert!(msg.contains("11"), "{msg}");
+    assert!(msg.contains('5'), "{msg}");
+}
+
+#[test]
+fn bulk_decompress_to_buffer_insufficient_buffer_errors() {
+    let frame = raw_frame(b"hello world", false);
+    let mut d = Decompressor::new().unwrap();
+    let mut dest = vec![0u8; 5];
+    let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn bulk_concatenated_frames_decode() {
+    let mut data = raw_frame(b"first", false);
+    data.extend_from_slice(&raw_frame(b"second", false));
+    let mut d = Decompressor::new().unwrap();
+    let out = d.decompress(&data, 11).unwrap();
+    assert_eq!(out, b"firstsecond");
+}
+
+#[test]
+fn bulk_concatenated_frames_upper_bound_sums() {
+    let mut data = raw_frame(b"first", false);
+    data.extend_from_slice(&raw_frame(b"second", false));
+    assert_eq!(Decompressor::upper_bound(&data), Some(11));
+}

@@ -206,6 +206,9 @@ impl BitReader for StreamBitReader<'_> {
         if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
             return None;
         }
+        if n == 0 {
+            return Some(0);
+        }
         let reg_mask = 63u32;
         let v =
             (self.container << (self.bits_consumed & reg_mask)) >> ((64 - u32::from(n)) & reg_mask);

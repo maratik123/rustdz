@@ -5,17 +5,17 @@ use crate::decompress::huffman::{BitReader, StreamBitReader};
 
 /// Decoding table entry.
 #[derive(Debug, Clone, Copy)]
-struct Cell {
-    symbol: u8,
-    nb_bits: u8,
-    new_state: u16,
+pub(crate) struct Cell {
+    pub(crate) symbol: u8,
+    pub(crate) nb_bits: u8,
+    pub(crate) new_state: u16,
 }
 
 /// FSE decoder built from a normalized counter table.
 #[derive(Debug)]
 pub struct FseDecoder {
-    table: Vec<Cell>,
-    table_log: u8,
+    pub(crate) table: Vec<Cell>,
+    pub(crate) table_log: u8,
 }
 
 impl FseDecoder {

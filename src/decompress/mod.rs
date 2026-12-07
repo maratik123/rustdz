@@ -6,3 +6,4 @@ pub mod compressed;
 pub mod fse;
 pub mod huffman;
 pub mod literals;
+pub mod sequences;

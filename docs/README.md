@@ -7,7 +7,7 @@
 ## Status
 
 - Phase 1 (Foundation): done.
-- Phase 2 (Decompression): in progress — reopened for 2.3 fixes (2.1.1–2.1.10, 2.2.1–2.2.4 done; 2.3 pending). Round-trip tests deferred to Phase 3.
+- Phase 2 (Decompression): done. Round-trip tests deferred to Phase 3.
 
 ## Workflow
 

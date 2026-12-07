@@ -54,6 +54,8 @@ Work TDD: write/port the failing test first, then implement.
 
 Subagents (any kind) are always launched sequentially, never in parallel. Each subagent commits its own work at the end of its task.
 
+Reading files: read 1-2 files at a time, not whole directories or many files in one go. After each 1-2 file read, pause and reason briefly about what you learned before reading the next 1-2 files. This prevents context overflow and compaction loops.
+
 ## Git workflow
 
 Commit yourself as you work — do not wait for owner permission to commit. Commit after each logically completed change (file/plan step). Never push without explicit owner permission; pushing is the action that requires owner approval.

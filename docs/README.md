@@ -14,3 +14,4 @@
 ## References
 
 - [rfc8878.txt](rfc8878.txt) — RFC 8878, "Zstandard Compression and the 'application/zstd' Media Type" (IETF, February 2021).
+- [rfc9659.txt](rfc9659.txt) — RFC 9659, "Window Sizing for Zstandard Content Encoding" (IETF, September 2024). Updates RFC 8878: for the HTTP "zstd" content coding, decoders MUST support a Window_Size up to and including 8 MB and encoders MUST NOT generate frames requiring a larger window.

@@ -7,7 +7,7 @@
 ## Status
 
 - Phase 1 (Foundation): done.
-- Phase 2 (Decompression): done (2.1.1–2.1.10). Note: 2.2 (ported decompression tests) remains pending; tests/decompress.rs covers decode-only paths.
+- Phase 2 (Decompression): done (2.1.1–2.1.10, 2.2.1–2.2.4). Round-trip tests deferred to Phase 3.
 
 ## Workflow
 

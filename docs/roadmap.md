@@ -18,14 +18,14 @@ DoD: frame header parsing/serialization works; at least one ported test passes.
 ## Phase 2: Decompression
 
 - [x] `decompress` — FSE/Huffman decoding, literals and repeat blocks. ([2.1-decompress.md](2.1-decompress.md))
-- [ ] Port tests for decompression (valid frames decode; round-trip with known vectors). ([2.2-tests.md](2.2-tests.md))
+- [x] Port tests for decompression (valid frames decode; round-trip with known vectors deferred to Phase 3). ([2.2-tests.md](2.2-tests.md))
 
 DoD: valid frames decode; round-trip with known vectors.
 
 ## Phase 3: Compression
 
 - [ ] `compress` — hash tables, match finding, entropy coding (Huffman/FSE/tANS).
-- [ ] Port tests for compression (compress → decompress round-trip; empty-frame round-trip).
+- [ ] Port tests for compression (compress → decompress round-trip; empty-frame round-trip). Round-trip tests deferred from 2.2 (compression not yet implemented).
 
 DoD: compress → decompress round-trip.
 

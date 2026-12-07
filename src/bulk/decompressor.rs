@@ -4,6 +4,11 @@ use std::io;
 use std::marker::PhantomData;
 
 use crate::decompress::block::{BlockKind, parse_block_header};
+use crate::decompress::compressed::{
+    LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
+    decode_treeless_literals, parse_literals_header, parse_sequences_header,
+};
+use crate::decompress::literals::execute as execute_literals;
 use crate::dict::DecoderDictionary;
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
@@ -50,7 +55,31 @@ fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
                 rest = &rest[1..];
                 out.extend(std::iter::repeat_n(byte, block.size as usize));
             }
-            BlockKind::Compressed => return Err(Error::Unsupported),
+            BlockKind::Compressed => {
+                let (lit_kind, regenerated, compressed, lit_rest) =
+                    parse_literals_header(rest).map_err(|_| Error::InvalidBlock)?;
+                let (literals, seq_rest) = match lit_kind {
+                    LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
+                    LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
+                    LiteralBlockKind::Compressed => {
+                        decode_compressed_literals(lit_rest, regenerated, compressed)
+                    }
+                    LiteralBlockKind::Treeless => {
+                        decode_treeless_literals(lit_rest, regenerated, compressed)
+                    }
+                }
+                .map_err(|_| Error::InvalidBlock)?;
+                let (seq_count, _modes, seq_rest) =
+                    parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
+                if seq_count != 0 {
+                    // FSE sequences decoding is not wired yet.
+                    return Err(Error::Unsupported);
+                }
+                let block_out =
+                    execute_literals(&literals, &[]).map_err(|_| Error::InvalidBlock)?;
+                out.extend_from_slice(&block_out);
+                rest = seq_rest;
+            }
         }
         if block.last_block {
             break;
@@ -400,6 +429,39 @@ mod tests {
         out.extend_from_slice(&block_header(true, 0, 3));
         out.extend_from_slice(b"abc");
         assert_eq!(Decompressor::upper_bound(&out), None);
+    }
+
+    fn compressed_frame(content: &[u8]) -> Vec<u8> {
+        let mut out = single_segment_header(content, false);
+        out.extend_from_slice(&block_header(
+            true,
+            2,
+            u32::try_from(content.len()).unwrap(),
+        ));
+        // raw literals header: 2 bits type (0) + 2 bits size_format (0) + 5 bits size
+        let v = u32::try_from(content.len()).unwrap() << 3;
+        out.push(u8::try_from(v).unwrap());
+        out.extend_from_slice(content);
+        out.push(0); // no sequences
+        out
+    }
+
+    #[test]
+    fn compressed_frame_with_zero_sequences_decompresses() {
+        let frame = compressed_frame(b"hello");
+        let mut d = Decompressor::new().unwrap();
+        let out = d.decompress(&frame, 5).unwrap();
+        assert_eq!(out, b"hello");
+    }
+
+    #[test]
+    fn compressed_frame_with_sequences_is_unsupported() {
+        let mut frame = compressed_frame(b"hello");
+        // change the sequences header byte from 0 to 1 (1 sequence)
+        let n = frame.len();
+        frame[n - 1] = 1;
+        let mut d = Decompressor::new().unwrap();
+        assert!(d.decompress(&frame, 5).is_err());
     }
 
     #[test]

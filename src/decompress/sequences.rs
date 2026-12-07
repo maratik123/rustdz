@@ -2,13 +2,17 @@
 
 use crate::Error;
 use crate::decompress::fse::FseDecoder;
+use crate::decompress::huffman::{BitReader, StreamBitReader};
+use crate::decompress::literals::{
+    Sequence, literals_length_params, match_length_params, offset_value,
+};
 
-struct BitReader<'a> {
+struct DescriptionBitReader<'a> {
     src: &'a [u8],
     pos: usize,
 }
 
-impl BitReader<'_> {
+impl DescriptionBitReader<'_> {
     fn peek(&self, n: u32) -> Result<u32, Error> {
         if self.pos + n as usize > self.src.len() * 8 {
             return Err(Error::InvalidHuffmanTable);
@@ -37,7 +41,7 @@ impl BitReader<'_> {
 /// # Errors
 /// Returns `InvalidHuffmanTable` if the description is truncated or corrupt.
 pub fn parse_fse_table_description(src: &[u8]) -> Result<(u8, u8, Vec<i16>, usize), Error> {
-    let mut reader = BitReader { src, pos: 0 };
+    let mut reader = DescriptionBitReader { src, pos: 0 };
     let accuracy_log = reader.peek(4)? + 5;
     if accuracy_log > 12 {
         return Err(Error::InvalidHuffmanTable);
@@ -116,29 +120,153 @@ pub fn parse_fse_table_description(src: &[u8]) -> Result<(u8, u8, Vec<i16>, usiz
     ))
 }
 
+/// Default FSE distributions (RFC 8878 §3.1.1.3.2.2).
+const LITERALS_DEFAULT: &[i16] = &[
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1,
+];
+const MATCH_DEFAULT: &[i16] = &[
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+];
+const OFFSET_DEFAULT: &[i16] = &[
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
+];
+
 /// Decodes a sequences section body (after `parse_sequences_header`).
 ///
-/// Only the `FSE_Compressed` mode (2) for all three symbol types is supported;
-/// anything else returns `Unsupported`.
+/// Returns the decoded sequences and the rest of the section after the consumed
+/// bitstream.
 ///
 /// # Errors
-/// Returns `Unsupported` for unsupported modes, `InvalidHuffmanTable` for a
-/// corrupt table description, or `UnexpectedEof`/`InvalidHuffmanCode` from the
-/// FSE decoder.
-pub fn decode_sequences(src: &[u8], number: u32, modes: u8) -> Result<Vec<u8>, Error> {
-    let literals = (modes >> 6) & 0x3;
-    let offsets = (modes >> 4) & 0x3;
-    let match_ = (modes >> 2) & 0x3;
-    if literals != 2 || offsets != 2 || match_ != 2 {
+/// Returns `Unsupported` for `Repeat_Mode`, `InvalidHuffmanTable` for a corrupt
+/// table description, or `UnexpectedEof`/`InvalidHuffmanCode` from the FSE decoder.
+pub fn decode_sequences(
+    src: &[u8],
+    number: u32,
+    modes: u8,
+) -> Result<(Vec<Sequence>, &[u8]), Error> {
+    let literals_mode = (modes >> 6) & 0x3;
+    let offsets_mode = (modes >> 4) & 0x3;
+    let match_mode = (modes >> 2) & 0x3;
+    if literals_mode == 3 || offsets_mode == 3 || match_mode == 3 {
         return Err(Error::Unsupported);
     }
-    let (table_log, max_symbol_value, normalized_counter, consumed) =
-        parse_fse_table_description(src)?;
-    let decoder = FseDecoder::new(table_log, max_symbol_value, &normalized_counter)?;
-    decoder.decode_stream(
-        &src[consumed..],
-        usize::try_from(number).map_err(|_| Error::InvalidHuffmanTable)?,
+
+    let mut rest = src;
+
+    // Build the three symbol decoders (Literals, Offset, Match order).
+    let (literals_decoder, offsets_decoder, match_decoder) = {
+        let literals = build_decoder(literals_mode, &mut rest, LITERALS_DEFAULT, 6)?;
+        let offsets = build_decoder(offsets_mode, &mut rest, OFFSET_DEFAULT, 5)?;
+        let match_ = build_decoder(match_mode, &mut rest, MATCH_DEFAULT, 6)?;
+        (literals, offsets, match_)
+    };
+
+    let mut reader = StreamBitReader::new(rest)?;
+
+    // Initial states: Literals, Offset, Match (RFC 8878 §3.1.1.3.2.1.2).
+    let mut literals_state = u16::try_from(
+        reader
+            .peek_bits(literals_decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?,
     )
+    .map_err(|_| Error::InvalidHuffmanCode)?;
+    reader
+        .skip_bits(literals_decoder.table_log)
+        .ok_or(Error::UnexpectedEof)?;
+    let mut offset_state = u16::try_from(
+        reader
+            .peek_bits(offsets_decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?,
+    )
+    .map_err(|_| Error::InvalidHuffmanCode)?;
+    reader
+        .skip_bits(offsets_decoder.table_log)
+        .ok_or(Error::UnexpectedEof)?;
+    let mut match_state = u16::try_from(
+        reader
+            .peek_bits(match_decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?,
+    )
+    .map_err(|_| Error::InvalidHuffmanCode)?;
+    reader
+        .skip_bits(match_decoder.table_log)
+        .ok_or(Error::UnexpectedEof)?;
+
+    let mut sequences = Vec::with_capacity(number as usize);
+    for i in 0..number {
+        // Offset code first.
+        let offset_code = offsets_decoder.peek_symbol(offset_state)?;
+        let offset_extra = read_bits(&mut reader, offset_code)?;
+        let offset_value = offset_value(offset_code, offset_extra)?;
+        // Match length.
+        let match_len_code = match_decoder.peek_symbol(match_state)?;
+        let (baseline, nb_bits) = match_length_params(match_len_code).ok_or(Error::InvalidBlock)?;
+        let extra = read_bits(&mut reader, nb_bits)?;
+        let match_length = baseline + extra;
+        // Literals length.
+        let literals_code = literals_decoder.peek_symbol(literals_state)?;
+        let (baseline, nb_bits) =
+            literals_length_params(literals_code).ok_or(Error::InvalidBlock)?;
+        let extra = read_bits(&mut reader, nb_bits)?;
+        let literals_length = baseline + extra;
+
+        // Update states (skip for last sequence).
+        if i + 1 < number {
+            literals_state = literals_decoder.update_state(literals_state, &mut reader)?;
+            match_state = match_decoder.update_state(match_state, &mut reader)?;
+            offset_state = offsets_decoder.update_state(offset_state, &mut reader)?;
+        }
+
+        sequences.push(Sequence {
+            literals_length,
+            offset_value,
+            match_length,
+        });
+    }
+
+    if !reader.is_end_of_stream() {
+        return Err(Error::InvalidHuffmanCode);
+    }
+
+    Ok((sequences, &[]))
+}
+
+fn build_decoder(
+    mode: u8,
+    rest: &mut &[u8],
+    default_dist: &[i16],
+    default_log: u8,
+) -> Result<FseDecoder, Error> {
+    match mode {
+        0 => {
+            let max_symbol_value =
+                u8::try_from(default_dist.len() - 1).map_err(|_| Error::InvalidHuffmanTable)?;
+            FseDecoder::new(default_log, max_symbol_value, default_dist)
+        }
+        1 => {
+            if rest.is_empty() {
+                return Err(Error::UnexpectedEof);
+            }
+            let symbol = rest[0];
+            *rest = &rest[1..];
+            Ok(FseDecoder::rle(symbol))
+        }
+        2 => {
+            let (table_log, max_symbol_value, normalized_counter, consumed) =
+                parse_fse_table_description(rest)?;
+            *rest = &rest[consumed..];
+            FseDecoder::new(table_log, max_symbol_value, &normalized_counter)
+        }
+        _ => Err(Error::Unsupported),
+    }
+}
+
+fn read_bits(reader: &mut StreamBitReader, n: u8) -> Result<u32, Error> {
+    let v = reader.peek_bits(n).ok_or(Error::UnexpectedEof)?;
+    reader.skip_bits(n).ok_or(Error::UnexpectedEof)?;
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -202,74 +330,6 @@ mod tests {
         out
     }
 
-    /// Encodes symbols with the decoder (test helper, mirrors fse.rs tests).
-    fn encode_fse(decoder: &FseDecoder, symbols: &[u8]) -> Vec<u8> {
-        fn search(table: &[(u8, u8, u16)], symbols: &[u8], states: &mut [usize], i: usize) -> bool {
-            if i == symbols.len() {
-                return true;
-            }
-            let candidates: Vec<usize> = table
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.0 == symbols[i])
-                .map(|(st, _)| st)
-                .collect();
-            for st in candidates {
-                if i == 0 {
-                    states[i] = st;
-                    if search(table, symbols, states, i + 1) {
-                        return true;
-                    }
-                } else {
-                    let cell = &table[states[i - 1]];
-                    let range = 1usize << cell.1;
-                    if st >= cell.2 as usize && st < cell.2 as usize + range {
-                        states[i] = st;
-                        if search(table, symbols, states, i + 1) {
-                            return true;
-                        }
-                    }
-                }
-            }
-            false
-        }
-        let table: Vec<(u8, u8, u16)> = decoder
-            .table
-            .iter()
-            .map(|c| (c.symbol, c.nb_bits, c.new_state))
-            .collect();
-        let table_log = decoder.table_log;
-        let mut states = vec![0usize; symbols.len()];
-        assert!(
-            search(&table, symbols, &mut states, 0),
-            "no valid state chain"
-        );
-        let mut low_bits = vec![0u32; symbols.len()];
-        for i in 0..symbols.len().saturating_sub(1) {
-            let cell = &table[states[i]];
-            let diff = i32::try_from(states[i + 1]).unwrap() - i32::from(cell.2);
-            low_bits[i] = u32::try_from(diff).unwrap();
-        }
-        let mut container: u64 = 0;
-        let mut bit_pos = 0u32;
-        for i in (0..symbols.len()).rev() {
-            container |= u64::from(low_bits[i]) << bit_pos;
-            bit_pos += u32::from(table[states[i]].1);
-        }
-        container |= u64::from(u32::try_from(states[0]).unwrap()) << bit_pos;
-        bit_pos += u32::from(table_log);
-        container |= 1u64 << bit_pos;
-        bit_pos += 1;
-        let mut bytes = Vec::new();
-        for i in 0..bit_pos / 8 {
-            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
-        }
-        if !bit_pos.is_multiple_of(8) {
-            bytes.push(u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF).unwrap());
-        }
-        bytes
-    }
-
     #[test]
     fn parses_simple_table_description() {
         let src = encode_table_description(5, &[1, 1, 30]);
@@ -283,7 +343,6 @@ mod tests {
 
     #[test]
     fn parses_table_with_zero_repeats() {
-        // symbol 0: 1, symbol 1: 0, symbol 2: 0, symbol 3: 31 -> sum 32
         let src = encode_table_description(5, &[1, 0, 0, 31]);
         let (table_log, max_symbol_value, counters, _) = parse_fse_table_description(&src).unwrap();
         assert_eq!(table_log, 5);
@@ -302,8 +361,7 @@ mod tests {
 
     #[test]
     fn rejects_table_log_too_large() {
-        // accuracy_log 13 -> 5 + 8 = 13 > 12
-        let src = vec![8]; // low 4 bits = 8
+        let src = vec![8];
         assert_matches!(
             parse_fse_table_description(&src),
             Err(Error::InvalidHuffmanTable)
@@ -312,7 +370,6 @@ mod tests {
 
     #[test]
     fn rejects_sum_mismatch() {
-        // counters sum to 33, but table size is 32 -> corrupt
         let src = encode_table_description(5, &[1, 1, 31]);
         assert_matches!(
             parse_fse_table_description(&src),
@@ -321,28 +378,84 @@ mod tests {
     }
 
     #[test]
-    fn decode_sequences_round_trip() {
-        let table_log = 5u8;
-        let counters = vec![1, 1, 30];
-        let desc = encode_table_description(table_log, &counters);
-        let decoder = FseDecoder::new(table_log, 2, &counters).unwrap();
-        let symbols = [0u8, 1, 2, 0, 1];
-        let stream = encode_fse(&decoder, &symbols);
-        let mut src = desc;
-        src.extend_from_slice(&stream);
-        let out = decode_sequences(&src, u32::try_from(symbols.len()).unwrap(), 0xA8).unwrap();
-        assert_eq!(out, symbols);
+    fn decode_sequences_rejects_unsupported_modes() {
+        let src = encode_table_description(5, &[1, 1, 30]);
+        // literals=3 (Repeat) -> unsupported
+        assert_matches!(decode_sequences(&src, 3, 0xC0), Err(Error::Unsupported));
+        // offsets=3 (Repeat) -> unsupported
+        assert_matches!(
+            decode_sequences(&src, 3, (2u8 << 6) | (3u8 << 4) | (2u8 << 2)),
+            Err(Error::Unsupported)
+        );
     }
 
     #[test]
-    fn decode_sequences_rejects_unsupported_modes() {
+    fn decode_sequences_truncated_section_errors() {
         let src = encode_table_description(5, &[1, 1, 30]);
-        // literals=0 (Predefined) -> unsupported
-        assert_matches!(decode_sequences(&src, 3, 0x00), Err(Error::Unsupported));
-        // match=1 (RLE) -> unsupported
-        assert_matches!(
-            decode_sequences(&src, 3, (2u8 << 6) | (2u8 << 4) | (1u8 << 2)),
-            Err(Error::Unsupported)
-        );
+        // only 1 byte of table description -> truncated
+        assert_matches!(decode_sequences(&src[..1], 3, 0xA8), Err(_));
+    }
+
+    #[test]
+    fn decode_sequences_rle_mode() {
+        // literals=RLE (1), offsets=RLE (1), match=RLE (1)
+        // symbols: literals=0 (0 bytes), offset=1 (repeat), match=0 (3 bytes)
+        // Bitstream: no initial states (RLE), no extras (codes 0), end mark only.
+        let src = vec![0x00u8, 0x00u8, 0x00u8, 0x01u8];
+        let (sequences, rest) = decode_sequences(&src, 1, 0x54).unwrap();
+        assert_eq!(sequences.len(), 1);
+        assert_eq!(sequences[0].literals_length, 0);
+        assert_eq!(sequences[0].offset_value, 1);
+        assert_eq!(sequences[0].match_length, 3);
+        assert_eq!(rest, []);
+    }
+
+    #[test]
+    fn decode_sequences_predefined_mode_single_sequence() {
+        // mode 0 (predefined) for all three symbol types, number=1.
+        let literals_decoder = FseDecoder::new(6, 35, LITERALS_DEFAULT).unwrap();
+        let offsets_decoder = FseDecoder::new(5, 28, OFFSET_DEFAULT).unwrap();
+        let match_decoder = FseDecoder::new(6, 52, MATCH_DEFAULT).unwrap();
+        let lit_state = literals_decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == 0)
+            .unwrap();
+        let off_state = offsets_decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == 0)
+            .unwrap();
+        let match_state = match_decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == 0)
+            .unwrap();
+
+        // Bitstream layout (low address -> high):
+        // literals extra (0 bits), match extra (0 bits), offset extra (0 bits),
+        // match state (6 bits), offset state (5 bits), literals state (6 bits),
+        // end mark (1 bit).
+        let mut container: u64 = 0;
+        let mut bit_pos = 0u32;
+        container |= u64::from(u32::try_from(match_state).unwrap()) << bit_pos;
+        bit_pos += 6;
+        container |= u64::from(u32::try_from(off_state).unwrap()) << bit_pos;
+        bit_pos += 5;
+        container |= u64::from(u32::try_from(lit_state).unwrap()) << bit_pos;
+        bit_pos += 6;
+        container |= 1u64 << bit_pos;
+        bit_pos += 1;
+        let mut bytes = Vec::new();
+        for i in 0..bit_pos.div_ceil(8) {
+            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
+        }
+
+        let (sequences, rest) = decode_sequences(&bytes, 1, 0x00).unwrap();
+        assert_eq!(sequences.len(), 1);
+        assert_eq!(sequences[0].literals_length, 0);
+        assert_eq!(sequences[0].offset_value, 1);
+        assert_eq!(sequences[0].match_length, 3);
+        assert_eq!(rest, []);
     }
 }

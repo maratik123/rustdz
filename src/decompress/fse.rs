@@ -117,7 +117,7 @@ impl FseDecoder {
         })
     }
 
-    /// Builds an RLE decoder (single symbol, accuracy_log 0).
+    /// Builds an RLE decoder (single symbol, `accuracy_log` 0).
     pub(crate) fn rle(symbol: u8) -> Self {
         Self {
             table: vec![Cell {
@@ -131,7 +131,10 @@ impl FseDecoder {
 
     /// Peeks the symbol for the given state without consuming bits.
     pub(crate) fn peek_symbol(&self, state: u16) -> Result<u8, Error> {
-        let cell = self.table.get(state as usize).ok_or(Error::InvalidHuffmanCode)?;
+        let cell = self
+            .table
+            .get(state as usize)
+            .ok_or(Error::InvalidHuffmanCode)?;
         Ok(cell.symbol)
     }
 
@@ -141,7 +144,10 @@ impl FseDecoder {
         state: u16,
         reader: &mut StreamBitReader,
     ) -> Result<u16, Error> {
-        let cell = self.table.get(state as usize).ok_or(Error::InvalidHuffmanCode)?;
+        let cell = self
+            .table
+            .get(state as usize)
+            .ok_or(Error::InvalidHuffmanCode)?;
         let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
         reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
         let new_state = u32::from(cell.new_state) + low_bits;
@@ -161,7 +167,10 @@ impl FseDecoder {
         reader: &mut StreamBitReader,
         state: &mut u16,
     ) -> Result<u8, Error> {
-        let cell = self.table.get(*state as usize).ok_or(Error::InvalidHuffmanCode)?;
+        let cell = self
+            .table
+            .get(*state as usize)
+            .ok_or(Error::InvalidHuffmanCode)?;
         let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
         reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
         let new_state = u32::from(cell.new_state) + low_bits;
@@ -271,7 +280,7 @@ mod tests {
         let symbols = [0u8, 1, 2, 0, 1];
         let src = encode_fse(&decoder, &symbols);
         let mut reader = StreamBitReader::new(&src).unwrap();
-        let mut state = reader.peek_bits(decoder.table_log).unwrap() as u16;
+        let mut state = u16::try_from(reader.peek_bits(decoder.table_log).unwrap()).unwrap();
         reader.skip_bits(decoder.table_log).unwrap();
         let mut out = Vec::new();
         for _ in 0..symbols.len() {

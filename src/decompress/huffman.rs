@@ -254,9 +254,6 @@ impl BitReader for StreamBitReader<'_> {
         if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
             return None;
         }
-        if n == 0 {
-            return Some(());
-        }
         self.bits_consumed += u32::from(n);
         Some(())
     }

@@ -54,7 +54,7 @@ Work TDD: write/port the failing test first, then implement.
 
 Subagents (any kind) are always launched sequentially, never in parallel. Each subagent commits its own work at the end of its task.
 
-Reading files: read 1-2 files at a time, not whole directories or many files in one go. After each 1-2 file read, pause and reason briefly about what you learned before reading the next 1-2 files. This prevents context overflow and compaction loops.
+Reading files: read 1-2 files at a time, not whole directories or many files in one go. After each 1-2 file read, briefly reason in your own words about what you learned before reading the next 1-2 files (do NOT sleep or wait — this is a reasoning step, not a delay). This prevents context overflow and compaction loops.
 
 ## Git workflow
 

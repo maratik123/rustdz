@@ -279,3 +279,58 @@ fn bulk_concatenated_frames_upper_bound_sums() {
     data.extend_from_slice(&raw_frame(b"second", false));
     assert_eq!(Decompressor::upper_bound(&data), Some(11));
 }
+
+#[test]
+fn stream_multi_frame_read_to_end_decodes_all_frames() {
+    let mut data = raw_frame(b"first", false);
+    data.extend_from_slice(&raw_frame(b"second", false));
+    data.extend_from_slice(&raw_frame(b"third", false));
+    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut out = Vec::new();
+    d.read_to_end(&mut out).unwrap();
+    assert_eq!(out, b"firstsecondthird");
+}
+
+#[test]
+fn stream_empty_input_errors_not_panics() {
+    let mut d = Decoder::new(Cursor::new(Vec::new())).unwrap();
+    let mut out = Vec::new();
+    let err = d.read_to_end(&mut out).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn stream_read_in_parts_matches_read_to_end() {
+    let mut data = raw_frame(b"hello world", false);
+    data.extend_from_slice(&raw_frame(b"second", false));
+    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 3];
+    loop {
+        let n = d.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(out, b"hello worldsecond");
+}
+
+#[test]
+fn stream_single_frame_rejects_multi_frame_input_in_parts() {
+    let mut data = raw_frame(b"first", false);
+    data.extend_from_slice(&raw_frame(b"second", false));
+    let mut d = Decoder::new(Cursor::new(data)).unwrap().single_frame();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 2];
+    let err = loop {
+        let n = d.read(&mut buf);
+        match n {
+            Ok(0) => break None,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) => break Some(e),
+        }
+    };
+    assert!(err.is_some());
+    assert_eq!(out, []);
+}

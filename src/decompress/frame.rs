@@ -98,6 +98,9 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
 }
 
 pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>, Error> {
+    if data.is_empty() {
+        return Err(Error::InvalidHeader);
+    }
     let mut out = Vec::new();
     let mut rest = data;
     while !rest.is_empty() {

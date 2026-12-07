@@ -18,7 +18,7 @@
 
 ## Status
 
-Phase 1 (Foundation) done. See `docs/conventions.md` for lints, product-code rules and verification.
+Phase 1 (Foundation) done; Phase 2 (Decompression) done (2.1.1–2.1.10). Note: 2.2 (ported decompression tests) remains pending. See `docs/conventions.md` for lints, product-code rules and verification.
 
 ## Roadmap
 

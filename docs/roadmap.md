@@ -17,7 +17,7 @@ DoD: frame header parsing/serialization works; at least one ported test passes.
 
 ## Phase 2: Decompression
 
-- [ ] `decompress` — FSE/Huffman decoding, literals and repeat blocks. ([2.1-decompress.md](2.1-decompress.md))
+- [x] `decompress` — FSE/Huffman decoding, literals and repeat blocks. ([2.1-decompress.md](2.1-decompress.md))
 - [ ] Port tests for decompression (valid frames decode; round-trip with known vectors). ([2.2-tests.md](2.2-tests.md))
 
 DoD: valid frames decode; round-trip with known vectors.

@@ -4,6 +4,11 @@
 - `conventions.md` — lints, product-code rules, verification.
 - `roadmap.md` — phased plan (Phase 1–6).
 
+## Status
+
+- Phase 1 (Foundation): done.
+- Phase 2 (Decompression): done (2.1.1–2.1.10). Note: 2.2 (ported decompression tests) remains pending; tests/decompress.rs covers decode-only paths.
+
 ## Workflow
 
 - Read this index before starting work and pick a subtask; do not touch other phases.

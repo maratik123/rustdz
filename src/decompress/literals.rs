@@ -1,0 +1,272 @@
+//! Literals & sequences decoding.
+
+use crate::Error;
+
+/// A decoded sequence: literal copy + match copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sequence {
+    /// Number of literal bytes to copy from the literals section.
+    pub literals_length: u32,
+    /// Raw offset value (1–3 are repeat codes, not yet supported).
+    pub offset_value: u32,
+    /// Number of bytes to copy from the previous output.
+    pub match_length: u32,
+}
+
+/// Returns `(baseline, number_of_bits)` for a literals length code (0–35).
+#[must_use]
+pub fn literals_length_params(code: u8) -> Option<(u32, u8)> {
+    match code {
+        0..=15 => Some((u32::from(code), 0)),
+        16 => Some((16, 1)),
+        17 => Some((18, 1)),
+        18 => Some((20, 1)),
+        19 => Some((22, 1)),
+        20 => Some((24, 2)),
+        21 => Some((28, 2)),
+        22 => Some((32, 3)),
+        23 => Some((40, 3)),
+        24 => Some((48, 4)),
+        25 => Some((64, 6)),
+        26 => Some((128, 7)),
+        27 => Some((256, 8)),
+        28 => Some((512, 9)),
+        29 => Some((1024, 10)),
+        30 => Some((2048, 11)),
+        31 => Some((4096, 12)),
+        32 => Some((8192, 13)),
+        33 => Some((16384, 14)),
+        34 => Some((32768, 15)),
+        35 => Some((65536, 16)),
+        _ => None,
+    }
+}
+
+/// Returns `(baseline, number_of_bits)` for a match length code (0–52).
+#[must_use]
+pub fn match_length_params(code: u8) -> Option<(u32, u8)> {
+    match code {
+        0..=31 => Some((u32::from(code) + 3, 0)),
+        32 => Some((35, 1)),
+        33 => Some((37, 1)),
+        34 => Some((39, 1)),
+        35 => Some((41, 1)),
+        36 => Some((43, 2)),
+        37 => Some((47, 2)),
+        38 => Some((51, 3)),
+        39 => Some((59, 3)),
+        40 => Some((67, 4)),
+        41 => Some((83, 4)),
+        42 => Some((99, 5)),
+        43 => Some((131, 7)),
+        44 => Some((259, 8)),
+        45 => Some((515, 9)),
+        46 => Some((1027, 10)),
+        47 => Some((2051, 11)),
+        48 => Some((4099, 12)),
+        49 => Some((8195, 13)),
+        50 => Some((16387, 14)),
+        51 => Some((32771, 15)),
+        52 => Some((65539, 16)),
+        _ => None,
+    }
+}
+
+/// Decodes a literals length code: `baseline + readNBits(number_of_bits)`.
+///
+/// # Errors
+/// Returns `InvalidBlock` if the code is out of range or `extra_bits` does not fit in `number_of_bits` bits.
+pub fn literals_length(code: u8, extra_bits: u32) -> Result<u32, Error> {
+    let (baseline, nb_bits) = literals_length_params(code).ok_or(Error::InvalidBlock)?;
+    if nb_bits > 0 && extra_bits >= (1u32 << nb_bits) {
+        return Err(Error::InvalidBlock);
+    }
+    Ok(baseline + extra_bits)
+}
+
+/// Decodes a match length code: `baseline + readNBits(number_of_bits)`.
+///
+/// # Errors
+/// Returns `InvalidBlock` if the code is out of range or `extra_bits` does not fit in `number_of_bits` bits.
+pub fn match_length(code: u8, extra_bits: u32) -> Result<u32, Error> {
+    let (baseline, nb_bits) = match_length_params(code).ok_or(Error::InvalidBlock)?;
+    if nb_bits > 0 && extra_bits >= (1u32 << nb_bits) {
+        return Err(Error::InvalidBlock);
+    }
+    Ok(baseline + extra_bits)
+}
+
+/// Decodes an offset code: `Offset_Value = (1 << code) + extra_bits`.
+/// Returns the raw `Offset_Value` (1–3 are repeat codes).
+///
+/// # Errors
+/// Returns `InvalidBlock` if the code is out of range or `extra_bits` does not fit in `code` bits.
+pub const fn offset_value(code: u8, extra_bits: u32) -> Result<u32, Error> {
+    if code > 31 {
+        return Err(Error::InvalidBlock);
+    }
+    if code > 0 && extra_bits >= (1u32 << code) {
+        return Err(Error::InvalidBlock);
+    }
+    Ok((1u32 << code) + extra_bits)
+}
+
+/// Executes sequences against `literals`, producing the block output.
+///
+/// Remaining literals after the last sequence are appended at the end.
+///
+/// # Errors
+/// Returns `InvalidBlock` if literals are overrun, the offset exceeds the
+/// output produced so far, or the match length is out of range.
+/// Returns `Unsupported` if an offset is a repeat code (1–3).
+pub fn execute(literals: &[u8], sequences: &[Sequence]) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let mut lit_pos = 0usize;
+    for seq in sequences {
+        let need = usize::try_from(seq.literals_length).map_err(|_| Error::InvalidBlock)?;
+        if lit_pos + need > literals.len() {
+            return Err(Error::InvalidBlock);
+        }
+        out.extend_from_slice(&literals[lit_pos..lit_pos + need]);
+        lit_pos += need;
+        if seq.offset_value <= 3 {
+            return Err(Error::Unsupported);
+        }
+        let offset = usize::try_from(seq.offset_value - 3).map_err(|_| Error::InvalidBlock)?;
+        if offset > out.len() {
+            return Err(Error::InvalidBlock);
+        }
+        let match_len = usize::try_from(seq.match_length).map_err(|_| Error::InvalidBlock)?;
+        for _ in 0..match_len {
+            let b = out[out.len() - offset];
+            out.push(b);
+        }
+    }
+    out.extend_from_slice(&literals[lit_pos..]);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::assert_matches;
+
+    #[test]
+    fn literals_length_params_table() {
+        assert_eq!(literals_length_params(0), Some((0, 0)));
+        assert_eq!(literals_length_params(15), Some((15, 0)));
+        assert_eq!(literals_length_params(16), Some((16, 1)));
+        assert_eq!(literals_length_params(20), Some((24, 2)));
+        assert_eq!(literals_length_params(25), Some((64, 6)));
+        assert_eq!(literals_length_params(35), Some((65536, 16)));
+        assert_eq!(literals_length_params(36), None);
+    }
+
+    #[test]
+    fn match_length_params_table() {
+        assert_eq!(match_length_params(0), Some((3, 0)));
+        assert_eq!(match_length_params(31), Some((34, 0)));
+        assert_eq!(match_length_params(32), Some((35, 1)));
+        assert_eq!(match_length_params(42), Some((99, 5)));
+        assert_eq!(match_length_params(52), Some((65539, 16)));
+        assert_eq!(match_length_params(53), None);
+    }
+
+    #[test]
+    fn literals_length_decodes_baseline_plus_bits() {
+        assert_eq!(literals_length(0, 0).unwrap(), 0);
+        assert_eq!(literals_length(15, 0).unwrap(), 15);
+        assert_eq!(literals_length(16, 1).unwrap(), 17);
+        assert_eq!(literals_length(35, 0xFFFF).unwrap(), 65536 + 0xFFFF);
+        assert_matches!(literals_length(36, 0), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn match_length_decodes_baseline_plus_bits() {
+        assert_eq!(match_length(0, 0).unwrap(), 3);
+        assert_eq!(match_length(31, 0).unwrap(), 34);
+        assert_eq!(match_length(32, 1).unwrap(), 36);
+        assert_eq!(match_length(52, 0xFFFF).unwrap(), 65539 + 0xFFFF);
+        assert_matches!(match_length(53, 0), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn offset_value_decodes_baseline_plus_bits() {
+        assert_eq!(offset_value(0, 0).unwrap(), 1);
+        assert_eq!(offset_value(1, 1).unwrap(), 3);
+        assert_eq!(offset_value(2, 3).unwrap(), 7);
+        assert_eq!(offset_value(5, 31).unwrap(), 63);
+        assert_matches!(offset_value(32, 0), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn execute_literals_only() {
+        let out = execute(&[1, 2, 3], &[]).unwrap();
+        assert_eq!(out, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn execute_sequence_copies_match() {
+        // literals "abc", one sequence: 2 literals, offset_value 4 (>3) => offset 1, match 3
+        let seq = Sequence {
+            literals_length: 2,
+            offset_value: 4,
+            match_length: 3,
+        };
+        let out = execute(b"abc", &[seq]).unwrap();
+        // "ab" + copy 3 bytes from offset 1 ("b","b","b")
+        assert_eq!(out.len(), 6);
+        assert_eq!(&out[..2], b"ab");
+        assert_eq!(&out[2..], b"bbbc");
+    }
+
+    #[test]
+    fn execute_mixed_literals_and_sequences() {
+        // literals "hello", sequences: (2 lit, offset 4 => 1, match 2), then remaining literals appended
+        let seqs = [Sequence {
+            literals_length: 2,
+            offset_value: 4,
+            match_length: 2,
+        }];
+        let out = execute(b"hello", &seqs).unwrap();
+        // "he" + copy 2 from offset 1 => "ee" => "heee" + remaining literals "llo"
+        assert_eq!(
+            out,
+            b"heee"
+                .to_vec()
+                .into_iter()
+                .chain(b"llo".iter().copied())
+                .collect::<Vec<u8>>()
+        );
+    }
+
+    #[test]
+    fn execute_literals_overrun_errors() {
+        let seq = Sequence {
+            literals_length: 5,
+            offset_value: 4,
+            match_length: 1,
+        };
+        assert_matches!(execute(&[1, 2], &[seq]), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn execute_offset_too_large_errors() {
+        let seq = Sequence {
+            literals_length: 1,
+            offset_value: 100,
+            match_length: 1,
+        };
+        assert_matches!(execute(&[1, 2, 3], &[seq]), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn execute_repeat_code_unsupported() {
+        let seq = Sequence {
+            literals_length: 1,
+            offset_value: 2,
+            match_length: 1,
+        };
+        assert_matches!(execute(&[1, 2, 3], &[seq]), Err(Error::Unsupported));
+    }
+}

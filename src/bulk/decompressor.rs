@@ -9,6 +9,7 @@ use crate::decompress::compressed::{
     decode_treeless_literals, parse_literals_header, parse_sequences_header,
 };
 use crate::decompress::literals::execute as execute_literals;
+use crate::decompress::sequences::decode_sequences;
 use crate::dict::DecoderDictionary;
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
@@ -69,16 +70,19 @@ fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
                     }
                 }
                 .map_err(|_| Error::InvalidBlock)?;
-                let (seq_count, _modes, seq_rest) =
+                let (seq_count, modes, seq_rest) =
                     parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-                if seq_count != 0 {
-                    // FSE sequences decoding is not wired yet.
-                    return Err(Error::Unsupported);
-                }
+                let (sequences, seq_rest_after) = if seq_count == 0 {
+                    (Vec::new(), seq_rest)
+                } else {
+                    let (sequences, rest) = decode_sequences(seq_rest, seq_count, modes)?;
+                    let consumed = seq_rest.len() - rest.len();
+                    (sequences, &seq_rest[consumed..])
+                };
                 let block_out =
-                    execute_literals(&literals, &[]).map_err(|_| Error::InvalidBlock)?;
+                    execute_literals(&literals, &sequences).map_err(|_| Error::InvalidBlock)?;
                 out.extend_from_slice(&block_out);
-                rest = seq_rest;
+                rest = seq_rest_after;
             }
         }
         if block.last_block {
@@ -454,10 +458,83 @@ mod tests {
         assert_eq!(out, b"hello");
     }
 
+    fn compressed_frame_with_sequences(
+        content: &[u8],
+        literals: &[u8],
+        sequences_bitstream: &[u8],
+    ) -> Vec<u8> {
+        let mut out = single_segment_header(content, false);
+        out.extend_from_slice(&block_header(
+            true,
+            2,
+            u32::try_from(content.len()).unwrap(),
+        ));
+        // raw literals header: 2 bits type (0) + 2 bits size_format (0) + 5 bits size
+        let v = u32::try_from(literals.len()).unwrap() << 3;
+        out.push(u8::try_from(v).unwrap());
+        out.extend_from_slice(literals);
+        out.push(1); // 1 sequence
+        out.push(0x00); // predefined modes
+        out.extend_from_slice(sequences_bitstream);
+        out
+    }
+
     #[test]
-    fn compressed_frame_with_sequences_is_unsupported() {
+    fn compressed_frame_with_sequences_decompresses() {
+        use crate::decompress::fse::FseDecoder;
+        use crate::decompress::sequences::{LITERALS_DEFAULT, MATCH_DEFAULT, OFFSET_DEFAULT};
+
+        let literals_decoder = FseDecoder::new(6, 35, LITERALS_DEFAULT).unwrap();
+        let offsets_decoder = FseDecoder::new(5, 28, OFFSET_DEFAULT).unwrap();
+        let match_decoder = FseDecoder::new(6, 52, MATCH_DEFAULT).unwrap();
+        // literals_length=2 (code 2), offset_value=4 (code 2), match_length=3 (code 0)
+        let lit_state = literals_decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == 2)
+            .unwrap();
+        let off_state = offsets_decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == 2)
+            .unwrap();
+        let match_state = match_decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == 0)
+            .unwrap();
+
+        // 1 sequence: literals_length=2, offset_value=4 (code 2, 2 extra bits = 0), match_length=3 (code 0).
+        // Bitstream layout (low address -> high): offset extras (2), match state (6),
+        // offset state (5), literals state (6), end mark (1).
+        let mut container: u64 = 0;
+        let mut bit_pos = 0u32;
+        container |= 0u64 << bit_pos; // offset extras (2 bits, value 0)
+        bit_pos += 2;
+        container |= u64::from(u32::try_from(match_state).unwrap()) << bit_pos;
+        bit_pos += 6;
+        container |= u64::from(u32::try_from(off_state).unwrap()) << bit_pos;
+        bit_pos += 5;
+        container |= u64::from(u32::try_from(lit_state).unwrap()) << bit_pos;
+        bit_pos += 6;
+        container |= 1u64 << bit_pos;
+        bit_pos += 1;
+        let mut bytes = Vec::new();
+        for i in 0..bit_pos.div_ceil(8) {
+            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
+        }
+
+        // literals "ab", sequence copies 3 bytes from offset 1 -> "abbbb"
+        let frame = compressed_frame_with_sequences(b"abbbb", b"ab", &bytes);
+        let mut d = Decompressor::new().unwrap();
+        let out = d.decompress(&frame, 5).unwrap();
+        assert_eq!(out, b"abbbb");
+    }
+
+    #[test]
+    fn compressed_frame_with_malformed_sequences_errors() {
         let mut frame = compressed_frame(b"hello");
-        // change the sequences header byte from 0 to 1 (1 sequence)
+        // change the sequences header byte from 0 to 1 (1 sequence) with no bitstream
         let n = frame.len();
         frame[n - 1] = 1;
         let mut d = Decompressor::new().unwrap();

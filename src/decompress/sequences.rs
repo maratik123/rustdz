@@ -121,15 +121,15 @@ pub fn parse_fse_table_description(src: &[u8]) -> Result<(u8, u8, Vec<i16>, usiz
 }
 
 /// Default FSE distributions (RFC 8878 §3.1.1.3.2.2).
-const LITERALS_DEFAULT: &[i16] = &[
+pub(crate) const LITERALS_DEFAULT: &[i16] = &[
     4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
     -1, -1, -1, -1,
 ];
-const MATCH_DEFAULT: &[i16] = &[
+pub(crate) const MATCH_DEFAULT: &[i16] = &[
     1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
 ];
-const OFFSET_DEFAULT: &[i16] = &[
+pub(crate) const OFFSET_DEFAULT: &[i16] = &[
     1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
 ];
 

@@ -41,12 +41,9 @@ pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8
         _ => return Err(Error::InvalidBlock),
     };
     let size = v >> 3;
-    // RLE size is a repetition count, not a buffer size, so it is not limited.
-    if kind != BlockKind::Rle {
-        let max = window_size.min(131_072);
-        if u64::from(size) > max {
-            return Err(Error::InvalidBlock);
-        }
+    let max = window_size.min(131_072);
+    if u64::from(size) > max {
+        return Err(Error::InvalidBlock);
     }
     Ok((
         Block {
@@ -87,12 +84,10 @@ mod tests {
     }
 
     #[test]
-    fn rle_block_size_not_limited_by_window_size() {
-        // RLE block size is a repetition count, not a buffer size; it may
-        // exceed min(window_size, 128 KB).
+    fn rle_block_size_exceeds_window_size_rejected() {
         let bytes = header(false, 1, 200_000);
-        let (block, _) = parse_block_header(&bytes, 100_000).unwrap();
-        assert_eq!(block.size, 200_000);
+        let err = parse_block_header(&bytes, 100_000).unwrap_err();
+        assert_matches!(err, Error::InvalidBlock);
     }
 
     #[test]

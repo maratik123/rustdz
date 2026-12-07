@@ -219,9 +219,16 @@ pub fn execute(literals: &[u8], sequences: &[Sequence]) -> Result<Vec<u8>, Error
             offset
         };
         let match_len = usize::try_from(seq.match_length).map_err(|_| Error::InvalidBlock)?;
-        for _ in 0..match_len {
-            let b = out[out.len() - offset];
-            out.push(b);
+        let start = out.len();
+        out.resize(start + match_len, 0);
+        let mut done = 0usize;
+        while done < match_len {
+            let chunk = (match_len - done).min(offset);
+            out.copy_within(
+                start + done - offset..start + done - offset + chunk,
+                start + done,
+            );
+            done += chunk;
         }
     }
     out.extend_from_slice(&literals[lit_pos..]);

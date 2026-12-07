@@ -151,9 +151,11 @@ impl<'a> StreamBitReader<'a> {
 
     /// Returns true if the stream has been consumed exactly to its end.
     ///
-    /// The reference implementation provides no explicit end-of-stream marker;
-    /// this is a heuristic: the stream is considered finished when the bit
+    /// The reference implementation provides no explicit end-of-stream marker.
+    /// This is a heuristic: the stream is considered finished when the bit
     /// reader has consumed exactly 64 bits and the pointer is back at the start.
+    /// It is not a proof that the stream is well-formed; callers must still
+    /// validate the decoded output length and the stream's total size.
     #[must_use]
     pub const fn is_end_of_stream(&self) -> bool {
         self.ptr == self.start && self.bits_consumed == 64
@@ -274,8 +276,21 @@ pub fn decode_stream_4(
     if istart4 + length4 != src.len() {
         return Err(Error::InvalidHuffmanCode);
     }
+    for (start, len) in [
+        (istart1, length1),
+        (istart2, length2),
+        (istart3, length3),
+        (istart4, length4),
+    ] {
+        let end = start.checked_add(len).ok_or(Error::InvalidHuffmanCode)?;
+        if end > src.len() {
+            return Err(Error::InvalidHuffmanCode);
+        }
+    }
     let segment_size = dst_size.div_ceil(4);
-    let mut out = Vec::with_capacity(dst_size);
+    let mut out = Vec::new();
+    out.try_reserve_exact(dst_size)
+        .map_err(Error::OutOfMemory)?;
     let mut offset = 0usize;
     for (start, len) in [
         (istart1, length1),
@@ -285,9 +300,7 @@ pub fn decode_stream_4(
     ] {
         let remaining = dst_size - offset;
         let seg_len = remaining.min(segment_size);
-        let slice = src
-            .get(start..start + len)
-            .ok_or(Error::InvalidHuffmanCode)?;
+        let slice = &src[start..start + len];
         let mut reader = StreamBitReader::new(slice)?;
         for _ in 0..seg_len {
             out.push(decoder.decode(&mut reader)?);
@@ -314,7 +327,9 @@ pub fn decode_stream(
     dst_size: usize,
 ) -> Result<Vec<u8>, Error> {
     let mut reader = StreamBitReader::new(src)?;
-    let mut out = Vec::with_capacity(dst_size);
+    let mut out = Vec::new();
+    out.try_reserve_exact(dst_size)
+        .map_err(Error::OutOfMemory)?;
     for _ in 0..dst_size {
         out.push(decoder.decode(&mut reader)?);
     }

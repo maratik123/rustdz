@@ -55,15 +55,19 @@ pub fn parse_sequences_header(src: &[u8]) -> Result<(u32, u8, &[u8]), Error> {
 
 /// Reads `n` bits (LSB-first, little-endian convention) from `src` at bit position `*pos`.
 fn read_bits(src: &[u8], pos: &mut usize, n: u32) -> Result<u32, Error> {
-    if *pos + n as usize > src.len() * 8 {
+    let n = n as usize;
+    if *pos + n > src.len() * 8 {
         return Err(Error::InvalidBlock);
     }
-    let mut value = 0u32;
-    for i in 0..n {
-        let bit = (src[(*pos + i as usize) / 8] >> ((*pos + i as usize) % 8)) & 1;
-        value |= u32::from(bit) << i;
-    }
-    *pos += n as usize;
+    let byte = *pos / 8;
+    let bit = *pos % 8;
+    let mut buf = [0u8; 4];
+    let take = (src.len() - byte).min(4);
+    buf[..take].copy_from_slice(&src[byte..byte + take]);
+    let raw = u32::from_le_bytes(buf);
+    let mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+    let value = (raw >> bit) & mask;
+    *pos += n;
     Ok(value)
 }
 
@@ -118,15 +122,19 @@ pub fn parse_literals_header(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, 
 
 /// Reads `n` bits (LSB-first) from `src` at `*pos`, mapping truncation to `InvalidHuffmanTable`.
 fn read_tree_bits(src: &[u8], pos: &mut usize, n: u32) -> Result<u32, Error> {
-    if *pos + n as usize > src.len() * 8 {
+    let n = n as usize;
+    if *pos + n > src.len() * 8 {
         return Err(Error::InvalidHuffmanTable);
     }
-    let mut value = 0u32;
-    for i in 0..n {
-        let bit = (src[(*pos + i as usize) / 8] >> ((*pos + i as usize) % 8)) & 1;
-        value |= u32::from(bit) << i;
-    }
-    *pos += n as usize;
+    let byte = *pos / 8;
+    let bit = *pos % 8;
+    let mut buf = [0u8; 4];
+    let take = (src.len() - byte).min(4);
+    buf[..take].copy_from_slice(&src[byte..byte + take]);
+    let raw = u32::from_le_bytes(buf);
+    let mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+    let value = (raw >> bit) & mask;
+    *pos += n;
     Ok(value)
 }
 

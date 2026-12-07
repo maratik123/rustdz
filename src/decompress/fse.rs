@@ -121,7 +121,7 @@ impl FseDecoder {
     ///
     /// # Errors
     /// Returns `UnexpectedEof` if the stream ends mid-symbol, `InvalidHuffmanCode` if the
-    /// stream is empty or the last byte is zero (endMark missing).
+    /// stream is empty, the last byte is zero (endMark missing), or the stream is not fully consumed.
     pub fn decode_stream(&self, src: &[u8], dst_size: usize) -> Result<Vec<u8>, Error> {
         let mut reader = StreamBitReader::new(src)?;
         let mut state = reader
@@ -137,6 +137,9 @@ impl FseDecoder {
             let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
             reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
             state = cell.new_state as usize + low_bits as usize;
+        }
+        if !reader.is_end_of_stream() {
+            return Err(Error::InvalidHuffmanCode);
         }
         Ok(out)
     }
@@ -287,6 +290,18 @@ mod tests {
         let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
         assert_matches!(
             decoder.decode_stream(&[0x01, 0x00], 3),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn trailing_bytes_rejected() {
+        let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        let symbols = [0u8, 1, 2, 0, 1];
+        let mut src = encode_fse(&decoder, &symbols);
+        src.push(0x01);
+        assert_matches!(
+            decoder.decode_stream(&src, symbols.len()),
             Err(Error::InvalidHuffmanCode)
         );
     }

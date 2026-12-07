@@ -1,0 +1,305 @@
+//! FSE decoding.
+
+use crate::Error;
+use crate::decompress::huffman::{BitReader, StreamBitReader};
+
+/// Decoding table entry.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    symbol: u8,
+    nb_bits: u8,
+    new_state: u16,
+}
+
+/// FSE decoder built from a normalized counter table.
+#[derive(Debug)]
+pub struct FseDecoder {
+    table: Vec<Cell>,
+    table_log: u8,
+}
+
+impl FseDecoder {
+    /// Builds a decoder from a normalized counter table (RFC 8878 §4.1.1).
+    ///
+    /// `normalized_counter[s]` is the probability weight of symbol `s`:
+    /// -1 means "less than 1" (low-probability symbol, single cell),
+    /// 0 means absent,
+    /// Positive values mean the symbol has that many cells.
+    /// The sum of the cell counts over all symbols must equal the table size.
+    ///
+    /// # Errors
+    /// Returns `InvalidHuffmanTable` if the table is invalid.
+    pub fn new(
+        table_log: u8,
+        max_symbol_value: u8,
+        normalized_counter: &[i16],
+    ) -> Result<Self, Error> {
+        if !(5..=12).contains(&table_log) {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        if normalized_counter.len() != usize::from(max_symbol_value) + 1 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let table_size = 1usize << table_log;
+        let mut sum = 0i64;
+        for &c in normalized_counter {
+            match c {
+                -1 => sum += 1,
+                c if c > 0 => sum += i64::from(c),
+                0 => {}
+                _ => return Err(Error::InvalidHuffmanTable),
+            }
+        }
+        if sum != i64::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)? {
+            return Err(Error::InvalidHuffmanTable);
+        }
+
+        let mut symbol_next = vec![0u16; normalized_counter.len()];
+        let mut table = vec![None; table_size];
+
+        // Lay down low-probability symbols first, one cell each from the end.
+        let mut high_threshold = table_size - 1;
+        for (s, &c) in normalized_counter.iter().enumerate() {
+            if c == -1 {
+                table[high_threshold] = Some(Cell {
+                    symbol: u8::try_from(s).map_err(|_| Error::InvalidHuffmanTable)?,
+                    nb_bits: 0,
+                    new_state: 0,
+                });
+                symbol_next[s] = 1;
+                high_threshold -= 1;
+            }
+        }
+
+        // Spread normal symbols over the remaining cells.
+        let step = (table_size >> 1) + (table_size >> 3) + 3;
+        let mut position = 0usize;
+        for (s, &c) in normalized_counter.iter().enumerate() {
+            if c > 0 {
+                for _ in 0..c {
+                    table[position] = Some(Cell {
+                        symbol: u8::try_from(s).map_err(|_| Error::InvalidHuffmanTable)?,
+                        nb_bits: 0,
+                        new_state: 0,
+                    });
+                    position = (position + step) & (table_size - 1);
+                    while position > high_threshold {
+                        position = (position + step) & (table_size - 1);
+                    }
+                }
+                symbol_next[s] = u16::try_from(c).map_err(|_| Error::InvalidHuffmanTable)?;
+            }
+        }
+        if position != 0 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+
+        // Build nb_bits and new_state.
+        let mut built = Vec::with_capacity(table_size);
+        for cell in &mut table {
+            let cell = cell.as_mut().ok_or(Error::InvalidHuffmanTable)?;
+            let next_state = symbol_next[cell.symbol as usize];
+            symbol_next[cell.symbol as usize] += 1;
+            let nb_bits = table_log
+                - u8::try_from(next_state.ilog2()).map_err(|_| Error::InvalidHuffmanTable)?;
+            cell.nb_bits = nb_bits;
+            cell.new_state = u16::try_from(
+                (u32::from(next_state) << nb_bits)
+                    - u32::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)?,
+            )
+            .map_err(|_| Error::InvalidHuffmanTable)?;
+            built.push(*cell);
+        }
+
+        Ok(Self {
+            table: built,
+            table_log,
+        })
+    }
+
+    /// Decodes `dst_size` symbols from the stream (RFC 8878 §4.1).
+    ///
+    /// # Errors
+    /// Returns `UnexpectedEof` if the stream ends mid-symbol, `InvalidHuffmanCode` if the
+    /// stream is empty or the last byte is zero (endMark missing).
+    pub fn decode_stream(&self, src: &[u8], dst_size: usize) -> Result<Vec<u8>, Error> {
+        let mut reader = StreamBitReader::new(src)?;
+        let mut state = reader
+            .peek_bits(self.table_log)
+            .ok_or(Error::UnexpectedEof)? as usize;
+        reader
+            .skip_bits(self.table_log)
+            .ok_or(Error::UnexpectedEof)?;
+        let mut out = Vec::with_capacity(dst_size);
+        for _ in 0..dst_size {
+            let cell = self.table.get(state).ok_or(Error::InvalidHuffmanCode)?;
+            out.push(cell.symbol);
+            let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+            reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+            state = cell.new_state as usize + low_bits as usize;
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::assert_matches;
+
+    fn encode_fse(decoder: &FseDecoder, symbols: &[u8]) -> Vec<u8> {
+        fn search(table: &[Cell], symbols: &[u8], states: &mut [usize], i: usize) -> bool {
+            if i == symbols.len() {
+                return true;
+            }
+            let candidates: Vec<usize> = table
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.symbol == symbols[i])
+                .map(|(st, _)| st)
+                .collect();
+            for st in candidates {
+                if i == 0 {
+                    states[i] = st;
+                    if search(table, symbols, states, i + 1) {
+                        return true;
+                    }
+                } else {
+                    let cell = &table[states[i - 1]];
+                    let range = 1usize << cell.nb_bits;
+                    if st >= cell.new_state as usize && st < cell.new_state as usize + range {
+                        states[i] = st;
+                        if search(table, symbols, states, i + 1) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        let table = &decoder.table;
+        let table_log = decoder.table_log;
+        let mut states = vec![0usize; symbols.len()];
+        assert!(
+            search(table, symbols, &mut states, 0),
+            "no valid state chain"
+        );
+        let mut low_bits = vec![0u32; symbols.len()];
+        for i in 0..symbols.len().saturating_sub(1) {
+            let cell = &table[states[i]];
+            let diff = i32::try_from(states[i + 1]).unwrap() - i32::from(cell.new_state);
+            low_bits[i] = u32::try_from(diff).unwrap();
+        }
+        let mut container: u64 = 0;
+        let mut bit_pos = 0u32;
+        for i in (0..symbols.len()).rev() {
+            container |= u64::from(low_bits[i]) << bit_pos;
+            bit_pos += u32::from(table[states[i]].nb_bits);
+        }
+        container |= u64::from(u32::try_from(states[0]).unwrap()) << bit_pos;
+        bit_pos += u32::from(table_log);
+        container |= 1u64 << bit_pos;
+        bit_pos += 1;
+        let mut bytes = Vec::new();
+        for i in 0..bit_pos / 8 {
+            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
+        }
+        if !bit_pos.is_multiple_of(8) {
+            bytes.push(u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF).unwrap());
+        }
+        bytes
+    }
+
+    #[test]
+    fn known_table_decodes_symbols() {
+        // table_log 5, symbols 0..=2, counts [4, 2, 2] -> sum 8? No: 4+2+2=8, need 32.
+        // Use counts [8, 12, 12] -> sum 32.
+        let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        let symbols = [0u8, 1, 2, 0, 1];
+        let src = encode_fse(&decoder, &symbols);
+        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        assert_eq!(out, symbols);
+    }
+
+    #[test]
+    fn single_symbol_table() {
+        let decoder = FseDecoder::new(5, 0, &[32]).unwrap();
+        let symbols = [0u8, 0, 0];
+        let src = encode_fse(&decoder, &symbols);
+        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        assert_eq!(out, symbols);
+    }
+
+    #[test]
+    fn lowprob_symbol_decodes() {
+        // one lowprob symbol (-1) plus normal symbols
+        let decoder = FseDecoder::new(5, 2, &[-1, 16, 15]).unwrap();
+        let symbols = [0u8, 1, 2, 0, 1];
+        let src = encode_fse(&decoder, &symbols);
+        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        assert_eq!(out, symbols);
+    }
+
+    #[test]
+    fn table_log_out_of_range_rejected() {
+        assert_matches!(
+            FseDecoder::new(4, 1, &[16, 16]),
+            Err(Error::InvalidHuffmanTable)
+        );
+        assert_matches!(
+            FseDecoder::new(13, 1, &[16, 16]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn counter_len_mismatch_rejected() {
+        assert_matches!(
+            FseDecoder::new(5, 2, &[16, 16]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn sum_mismatch_rejected() {
+        assert_matches!(
+            FseDecoder::new(5, 1, &[16, 15]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn too_negative_count_rejected() {
+        assert_matches!(
+            FseDecoder::new(5, 1, &[-2, 34]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn empty_stream_rejected() {
+        let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        assert_matches!(decoder.decode_stream(&[], 3), Err(Error::UnexpectedEof));
+    }
+
+    #[test]
+    fn zero_last_byte_rejected() {
+        let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        assert_matches!(
+            decoder.decode_stream(&[0x01, 0x00], 3),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn truncated_stream_rejected() {
+        let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        let symbols = [0u8, 1, 2, 0, 1];
+        let src = encode_fse(&decoder, &symbols);
+        let truncated = &src[..src.len() - 1];
+        assert_matches!(
+            decoder.decode_stream(truncated, symbols.len()),
+            Err(Error::UnexpectedEof)
+        );
+    }
+}

@@ -334,3 +334,89 @@ fn stream_single_frame_rejects_multi_frame_input_in_parts() {
     assert!(err.is_some());
     assert_eq!(out, []);
 }
+
+fn raw_frame_with_header(block_header: u32, content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&MAGIC.to_le_bytes());
+    out.push(0x20);
+    out.push(u8::try_from(content.len()).unwrap());
+    out.extend_from_slice(&block_header.to_le_bytes()[..3]);
+    out.extend_from_slice(content);
+    out
+}
+
+#[test]
+fn bulk_bad_block_type_errors() {
+    // Reserved block type (3).
+    let frame = raw_frame_with_header(1u32 | (3u32 << 1) | (1u32 << 3), b"x");
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(&frame, 1).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn bulk_bad_block_size_errors() {
+    // Raw block size exceeds window size (1 KB single segment).
+    let frame = raw_frame_with_header(1u32 | (2_000u32 << 3), b"x");
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(&frame, 2_000).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn bulk_bad_descriptor_reserved_bit_errors() {
+    let mut frame = raw_frame(b"hello", false);
+    frame[4] |= 0x08; // reserved descriptor bit
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(&frame, 5).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn bulk_bad_descriptor_dict_code_errors() {
+    // dict_code = 3 (4-byte dict ID) but missing dict ID bytes.
+    let mut frame = raw_frame(b"hello", false);
+    frame[4] = 0x20 | 0x03;
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(&frame, 5).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn bulk_truncated_mid_block_errors() {
+    let frame = raw_frame(b"hello world", false);
+    // Cut inside the raw block content (1 byte short).
+    let truncated = &frame[..frame.len() - 1];
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(truncated, 11).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn stream_truncated_mid_block_errors() {
+    let frame = raw_frame(b"hello world", false);
+    let truncated = &frame[..frame.len() - 1];
+    let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
+    let mut out = Vec::new();
+    let err = d.read_to_end(&mut out).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn bulk_trailing_garbage_after_frame_errors() {
+    let mut data = raw_frame(b"hello", false);
+    data.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+    let mut d = Decompressor::new().unwrap();
+    let err = d.decompress(&data, 5).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn stream_trailing_garbage_after_frame_errors() {
+    let mut data = raw_frame(b"hello", false);
+    data.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut out = Vec::new();
+    let err = d.read_to_end(&mut out).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}

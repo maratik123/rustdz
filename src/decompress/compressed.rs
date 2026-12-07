@@ -14,6 +14,45 @@ pub enum LiteralBlockKind {
     Treeless,
 }
 
+/// Parses a sequences section header.
+///
+/// # Errors
+/// Returns `InvalidBlock` if the header is truncated or malformed (reserved
+/// bits set).
+pub fn parse_sequences_header(src: &[u8]) -> Result<(u32, u8, &[u8]), Error> {
+    let Some(&byte0) = src.first() else {
+        return Err(Error::InvalidBlock);
+    };
+    if byte0 == 0 {
+        // No sequences: the section stops here.
+        return Ok((0, 0, &src[1..]));
+    }
+    let (number, header_len) = if byte0 < 128 {
+        (u32::from(byte0), 1usize)
+    } else if byte0 < 255 {
+        if src.len() < 2 {
+            return Err(Error::InvalidBlock);
+        }
+        (u32::from(byte0 - 128) << 8 | u32::from(src[1]), 2usize)
+    } else {
+        if src.len() < 3 {
+            return Err(Error::InvalidBlock);
+        }
+        (
+            u32::from(src[1]) + (u32::from(src[2]) << 8) + 0x7F00,
+            3usize,
+        )
+    };
+    if src.len() < header_len + 1 {
+        return Err(Error::InvalidBlock);
+    }
+    let modes = src[header_len];
+    if modes & 0x03 != 0 {
+        return Err(Error::InvalidBlock);
+    }
+    Ok((number, modes, &src[header_len + 1..]))
+}
+
 /// Reads `n` bits (LSB-first, little-endian convention) from `src` at bit position `*pos`.
 fn read_bits(src: &[u8], pos: &mut usize, n: u32) -> Result<u32, Error> {
     if *pos + n as usize > src.len() * 8 {
@@ -615,5 +654,96 @@ mod tests {
             decode_compressed_literals(&src, 4, compressed_size),
             Err(Error::UnexpectedEof)
         );
+    }
+}
+
+#[cfg(test)]
+mod sequences_header_tests {
+    use super::*;
+    use std::assert_matches;
+
+    #[test]
+    fn one_byte_number_of_sequences() {
+        // byte0 = 5 (< 128), modes byte: literals=0, offsets=1, match=2, reserved=0
+        let modes = (1u8 << 4) | (2u8 << 2);
+        let src = vec![5, modes];
+        let (n, m, rest) = parse_sequences_header(&src).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(m, modes);
+        assert_eq!(rest, []);
+    }
+
+    #[test]
+    fn two_byte_number_of_sequences() {
+        // byte0 = 128 + 1 = 129 (< 255), byte1 = 0x42
+        // number = ((129 - 128) << 8) + 0x42 = 0x142 = 322
+        let modes = (2u8 << 6) | (3u8 << 2);
+        let src = vec![129, 0x42, modes];
+        let (n, m, rest) = parse_sequences_header(&src).unwrap();
+        assert_eq!(n, 0x142);
+        assert_eq!(m, modes);
+        assert_eq!(rest, []);
+    }
+
+    #[test]
+    fn three_byte_number_of_sequences() {
+        // byte0 = 255, byte1 = 0x01, byte2 = 0x02
+        // number = 0x01 + (0x02 << 8) + 0x7F00 = 0x7F01 + 0x200 = 0x7F01 + 512
+        // = 32513 + 512 = 33025
+        let modes = (3u8 << 6) | (2u8 << 4) | (1u8 << 2);
+        let src = vec![255, 0x01, 0x02, modes];
+        let (n, m, rest) = parse_sequences_header(&src).unwrap();
+        assert_eq!(n, 0x01 + (0x02u32 << 8) + 0x7F00);
+        assert_eq!(m, modes);
+        assert_eq!(rest, []);
+    }
+
+    #[test]
+    fn modes_byte_layout() {
+        // literals=3 (bits 7-6), offsets=2 (bits 5-4), match=1 (bits 3-2), reserved=0
+        let modes = (3u8 << 6) | (2u8 << 4) | (1u8 << 2);
+        let src = vec![1, modes];
+        let (_, m, _) = parse_sequences_header(&src).unwrap();
+        assert_eq!((m >> 6) & 0x3, 3);
+        assert_eq!((m >> 4) & 0x3, 2);
+        assert_eq!((m >> 2) & 0x3, 1);
+        assert_eq!(m & 0x3, 0);
+    }
+
+    #[test]
+    fn reserved_bits_rejected() {
+        let src = vec![1, 0x01]; // reserved bit set
+        assert_matches!(parse_sequences_header(&src), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn truncated_header_rejected() {
+        assert_matches!(parse_sequences_header(&[]), Err(Error::InvalidBlock));
+        // byte0 = 129 needs 2 bytes for number + 1 mode byte
+        assert_matches!(parse_sequences_header(&[129]), Err(Error::InvalidBlock));
+        assert_matches!(
+            parse_sequences_header(&[129, 0x42]),
+            Err(Error::InvalidBlock)
+        );
+        // byte0 = 255 needs 3 bytes for number + 1 mode byte
+        assert_matches!(
+            parse_sequences_header(&[255, 0x01]),
+            Err(Error::InvalidBlock)
+        );
+    }
+
+    #[test]
+    fn zero_sequences_stops_section() {
+        let src = vec![0, 0xAA, 0xBB];
+        let (n, _, rest) = parse_sequences_header(&src).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(rest, &[0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn rest_points_past_header() {
+        let src = vec![5, 0x00, 0x11, 0x22];
+        let (_, _, rest) = parse_sequences_header(&src).unwrap();
+        assert_eq!(rest, &[0x11, 0x22]);
     }
 }

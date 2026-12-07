@@ -159,6 +159,15 @@ impl<'a> StreamBitReader<'a> {
         self.ptr == self.start && self.bits_consumed == 64
     }
 
+    /// Returns the unconsumed head bytes of the stream (the bytes not yet read).
+    ///
+    /// The stream is stored in reverse order, so consumed bytes are the tail
+    /// `src[ptr..]`; the head `src[..ptr]` is untouched.
+    #[must_use]
+    pub fn remaining(&self) -> &'a [u8] {
+        &self.src[..self.ptr]
+    }
+
     fn reload(&mut self) -> Result<StreamStatus, Error> {
         if self.bits_consumed > 64 {
             return Ok(StreamStatus::Overflow);
@@ -603,6 +612,20 @@ mod tests {
             decode_stream_4(&decoder, &src, 8),
             Err(Error::InvalidHuffmanCode)
         );
+    }
+
+    #[test]
+    fn remaining_returns_unconsumed_head() {
+        let src = vec![
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+            0x0F, 0x80,
+        ];
+        let mut reader = StreamBitReader::new(&src).unwrap();
+        assert_eq!(reader.remaining(), &src[..8]);
+        reader.skip_bits(63).unwrap();
+        assert_eq!(reader.remaining(), &src[..8]);
+        reader.skip_bits(1).unwrap();
+        assert_eq!(reader.remaining(), &src[..0]);
     }
 
     #[test]

@@ -230,7 +230,7 @@ pub fn decode_sequences(
         return Err(Error::InvalidHuffmanCode);
     }
 
-    Ok((sequences, &[]))
+    Ok((sequences, reader.remaining()))
 }
 
 fn build_decoder(

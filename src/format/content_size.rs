@@ -56,10 +56,13 @@ pub fn parse_content_size(
             _ => Err(Error::InvalidContentSize),
         },
         2 => match bytes {
-            [b0, b1, b2, b3, bytes @ ..] => Ok((
-                Some(u64::from(u32::from_le_bytes([*b0, *b1, *b2, *b3]))),
-                bytes,
-            )),
+            [b0, b1, b2, b3, bytes @ ..] => {
+                let v = u64::from(u32::from_le_bytes([*b0, *b1, *b2, *b3]));
+                if v < FCS_4BYTE_MIN {
+                    return Err(Error::InvalidContentSize);
+                }
+                Ok((Some(v), bytes))
+            }
             _ => Err(Error::InvalidContentSize),
         },
         3 => match bytes {
@@ -92,6 +95,8 @@ pub fn write_content_size(
         0..FCS_2BYTE_MIN => {
             if single_segment {
                 out.push(u8::try_from(s).map_err(Error::ContentSizeOutOfRange)?);
+            } else {
+                return Err(Error::InvalidContentSize);
             }
         }
         FCS_2BYTE_MIN..FCS_4BYTE_MIN => {
@@ -159,12 +164,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_four_byte() {
+    fn parse_four_byte_below_min_errors() {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&[0xFF, 0xFF]);
+        assert_matches!(
+            parse_content_size(false, 2, &b),
+            Err(Error::InvalidContentSize)
+        );
+    }
+
+    #[test]
+    fn parse_four_byte() {
+        let v = 65536 + 256u32;
+        let b = v.to_le_bytes();
         assert_eq!(
             parse_content_size(false, 2, &b).unwrap(),
-            (Some(65535), &[][..])
+            (Some(u64::from(v)), &[][..])
         );
     }
 
@@ -223,9 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn write_small_non_single_segment_appends_nothing() {
+    fn write_small_non_single_segment_errors() {
         let mut out = Vec::new();
-        write_content_size(Some(42), false, &mut out).unwrap();
+        assert_matches!(
+            write_content_size(Some(42), false, &mut out),
+            Err(Error::InvalidContentSize)
+        );
         assert_eq!(out, []);
     }
 

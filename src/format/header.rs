@@ -104,7 +104,10 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
 /// Returns an error if the header cannot be encoded.
 pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error> {
     if header.single_segment {
-        if header.content_size.is_none() {
+        let Some(size) = header.content_size else {
+            return Err(Error::InvalidHeader);
+        };
+        if header.window_size != size {
             return Err(Error::InvalidHeader);
         }
     } else {
@@ -248,6 +251,19 @@ mod tests {
         let (parsed, rest) = parse_header(&out).unwrap();
         assert_eq!(rest, []);
         assert_eq!(parsed, h);
+    }
+
+    #[test]
+    fn write_rejects_single_segment_window_size_mismatch() {
+        let h = FrameHeader {
+            window_size: 100,
+            single_segment: true,
+            checksum: false,
+            content_size: Some(42),
+            dict_id: None,
+        };
+        let mut out = Vec::new();
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
 
     #[test]

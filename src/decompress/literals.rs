@@ -7,7 +7,7 @@ use crate::Error;
 pub struct Sequence {
     /// Number of literal bytes to copy from the literals section.
     pub literals_length: u32,
-    /// Raw offset value (1–3 are repeat codes, not yet supported).
+    /// Raw offset value (1–3 are repeat codes).
     pub offset_value: u32,
     /// Number of bytes to copy from the previous output.
     pub match_length: u32,
@@ -111,6 +111,79 @@ pub const fn offset_value(code: u8, extra_bits: u32) -> Result<u32, Error> {
     Ok((1u32 << code) + extra_bits)
 }
 
+/// Recency-ordered repeat offsets (`Repeated_Offset1/2/3`).
+///
+/// First block starts with RO1=1, RO2=4, RO3=8 (RFC 8878 §3.1.1.5).
+#[derive(Debug, Clone, Copy)]
+struct RepeatOffsets {
+    ro1: u32,
+    ro2: u32,
+    ro3: u32,
+}
+
+impl RepeatOffsets {
+    const fn new() -> Self {
+        Self {
+            ro1: 1,
+            ro2: 4,
+            ro3: 8,
+        }
+    }
+
+    /// Returns the offset used for a repeat code, and updates the history.
+    ///
+    /// # Errors
+    /// Returns `InvalidBlock` if the derived offset is 0 or exceeds the output produced so far.
+    fn resolve(
+        &mut self,
+        offset_value: u32,
+        literals_length: u32,
+        out_len: usize,
+    ) -> Result<usize, Error> {
+        let lit0 = literals_length == 0;
+        let used = match offset_value {
+            1 => {
+                // ofBits == 0: offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset.
+                let used = if lit0 { self.ro2 } else { self.ro1 };
+                if lit0 {
+                    self.ro2 = self.ro1;
+                    self.ro1 = used;
+                }
+                used
+            }
+            2 | 3 => {
+                // ofBits == 1: internal offset = 1 + ll0 + bit; temp = (internal==3) ? RO1 - 1 : prevOffset[internal].
+                let bit = offset_value - 2;
+                let internal = 1 + u32::from(lit0) + bit;
+                let temp = if internal == 3 {
+                    self.ro1.saturating_sub(1)
+                } else {
+                    match internal {
+                        1 => self.ro2,
+                        2 => self.ro3,
+                        _ => return Err(Error::InvalidBlock),
+                    }
+                };
+                if temp == 0 {
+                    return Err(Error::InvalidBlock);
+                }
+                if internal != 1 {
+                    self.ro3 = self.ro2;
+                }
+                self.ro2 = self.ro1;
+                self.ro1 = temp;
+                temp
+            }
+            _ => return Err(Error::InvalidBlock),
+        };
+        let offset = usize::try_from(used).map_err(|_| Error::InvalidBlock)?;
+        if offset == 0 || offset > out_len {
+            return Err(Error::InvalidBlock);
+        }
+        Ok(offset)
+    }
+}
+
 /// Executes sequences against `literals`, producing the block output.
 ///
 /// Remaining literals after the last sequence are appended at the end.
@@ -118,10 +191,10 @@ pub const fn offset_value(code: u8, extra_bits: u32) -> Result<u32, Error> {
 /// # Errors
 /// Returns `InvalidBlock` if literals are overrun, the offset exceeds the
 /// output produced so far, or the match length is out of range.
-/// Returns `Unsupported` if an offset is a repeat code (1–3).
 pub fn execute(literals: &[u8], sequences: &[Sequence]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     let mut lit_pos = 0usize;
+    let mut repeat = RepeatOffsets::new();
     for seq in sequences {
         let need = usize::try_from(seq.literals_length).map_err(|_| Error::InvalidBlock)?;
         if lit_pos + need > literals.len() {
@@ -129,13 +202,19 @@ pub fn execute(literals: &[u8], sequences: &[Sequence]) -> Result<Vec<u8>, Error
         }
         out.extend_from_slice(&literals[lit_pos..lit_pos + need]);
         lit_pos += need;
-        if seq.offset_value <= 3 {
-            return Err(Error::Unsupported);
-        }
-        let offset = usize::try_from(seq.offset_value - 3).map_err(|_| Error::InvalidBlock)?;
-        if offset > out.len() {
-            return Err(Error::InvalidBlock);
-        }
+        let offset = if seq.offset_value <= 3 {
+            repeat.resolve(seq.offset_value, seq.literals_length, out.len())?
+        } else {
+            let offset = usize::try_from(seq.offset_value - 3).map_err(|_| Error::InvalidBlock)?;
+            if offset > out.len() {
+                return Err(Error::InvalidBlock);
+            }
+            // Shift back: RO1 <- used offset, RO2 <- old RO1, RO3 <- old RO2.
+            repeat.ro3 = repeat.ro2;
+            repeat.ro2 = repeat.ro1;
+            repeat.ro1 = seq.offset_value - 3;
+            offset
+        };
         let match_len = usize::try_from(seq.match_length).map_err(|_| Error::InvalidBlock)?;
         for _ in 0..match_len {
             let b = out[out.len() - offset];
@@ -261,12 +340,164 @@ mod tests {
     }
 
     #[test]
-    fn execute_repeat_code_unsupported() {
+    fn execute_repeat_code_1_uses_repeated_offset1() {
+        // First block: RO1=1, RO2=4, RO3=8. 2 literals "ab", offset_value 1, lit_len>0 => offset RO1=1.
+        let seq = Sequence {
+            literals_length: 2,
+            offset_value: 1,
+            match_length: 3,
+        };
+        let out = execute(b"ab", &[seq]).unwrap();
+        assert_eq!(out, b"abbbb".to_vec());
+    }
+
+    #[test]
+    fn execute_repeat_code_2_uses_repeated_offset2() {
+        // First block: RO1=1, RO2=4, RO3=8. 4 literals "abcd", offset_value 2, lit_len>0 => internal offset 1, temp = RO2 = 4.
+        let seq = Sequence {
+            literals_length: 4,
+            offset_value: 2,
+            match_length: 2,
+        };
+        let out = execute(b"abcd", &[seq]).unwrap();
+        assert_eq!(out, b"abcdab".to_vec());
+    }
+
+    #[test]
+    fn execute_repeat_code_3_uses_repeated_offset3() {
+        // First block: RO1=1, RO2=4, RO3=8. 8 literals "12345678", offset_value 3, lit_len>0 => internal offset 2, temp = RO3 = 8.
+        let seq = Sequence {
+            literals_length: 8,
+            offset_value: 3,
+            match_length: 2,
+        };
+        let out = execute(b"12345678", &[seq]).unwrap();
+        assert_eq!(out, b"1234567812".to_vec());
+    }
+
+    #[test]
+    fn execute_repeat_code_1_literals_length_zero_uses_repeated_offset2() {
+        // Seq 1: 4 literals "abcd", offset_value 4 (>3) => offset 1, match 2. History: RO1=1, RO2=1, RO3=4.
+        // Seq 2: 0 literals, offset_value 1, lit_len==0 => offset RO2 = 1. History: RO1=1, RO2=1, RO3=4.
+        let seqs = [
+            Sequence {
+                literals_length: 4,
+                offset_value: 4,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 1,
+                match_length: 2,
+            },
+        ];
+        let out = execute(b"abcd", &seqs).unwrap();
+        // "abcd" + copy 2 from offset 1 ("d","d") = "abcddd"; + copy 2 from offset 1 ("d","d") = "abcddddd"
+        assert_eq!(out, b"abcddddd".to_vec());
+    }
+
+    #[test]
+    fn execute_repeat_code_3_literals_length_zero_uses_repeated_offset1_minus_one() {
+        // Seq 1: 4 literals "abcd", offset_value 7 (>3) => offset 4, match 2. History: RO1=4, RO2=1, RO3=4.
+        // Seq 2: 0 literals, offset_value 3, lit_len==0 => internal offset 3, temp = RO1 - 1 = 3.
+        let seqs = [
+            Sequence {
+                literals_length: 4,
+                offset_value: 7,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 3,
+                match_length: 2,
+            },
+        ];
+        let out = execute(b"abcd", &seqs).unwrap();
+        // "abcd" + copy 2 from offset 4 ("a","b") = "abcdab"; + copy 2 from offset 3 ("d","a") = "abcdabda"
+        assert_eq!(out, b"abcdabda".to_vec());
+    }
+
+    #[test]
+    fn execute_repeat_code_recency_rotation() {
+        // Seq 1: 4 literals "abcd", offset_value 4 (>3) => offset 1, match 2. History: RO1=1, RO2=1, RO3=4.
+        // Seq 2: 0 literals, offset_value 2, lit_len==0 => internal offset 2, temp = RO3 = 4. History: RO1=4, RO2=1, RO3=1.
+        // Seq 3: 0 literals, offset_value 1, lit_len>0? No, lit_len==0 => offset RO2 = 1. History: RO1=1, RO2=4, RO3=1.
+        let seqs = [
+            Sequence {
+                literals_length: 4,
+                offset_value: 4,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 2,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 1,
+                match_length: 2,
+            },
+        ];
+        let out = execute(b"abcd", &seqs).unwrap();
+        // "abcd" + copy 2 from offset 1 ("d","d") = "abcddd"; + copy 2 from offset 4 ("c","d") = "abcddcd"; + copy 2 from offset 1 ("d","d") = "abcdddcddd"
+        assert_eq!(out, b"abcdddcddd".to_vec());
+    }
+
+    #[test]
+    fn execute_mixed_repeat_and_regular_sequences() {
+        // Seq 1: 4 literals "abcd", offset_value 4 (>3) => offset 1, match 2. History: RO1=1, RO2=1, RO3=4.
+        // Seq 2: 0 literals, offset_value 1, lit_len==0 => offset RO2 = 1. History: RO1=1, RO2=1, RO3=4.
+        // Seq 3: 0 literals, offset_value 4 (>3) => offset 1, match 2. History: RO1=1, RO2=1, RO3=1.
+        let seqs = [
+            Sequence {
+                literals_length: 4,
+                offset_value: 4,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 1,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 4,
+                match_length: 2,
+            },
+        ];
+        let out = execute(b"abcd", &seqs).unwrap();
+        // "abcd" + "dd" = "abcddd"; + "dd" = "abcdddd"; + "dd" = "abcddddddd"
+        assert_eq!(out, b"abcddddddd".to_vec());
+    }
+
+    #[test]
+    fn execute_repeat_code_offset_too_large_errors() {
+        // First block: RO1=1, RO2=4, RO3=8. 1 literal "a", offset_value 3, lit_len>0 => offset RO3 = 8 > 1 => error.
         let seq = Sequence {
             literals_length: 1,
-            offset_value: 2,
+            offset_value: 3,
             match_length: 1,
         };
-        assert_matches!(execute(&[1, 2, 3], &[seq]), Err(Error::Unsupported));
+        assert_matches!(execute(b"a", &[seq]), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn execute_repeat_code_zero_offset_errors() {
+        // Seq 1: 4 literals "abcd", offset_value 4 (>3) => offset 1, match 2. History: RO1=1, RO2=1, RO3=4.
+        // Seq 2: 0 literals, offset_value 3, lit_len==0 => internal offset 3, temp = RO1 - 1 = 0 => error.
+        let seqs = [
+            Sequence {
+                literals_length: 4,
+                offset_value: 4,
+                match_length: 2,
+            },
+            Sequence {
+                literals_length: 0,
+                offset_value: 3,
+                match_length: 1,
+            },
+        ];
+        assert_matches!(execute(b"abcd", &seqs), Err(Error::InvalidBlock));
     }
 }

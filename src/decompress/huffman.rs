@@ -150,6 +150,10 @@ impl<'a> StreamBitReader<'a> {
     }
 
     /// Returns true if the stream has been consumed exactly to its end.
+    ///
+    /// The reference implementation provides no explicit end-of-stream marker;
+    /// this is a heuristic: the stream is considered finished when the bit
+    /// reader has consumed exactly 64 bits and the pointer is back at the start.
     #[must_use]
     pub const fn is_end_of_stream(&self) -> bool {
         self.ptr == self.start && self.bits_consumed == 64

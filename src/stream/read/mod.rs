@@ -126,6 +126,9 @@ pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>,
         let frame_len = decompress_frame(rest, &mut out)?;
         rest = &rest[frame_len..];
         if single_frame {
+            if !rest.is_empty() {
+                return Err(Error::InvalidHeader);
+            }
             break;
         }
     }
@@ -142,6 +145,7 @@ pub struct Decoder<'a, R> {
     single_frame: bool,
     output: Option<Vec<u8>>,
     pos: usize,
+    frame_complete: bool,
     _marker: PhantomData<&'a ()>,
 }
 
@@ -167,6 +171,7 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
             single_frame: false,
             output: None,
             pos: 0,
+            frame_complete: false,
             _marker: PhantomData,
         })
     }
@@ -193,6 +198,7 @@ impl<R: BufRead> Decoder<'static, R> {
             single_frame: false,
             output: None,
             pos: 0,
+            frame_complete: false,
             _marker: PhantomData,
         })
     }
@@ -223,6 +229,7 @@ impl<R: BufRead> Decoder<'static, R> {
             single_frame: false,
             output: None,
             pos: 0,
+            frame_complete: false,
             _marker: PhantomData,
         })
     }
@@ -236,6 +243,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             single_frame: false,
             output: None,
             pos: 0,
+            frame_complete: false,
             _marker: PhantomData,
         }
     }
@@ -284,6 +292,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             single_frame: false,
             output: None,
             pos: 0,
+            frame_complete: false,
             _marker: PhantomData,
         })
     }
@@ -320,6 +329,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             single_frame: false,
             output: None,
             pos: 0,
+            frame_complete: false,
             _marker: PhantomData,
         })
     }
@@ -353,7 +363,13 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the remaining input cannot be consumed.
-    pub const fn finish_frame(&mut self) -> io::Result<()> {
+    pub fn finish_frame(&mut self) -> io::Result<()> {
+        if !self.frame_complete {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "frame is not finished",
+            ));
+        }
         Ok(())
     }
 
@@ -380,11 +396,15 @@ impl<R: BufRead> Read for Decoder<'_, R> {
             return Ok(0);
         };
         if self.pos >= out.len() {
+            self.frame_complete = true;
             return Ok(0);
         }
         let n = buf.len().min(out.len() - self.pos);
         buf[..n].copy_from_slice(&out[self.pos..self.pos + n]);
         self.pos += n;
+        if self.pos >= out.len() {
+            self.frame_complete = true;
+        }
         Ok(n)
     }
 
@@ -610,9 +630,17 @@ mod tests {
     }
 
     #[test]
-    fn single_frame_stops_after_first_frame() {
+    fn single_frame_rejects_multi_frame_input() {
         let mut data = raw_frame(b"first", false);
         data.extend_from_slice(&raw_frame(b"second", false));
+        let mut d = Decoder::new(io::Cursor::new(data)).unwrap().single_frame();
+        let mut out = Vec::new();
+        assert!(d.read_to_end(&mut out).is_err());
+    }
+
+    #[test]
+    fn single_frame_accepts_single_frame_input() {
+        let data = raw_frame(b"first", false);
         let mut d = Decoder::new(io::Cursor::new(data)).unwrap().single_frame();
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
@@ -627,6 +655,13 @@ mod tests {
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"real");
+    }
+
+    #[test]
+    fn finish_frame_errors_when_frame_not_complete() {
+        let frame = raw_frame(b"data", false);
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        assert!(d.finish_frame().is_err());
     }
 
     #[test]

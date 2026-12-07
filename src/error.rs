@@ -48,7 +48,6 @@ impl From<Error> for std::io::Error {
     fn from(e: Error) -> Self {
         let kind = match e {
             Error::OutOfMemory(_) => std::io::ErrorKind::OutOfMemory,
-            Error::Unsupported => std::io::ErrorKind::Unsupported,
             _ => std::io::ErrorKind::InvalidData,
         };
         Self::new(kind, e)
@@ -110,5 +109,16 @@ mod tests {
         assert_matches!(e, Error::InvalidHeaderConversion(_));
         let e = Error::ContentSizeOutOfRange(try_from_err());
         assert_matches!(e, Error::ContentSizeOutOfRange(_));
+    }
+}
+
+#[cfg(test)]
+mod unsupported_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_maps_to_invalid_data() {
+        let io = std::io::Error::from(Error::Unsupported);
+        assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
     }
 }

@@ -1,7 +1,6 @@
 //! Bulk decompressor.
 
 use std::io;
-use std::marker::PhantomData;
 
 use crate::decompress::block::{BlockKind, parse_block_header};
 use crate::decompress::compressed::{
@@ -128,7 +127,6 @@ fn decompress_all(data: &[u8]) -> Result<Vec<u8>, Error> {
 pub struct Decompressor<'a> {
     dictionary: Vec<u8>,
     prepared: Option<&'a DecoderDictionary<'a>>,
-    _marker: PhantomData<&'a [u8]>,
 }
 
 impl Decompressor<'static> {

@@ -27,7 +27,7 @@ pub struct Block {
 /// Parses a 3-byte block header from `bytes`.
 ///
 /// # Errors
-/// Returns an error if the bytes are too short, the block type is reserved, or the size exceeds `min(window_size, 128 KB)`.
+/// Returns an error if the bytes are too short, the block type is reserved, or a raw/compressed block size exceeds `min(window_size, 128 KB)`.
 pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8]), Error> {
     let [b0, b1, b2, rest @ ..] = bytes else {
         return Err(Error::InvalidBlock);
@@ -41,9 +41,12 @@ pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8
         _ => return Err(Error::InvalidBlock),
     };
     let size = v >> 3;
-    let max = window_size.min(131_072);
-    if u64::from(size) > max {
-        return Err(Error::InvalidBlock);
+    // RLE size is a repetition count, not a buffer size, so it is not limited.
+    if kind != BlockKind::Rle {
+        let max = window_size.min(131_072);
+        if u64::from(size) > max {
+            return Err(Error::InvalidBlock);
+        }
     }
     Ok((
         Block {
@@ -81,6 +84,15 @@ mod tests {
         let (block, _) = parse_block_header(&bytes, 1 << 20).unwrap();
         assert_eq!(block.kind, BlockKind::Rle);
         assert_eq!(block.size, 42);
+    }
+
+    #[test]
+    fn rle_block_size_not_limited_by_window_size() {
+        // RLE block size is a repetition count, not a buffer size; it may
+        // exceed min(window_size, 128 KB).
+        let bytes = header(false, 1, 200_000);
+        let (block, _) = parse_block_header(&bytes, 100_000).unwrap();
+        assert_eq!(block.size, 200_000);
     }
 
     #[test]

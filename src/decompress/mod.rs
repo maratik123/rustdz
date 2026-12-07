@@ -1,6 +1,8 @@
 //! Decompression.
 
 pub mod block;
+/// Literals section header parsing and raw/RLE literals decoding.
+pub mod compressed;
 pub mod fse;
 pub mod huffman;
 pub mod literals;

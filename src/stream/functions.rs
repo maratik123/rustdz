@@ -2,10 +2,10 @@
 
 use std::io;
 
+use crate::decompress::frame::decompress_all as decompress_all_data;
 use crate::format::header::parse_header;
 use crate::format::magic::check_magic;
 use crate::io_map::map_error_code;
-use crate::stream::read::decompress_all as decompress_all_data;
 
 /// Decompresses a frame and returns the decompressed size, if recorded.
 #[must_use]

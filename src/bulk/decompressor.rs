@@ -1,132 +1,17 @@
 //! Bulk decompressor.
 
 use std::io;
+use std::marker::PhantomData;
 
-use crate::decompress::block::{BlockKind, parse_block_header};
-use crate::decompress::compressed::{
-    LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
-    decode_treeless_literals, parse_literals_header, parse_sequences_header,
-};
-use crate::decompress::literals::execute as execute_literals;
-use crate::decompress::sequences::decode_sequences;
+use crate::decompress::frame::{decompress_all, upper_bound};
 use crate::dict::DecoderDictionary;
 use crate::error::Error;
-use crate::format::checksum::{parse_checksum, verify_checksum};
-use crate::format::header::parse_header;
-use crate::format::magic::check_magic;
 use crate::io_map::{map_error_code, vec_with_capacity};
-
-/// Skippable frame magic range (RFC 8878 §3.1.2): `0x184D_2A50`–`0x184D_2A5F`.
-const SKIPPABLE_MAGIC_MIN: u32 = 0x184D_2A50;
-const SKIPPABLE_MAGIC_MAX: u32 = 0x184D_2A5F;
-
-fn skippable_magic(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    if (SKIPPABLE_MAGIC_MIN..=SKIPPABLE_MAGIC_MAX).contains(&magic) {
-        Some(magic)
-    } else {
-        None
-    }
-}
-
-fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
-    check_magic(data)?;
-    let (header, mut rest) = parse_header(&data[4..])?;
-    let start = out.len();
-    loop {
-        let (block, rest2) = parse_block_header(rest, header.window_size)?;
-        rest = rest2;
-        match block.kind {
-            BlockKind::Raw => {
-                let size = block.size as usize;
-                if rest.len() < size {
-                    return Err(Error::InvalidBlock);
-                }
-                out.extend_from_slice(&rest[..size]);
-                rest = &rest[size..];
-            }
-            BlockKind::Rle => {
-                let Some(&byte) = rest.first() else {
-                    return Err(Error::InvalidBlock);
-                };
-                rest = &rest[1..];
-                out.extend(std::iter::repeat_n(byte, block.size as usize));
-            }
-            BlockKind::Compressed => {
-                let (lit_kind, regenerated, compressed, lit_rest) =
-                    parse_literals_header(rest).map_err(|_| Error::InvalidBlock)?;
-                let (literals, seq_rest) = match lit_kind {
-                    LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
-                    LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
-                    LiteralBlockKind::Compressed => {
-                        decode_compressed_literals(lit_rest, regenerated, compressed)
-                    }
-                    LiteralBlockKind::Treeless => {
-                        decode_treeless_literals(lit_rest, regenerated, compressed)
-                    }
-                }
-                .map_err(|_| Error::InvalidBlock)?;
-                let (seq_count, modes, seq_rest) =
-                    parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-                let (sequences, seq_rest_after) = if seq_count == 0 {
-                    (Vec::new(), seq_rest)
-                } else {
-                    let (sequences, rest) = decode_sequences(seq_rest, seq_count, modes)?;
-                    let consumed = seq_rest.len() - rest.len();
-                    (sequences, &seq_rest[consumed..])
-                };
-                let block_out =
-                    execute_literals(&literals, &sequences).map_err(|_| Error::InvalidBlock)?;
-                out.extend_from_slice(&block_out);
-                rest = seq_rest_after;
-            }
-        }
-        if block.last_block {
-            break;
-        }
-    }
-    if header.checksum {
-        let expected = parse_checksum(rest)?;
-        verify_checksum(&out[start..], expected)?;
-        rest = &rest[4..];
-    }
-    if let Some(size) = header.content_size
-        && (out.len() - start) as u64 != size
-    {
-        return Err(Error::InvalidHeader);
-    }
-    Ok(data.len() - rest.len())
-}
-
-fn decompress_all(data: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    let mut rest = data;
-    while !rest.is_empty() {
-        if skippable_magic(rest).is_some() {
-            if rest.len() < 8 {
-                return Err(Error::InvalidHeader);
-            }
-            let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-            if rest.len() < 8 + size {
-                return Err(Error::InvalidHeader);
-            }
-            rest = &rest[8 + size..];
-            continue;
-        }
-        let frame_len = decompress_frame(rest, &mut out)?;
-        rest = &rest[frame_len..];
-    }
-    Ok(out)
-}
 
 /// A bulk decompressor.
 #[derive(Default)]
 pub struct Decompressor<'a> {
-    dictionary: Vec<u8>,
-    prepared: Option<&'a DecoderDictionary<'a>>,
+    _marker: PhantomData<&'a ()>,
 }
 
 impl Decompressor<'static> {
@@ -141,57 +26,57 @@ impl Decompressor<'static> {
 
     /// Creates a new zstd decompressor, using the given dictionary.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_dictionary(dictionary: &[u8]) -> io::Result<Self> {
-        let mut d = Self::default();
-        d.set_dictionary(dictionary)?;
-        Ok(d)
+    /// Always returns an error (not implemented).
+    pub fn with_dictionary(_dictionary: &[u8]) -> io::Result<Self> {
+        Err(map_error_code(Error::Unsupported))
     }
 }
 
 impl<'a> Decompressor<'a> {
     /// Creates a new decompressor using an existing `DecoderDictionary`.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_prepared_dictionary<'b>(dictionary: &'a DecoderDictionary<'b>) -> io::Result<Self>
+    /// Always returns an error (not implemented).
+    pub fn with_prepared_dictionary<'b>(_dictionary: &'a DecoderDictionary<'b>) -> io::Result<Self>
     where
         'b: 'a,
     {
-        let mut d = Self::default();
-        d.set_prepared_dictionary(dictionary)?;
-        Ok(d)
+        Err(map_error_code(Error::Unsupported))
     }
 
     /// Changes the dictionary used by this decompressor.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the dictionary cannot be loaded.
-    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> io::Result<()> {
-        self.dictionary = dictionary.to_vec();
-        self.prepared = None;
-        Ok(())
+    /// Always returns an error (not implemented).
+    pub fn set_dictionary(&mut self, _dictionary: &[u8]) -> io::Result<()> {
+        Err(map_error_code(Error::Unsupported))
     }
 
     /// Changes the dictionary used by this decompressor.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the dictionary cannot be loaded.
+    /// Always returns an error (not implemented).
     pub fn set_prepared_dictionary<'b>(
         &mut self,
-        dictionary: &'a DecoderDictionary<'b>,
+        _dictionary: &'a DecoderDictionary<'b>,
     ) -> io::Result<()>
     where
         'b: 'a,
     {
-        self.dictionary = Vec::new();
-        self.prepared = Some(dictionary);
-        Ok(())
+        Err(map_error_code(Error::Unsupported))
     }
 
     /// Decompresses a single block of data to the given destination buffer.
@@ -206,7 +91,7 @@ impl<'a> Decompressor<'a> {
         source: &[u8],
         destination: &mut [u8],
     ) -> io::Result<usize> {
-        let out = decompress_all(source).map_err(map_error_code)?;
+        let out = decompress_all(source, false).map_err(map_error_code)?;
         if out.len() > destination.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -225,7 +110,7 @@ impl<'a> Decompressor<'a> {
     ///
     /// Returns an error if the data exceeds `capacity` or is invalid.
     pub fn decompress(&mut self, data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
-        if let Some(exact) = Self::upper_bound(data)
+        if let Some(exact) = upper_bound(data)
             && exact > capacity
         {
             return Err(io::Error::new(
@@ -234,15 +119,17 @@ impl<'a> Decompressor<'a> {
             ));
         }
         let _ = vec_with_capacity(capacity)?;
-        let out = decompress_all(data).map_err(map_error_code)?;
+        let out = decompress_all(data, false).map_err(map_error_code)?;
         Ok(out)
     }
 
     /// Sets a decompression parameter for this decompressor.
     ///
+    /// No-op — parameters land in Phase 5; this always succeeds.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the parameter is invalid.
+    /// Never returns an error.
     pub fn set_parameter<P>(&mut self, _parameter: P) -> io::Result<()> {
         Ok(())
     }
@@ -252,53 +139,7 @@ impl<'a> Decompressor<'a> {
     /// Returns `None` if the size cannot be determined.
     #[must_use]
     pub fn upper_bound(data: &[u8]) -> Option<usize> {
-        let mut total = 0u64;
-        let mut rest = data;
-        while !rest.is_empty() {
-            if skippable_magic(rest).is_some() {
-                if rest.len() < 8 {
-                    return None;
-                }
-                let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-                if rest.len() < 8 + size {
-                    return None;
-                }
-                rest = &rest[8 + size..];
-                continue;
-            }
-            if rest.len() < 4 {
-                return None;
-            }
-            check_magic(rest).ok()?;
-            let (header, header_rest) = parse_header(&rest[4..]).ok()?;
-            let size = header.content_size?;
-            total = total.checked_add(size)?;
-            let mut r = header_rest;
-            loop {
-                let (block, r2) = parse_block_header(r, header.window_size).ok()?;
-                r = r2;
-                let consumed = match block.kind {
-                    BlockKind::Raw | BlockKind::Compressed => block.size as usize,
-                    BlockKind::Rle => 1,
-                };
-                if r.len() < consumed {
-                    return None;
-                }
-                r = &r[consumed..];
-                if block.last_block {
-                    break;
-                }
-            }
-            let mut len = rest.len() - r.len();
-            if header.checksum {
-                if r.len() < 4 {
-                    return None;
-                }
-                len += 4;
-            }
-            rest = rest.get(len..)?;
-        }
-        usize::try_from(total).ok()
+        upper_bound(data)
     }
 }
 
@@ -606,5 +447,17 @@ mod tests {
         let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
         assert_eq!(n, 3);
         assert_eq!(&dest[..n], b"buf");
+    }
+
+    #[test]
+    fn with_dictionary_returns_unsupported() {
+        let r = Decompressor::with_dictionary(b"dict");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn set_dictionary_returns_unsupported() {
+        let mut d = Decompressor::new().unwrap();
+        assert!(d.set_dictionary(b"dict").is_err());
     }
 }

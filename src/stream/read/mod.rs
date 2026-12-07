@@ -3,23 +3,10 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
-use crate::decompress::block::{BlockKind, parse_block_header};
-use crate::decompress::compressed::{
-    LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
-    decode_treeless_literals, parse_literals_header, parse_sequences_header,
-};
-use crate::decompress::literals::execute as execute_literals;
-use crate::decompress::sequences::decode_sequences;
+use crate::decompress::frame::decompress_all;
 use crate::dict::{DecoderDictionary, EncoderDictionary};
 use crate::error::Error;
-use crate::format::checksum::{parse_checksum, verify_checksum};
-use crate::format::header::parse_header;
-use crate::format::magic::check_magic;
 use crate::io_map::map_error_code;
-
-/// Skippable frame magic range (RFC 8878 §3.1.2): `0x184D_2A50`–`0x184D_2A5F`.
-const SKIPPABLE_MAGIC_MIN: u32 = 0x184D_2A50;
-const SKIPPABLE_MAGIC_MAX: u32 = 0x184D_2A5F;
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
@@ -27,119 +14,14 @@ const IN_BUFFER_SIZE: usize = 128 * 1024;
 /// Recommended output buffer size.
 const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
 
-fn skippable_magic(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    if (SKIPPABLE_MAGIC_MIN..=SKIPPABLE_MAGIC_MAX).contains(&magic) {
-        Some(magic)
-    } else {
-        None
-    }
-}
-
-fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
-    check_magic(data)?;
-    let (header, mut rest) = parse_header(&data[4..])?;
-    let start = out.len();
-    loop {
-        let (block, rest2) = parse_block_header(rest, header.window_size)?;
-        rest = rest2;
-        match block.kind {
-            BlockKind::Raw => {
-                let size = block.size as usize;
-                if rest.len() < size {
-                    return Err(Error::InvalidBlock);
-                }
-                out.extend_from_slice(&rest[..size]);
-                rest = &rest[size..];
-            }
-            BlockKind::Rle => {
-                let Some(&byte) = rest.first() else {
-                    return Err(Error::InvalidBlock);
-                };
-                rest = &rest[1..];
-                out.extend(std::iter::repeat_n(byte, block.size as usize));
-            }
-            BlockKind::Compressed => {
-                let (lit_kind, regenerated, compressed, lit_rest) =
-                    parse_literals_header(rest).map_err(|_| Error::InvalidBlock)?;
-                let (literals, seq_rest) = match lit_kind {
-                    LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
-                    LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
-                    LiteralBlockKind::Compressed => {
-                        decode_compressed_literals(lit_rest, regenerated, compressed)
-                    }
-                    LiteralBlockKind::Treeless => {
-                        decode_treeless_literals(lit_rest, regenerated, compressed)
-                    }
-                }
-                .map_err(|_| Error::InvalidBlock)?;
-                let (seq_count, modes, seq_rest) =
-                    parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-                let (sequences, seq_rest_after) = if seq_count == 0 {
-                    (Vec::new(), seq_rest)
-                } else {
-                    let (sequences, rest) = decode_sequences(seq_rest, seq_count, modes)?;
-                    let consumed = seq_rest.len() - rest.len();
-                    (sequences, &seq_rest[consumed..])
-                };
-                let block_out =
-                    execute_literals(&literals, &sequences).map_err(|_| Error::InvalidBlock)?;
-                out.extend_from_slice(&block_out);
-                rest = seq_rest_after;
-            }
-        }
-        if block.last_block {
-            break;
-        }
-    }
-    if header.checksum {
-        let expected = parse_checksum(rest)?;
-        verify_checksum(&out[start..], expected)?;
-        rest = &rest[4..];
-    }
-    if let Some(size) = header.content_size
-        && (out.len() - start) as u64 != size
-    {
-        return Err(Error::InvalidHeader);
-    }
-    Ok(data.len() - rest.len())
-}
-
-pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    let mut rest = data;
-    while !rest.is_empty() {
-        if skippable_magic(rest).is_some() {
-            if rest.len() < 8 {
-                return Err(Error::InvalidHeader);
-            }
-            let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-            if rest.len() < 8 + size {
-                return Err(Error::InvalidHeader);
-            }
-            rest = &rest[8 + size..];
-            continue;
-        }
-        let frame_len = decompress_frame(rest, &mut out)?;
-        rest = &rest[frame_len..];
-        if single_frame {
-            if !rest.is_empty() {
-                return Err(Error::InvalidHeader);
-            }
-            break;
-        }
-    }
-    Ok(out)
-}
-
 /// A decoder that decompresses input data from another `Read`.
 ///
 /// Construction does not read from or consume the reader. Decoding happens
 /// lazily on the first `Read` call: the whole input is read into memory and
 /// decompressed, then served from the output buffer.
+///
+/// This is an eager read-all: the entire input is buffered and decompressed
+/// up front. True streaming lands in Phase 5.
 pub struct Decoder<'a, R> {
     reader: R,
     single_frame: bool,
@@ -205,33 +87,24 @@ impl<R: BufRead> Decoder<'static, R> {
 
     /// Creates a new decoder, using an existing dictionary.
     ///
-    /// The dictionary is accepted for API compatibility; dictionary support
-    /// lands in Phase 4.
+    /// Dictionary support lands in Phase 4; this always returns an error.
     ///
     /// # Errors
     ///
-    /// Returns an error if the decoder cannot be created.
-    pub fn with_dictionary(reader: R, dictionary: &[u8]) -> io::Result<Self> {
-        Self::try_with_dictionary(reader, dictionary).map_err(|(_, error)| error)
+    /// Always returns an error (not implemented).
+    pub fn with_dictionary(_reader: R, _dictionary: &[u8]) -> io::Result<Self> {
+        Err(map_error_code(Error::Unsupported))
     }
 
     /// Creates a decoder using a dictionary, returning the reader on error.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the decoder cannot be created.
-    pub const fn try_with_dictionary(
-        reader: R,
-        _dictionary: &[u8],
-    ) -> Result<Self, (R, io::Error)> {
-        Ok(Self {
-            reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            _marker: PhantomData,
-        })
+    /// Always returns an error (not implemented).
+    pub fn try_with_dictionary(reader: R, _dictionary: &[u8]) -> Result<Self, (R, io::Error)> {
+        Err((reader, map_error_code(Error::Unsupported)))
     }
 }
 
@@ -259,79 +132,64 @@ impl<'a, R: BufRead> Decoder<'a, R> {
 
     /// Creates a new decoder, using an existing `DecoderDictionary`.
     ///
-    /// The dictionary is accepted for API compatibility; dictionary support
-    /// lands in Phase 4.
+    /// Dictionary support lands in Phase 4; this always returns an error.
     ///
     /// # Errors
     ///
-    /// Returns an error if the decoder cannot be created.
+    /// Always returns an error (not implemented).
     pub fn with_prepared_dictionary<'b>(
-        reader: R,
-        dictionary: &'a DecoderDictionary<'b>,
+        _reader: R,
+        _dictionary: &'a DecoderDictionary<'b>,
     ) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Self::try_with_prepared_dictionary(reader, dictionary).map_err(|(_, error)| error)
+        Err(map_error_code(Error::Unsupported))
     }
 
     /// Creates a decoder using a prepared dictionary, returning the reader on error.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the decoder cannot be created.
-    pub const fn try_with_prepared_dictionary<'b>(
+    /// Always returns an error (not implemented).
+    pub fn try_with_prepared_dictionary<'b>(
         reader: R,
         _dictionary: &'a DecoderDictionary<'b>,
     ) -> Result<Self, (R, io::Error)>
     where
         'b: 'a,
     {
-        Ok(Self {
-            reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            _marker: PhantomData,
-        })
+        Err((reader, map_error_code(Error::Unsupported)))
     }
 
     /// Creates a new decoder, using a ref prefix.
     ///
-    /// The prefix is accepted for API compatibility; dictionary support lands
-    /// in Phase 4.
+    /// Dictionary support lands in Phase 4; this always returns an error.
     ///
     /// # Errors
     ///
-    /// Returns an error if the decoder cannot be created.
-    pub fn with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> io::Result<Self>
+    /// Always returns an error (not implemented).
+    pub fn with_ref_prefix<'b>(_reader: R, _ref_prefix: &'b [u8]) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Self::try_with_ref_prefix(reader, ref_prefix).map_err(|(_, error)| error)
+        Err(map_error_code(Error::Unsupported))
     }
 
     /// Creates a decoder using a reference prefix, returning the reader on error.
     ///
+    /// Dictionary support lands in Phase 4; this always returns an error.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the decoder cannot be created.
-    pub const fn try_with_ref_prefix<'b>(
-        reader: R,
-        _ref_prefix: &'b [u8],
-    ) -> Result<Self, (R, io::Error)>
+    /// Always returns an error (not implemented).
+    pub fn try_with_ref_prefix<'b>(reader: R, _ref_prefix: &'b [u8]) -> Result<Self, (R, io::Error)>
     where
         'b: 'a,
     {
-        Ok(Self {
-            reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            _marker: PhantomData,
-        })
+        Err((reader, map_error_code(Error::Unsupported)))
     }
 
     /// Recommendation for the size of the output buffer.
@@ -384,6 +242,8 @@ impl<'a, R: BufRead> Decoder<'a, R> {
 }
 
 impl<R: BufRead> Read for Decoder<'_, R> {
+    // Eager read-all: buffers and decompresses the whole input on first call;
+    // streaming lands in Phase 5.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.output.is_none() {
             let mut input = Vec::new();
@@ -720,5 +580,30 @@ mod tests {
     #[test]
     fn recommended_output_size_is_nonzero() {
         assert!(Decoder::<io::Cursor<Vec<u8>>>::recommended_output_size() > 0);
+    }
+
+    #[test]
+    fn with_dictionary_returns_unsupported() {
+        let r = Decoder::with_dictionary(io::Cursor::new(Vec::new()), b"dict");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn try_with_dictionary_returns_unsupported() {
+        let r = Decoder::try_with_dictionary(io::Cursor::new(Vec::new()), b"dict");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn with_ref_prefix_returns_unsupported() {
+        let r2 =
+            Decoder::<io::Cursor<Vec<u8>>>::with_ref_prefix(io::Cursor::new(Vec::new()), b"prefix");
+        assert!(r2.is_err());
+    }
+
+    #[test]
+    fn try_with_ref_prefix_returns_unsupported() {
+        let r = Decoder::try_with_ref_prefix(io::Cursor::new(Vec::new()), b"prefix");
+        assert!(r.is_err());
     }
 }

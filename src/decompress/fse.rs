@@ -117,6 +117,58 @@ impl FseDecoder {
         })
     }
 
+    /// Builds an RLE decoder (single symbol, accuracy_log 0).
+    pub(crate) fn rle(symbol: u8) -> Self {
+        Self {
+            table: vec![Cell {
+                symbol,
+                nb_bits: 0,
+                new_state: 0,
+            }],
+            table_log: 0,
+        }
+    }
+
+    /// Peeks the symbol for the given state without consuming bits.
+    pub(crate) fn peek_symbol(&self, state: u16) -> Result<u8, Error> {
+        let cell = self.table.get(state as usize).ok_or(Error::InvalidHuffmanCode)?;
+        Ok(cell.symbol)
+    }
+
+    /// Updates the state by consuming the bits for the current state.
+    pub(crate) fn update_state(
+        &self,
+        state: u16,
+        reader: &mut StreamBitReader,
+    ) -> Result<u16, Error> {
+        let cell = self.table.get(state as usize).ok_or(Error::InvalidHuffmanCode)?;
+        let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+        reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+        let new_state = u32::from(cell.new_state) + low_bits;
+        u16::try_from(new_state).map_err(|_| Error::InvalidHuffmanCode)
+    }
+
+    /// Decodes a single symbol from a shared bit reader, carrying the FSE state across calls.
+    ///
+    /// `state` must hold the current state (initial state is the peek of `table_log` bits).
+    /// On success, `state` is updated to the next state.
+    ///
+    /// # Errors
+    /// Returns `UnexpectedEof` if the stream ends mid-symbol, `InvalidHuffmanCode` if the
+    /// state is out of range or the resulting state overflows.
+    pub fn decode_symbol(
+        &self,
+        reader: &mut StreamBitReader,
+        state: &mut u16,
+    ) -> Result<u8, Error> {
+        let cell = self.table.get(*state as usize).ok_or(Error::InvalidHuffmanCode)?;
+        let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+        reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+        let new_state = u32::from(cell.new_state) + low_bits;
+        *state = u16::try_from(new_state).map_err(|_| Error::InvalidHuffmanCode)?;
+        Ok(cell.symbol)
+    }
+
     /// Decodes `dst_size` symbols from the stream (RFC 8878 §4.1).
     ///
     /// # Errors
@@ -211,6 +263,22 @@ mod tests {
             bytes.push(u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF).unwrap());
         }
         bytes
+    }
+
+    #[test]
+    fn single_symbol_decode_matches_stream() {
+        let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        let symbols = [0u8, 1, 2, 0, 1];
+        let src = encode_fse(&decoder, &symbols);
+        let mut reader = StreamBitReader::new(&src).unwrap();
+        let mut state = reader.peek_bits(decoder.table_log).unwrap() as u16;
+        reader.skip_bits(decoder.table_log).unwrap();
+        let mut out = Vec::new();
+        for _ in 0..symbols.len() {
+            out.push(decoder.decode_symbol(&mut reader, &mut state).unwrap());
+        }
+        assert_eq!(out, symbols);
+        assert!(reader.is_end_of_stream());
     }
 
     #[test]

@@ -168,48 +168,39 @@ pub fn decode_sequences(
     // Initial states: Literals, Offset, Match (RFC 8878 §3.1.1.3.2.1.2).
     let mut literals_state = u16::try_from(
         reader
-            .peek_bits(literals_decoder.table_log)
+            .read_bits(literals_decoder.table_log)
             .ok_or(Error::UnexpectedEof)?,
     )
     .map_err(|_| Error::InvalidHuffmanCode)?;
-    reader
-        .skip_bits(literals_decoder.table_log)
-        .ok_or(Error::UnexpectedEof)?;
     let mut offset_state = u16::try_from(
         reader
-            .peek_bits(offsets_decoder.table_log)
+            .read_bits(offsets_decoder.table_log)
             .ok_or(Error::UnexpectedEof)?,
     )
     .map_err(|_| Error::InvalidHuffmanCode)?;
-    reader
-        .skip_bits(offsets_decoder.table_log)
-        .ok_or(Error::UnexpectedEof)?;
     let mut match_state = u16::try_from(
         reader
-            .peek_bits(match_decoder.table_log)
+            .read_bits(match_decoder.table_log)
             .ok_or(Error::UnexpectedEof)?,
     )
     .map_err(|_| Error::InvalidHuffmanCode)?;
-    reader
-        .skip_bits(match_decoder.table_log)
-        .ok_or(Error::UnexpectedEof)?;
 
     let mut sequences = Vec::with_capacity(number as usize);
     for i in 0..number {
         // Offset code first.
         let offset_code = offsets_decoder.peek_symbol(offset_state)?;
-        let offset_extra = read_bits(&mut reader, offset_code)?;
+        let offset_extra = reader.read_bits(offset_code).ok_or(Error::UnexpectedEof)?;
         let offset_value = offset_value(offset_code, offset_extra)?;
         // Match length.
         let match_len_code = match_decoder.peek_symbol(match_state)?;
         let (baseline, nb_bits) = match_length_params(match_len_code).ok_or(Error::InvalidBlock)?;
-        let extra = read_bits(&mut reader, nb_bits)?;
+        let extra = reader.read_bits(nb_bits).ok_or(Error::UnexpectedEof)?;
         let match_length = baseline + extra;
         // Literals length.
         let literals_code = literals_decoder.peek_symbol(literals_state)?;
         let (baseline, nb_bits) =
             literals_length_params(literals_code).ok_or(Error::InvalidBlock)?;
-        let extra = read_bits(&mut reader, nb_bits)?;
+        let extra = reader.read_bits(nb_bits).ok_or(Error::UnexpectedEof)?;
         let literals_length = baseline + extra;
 
         // Update states (skip for last sequence).
@@ -261,12 +252,6 @@ fn build_decoder(
         }
         _ => Err(Error::Unsupported),
     }
-}
-
-fn read_bits(reader: &mut StreamBitReader, n: u8) -> Result<u32, Error> {
-    let v = reader.peek_bits(n).ok_or(Error::UnexpectedEof)?;
-    reader.skip_bits(n).ok_or(Error::UnexpectedEof)?;
-    Ok(v)
 }
 
 #[cfg(test)]

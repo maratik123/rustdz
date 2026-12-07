@@ -4,10 +4,14 @@ use crate::Error;
 
 /// Bit reader abstraction for Huffman-coded streams.
 pub trait BitReader {
-    /// Peeks `n` bits without consuming them; the first bit read is the most significant bit of the returned value.
+    /// Reads `n` bits, consuming them; the first bit read is the most significant bit of the returned value.
     /// Returns `None` if the stream ends before `n` bits can be read.
+    fn read_bits(&mut self, n: u8) -> Option<u32>;
+
+    /// Peeks `n` bits without consuming them.
     fn peek_bits(&mut self, n: u8) -> Option<u32>;
-    /// Skips `n` bits. Returns `None` if the stream ends before `n` bits can be skipped.
+
+    /// Skips `n` bits without returning them.
     fn skip_bits(&mut self, n: u8) -> Option<()>;
 }
 
@@ -217,6 +221,21 @@ enum StreamStatus {
 }
 
 impl BitReader for StreamBitReader<'_> {
+    fn read_bits(&mut self, n: u8) -> Option<u32> {
+        if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
+            return None;
+        }
+        if n == 0 {
+            return Some(0);
+        }
+        let reg_mask = 63u32;
+        let v =
+            (self.container << (self.bits_consumed & reg_mask)) >> ((64 - u32::from(n)) & reg_mask);
+        let bits = u32::try_from(v).ok()? & ((1u32 << n) - 1);
+        self.bits_consumed += u32::from(n);
+        Some(bits)
+    }
+
     fn peek_bits(&mut self, n: u8) -> Option<u32> {
         if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
             return None;
@@ -227,12 +246,16 @@ impl BitReader for StreamBitReader<'_> {
         let reg_mask = 63u32;
         let v =
             (self.container << (self.bits_consumed & reg_mask)) >> ((64 - u32::from(n)) & reg_mask);
-        Some(u32::try_from(v).ok()? & ((1u32 << n) - 1))
+        let bits = u32::try_from(v).ok()? & ((1u32 << n) - 1);
+        Some(bits)
     }
 
     fn skip_bits(&mut self, n: u8) -> Option<()> {
         if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
             return None;
+        }
+        if n == 0 {
+            return Some(());
         }
         self.bits_consumed += u32::from(n);
         Some(())
@@ -359,6 +382,18 @@ mod tests {
     }
 
     impl BitReader for MockReader {
+        fn read_bits(&mut self, n: u8) -> Option<u32> {
+            if self.pos + usize::from(n) > self.bits.len() {
+                return None;
+            }
+            let mut v = 0u32;
+            for i in 0..n {
+                v = (v << 1) | u32::from(self.bits[self.pos + usize::from(i)]);
+            }
+            self.pos += usize::from(n);
+            Some(v)
+        }
+
         fn peek_bits(&mut self, n: u8) -> Option<u32> {
             if self.pos + usize::from(n) > self.bits.len() {
                 return None;
@@ -408,6 +443,19 @@ mod tests {
         assert_eq!(decoder.decode(&mut reader).unwrap(), 4);
         assert_eq!(decoder.decode(&mut reader).unwrap(), 5);
         assert_eq!(reader.pos, 11);
+    }
+
+    #[test]
+    fn read_bits_consumes_and_matches_peek_skip() {
+        let mut reader = MockReader::new(&bits("10110"));
+        let v = reader.read_bits(3).unwrap();
+        assert_eq!(v, 0b101);
+        assert_eq!(reader.pos, 3);
+        let mut reader = MockReader::new(&bits("10110"));
+        let peeked = reader.peek_bits(3).unwrap();
+        reader.skip_bits(3).unwrap();
+        assert_eq!(peeked, 0b101);
+        assert_eq!(reader.pos, 3);
     }
 
     #[test]

@@ -148,8 +148,7 @@ impl FseDecoder {
             .table
             .get(state as usize)
             .ok_or(Error::InvalidHuffmanCode)?;
-        let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
-        reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+        let low_bits = reader.read_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
         let new_state = u32::from(cell.new_state) + low_bits;
         u16::try_from(new_state).map_err(|_| Error::InvalidHuffmanCode)
     }
@@ -171,8 +170,7 @@ impl FseDecoder {
             .table
             .get(*state as usize)
             .ok_or(Error::InvalidHuffmanCode)?;
-        let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
-        reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+        let low_bits = reader.read_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
         let new_state = u32::from(cell.new_state) + low_bits;
         *state = u16::try_from(new_state).map_err(|_| Error::InvalidHuffmanCode)?;
         Ok(cell.symbol)
@@ -186,17 +184,13 @@ impl FseDecoder {
     pub fn decode_stream(&self, src: &[u8], dst_size: usize) -> Result<Vec<u8>, Error> {
         let mut reader = StreamBitReader::new(src)?;
         let mut state = reader
-            .peek_bits(self.table_log)
+            .read_bits(self.table_log)
             .ok_or(Error::UnexpectedEof)? as usize;
-        reader
-            .skip_bits(self.table_log)
-            .ok_or(Error::UnexpectedEof)?;
         let mut out = Vec::with_capacity(dst_size);
         for _ in 0..dst_size {
             let cell = self.table.get(state).ok_or(Error::InvalidHuffmanCode)?;
             out.push(cell.symbol);
-            let low_bits = reader.peek_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
-            reader.skip_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
+            let low_bits = reader.read_bits(cell.nb_bits).ok_or(Error::UnexpectedEof)?;
             state = cell.new_state as usize + low_bits as usize;
         }
         if !reader.is_end_of_stream() {
@@ -280,8 +274,7 @@ mod tests {
         let symbols = [0u8, 1, 2, 0, 1];
         let src = encode_fse(&decoder, &symbols);
         let mut reader = StreamBitReader::new(&src).unwrap();
-        let mut state = u16::try_from(reader.peek_bits(decoder.table_log).unwrap()).unwrap();
-        reader.skip_bits(decoder.table_log).unwrap();
+        let mut state = u16::try_from(reader.read_bits(decoder.table_log).unwrap()).unwrap();
         let mut out = Vec::new();
         for _ in 0..symbols.len() {
             out.push(decoder.decode_symbol(&mut reader, &mut state).unwrap());

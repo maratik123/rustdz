@@ -33,7 +33,7 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
   `single_match_else = allow`, `unwrap_used = deny`, `expect_used = deny`, `len_zero = deny`,
   `panic = deny`, `dbg_macro = deny`, `large_stack_frames = deny`,
   `large_stack_arrays = deny`, `return_self_not_must_use = allow`,
-  `missing_const_for_fn = allow`, `option_if_let_else = allow`,
+  `missing_const_for_fn = deny`, `option_if_let_else = allow`,
   `significant_drop_tightening = allow`, `redundant_pub_crate = allow`.
 - `cargo`: `pedantic = warn`, `non_kebab_case_bins = allow`, `non_kebab_case_features = warn`.
 

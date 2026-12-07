@@ -48,6 +48,7 @@ impl From<Error> for std::io::Error {
     fn from(e: Error) -> Self {
         let kind = match e {
             Error::OutOfMemory(_) => std::io::ErrorKind::OutOfMemory,
+            Error::Unsupported => std::io::ErrorKind::Unsupported,
             _ => std::io::ErrorKind::InvalidData,
         };
         Self::new(kind, e)
@@ -117,8 +118,8 @@ mod unsupported_tests {
     use super::*;
 
     #[test]
-    fn unsupported_maps_to_invalid_data() {
+    fn unsupported_maps_to_unsupported() {
         let io = std::io::Error::from(Error::Unsupported);
-        assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(io.kind(), std::io::ErrorKind::Unsupported);
     }
 }

@@ -160,6 +160,8 @@ impl<'a> StreamBitReader<'a> {
     /// reader has consumed exactly 64 bits and the pointer is back at the start.
     /// It is not a proof that the stream is well-formed; callers must still
     /// validate the decoded output length and the stream's total size.
+    ///
+    /// Returns true if the stream has been consumed exactly to its end.
     #[must_use]
     pub const fn is_end_of_stream(&self) -> bool {
         self.ptr == self.start && self.bits_consumed == 64
@@ -172,6 +174,33 @@ impl<'a> StreamBitReader<'a> {
     #[must_use]
     pub fn remaining(&self) -> &'a [u8] {
         &self.src[..self.ptr]
+    }
+
+    /// Returns true if the stream is not yet finished (unfinished status).
+    ///
+    /// Mirrors `BIT_reloadDStream() == BIT_DStream_unfinished`.
+    pub(crate) fn is_unfinished(&mut self) -> bool {
+        matches!(self.reload(), Ok(StreamStatus::Unfinished))
+    }
+
+    /// Returns true if the stream has overflowed (more bits requested than present).
+    pub(crate) fn is_overflow(&mut self) -> bool {
+        matches!(self.reload(), Ok(StreamStatus::Overflow))
+    }
+
+    /// Reads `n` bits without reloading or overflow checking, mirroring `BIT_readBits`.
+    ///
+    /// Returns 0 if the stream is overflowed (stale container).
+    pub(crate) fn read_bits_unchecked(&mut self, n: u8) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        let reg_mask = 63u32;
+        let v =
+            (self.container << (self.bits_consumed & reg_mask)) >> ((64 - u32::from(n)) & reg_mask);
+        let bits = u32::try_from(v).unwrap_or(0) & ((1u32 << n) - 1);
+        self.bits_consumed += u32::from(n);
+        bits
     }
 
     fn reload(&mut self) -> Result<StreamStatus, Error> {
@@ -222,25 +251,17 @@ enum StreamStatus {
 
 impl BitReader for StreamBitReader<'_> {
     fn read_bits(&mut self, n: u8) -> Option<u32> {
-        if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
-            return None;
-        }
         if n == 0 {
             return Some(0);
         }
-        let reg_mask = 63u32;
-        let v =
-            (self.container << (self.bits_consumed & reg_mask)) >> ((64 - u32::from(n)) & reg_mask);
-        let bits = u32::try_from(v).ok()? & ((1u32 << n) - 1);
-        self.bits_consumed += u32::from(n);
-        Some(bits)
+        Some(self.read_bits_unchecked(n))
     }
 
     fn peek_bits(&mut self, n: u8) -> Option<u32> {
-        if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
-            return None;
-        }
         if n == 0 {
+            return Some(0);
+        }
+        if self.bits_consumed > 64 {
             return Some(0);
         }
         let reg_mask = 63u32;
@@ -251,8 +272,8 @@ impl BitReader for StreamBitReader<'_> {
     }
 
     fn skip_bits(&mut self, n: u8) -> Option<()> {
-        if matches!(self.reload(), Ok(StreamStatus::Overflow)) {
-            return None;
+        if n == 0 {
+            return Some(());
         }
         self.bits_consumed += u32::from(n);
         Some(())
@@ -323,8 +344,10 @@ pub fn decode_stream_4(
         let slice = &src[start..start + len];
         let mut reader = StreamBitReader::new(slice)?;
         for _ in 0..seg_len {
+            let _ = reader.is_unfinished();
             out.push(decoder.decode(&mut reader)?);
         }
+        let _ = reader.is_unfinished();
         if !reader.is_end_of_stream() {
             return Err(Error::InvalidHuffmanCode);
         }
@@ -351,8 +374,10 @@ pub fn decode_stream(
     out.try_reserve_exact(dst_size)
         .map_err(Error::OutOfMemory)?;
     for _ in 0..dst_size {
+        let _ = reader.is_unfinished();
         out.push(decoder.decode(&mut reader)?);
     }
+    let _ = reader.is_unfinished();
     if !reader.is_end_of_stream() {
         return Err(Error::InvalidHuffmanCode);
     }
@@ -599,7 +624,7 @@ mod tests {
         let truncated = &src[..src.len() - 1];
         assert_matches!(
             decode_stream(&decoder, truncated, 4),
-            Err(Error::UnexpectedEof)
+            Err(Error::InvalidHuffmanCode)
         );
     }
 
@@ -684,6 +709,7 @@ mod tests {
         assert_eq!(reader.remaining(), &src[..8]);
         reader.skip_bits(63).unwrap();
         assert_eq!(reader.remaining(), &src[..8]);
+        let _ = reader.is_unfinished();
         reader.skip_bits(1).unwrap();
         assert_eq!(reader.remaining(), &src[..0]);
     }

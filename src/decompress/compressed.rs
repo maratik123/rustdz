@@ -1,5 +1,6 @@
 use crate::Error;
-use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
+use crate::decompress::fse::{FseDecoder, parse_ncount_body};
+use crate::decompress::huffman::{HuffmanDecoder, StreamBitReader, decode_stream, decode_stream_4};
 
 /// Literals block type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,65 +121,154 @@ pub fn parse_literals_header(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, 
     Ok((kind, regenerated, compressed, &src[consumed..]))
 }
 
-/// Reads `n` bits (LSB-first) from `src` at `*pos`, mapping truncation to `InvalidHuffmanTable`.
-fn read_tree_bits(src: &[u8], pos: &mut usize, n: u32) -> Result<u32, Error> {
-    let n = n as usize;
-    if *pos + n > src.len() * 8 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let byte = *pos / 8;
-    let bit = *pos % 8;
-    let mut buf = [0u8; 4];
-    let take = (src.len() - byte).min(4);
-    buf[..take].copy_from_slice(&src[byte..byte + take]);
-    let raw = u32::from_le_bytes(buf);
-    let mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
-    let value = (raw >> bit) & mask;
-    *pos += n;
-    Ok(value)
-}
-
-/// Parses a Huffman tree description.
+/// Parses a Huffman tree description (RFC 8878 §4.2.1 / C reference `HUF_readStats_body`).
 ///
-/// Layout: 6-bit max accuracy log (5..=9), then per weight: a 1-bit marker
-/// (1 = a weight follows), then either a 0 bit (weight 1) or a 1 bit followed
-/// by a 4-bit value (weight 2..=15); a 0 marker ends the tree.
+/// Layout: a 1-byte size header. If `iSize >= 128` (direct mode), the header
+/// encodes `oSize = iSize - 127` weights packed two per byte (high nibble for the
+/// even symbol, low nibble for the odd symbol). Otherwise (FSE mode), the
+/// header is an FSE-compressed NCount table describing the weights, decoded
+/// with a 6-bit table log.
+///
+/// Returns `(table_log, weights, rest)` where `weights` includes the implied
+/// last symbol (length = number of decoded symbols + 1) and `rest` is the
+/// stream after the header.
 ///
 /// # Errors
-/// Returns `InvalidHuffmanTable` if the max accuracy log is out of range, a
-/// weight is out of range, or the description is truncated.
+/// Returns `InvalidHuffmanTable` if the header is malformed or truncated.
 pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
-    let mut pos = 0usize;
-    let max_log = read_tree_bits(src, &mut pos, 6)?;
-    if !(5..=9).contains(&max_log) {
+    let Some(&i_size_byte) = src.first() else {
+        return Err(Error::InvalidHuffmanTable);
+    };
+    let mut weights = Vec::new();
+    let consumed: usize;
+    if i_size_byte >= 128 {
+        // Direct mode.
+        let o_size = usize::from(i_size_byte) - 127;
+        let i_size = (o_size + 1) / 2;
+        if i_size + 1 > src.len() {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        if o_size >= 256 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let ip = &src[1..];
+        weights.reserve(o_size);
+        let mut n = 0;
+        while n < o_size {
+            weights.push(ip[n / 2] >> 4);
+            if n + 1 < o_size {
+                weights.push(ip[n / 2] & 15);
+            }
+            n += 2;
+        }
+        consumed = i_size + 1;
+    } else {
+        // FSE mode.
+        let i_size = usize::from(i_size_byte);
+        if i_size + 1 > src.len() {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let (table_log, max_sv, counter, ncount_consumed) =
+            parse_ncount_body(&src[1..1 + i_size], 255)?;
+        if table_log > 6 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let decoder = FseDecoder::new(table_log, max_sv, &counter[..=usize::from(max_sv)])?;
+        let mut reader = StreamBitReader::new(&src[1 + ncount_consumed..1 + i_size])?;
+        let mut out = Vec::new();
+        decode_fse_weights(&decoder, &mut reader, 255, &mut out)?;
+        weights = out;
+        consumed = 1 + i_size;
+    }
+
+    // Collect weight stats.
+    let mut rank_stats = [0u32; 13];
+    let mut weight_total = 0u32;
+    for &w in &weights {
+        if usize::from(w) > 12 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        rank_stats[usize::from(w)] += 1;
+        weight_total += (1u32 << w) >> 1;
+    }
+    if weight_total == 0 {
         return Err(Error::InvalidHuffmanTable);
     }
-    let mut weights = Vec::new();
+    let table_log = weight_total.ilog2() + 1;
+    if table_log > 12 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let rest_total = (1u32 << table_log) - weight_total;
+    let verif = 1u32 << rest_total.ilog2();
+    let last_weight = rest_total.ilog2() + 1;
+    if verif != rest_total {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    weights.push(last_weight as u8);
+    rank_stats[last_weight as usize] += 1;
+    if rank_stats[1] < 2 || rank_stats[1] & 1 != 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    Ok((table_log as u8, weights, &src[consumed..]))
+}
+
+fn decode_fse_weights(
+    decoder: &FseDecoder,
+    reader: &mut StreamBitReader,
+    dst_capacity: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut state1 = reader.read_bits_unchecked(decoder.table_log);
+    let _ = reader.is_unfinished();
+    let mut state2 = reader.read_bits_unchecked(decoder.table_log);
+    let _ = reader.is_unfinished();
+    if reader.is_overflow() {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    let omax = dst_capacity;
+    let olimit = omax - 3;
+
+    while reader.is_unfinished() && out.len() < olimit {
+        out.push(decode_symbol(decoder, reader, &mut state1)?);
+        out.push(decode_symbol(decoder, reader, &mut state2)?);
+        out.push(decode_symbol(decoder, reader, &mut state1)?);
+        out.push(decode_symbol(decoder, reader, &mut state2)?);
+    }
+
     loop {
-        let marker = read_tree_bits(src, &mut pos, 1)?;
-        if marker == 0 {
+        if out.len() > omax - 2 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        out.push(decode_symbol(decoder, reader, &mut state1)?);
+        if reader.is_overflow() {
+            out.push(decode_symbol(decoder, reader, &mut state2)?);
             break;
         }
-        let four = read_tree_bits(src, &mut pos, 1)?;
-        if four == 0 {
-            weights.push(1);
-        } else {
-            let w = read_tree_bits(src, &mut pos, 4)?;
-            if !(2..=15).contains(&w) {
-                return Err(Error::InvalidHuffmanTable);
-            }
-            weights.push(u8::try_from(w).map_err(|_| Error::InvalidHuffmanTable)?);
+        if out.len() > omax - 2 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        out.push(decode_symbol(decoder, reader, &mut state2)?);
+        if reader.is_overflow() {
+            out.push(decode_symbol(decoder, reader, &mut state1)?);
+            break;
         }
     }
-    if weights.is_empty() {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let consumed = pos.div_ceil(8);
-    Ok((
-        u8::try_from(max_log).map_err(|_| Error::InvalidHuffmanTable)?,
-        weights,
-        &src[consumed..],
-    ))
+    Ok(())
+}
+
+fn decode_symbol(
+    decoder: &FseDecoder,
+    reader: &mut StreamBitReader,
+    state: &mut u32,
+) -> Result<u8, Error> {
+    let cell = decoder
+        .table
+        .get(*state as usize)
+        .ok_or(Error::InvalidHuffmanTable)?;
+    let low_bits = reader.read_bits_unchecked(cell.nb_bits);
+    *state = u32::from(cell.new_state) + low_bits;
+    Ok(cell.symbol)
 }
 
 /// Decodes Huffman-coded literals (1-stream for `regenerated_size <= 128`,
@@ -192,18 +282,18 @@ pub fn decode_compressed_literals(
     regenerated_size: u32,
     compressed_size: u32,
 ) -> Result<(Vec<u8>, &[u8]), Error> {
-    let (_log, weights, rest) = parse_huffman_tree(src)?;
+    let (_log, weights, rest) = parse_huffman_tree(src).map_err(|e| e)?;
     let tree_size = src.len() - rest.len();
     let compressed_size = compressed_size as usize;
     if src.len() < compressed_size || tree_size > compressed_size {
         return Err(Error::UnexpectedEof);
     }
     let stream = &src[tree_size..compressed_size];
-    let decoder = HuffmanDecoder::new(&weights)?;
+    let decoder = HuffmanDecoder::new(&weights).map_err(|e| e)?;
     let literals = if regenerated_size > 128 {
-        decode_stream_4(&decoder, stream, regenerated_size as usize)?
+        decode_stream_4(&decoder, stream, regenerated_size as usize).map_err(|e| e)?
     } else {
-        decode_stream(&decoder, stream, regenerated_size as usize)?
+        decode_stream(&decoder, stream, regenerated_size as usize).map_err(|e| e)?
     };
     Ok((literals, &src[compressed_size..]))
 }
@@ -223,7 +313,7 @@ pub fn decode_treeless_literals(
         return Err(Error::UnexpectedEof);
     }
     let weights = [1u8; 256];
-    let decoder = HuffmanDecoder::new(&weights)?;
+    let decoder = HuffmanDecoder::new(&weights).map_err(|e| e)?;
     let stream = &src[..compressed_size];
     let literals = decode_stream(&decoder, stream, regenerated_size as usize)?;
     Ok((literals, &src[compressed_size..]))
@@ -257,6 +347,7 @@ pub fn decode_rle_literals(src: &[u8], size: u32) -> Result<(Vec<u8>, &[u8]), Er
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decompress::fse::Cell;
     use std::assert_matches;
 
     fn header_raw_5bit(size: u32) -> Vec<u8> {
@@ -373,79 +464,229 @@ mod tests {
 
     // --- huffman tree description ---
 
-    fn tree_desc(max_log: u32, weights: &[u8]) -> Vec<u8> {
-        let mut bits: Vec<u32> = Vec::new();
-        for i in 0..6 {
-            bits.push((max_log >> i) & 1);
-        }
-        for &w in weights {
-            bits.push(1);
-            if w == 1 {
-                bits.push(0);
+    /// Builds a direct-mode tree header for `weights` (RFC 8878 / C reference).
+    fn direct_tree(weights: &[u8]) -> Vec<u8> {
+        let o_size = weights.len();
+        let mut src = vec![u8::try_from(127 + o_size).unwrap()];
+        for n in 0..o_size {
+            if n % 2 == 0 {
+                src.push(weights[n] << 4);
             } else {
-                bits.push(1);
-                for i in 0..4 {
-                    bits.push((u32::from(w) >> i) & 1);
-                }
+                let last = src.len() - 1;
+                src[last] |= weights[n] & 0x0F;
             }
         }
-        bits.push(0);
-        let mut bytes = vec![0u8; bits.len().div_ceil(8)];
-        for (i, &b) in bits.iter().enumerate() {
-            bytes[i / 8] |= u8::try_from(b).unwrap() << (i % 8);
-        }
-        bytes
+        src
     }
 
     #[test]
     fn parse_huffman_tree_valid() {
-        let src = tree_desc(5, &[1, 1]);
+        let src = direct_tree(&[1, 1]);
         let (log, weights, rest) = parse_huffman_tree(&src).unwrap();
-        assert_eq!(log, 5);
-        assert_eq!(weights, vec![1, 1]);
+        assert_eq!(log, 2);
+        assert_eq!(weights, vec![1, 1, 2]);
         assert_eq!(rest, []);
     }
 
     #[test]
     fn parse_huffman_tree_with_higher_weights() {
-        let src = tree_desc(6, &[1, 2, 15]);
+        let src = direct_tree(&[1, 2, 3]);
         let (log, weights, _) = parse_huffman_tree(&src).unwrap();
-        assert_eq!(log, 6);
-        assert_eq!(weights, vec![1, 2, 15]);
+        assert_eq!(log, 3);
+        assert_eq!(weights, vec![1, 2, 3, 1]);
     }
 
     #[test]
     fn parse_huffman_tree_invalid_max_log() {
-        let src = tree_desc(4, &[1, 1]);
-        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
-        let src = tree_desc(10, &[1, 1]);
+        // weight 13 is out of range (HUF_TABLELOG_MAX = 12)
+        let src = direct_tree(&[13]);
         assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
     }
 
     #[test]
     fn parse_huffman_tree_truncated() {
-        let src = vec![0x05]; // only 6 bits, no weights
-        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+        // direct mode: iSize = 127 + 1 = 128, needs 1 byte of weights but only header
+        assert_matches!(parse_huffman_tree(&[128]), Err(Error::InvalidHuffmanTable));
+        // empty input
+        assert_matches!(parse_huffman_tree(&[]), Err(Error::InvalidHuffmanTable));
     }
 
     #[test]
     fn parse_huffman_tree_invalid_weight() {
-        // weight 0 is not representable (only 1 or 2..=15)
-        let mut bits: Vec<u32> = Vec::new();
-        for i in 0..6 {
-            bits.push((5u32 >> i) & 1);
+        // weights [2, 2]: weightTotal = 2, tableLog = 2, rest = 2, lastWeight = 2,
+        // rankStats[1] = 0 -> invalid
+        let src = direct_tree(&[2, 2]);
+        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+    }
+
+    // --- FSE-mode tree description ---
+
+    /// Minimal port of the C `FSE_writeNCount_generic` for building valid
+    /// NCount headers in tests.
+    fn write_ncount(normalized_counter: &[i16], max_symbol_value: u8, table_log: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let table_size = 1usize << table_log;
+        let mut remaining = table_size as i32 + 1;
+        let mut threshold = table_size as i32;
+        let mut nb_bits = i32::from(table_log) + 1;
+        let mut bit_stream = u32::from((table_log - 5) & 0xF);
+        let mut bit_count = 4i32;
+        let mut symbol = 0usize;
+        let alphabet_size = usize::from(max_symbol_value) + 1;
+        let mut previous_is_0 = false;
+
+        while symbol < alphabet_size && remaining > 1 {
+            if previous_is_0 {
+                let mut start = symbol;
+                while symbol < alphabet_size && normalized_counter[symbol] == 0 {
+                    symbol += 1;
+                }
+                if symbol == alphabet_size {
+                    break;
+                }
+                while symbol >= start + 24 {
+                    start += 24;
+                    bit_stream += (0xFFFFu32) << bit_count;
+                    out.push((bit_stream & 0xFF) as u8);
+                    out.push((bit_stream >> 8 & 0xFF) as u8);
+                    bit_stream >>= 16;
+                }
+                while symbol >= start + 3 {
+                    start += 3;
+                    bit_stream += (3u32) << bit_count;
+                    bit_count += 2;
+                }
+                bit_stream += ((symbol - start) as u32) << bit_count;
+                bit_count += 2;
+                if bit_count > 16 {
+                    out.push((bit_stream & 0xFF) as u8);
+                    out.push((bit_stream >> 8 & 0xFF) as u8);
+                    bit_stream >>= 16;
+                    bit_count -= 16;
+                }
+            }
+            {
+                let count = i32::from(normalized_counter[symbol]);
+                symbol += 1;
+                let max = (2 * threshold - 1) - remaining;
+                remaining -= if count < 0 { -count } else { count };
+                let count = count + 1;
+                let mut count = count;
+                if count >= threshold {
+                    count += max;
+                }
+                bit_stream += (count as u32) << bit_count;
+                bit_count += nb_bits;
+                bit_count -= if count < max { 1 } else { 0 };
+                previous_is_0 = count == 1;
+                assert!(remaining >= 1, "invalid normalized distribution");
+                while remaining < threshold {
+                    nb_bits -= 1;
+                    threshold >>= 1;
+                }
+            }
+            if bit_count > 16 {
+                out.push((bit_stream & 0xFF) as u8);
+                out.push((bit_stream >> 8 & 0xFF) as u8);
+                bit_stream >>= 16;
+                bit_count -= 16;
+            }
         }
-        bits.push(1); // weight marker
-        bits.push(1); // 4-bit form
-        for i in 0..4 {
-            bits.push((0u32 >> i) & 1); // weight 0 -> invalid
+        assert!(remaining == 1, "invalid normalized distribution");
+        // flush remaining bitStream: write (bitCount+7)/8 bytes
+        let flush = (bit_count as usize + 7) / 8;
+        for i in 0..flush {
+            out.push((bit_stream >> (8 * i) & 0xFF) as u8);
         }
-        bits.push(0);
+        out
+    }
+
+    /// Encodes `symbols` with `decoder` (mirrors the fse.rs test helper).
+    fn encode_fse_weights(decoder: &FseDecoder, symbols: &[u8]) -> Vec<u8> {
+        fn search(table: &[Cell], symbols: &[u8], states: &mut [usize], i: usize) -> bool {
+            if i == symbols.len() {
+                return true;
+            }
+            let candidates: Vec<usize> = table
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.symbol == symbols[i])
+                .map(|(st, _)| st)
+                .collect();
+            for st in candidates {
+                if i == 0 {
+                    states[i] = st;
+                    if search(table, symbols, states, i + 1) {
+                        return true;
+                    }
+                } else {
+                    let cell = &table[states[i - 1]];
+                    let range = 1usize << cell.nb_bits;
+                    if st >= cell.new_state as usize && st < cell.new_state as usize + range {
+                        states[i] = st;
+                        if search(table, symbols, states, i + 1) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        let table = &decoder.table;
+        let table_log = decoder.table_log;
+        let mut states = vec![0usize; symbols.len()];
+        assert!(
+            search(table, symbols, &mut states, 0),
+            "no valid state chain"
+        );
+        let mut low_bits = vec![0u32; symbols.len()];
+        for i in 0..symbols.len().saturating_sub(1) {
+            let cell = &table[states[i]];
+            let diff = i32::try_from(states[i + 1]).unwrap() - i32::from(cell.new_state);
+            low_bits[i] = u32::try_from(diff).unwrap();
+        }
+        let mut bits: Vec<u8> = Vec::new();
+        for i in (0..symbols.len()).rev() {
+            let cell = &table[states[i]];
+            let low = low_bits[i];
+            for j in 0..cell.nb_bits {
+                bits.push(((low >> j) & 1) as u8);
+            }
+        }
+        let initial = u32::try_from(states[0]).unwrap();
+        for j in 0..table_log {
+            bits.push(((initial >> j) & 1) as u8);
+        }
+        bits.push(1);
         let mut bytes = vec![0u8; bits.len().div_ceil(8)];
         for (i, &b) in bits.iter().enumerate() {
-            bytes[i / 8] |= u8::try_from(b).unwrap() << (i % 8);
+            bytes[i / 8] |= b << (i % 8);
         }
-        assert_matches!(parse_huffman_tree(&bytes), Err(Error::InvalidHuffmanTable));
+        bytes
+    }
+
+    #[test]
+    fn parse_huffman_tree_fse_mode() {
+        // Weights [1, 1, 1] decoded from FSE mode (implied last weight 1).
+        let table_log = 5u8;
+        let max_symbol_value = 255u8;
+        let mut counter = vec![0i16; usize::from(max_symbol_value) + 1];
+        counter[1] = 1; // symbol 1 count 1
+        counter[2] = 31; // symbol 2 count 31
+        // The implied last weight is 1 (symbol 1), so the header must encode
+        // counts for symbols 0..=2 with sum 32 = 1 << 5.
+        let header = write_ncount(&counter, 255, table_log);
+        let decoder = FseDecoder::new(table_log, 2, &[0, 1, 31]).unwrap();
+        let symbols = [1u8, 1u8];
+        let stream = encode_fse_weights(&decoder, &symbols);
+        let i_size = header.len() + stream.len();
+        let mut src = vec![u8::try_from(i_size).unwrap()];
+        src.extend_from_slice(&header);
+        src.extend_from_slice(&stream);
+        let (log, weights, rest) = parse_huffman_tree(&src).unwrap();
+        assert_eq!(log, 2);
+        assert_eq!(weights, vec![1, 1, 1, 1]);
+        assert_eq!(rest, []);
     }
 
     // --- 1-stream decode ---
@@ -474,31 +715,27 @@ mod tests {
             codes[i] = u32::try_from(u_start).unwrap() >> (max_bits - nb_bits);
             u_start += length;
         }
-        let mut container: u64 = 0;
-        let mut bit_pos = 0u32;
+        let mut bits: Vec<u8> = Vec::new();
         for &sym in symbols.iter().rev() {
             let w = weights[sym as usize];
             let nb_bits = max_bits + 1 - w;
             let code = codes[sym as usize];
-            container |= u64::from(code) << bit_pos;
-            bit_pos += u32::from(nb_bits);
+            for i in 0..nb_bits {
+                bits.push(u8::try_from((code >> i) & 1).unwrap());
+            }
         }
-        container |= 1u64 << bit_pos;
-        bit_pos += 1;
-        let mut bytes = Vec::new();
-        for i in 0..bit_pos / 8 {
-            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
-        }
-        if !bit_pos.is_multiple_of(8) {
-            bytes.push(u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF).unwrap());
+        bits.push(1);
+        let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+        for (i, &b) in bits.iter().enumerate() {
+            bytes[i / 8] |= b << (i % 8);
         }
         bytes
     }
 
     #[test]
     fn decode_compressed_literals_1_stream() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let weights = [1u8, 1u8, 2u8];
+        let tree = direct_tree(&[1u8, 1u8]);
         let stream = encode_stream(&weights, &[0, 1, 0, 1]);
         let mut src = tree;
         src.extend_from_slice(&stream);
@@ -510,8 +747,8 @@ mod tests {
 
     #[test]
     fn decode_compressed_literals_rest_points_past_section() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let weights = [1u8, 1u8, 2u8];
+        let tree = direct_tree(&[1u8, 1u8]);
         let stream = encode_stream(&weights, &[0, 1]);
         let mut src = tree;
         src.extend_from_slice(&stream);
@@ -543,8 +780,8 @@ mod tests {
 
     #[test]
     fn decode_compressed_literals_4_stream() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let weights = [1u8, 1u8, 2u8];
+        let tree = direct_tree(&[1u8, 1u8]);
         let seg1: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
         let seg2: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
         let seg3: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
@@ -560,8 +797,8 @@ mod tests {
 
     #[test]
     fn decode_compressed_literals_4_stream_rest_points_past_section() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let weights = [1u8, 1u8, 2u8];
+        let tree = direct_tree(&[1u8, 1u8]);
         let seg1: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
         let seg2: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
         let seg3: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
@@ -578,8 +815,8 @@ mod tests {
 
     #[test]
     fn decode_compressed_literals_4_stream_truncated() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let weights = [1u8, 1u8, 2u8];
+        let tree = direct_tree(&[1u8, 1u8]);
         let seg1: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
         let seg2: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
         let seg3: Vec<u8> = (0..33u8).map(|i| i % 2).collect();
@@ -597,8 +834,7 @@ mod tests {
 
     #[test]
     fn decode_compressed_literals_4_stream_invalid_jump_table() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let tree = direct_tree(&[1u8, 1u8]);
         let mut src = tree;
         // jump table claiming 100 bytes per stream, but only 4 bytes present
         src.extend_from_slice(&100u16.to_le_bytes());
@@ -651,8 +887,8 @@ mod tests {
 
     #[test]
     fn decode_compressed_literals_truncated_stream() {
-        let weights = [1u8, 1u8];
-        let tree = tree_desc(5, &weights);
+        let weights = [1u8, 1u8, 2u8];
+        let tree = direct_tree(&[1u8, 1u8]);
         let stream = encode_stream(&weights, &[0, 1, 0, 1]);
         let truncated = &stream[..stream.len() - 1];
         let mut src = tree;
@@ -660,7 +896,7 @@ mod tests {
         let compressed_size = u32::try_from(src.len()).unwrap();
         assert_matches!(
             decode_compressed_literals(&src, 4, compressed_size),
-            Err(Error::UnexpectedEof)
+            Err(Error::InvalidHuffmanCode)
         );
     }
 }

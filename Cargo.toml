@@ -67,3 +67,4 @@ xxhash-rust = { version = "0.8", features = ["xxh32"] }
 
 [dev-dependencies]
 xxhash-rust = { version = "0.8", features = ["xxh32"] }
+sha2 = "0.10"

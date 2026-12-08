@@ -1,0 +1,38 @@
+//! Decompression tests against fixtures produced by the zstd CLI (see
+//! tests/data/README.md). Fixtures are committed, so this test does not
+//! depend on zstd being installed.
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use rustdz::decode_all;
+use sha2::{Digest, Sha256};
+
+fn data_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn decompresses_cli_fixtures_and_matches_manifest() {
+    let dir = data_dir();
+    let manifest = std::fs::read_to_string(dir.join("manifest.txt")).unwrap();
+    assert!(!manifest.trim().is_empty(), "manifest.txt is empty");
+
+    for line in manifest.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(fields.len(), 3, "malformed manifest line: {line}");
+        let (name, original_sha, zst_sha) = (fields[0], fields[1], fields[2]);
+
+        let zst = std::fs::read(dir.join(name)).unwrap();
+        assert_eq!(sha256_hex(&zst), zst_sha, "{name}: .zst sha256 mismatch");
+
+        let out = decode_all(Cursor::new(zst)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(sha256_hex(&out), original_sha, "{name}: decompressed sha256 mismatch");
+    }
+}

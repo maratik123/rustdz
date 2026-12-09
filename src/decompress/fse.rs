@@ -249,6 +249,15 @@ impl FseDecoder {
     }
 }
 
+// Faithful port of the C FSE_readNCount_body control flow; casts mirror the
+// C reference (small, bounded indices).
+#[expect(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+)]
 /// Parses an FSE `NCount` header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
 ///
 /// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
@@ -261,32 +270,15 @@ pub(crate) fn parse_ncount_body(
     src: &[u8],
     max_symbol_value: u8,
 ) -> Result<(u8, u8, Vec<i16>, usize), Error> {
-    if src.len() < 8 {
-        let mut buffer = [0u8; 8];
+    let orig_len = src.len();
+    let mut buffer;
+    let src = if src.len() < 8 {
+        buffer = [0u8; 8];
         buffer[..src.len()].copy_from_slice(src);
-        let (table_log, max_sv, counter, consumed) =
-            parse_ncount_body_inner(&buffer, max_symbol_value)?;
-        if consumed > src.len() {
-            return Err(Error::InvalidHuffmanTable);
-        }
-        return Ok((table_log, max_sv, counter, consumed));
-    }
-    parse_ncount_body_inner(src, max_symbol_value)
-}
-
-// Faithful port of the C FSE_readNCount_body control flow; casts mirror the
-// C reference (small, bounded indices).
-#[expect(
-    clippy::too_many_lines,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
-)]
-fn parse_ncount_body_inner(
-    src: &[u8],
-    max_symbol_value: u8,
-) -> Result<(u8, u8, Vec<i16>, usize), Error> {
+        &buffer
+    } else {
+        src
+    };
     let istart = 0usize;
     let iend = src.len();
     let mut ip = istart;
@@ -407,7 +399,11 @@ fn parse_ncount_body_inner(
     }
     let max_sv = charnum - 1;
     ip += (bit_count as usize + 7) >> 3;
-    Ok((table_log, max_sv as u8, normalized_counter, ip - istart))
+    let consumed = ip - istart;
+    if consumed > orig_len {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    Ok((table_log, max_sv as u8, normalized_counter, consumed))
 }
 
 #[cfg(test)]

@@ -1,0 +1,158 @@
+//! FSE-mode Huffman tree parsing and symbol decoding.
+
+use crate::Error;
+use crate::decompress::fse::{FseDecoder, parse_ncount_body};
+use crate::decompress::huffman::StreamBitReader;
+
+/// Parses a Huffman tree description (RFC 8878 §4.2.1 / C reference `HUF_readStats_body`).
+///
+/// Layout: a 1-byte size header. If `iSize >= 128` (direct mode), the header
+/// encodes `oSize = iSize - 127` weights packed two per byte (high nibble for the
+/// even symbol, low nibble for the odd symbol). Otherwise (FSE mode), the
+/// header is an FSE-compressed `NCount` table describing the weights, decoded
+/// with a 6-bit table log.
+///
+/// Returns `(table_log, weights, rest)` where `weights` includes the implied
+/// last symbol (length = number of decoded symbols + 1) and `rest` is the
+/// stream after the header.
+///
+/// # Errors
+/// Returns `InvalidHuffmanTable` if the header is malformed or truncated.
+pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
+    let Some(&i_size_byte) = src.first() else {
+        return Err(Error::InvalidHuffmanTable);
+    };
+    let mut weights = Vec::new();
+    let consumed = if i_size_byte >= 128 {
+        // Direct mode.
+        let o_size = usize::from(i_size_byte) - 127;
+        let i_size = o_size.div_ceil(2);
+        if i_size + 1 > src.len() {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        if o_size >= 256 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let ip = &src[1..];
+        weights.reserve(o_size);
+        let mut n = 0;
+        while n < o_size {
+            weights.push(ip[n / 2] >> 4);
+            if n + 1 < o_size {
+                weights.push(ip[n / 2] & 15);
+            }
+            n += 2;
+        }
+        i_size + 1
+    } else {
+        // FSE mode.
+        let i_size = usize::from(i_size_byte);
+        if i_size + 1 > src.len() {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let (table_log, max_sv, counter, ncount_consumed) =
+            parse_ncount_body(&src[1..=i_size], 255)?;
+        if table_log > 6 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let decoder = FseDecoder::new(table_log, max_sv, &counter[..=usize::from(max_sv)])?;
+        let mut reader = StreamBitReader::new(&src[1 + ncount_consumed..=i_size])?;
+        let mut out = Vec::new();
+        decode_fse_weights(&decoder, &mut reader, 255, &mut out)?;
+        weights = out;
+        1 + i_size
+    };
+
+    // Collect weight stats.
+    let mut rank_stats = [0u32; 13];
+    let mut weight_total = 0u32;
+    for &w in &weights {
+        if usize::from(w) > 12 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        rank_stats[usize::from(w)] += 1;
+        weight_total += (1u32 << w) >> 1;
+    }
+    if weight_total == 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let table_log = weight_total.ilog2() + 1;
+    if table_log > 12 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let rest_total = (1u32 << table_log) - weight_total;
+    let verif = 1u32 << rest_total.ilog2();
+    let last_weight = rest_total.ilog2() + 1;
+    if verif != rest_total {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    weights.push(u8::try_from(last_weight).map_err(|_| Error::InvalidHuffmanTable)?);
+    rank_stats[last_weight as usize] += 1;
+    if rank_stats[1] < 2 || rank_stats[1] & 1 != 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    Ok((
+        u8::try_from(table_log).map_err(|_| Error::InvalidHuffmanTable)?,
+        weights,
+        &src[consumed..],
+    ))
+}
+
+pub(crate) fn decode_fse_weights(
+    decoder: &FseDecoder,
+    reader: &mut StreamBitReader,
+    dst_capacity: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut state1 = reader.read_bits_unchecked(decoder.table_log);
+    let _ = reader.is_unfinished();
+    let mut state2 = reader.read_bits_unchecked(decoder.table_log);
+    let _ = reader.is_unfinished();
+    if reader.is_overflow() {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    let omax = dst_capacity;
+    let olimit = omax - 3;
+
+    while reader.is_unfinished() && out.len() < olimit {
+        out.push(decode_symbol(decoder, reader, &mut state1)?);
+        out.push(decode_symbol(decoder, reader, &mut state2)?);
+        out.push(decode_symbol(decoder, reader, &mut state1)?);
+        out.push(decode_symbol(decoder, reader, &mut state2)?);
+    }
+
+    loop {
+        if out.len() > omax - 2 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        out.push(decode_symbol(decoder, reader, &mut state1)?);
+        if reader.is_overflow() {
+            out.push(decode_symbol(decoder, reader, &mut state2)?);
+            break;
+        }
+        if out.len() > omax - 2 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        out.push(decode_symbol(decoder, reader, &mut state2)?);
+        if reader.is_overflow() {
+            out.push(decode_symbol(decoder, reader, &mut state1)?);
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_symbol(
+    decoder: &FseDecoder,
+    reader: &mut StreamBitReader,
+    state: &mut u32,
+) -> Result<u8, Error> {
+    let cell = decoder
+        .table
+        .get(*state as usize)
+        .ok_or(Error::InvalidHuffmanTable)?;
+    let low_bits = reader.read_bits_unchecked(cell.nb_bits);
+    *state = u32::from(cell.new_state) + low_bits;
+    Ok(cell.symbol)
+}

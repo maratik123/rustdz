@@ -172,6 +172,26 @@ pub struct RepeatTables {
     rep: (u32, u32, u32),
 }
 
+/// Builds the decoder for one symbol type: mode 3 (Repeat) reuses the previous
+/// block's table (missing `prev` is a corrupt block); other modes parse the
+/// table from `rest` via `build_decoder`.
+fn build_decoder_with_repeat(
+    mode: u8,
+    rest: &mut &[u8],
+    config: &DecoderConfig,
+    prev: Option<&RepeatTables>,
+    repeat: impl Fn(&RepeatTables) -> &FseDecoder,
+) -> Result<FseDecoder, Error> {
+    if mode == 3 {
+        match prev {
+            Some(p) => Ok(repeat(p).clone()),
+            None => Err(Error::InvalidBlock),
+        }
+    } else {
+        build_decoder(mode, rest, config)
+    }
+}
+
 /// Builds the three FSE decoders (literals, offsets, match), consuming their
 /// table descriptions from `rest`. Mode 3 (Repeat) reuses the previous block's
 /// tables; missing `prev` is a corrupt block.
@@ -180,34 +200,16 @@ fn build_decoders(
     rest: &mut &[u8],
     prev: Option<&RepeatTables>,
 ) -> Result<(FseDecoder, FseDecoder, FseDecoder), Error> {
-    let literals_mode = (modes >> 6) & 0x3;
-    let offsets_mode = (modes >> 4) & 0x3;
-    let match_mode = (modes >> 2) & 0x3;
-
-    let literals_decoder = if literals_mode == 3 {
-        match prev {
-            Some(p) => p.literals.clone(),
-            None => return Err(Error::InvalidBlock),
-        }
-    } else {
-        build_decoder(literals_mode, rest, &LITERALS_CONFIG)?
-    };
-    let offsets_decoder = if offsets_mode == 3 {
-        match prev {
-            Some(p) => p.offsets.clone(),
-            None => return Err(Error::InvalidBlock),
-        }
-    } else {
-        build_decoder(offsets_mode, rest, &OFFSETS_CONFIG)?
-    };
-    let match_decoder = if match_mode == 3 {
-        match prev {
-            Some(p) => p.match_.clone(),
-            None => return Err(Error::InvalidBlock),
-        }
-    } else {
-        build_decoder(match_mode, rest, &MATCH_CONFIG)?
-    };
+    let literals_decoder =
+        build_decoder_with_repeat((modes >> 6) & 0x3, rest, &LITERALS_CONFIG, prev, |p| {
+            &p.literals
+        })?;
+    let offsets_decoder =
+        build_decoder_with_repeat((modes >> 4) & 0x3, rest, &OFFSETS_CONFIG, prev, |p| {
+            &p.offsets
+        })?;
+    let match_decoder =
+        build_decoder_with_repeat((modes >> 2) & 0x3, rest, &MATCH_CONFIG, prev, |p| &p.match_)?;
     Ok((literals_decoder, offsets_decoder, match_decoder))
 }
 

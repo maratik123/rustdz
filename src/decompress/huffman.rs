@@ -343,20 +343,36 @@ pub fn decode_stream_4(
         let seg_len = remaining.min(segment_size);
         let slice = &src[start..start + len];
         let mut reader = StreamBitReader::new(slice)?;
-        for _ in 0..seg_len {
-            let _ = reader.is_unfinished();
-            out.push(decoder.decode(&mut reader)?);
-        }
-        let _ = reader.is_unfinished();
-        if !reader.is_end_of_stream() {
-            return Err(Error::InvalidHuffmanCode);
-        }
+        let mut segment = Vec::new();
+        segment
+            .try_reserve_exact(seg_len)
+            .map_err(Error::OutOfMemory)?;
+        decode_segment(decoder, &mut reader, seg_len, &mut segment)?;
+        out.extend_from_slice(&segment);
         offset += seg_len;
     }
     if out.len() != dst_size {
         return Err(Error::InvalidHuffmanCode);
     }
     Ok(out)
+}
+
+/// Decodes `seg_len` symbols from `reader`, requiring the stream to be fully consumed.
+fn decode_segment(
+    decoder: &HuffmanDecoder,
+    reader: &mut StreamBitReader<'_>,
+    seg_len: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    for _ in 0..seg_len {
+        let _ = reader.is_unfinished();
+        out.push(decoder.decode(reader)?);
+    }
+    let _ = reader.is_unfinished();
+    if !reader.is_end_of_stream() {
+        return Err(Error::InvalidHuffmanCode);
+    }
+    Ok(())
 }
 
 /// Decodes a 1-stream Huffman-coded literals block.
@@ -373,14 +389,7 @@ pub fn decode_stream(
     let mut out = Vec::new();
     out.try_reserve_exact(dst_size)
         .map_err(Error::OutOfMemory)?;
-    for _ in 0..dst_size {
-        let _ = reader.is_unfinished();
-        out.push(decoder.decode(&mut reader)?);
-    }
-    let _ = reader.is_unfinished();
-    if !reader.is_end_of_stream() {
-        return Err(Error::InvalidHuffmanCode);
-    }
+    decode_segment(decoder, &mut reader, dst_size, &mut out)?;
     Ok(out)
 }
 

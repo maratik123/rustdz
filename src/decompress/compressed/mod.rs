@@ -47,6 +47,9 @@ pub fn parse_sequences_header(src: &[u8]) -> Result<(u32, u8, &[u8]), Error> {
             3usize,
         )
     };
+    if number == 0 {
+        return Ok((0, 0, &src[header_len..]));
+    }
     if src.len() < header_len + 1 {
         return Err(Error::InvalidBlock);
     }
@@ -832,6 +835,15 @@ mod sequences_header_tests {
     #[test]
     fn zero_sequences_stops_section() {
         let src = vec![0, 0xAA, 0xBB];
+        let (n, _, rest) = parse_sequences_header(&src).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(rest, &[0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn two_byte_zero_sequence_count_stops_section() {
+        // byte0 = 128 (>= 128, < 255), byte1 = 0x00 => number = 0
+        let src = vec![128, 0x00, 0xAA, 0xBB];
         let (n, _, rest) = parse_sequences_header(&src).unwrap();
         assert_eq!(n, 0);
         assert_eq!(rest, &[0xAA, 0xBB]);

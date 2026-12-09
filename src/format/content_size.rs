@@ -2,6 +2,8 @@
 
 use crate::Error;
 
+use super::read_fixed_le;
+
 #[cfg(test)]
 use std::assert_matches;
 
@@ -40,38 +42,35 @@ pub fn parse_content_size(
     match fcs_id {
         0 => {
             if single_segment {
-                match bytes {
-                    [b0, bytes @ ..] => Ok((Some(u64::from(*b0)), bytes)),
-                    _ => Err(Error::InvalidContentSize),
-                }
+                let Some((v, rest)) = read_fixed_le::<1>(bytes) else {
+                    return Err(Error::InvalidContentSize);
+                };
+                Ok((Some(v), rest))
             } else {
                 Ok((None, bytes))
             }
         }
-        1 => match bytes {
-            [b0, b1, bytes @ ..] => Ok((
-                Some(u64::from(u16::from_le_bytes([*b0, *b1])) + FCS_2BYTE_MIN),
-                bytes,
-            )),
-            _ => Err(Error::InvalidContentSize),
-        },
-        2 => match bytes {
-            [b0, b1, b2, b3, bytes @ ..] => {
-                let v = u64::from(u32::from_le_bytes([*b0, *b1, *b2, *b3]));
-                if v < FCS_4BYTE_MIN {
-                    return Err(Error::InvalidContentSize);
-                }
-                Ok((Some(v), bytes))
+        1 => {
+            let Some((v, rest)) = read_fixed_le::<2>(bytes) else {
+                return Err(Error::InvalidContentSize);
+            };
+            Ok((Some(v + FCS_2BYTE_MIN), rest))
+        }
+        2 => {
+            let Some((v, rest)) = read_fixed_le::<4>(bytes) else {
+                return Err(Error::InvalidContentSize);
+            };
+            if v < FCS_4BYTE_MIN {
+                return Err(Error::InvalidContentSize);
             }
-            _ => Err(Error::InvalidContentSize),
-        },
-        3 => match bytes {
-            [b0, b1, b2, b3, b4, b5, b6, b7, bytes @ ..] => Ok((
-                Some(u64::from_le_bytes([*b0, *b1, *b2, *b3, *b4, *b5, *b6, *b7])),
-                bytes,
-            )),
-            _ => Err(Error::InvalidContentSize),
-        },
+            Ok((Some(v), rest))
+        }
+        3 => {
+            let Some((v, rest)) = read_fixed_le::<8>(bytes) else {
+                return Err(Error::InvalidContentSize);
+            };
+            Ok((Some(v), rest))
+        }
         _ => Err(Error::InvalidContentSize),
     }
 }

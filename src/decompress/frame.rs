@@ -1,9 +1,9 @@
 //! Shared frame-walk helpers used by bulk and stream decompression.
 
-use crate::decompress::block::{BlockKind, parse_block_header};
+use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::compressed::{
     LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
-    decode_treeless_literals, parse_sequences_header,
+    decode_treeless_literals, parse_literals_header, parse_sequences_header,
 };
 use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
@@ -16,68 +16,21 @@ use crate::format::magic::check_magic;
 /// `istart[0]` encoding). Returns `(kind, lit_size, lit_csize, rest)` where
 /// `lit_csize` is 0 for raw/RLE and the compressed size for compressed blocks,
 /// and `rest` is the stream starting at the first byte after the header.
+///
+/// Delegates to [`parse_literals_header`] but keeps the C-compat flavor: treeless
+/// blocks are rejected, and a compressed block header requires at least 4 bytes.
 fn parse_literals_header_c(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, &[u8]), Error> {
-    let Some(&byte0) = src.first() else {
-        return Err(Error::InvalidBlock);
-    };
-    let lit_enc = byte0 & 3;
-    let lhl_code = (byte0 >> 2) & 3;
-    match lit_enc {
-        0 | 1 => {
-            // raw / rle: lhSize depends on lhlCode
-            let (lh_size, lit_size) = match lhl_code {
-                0 | 2 => (1usize, u32::from(byte0 >> 3)),
-                1 => {
-                    if src.len() < 2 {
-                        return Err(Error::InvalidBlock);
-                    }
-                    (2usize, u32::from(u16::from_le_bytes([src[0], src[1]]) >> 4))
-                }
-                _ => {
-                    if src.len() < 3 {
-                        return Err(Error::InvalidBlock);
-                    }
-                    (3usize, u32::from_le_bytes([src[0], src[1], src[2], 0]) >> 4)
-                }
-            };
-            Ok((
-                if lit_enc == 0 {
-                    LiteralBlockKind::Raw
-                } else {
-                    LiteralBlockKind::Rle
-                },
-                lit_size,
-                0,
-                &src[lh_size..],
-            ))
-        }
-        2 => {
+    let (kind, lit_size, lit_csize, rest) =
+        parse_literals_header(src).map_err(|_| Error::InvalidBlock)?;
+    match kind {
+        LiteralBlockKind::Raw | LiteralBlockKind::Rle => Ok((kind, lit_size, lit_csize, rest)),
+        LiteralBlockKind::Compressed => {
             if src.len() < 4 {
                 return Err(Error::InvalidBlock);
             }
-            let lhc = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
-            let (lh_size, lit_size, lit_csize) = match lhl_code {
-                0 | 1 => (3usize, (lhc >> 4) & 0x3FF, (lhc >> 14) & 0x3FF),
-                2 => (4usize, (lhc >> 4) & 0x3FFF, lhc >> 18),
-                _ => {
-                    if src.len() < 5 {
-                        return Err(Error::InvalidBlock);
-                    }
-                    (
-                        5usize,
-                        (lhc >> 4) & 0x3FFFF,
-                        (lhc >> 22) + (u32::from(src[4]) << 10),
-                    )
-                }
-            };
-            Ok((
-                LiteralBlockKind::Compressed,
-                lit_size,
-                lit_csize,
-                &src[lh_size..],
-            ))
+            Ok((kind, lit_size, lit_csize, rest))
         }
-        _ => Err(Error::InvalidBlock),
+        LiteralBlockKind::Treeless => Err(Error::InvalidBlock),
     }
 }
 
@@ -97,22 +50,61 @@ pub(crate) fn skippable_magic(bytes: &[u8]) -> Option<u32> {
     }
 }
 
-pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
+/// Parses the frame magic and header from `data`, returning the header and the
+/// bytes after the header.
+fn parse_frame_start(data: &[u8]) -> Result<(crate::format::header::FrameHeader, &[u8]), Error> {
     check_magic(data)?;
-    let (header, mut rest) = parse_header(&data[4..])?;
+    parse_header(&data[4..])
+}
+
+/// Consumes the body of `block` from `rest`, returning the number of bytes consumed.
+const fn block_consumed(block: Block, rest: &[u8]) -> Result<usize, Error> {
+    let size = block.size as usize;
+    match block.kind {
+        BlockKind::Raw | BlockKind::Compressed => {
+            if rest.len() < size {
+                return Err(Error::InvalidBlock);
+            }
+            Ok(size)
+        }
+        BlockKind::Rle => {
+            if rest.is_empty() {
+                return Err(Error::InvalidBlock);
+            }
+            Ok(1)
+        }
+    }
+}
+
+/// If `rest` starts with a skippable frame magic (RFC 8878 §3.1.2), reads the
+/// 8-byte size prefix and the payload, returning the bytes after the skippable
+/// section. `Ok(None)` means `rest` is not skippable.
+fn skip_skippable(rest: &[u8]) -> Result<Option<&[u8]>, Error> {
+    if skippable_magic(rest).is_none() {
+        return Ok(None);
+    }
+    if rest.len() < 8 {
+        return Err(Error::InvalidHeader);
+    }
+    let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
+    if rest.len() < 8 + size {
+        return Err(Error::InvalidHeader);
+    }
+    Ok(Some(&rest[8 + size..]))
+}
+
+pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
+    let (header, mut rest) = parse_frame_start(data)?;
     let start = out.len();
     let mut last: Option<RepeatTables> = None;
     loop {
         let (block, rest2) = parse_block_header(rest, header.window_size)?;
         rest = rest2;
+        let consumed = block_consumed(block, rest)?;
         match block.kind {
             BlockKind::Raw => {
-                let size = block.size as usize;
-                if rest.len() < size {
-                    return Err(Error::InvalidBlock);
-                }
-                out.extend_from_slice(&rest[..size]);
-                rest = &rest[size..];
+                out.extend_from_slice(&rest[..consumed]);
+                rest = &rest[consumed..];
             }
             BlockKind::Rle => {
                 let Some(&byte) = rest.first() else {
@@ -122,11 +114,8 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                 out.extend(std::iter::repeat_n(byte, block.size as usize));
             }
             BlockKind::Compressed => {
-                if rest.len() < block.size as usize {
-                    return Err(Error::InvalidBlock);
-                }
-                let block_src = &rest[..block.size as usize];
-                rest = &rest[block.size as usize..];
+                let block_src = &rest[..consumed];
+                rest = &rest[consumed..];
                 let (lit_kind, regenerated, compressed, lit_rest) =
                     parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
                 let (literals, seq_rest) = match lit_kind {
@@ -180,15 +169,8 @@ pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>,
     let mut out = Vec::new();
     let mut rest = data;
     while !rest.is_empty() {
-        if skippable_magic(rest).is_some() {
-            if rest.len() < 8 {
-                return Err(Error::InvalidHeader);
-            }
-            let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-            if rest.len() < 8 + size {
-                return Err(Error::InvalidHeader);
-            }
-            rest = &rest[8 + size..];
+        if let Some(r) = skip_skippable(rest)? {
+            rest = r;
             continue;
         }
         let frame_len = decompress_frame(rest, &mut out)?;
@@ -210,34 +192,20 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
     let mut total = 0u64;
     let mut rest = data;
     while !rest.is_empty() {
-        if skippable_magic(rest).is_some() {
-            if rest.len() < 8 {
-                return None;
-            }
-            let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-            if rest.len() < 8 + size {
-                return None;
-            }
-            rest = &rest[8 + size..];
+        if let Some(r) = skip_skippable(rest).ok()? {
+            rest = r;
             continue;
         }
         if rest.len() < 4 {
             return None;
         }
-        check_magic(rest).ok()?;
-        let (header, header_rest) = parse_header(&rest[4..]).ok()?;
+        let (header, header_rest) = parse_frame_start(rest).ok()?;
         let mut r = header_rest;
         let mut frame_total = 0u64;
         loop {
             let (block, r2) = parse_block_header(r, header.window_size).ok()?;
             r = r2;
-            let consumed = match block.kind {
-                BlockKind::Raw | BlockKind::Compressed => block.size as usize,
-                BlockKind::Rle => 1,
-            };
-            if r.len() < consumed {
-                return None;
-            }
+            let consumed = block_consumed(block, r).ok()?;
             let regenerated = match block.kind {
                 BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
                 BlockKind::Compressed => {

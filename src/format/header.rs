@@ -7,6 +7,7 @@ use std::assert_matches;
 
 use super::checksum::checksum_flag;
 use super::content_size::{content_size_fcs, parse_content_size, write_content_size};
+use super::read_fixed_le;
 
 /// Frame header fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,18 +59,33 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
     };
     let (dict_id, bytes) = match dict_code {
         0 => (None, bytes),
-        1 => match bytes {
-            [b0, bytes @ ..] => (Some(u32::from(*b0)), bytes),
-            _ => return Err(Error::InvalidHeader),
-        },
-        2 => match bytes {
-            [b0, b1, bytes @ ..] => (Some(u32::from(u16::from_le_bytes([*b0, *b1]))), bytes),
-            _ => return Err(Error::InvalidHeader),
-        },
-        3 => match bytes {
-            [b0, b1, b2, b3, bytes @ ..] => (Some(u32::from_le_bytes([*b0, *b1, *b2, *b3])), bytes),
-            _ => return Err(Error::InvalidHeader),
-        },
+        1 => {
+            let Some((v, rest)) = read_fixed_le::<1>(bytes) else {
+                return Err(Error::InvalidHeader);
+            };
+            (
+                Some(u32::try_from(v).map_err(|_| Error::InvalidHeader)?),
+                rest,
+            )
+        }
+        2 => {
+            let Some((v, rest)) = read_fixed_le::<2>(bytes) else {
+                return Err(Error::InvalidHeader);
+            };
+            (
+                Some(u32::try_from(v).map_err(|_| Error::InvalidHeader)?),
+                rest,
+            )
+        }
+        3 => {
+            let Some((v, rest)) = read_fixed_le::<4>(bytes) else {
+                return Err(Error::InvalidHeader);
+            };
+            (
+                Some(u32::try_from(v).map_err(|_| Error::InvalidHeader)?),
+                rest,
+            )
+        }
         _ => return Err(Error::InvalidHeader),
     };
 

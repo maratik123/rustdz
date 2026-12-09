@@ -32,10 +32,8 @@
 //!
 //! # Scaffolds
 //!
-//! [`compress_bound`](crate::compress_bound) and
-//! [`compression_level_range`](crate::compression_level_range) are documented
-//! scaffolds — not implemented yet (Phase 3). They are public for API parity
-//! with `zstd` but must not be relied on until Phase 3 lands.
+//! [`compress`](crate::compress) and [`dict`](crate::dict) are documented
+//! scaffolds — not implemented yet (Phase 3/4).
 
 #![deny(missing_docs)]
 
@@ -50,26 +48,63 @@ pub mod dict;
 pub mod format;
 pub mod stream;
 
-/// Default compression level.
+/// Default compression level (`ZSTD_CLEVEL_DEFAULT` == 3).
 pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;
 
-/// The accepted range of compression levels.
-///
-/// Scaffold — not implemented yet; returns the zstd level range (1..=22)
-/// without validation.
+/// The accepted range of compression levels (`ZSTD_minCLevel()`..=`ZSTD_maxCLevel()`).
 #[must_use]
 pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
-    1..=22
+    // ZSTD_minCLevel() = -ZSTD_TARGETLENGTH_MAX, ZSTD_TARGETLENGTH_MAX = ZSTD_BLOCKSIZE_MAX = 1 << 17
+    -(131_072)..=22
 }
 
 /// How large a buffer a compressed block might need, at worst.
 ///
-/// Scaffold — not implemented yet; a rough estimate. The exact formula
-/// lands in Phase 3.
+/// Mirrors C `ZSTD_compressBound()`. If `size >= ZSTD_MAX_INPUT_SIZE` the
+/// bound can not be computed and the error code (`ZSTD_error_srcSize_wrong`,
+/// 72) is returned, as C does.
 #[must_use]
 pub const fn compress_bound(size: usize) -> usize {
-    size + size / 100 + 64
+    const ZSTD_MAX_INPUT_SIZE: usize = if usize::BITS == 64 {
+        0xFF00_FF00_FF00_FF00
+    } else {
+        0xFF00_FF00
+    };
+    if size >= ZSTD_MAX_INPUT_SIZE {
+        return usize::MAX.wrapping_sub(71);
+    }
+    size + (size >> 8)
+        + if size < (128 << 10) {
+            ((128 << 10) - size) >> 11
+        } else {
+            0
+        }
 }
 
 #[cfg(test)]
 mod test_util;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_range_bounds() {
+        assert_eq!(compression_level_range(), -131_072..=22);
+        assert!(compression_level_range().contains(&DEFAULT_COMPRESSION_LEVEL));
+    }
+
+    #[test]
+    fn compress_bound_known_sizes() {
+        assert_eq!(compress_bound(0), 64);
+        assert_eq!(compress_bound(100), 163);
+        assert_eq!(compress_bound(128 << 10), 131_072 + 512);
+        assert_eq!(compress_bound(1 << 20), (1 << 20) + 4096);
+    }
+
+    #[test]
+    fn compress_bound_over_max_input_size_errors() {
+        let r = compress_bound(usize::MAX);
+        assert_eq!(r, usize::MAX - 71);
+    }
+}

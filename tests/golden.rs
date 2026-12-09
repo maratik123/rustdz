@@ -35,3 +35,23 @@ fn golden_empty_block_bulk_decompressor_upper_bound_matches_decoded_len() {
     let out = d.decompress(EMPTY_BLOCK, size).unwrap();
     assert_eq!(out.len(), size);
 }
+
+const RLE_FIRST_BLOCK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden/rle-first-block.zst"));
+
+#[test]
+fn golden_rle_first_block_decodes_via_bulk() {
+    let size = Decompressor::upper_bound(RLE_FIRST_BLOCK).expect("content size missing");
+    let out = decompress(RLE_FIRST_BLOCK, size).unwrap();
+    assert_eq!(out.len(), size);
+    assert!(out.iter().all(|&b| b == 0), "rle-first-block frame must decode to zero bytes");
+}
+
+#[test]
+fn golden_rle_first_block_decodes_via_stream() {
+    let size = Decompressor::upper_bound(RLE_FIRST_BLOCK).expect("content size missing");
+    let mut d = Decoder::new(Cursor::new(RLE_FIRST_BLOCK)).unwrap();
+    let mut out = Vec::new();
+    d.read_to_end(&mut out).unwrap();
+    assert_eq!(out.len(), size);
+    assert!(out.iter().all(|&b| b == 0), "rle-first-block frame must decode to zero bytes");
+}

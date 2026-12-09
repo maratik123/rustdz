@@ -42,7 +42,9 @@ pub mod error;
 mod io_map;
 
 pub mod bulk;
+mod compress;
 pub mod decompress;
+
 pub mod dict;
 pub mod format;
 pub mod stream;

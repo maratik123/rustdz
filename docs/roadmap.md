@@ -50,7 +50,7 @@ DoD: все заглушки 1.3 реализованы (или осознанн
 
 ## Phase 6: Tests and DoD
 
-- [ ] Port every test that passes via the zstd-rs API.
-- [ ] Port every Zstandard test.
+- [ ] Port every test that passes via the zstd-rs API that is not yet ported in earlier phases.
+- [ ] Port every Zstandard test that is not yet ported in earlier phases (e.g. C golden fixtures already ported in 2.2.5/2.2.6 are excluded).
 
 DoD: all zstd-rs tests and all Zstandard tests pass in rustdz.

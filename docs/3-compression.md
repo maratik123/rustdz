@@ -15,7 +15,7 @@
 
 ## Чеклист
 
-- [ ] 3.1 — compress core ([3.1-compress-core.md](3.1-compress-core.md))
+- [x] 3.1 — compress core ([3.1-compress-core.md](3.1-compress-core.md))
 - [ ] 3.2 — compress bulk API ([3.2-compress-bulk.md](3.2-compress-bulk.md))
 - [ ] 3.3 — compress stream write side ([3.3-compress-stream.md](3.3-compress-stream.md))
 - [ ] 3.4 — ported tests (round-trip) ([3.4-tests.md](3.4-tests.md))

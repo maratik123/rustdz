@@ -247,9 +247,63 @@ pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>,
     Ok(out)
 }
 
+/// Exact total decompressed size if every frame in `data` records its content
+/// size (via the header FCS field); otherwise `None`. Skippable frames are
+/// stepped over without affecting the total.
+pub(crate) fn total_decompressed_size(data: &[u8]) -> Option<u64> {
+    if data.is_empty() {
+        return None;
+    }
+    let mut total = 0u64;
+    let mut rest = data;
+    while !rest.is_empty() {
+        if let Some(r) = skip_skippable(rest).ok()? {
+            rest = r;
+            continue;
+        }
+        if rest.len() < 4 {
+            return None;
+        }
+        let (header, header_rest) = parse_frame_start(rest).ok()?;
+        let content_size = header.content_size?;
+        let mut r = header_rest;
+        loop {
+            let (block, r2) = parse_block_header(r, effective_window(&header)).ok()?;
+            r = r2;
+            let consumed = block_consumed(block, r).ok()?;
+            r = &r[consumed..];
+            if block.last_block {
+                break;
+            }
+        }
+        total = total.checked_add(content_size)?;
+        let mut len = rest.len() - r.len();
+        if header.checksum {
+            if r.len() < 4 {
+                return None;
+            }
+            len += 4;
+        }
+        rest = rest.get(len..)?;
+    }
+    Some(total)
+}
+
+/// Best-effort estimate of the decompressed size.
+///
+/// Returns the sum of each frame's recorded content size when every frame
+/// records one; otherwise the sum of the block regenerated sizes (raw block
+/// size, RLE size, or literals regenerated size for compressed blocks). Note
+/// that for compressed blocks the regenerated size is the literals count
+/// before sequences expand the output, so this is not a guaranteed upper
+/// bound — clients must not rely on it for sizing without a recorded content
+/// size.
 pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
     if data.is_empty() {
         return None;
+    }
+    if let Some(exact) = total_decompressed_size(data) {
+        return usize::try_from(exact).ok();
     }
     let mut total = 0u64;
     let mut rest = data;
@@ -281,8 +335,7 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
                 break;
             }
         }
-        let size = header.content_size.unwrap_or(frame_total);
-        total = total.checked_add(size)?;
+        total = total.checked_add(frame_total)?;
         let mut len = rest.len() - r.len();
         if header.checksum {
             if r.len() < 4 {

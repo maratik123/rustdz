@@ -1,6 +1,9 @@
 # rustdz
 
-Pure-Rust implementation of zstd. API-compatible with `zstd-rs` (the `zstd` crate).
+Pure-Rust port of the C reference implementation of zstd (in `zstd-rs/zstd-safe/zstd-sys/zstd`). API-compatible with `zstd-rs` (the `zstd` crate).
+
+**Authoritative source:** the C reference implementation. RFC 8878 is reference/documentation only; if the C implementation and the RFC disagree, follow the C implementation and record the divergence in `docs/rfc-amendments.md` (or create it).
+
 
 ## Layout
 

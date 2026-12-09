@@ -108,7 +108,12 @@ impl<R: BufRead> Decoder<'static, R> {
 }
 
 impl<'a, R: BufRead> Decoder<'a, R> {
-    /// Creates a new decoder which employs the provided context for deserialization.
+    /// Creates a new decoder.
+    ///
+    /// Scaffold — a pure-Rust context type is not available to match zstd-rs's
+    /// `&'a mut zstd_safe::DCtx<'static>` parameter, so the context is ignored
+    /// and the signature mirrors the reference shape. The decoder behaves
+    /// identically to [`Decoder::new`].
     pub const fn with_context(reader: R, _context: &mut ()) -> Self {
         Self {
             reader,
@@ -330,7 +335,9 @@ impl<R: BufRead> Encoder<'static, R> {
 impl<'a, R: BufRead> Encoder<'a, R> {
     /// Creates a new encoder which employs the provided context for serialization.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — not implemented yet; the pure-Rust equivalent of zstd-rs's
+    /// `&'a mut zstd_safe::CCtx<'static>` is not available, so the context is
+    /// ignored. The encoder behaves identically to [`Encoder::new`].
     pub const fn with_context(reader: R, _context: &mut ()) -> Self {
         Self {
             reader,
@@ -474,6 +481,16 @@ mod tests {
         assert!(d.finish_frame().is_ok());
         let reader = d.finish();
         assert_eq!(reader.into_inner().into_inner(), frame);
+    }
+
+    #[test]
+    fn with_context_decodes_like_new() {
+        let frame = raw_frame(b"context data", false);
+        let context: &mut () = &mut ();
+        let mut d = Decoder::with_context(io::Cursor::new(frame), context);
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"context data");
     }
 
     #[test]

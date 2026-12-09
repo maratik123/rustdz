@@ -3,7 +3,7 @@
 use std::io;
 use std::marker::PhantomData;
 
-use crate::decompress::frame::{decompress_all, upper_bound};
+use crate::decompress::frame::{decompress_all, total_decompressed_size, upper_bound};
 use crate::dict::DecoderDictionary;
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 
@@ -82,6 +82,10 @@ impl<'a> Decompressor<'a> {
     ///
     /// Returns the number of bytes written.
     ///
+    /// **Eager two-pass:** the whole frame is decoded into an internal `Vec`
+    /// first, then copied into `destination`. This is not a streaming decode
+    /// (Phase 5); no single-pass into `destination` exists yet.
+    ///
     /// # Errors
     ///
     /// Returns an error if the destination buffer is too small or the data is invalid.
@@ -90,6 +94,20 @@ impl<'a> Decompressor<'a> {
         source: &[u8],
         destination: &mut [u8],
     ) -> io::Result<usize> {
+        // Fail fast on an undersized destination when the exact size is known
+        // (all frames record their content size); otherwise fall back to the
+        // eager decode.
+        if let Some(exact) = total_decompressed_size(source)
+            && exact > destination.len() as u64
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "destination buffer is too small: {exact} bytes needed, {} given",
+                    destination.len()
+                ),
+            ));
+        }
         let out = decompress_all(source, false).map_err(map_error_code)?;
         if out.len() > destination.len() {
             return Err(io::Error::new(
@@ -109,22 +127,42 @@ impl<'a> Decompressor<'a> {
     ///
     /// Returns an error if the data exceeds `capacity` or is invalid.
     pub fn decompress(&mut self, data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
-        if let Some(exact) = upper_bound(data)
-            && exact > capacity
-        {
+        // Fail fast when the exact size is known and exceeds capacity;
+        // otherwise decode and check capacity. The output buffer is
+        // allocated up front (or the allocation fails), so an impossible
+        // capacity errors before any decoding.
+        let exact = total_decompressed_size(data);
+        let needed = match exact {
+            Some(n) if n > capacity as u64 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("destination buffer is too small: {n} bytes needed, {capacity} given"),
+                ));
+            }
+            Some(n) => usize::try_from(n).map_err(|_| {
+                io::Error::new(io::ErrorKind::OutOfMemory, "decompressed size is too large")
+            })?,
+            None => capacity,
+        };
+        let _out = vec_with_capacity(needed)?;
+        let out = decompress_all(data, false).map_err(map_error_code)?;
+        if out.len() > capacity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("destination buffer is too small: {exact} bytes needed, {capacity} given"),
+                format!(
+                    "destination buffer is too small: {} bytes needed, {capacity} given",
+                    out.len()
+                ),
             ));
         }
-        let _ = vec_with_capacity(capacity)?;
-        let out = decompress_all(data, false).map_err(map_error_code)?;
         Ok(out)
     }
 
     /// Sets a decompression parameter for this decompressor.
     ///
-    /// No-op — parameters land in Phase 5; this always succeeds.
+    /// Scaffold — parameters land in Phase 5; this is a no-op that always
+    /// succeeds, mirroring the zstd-rs signature where parameters are applied
+    /// to the (absent) C context. Do not rely on any parameter being applied.
     ///
     /// # Errors
     ///
@@ -135,10 +173,25 @@ impl<'a> Decompressor<'a> {
 
     /// Gets an upper bound on the decompressed size of data, if available.
     ///
-    /// Returns `None` if the size cannot be determined.
+    /// Returns the sum of recorded content sizes when every frame records one;
+    /// otherwise the sum of block regenerated sizes (literals regenerated size
+    /// for compressed blocks). For compressed blocks this is the literal count
+    /// before sequence expansion, so it is not a guaranteed upper bound —
+    /// do not use it to size a destination without a recorded content size.
     #[must_use]
     pub fn upper_bound(data: &[u8]) -> Option<usize> {
         upper_bound(data)
+    }
+
+    /// Sets the maximum back-reference distance.
+    ///
+    /// Scaffold — parameters land in Phase 5; this returns an error.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error (not implemented).
+    pub fn window_log_max(&mut self, _log_distance: u32) -> io::Result<()> {
+        Err(unsupported())
     }
 }
 
@@ -208,8 +261,9 @@ mod tests {
     }
 
     #[test]
-    fn upper_bound_none_without_content_size() {
-        // non-single-segment frame with unknown size
+    fn upper_bound_sums_raw_block_sizes_without_content_size() {
+        // non-single-segment frame with unknown size; a raw block's regenerated
+        // size equals its block size
         let header = FrameHeader {
             window_size: 1024,
             single_segment: false,
@@ -226,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn upper_bound_compressed_block_regenerated_size() {
+    fn upper_bound_compressed_block_uses_regenerated_literals_size() {
         // non-single-segment frame, no content size, compressed block with RLE literals:
         // regenerated size (30) exceeds compressed size (3)
         let header = FrameHeader {
@@ -245,6 +299,58 @@ mod tests {
         out.push(0xAB);
         out.push(0x00); // no sequences
         assert_eq!(Decompressor::upper_bound(&out), Some(30));
+    }
+
+    #[test]
+    fn decompress_to_buffer_fails_fast_on_undersized_destination() {
+        // exact size known from the recorded content size; destination too small
+        let frame = raw_frame(b"hello world", false);
+        let mut d = Decompressor::new().unwrap();
+        let mut dest = [0u8; 5];
+        let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("too small"));
+    }
+
+    #[test]
+    fn decompress_to_buffer_copies_into_exact_destination() {
+        let frame = raw_frame(b"hello world", false);
+        let mut d = Decompressor::new().unwrap();
+        let mut dest = [0u8; 11];
+        let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
+        assert_eq!(n, 11);
+        assert_eq!(&dest, b"hello world");
+    }
+
+    #[test]
+    fn set_parameter_is_a_documented_noop() {
+        let mut d = Decompressor::new().unwrap();
+        assert!(d.set_parameter(0u32).is_ok());
+    }
+
+    #[test]
+    fn window_log_max_is_unsupported_scaffold() {
+        let mut d = Decompressor::new().unwrap();
+        let err = d.window_log_max(10).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn compressed_frame_upper_bound_uses_regenerated_literals_size() {
+        // compressed frame records no decompressed size; bound is the literals
+        // regenerated size (5), not the raw compressed size
+        let frame = compressed_frame(b"hello");
+        assert_eq!(Decompressor::upper_bound(&frame), Some(5));
+    }
+
+    #[test]
+    fn decompress_rejects_capacity_below_exact_size() {
+        // exact size known up front; capacity too small must fail before decoding
+        let frame = raw_frame(b"hello world", false);
+        let mut d = Decompressor::new().unwrap();
+        let err = d.decompress(&frame, 5).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("too small"));
     }
 
     #[test]

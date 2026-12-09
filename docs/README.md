@@ -9,6 +9,10 @@
 - Phase 1 (Foundation): done.
 - Phase 2 (Decompression): done for 2.1–2.3; 2.4 code-review fixes in progress ([2.4-code-review-fixes.md](2.4-code-review-fixes.md)). Round-trip tests deferred to Phase 3.
 - Phase 3 (Compression): in progress.
+- Public API notes (see `plan.md`): `decompress`/`format` are adopted public
+  modules; `compress_bound` and `compression_level_range()` are documented
+  scaffolds (Phase 3); RFC 9659's 8 MB HTTP window cap is documented but not
+  enforced by default (enforcement — Phase 5).
 
 ## Workflow
 

@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::assert_matches;
 use std::io::{Cursor, Read};
 
 use common::{compressed_frame, raw_frame, raw_frame_with_header, rle_frame, skippable_frame};
@@ -50,7 +51,10 @@ fn bulk_checksum_mismatch_errors() {
     let n = frame.len();
     frame[n - 1] ^= 0xFF;
     let mut d = Decompressor::new().unwrap();
-    assert!(d.decompress(&frame, 12).is_err());
+    assert_matches!(
+        d.decompress(&frame, 12),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("checksum mismatch")
+    );
 }
 
 #[test]
@@ -67,7 +71,10 @@ fn bulk_invalid_magic_errors() {
     let mut frame = raw_frame(b"hello", false);
     frame[0] ^= 0xFF;
     let mut d = Decompressor::new().unwrap();
-    assert!(d.decompress(&frame, 5).is_err());
+    assert_matches!(
+        d.decompress(&frame, 5),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid magic bytes")
+    );
 }
 
 #[test]
@@ -75,7 +82,10 @@ fn bulk_truncated_frame_errors() {
     let frame = raw_frame(b"hello world", false);
     let truncated = &frame[..frame.len() - 3];
     let mut d = Decompressor::new().unwrap();
-    assert!(d.decompress(truncated, 11).is_err());
+    assert_matches!(
+        d.decompress(truncated, 11),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && (e.to_string().contains("truncated") || e.to_string().contains("unexpected end") || e.to_string().contains("invalid"))
+    );
 }
 
 #[test]
@@ -126,7 +136,10 @@ fn stream_checksum_mismatch_errors() {
     frame[n - 1] ^= 0xFF;
     let mut d = Decoder::new(Cursor::new(frame)).unwrap();
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("checksum mismatch")
+    );
 }
 
 #[test]
@@ -145,7 +158,10 @@ fn stream_invalid_magic_errors() {
     frame[0] ^= 0xFF;
     let mut d = Decoder::new(Cursor::new(frame)).unwrap();
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid magic bytes")
+    );
 }
 
 #[test]
@@ -154,7 +170,10 @@ fn stream_single_frame_rejects_multi_frame_input() {
     data.extend_from_slice(&raw_frame(b"second", false));
     let mut d = Decoder::new(Cursor::new(data)).unwrap().single_frame();
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid frame header")
+    );
 }
 
 #[test]
@@ -364,7 +383,10 @@ fn stream_invalid_frame_errors_not_panics() {
     let data = &[1u8, 2u8, 3u8, 4u8, 5u8];
     let mut d = Decoder::new(Cursor::new(data)).unwrap();
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid magic bytes")
+    );
 }
 
 #[test]
@@ -374,7 +396,10 @@ fn stream_incomplete_frame_errors_not_panics() {
     let truncated = &frame[..frame.len() / 2];
     let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && (e.to_string().contains("unexpected end") || e.to_string().contains("invalid") || e.to_string().contains("truncated"))
+    );
 }
 
 #[test]
@@ -387,7 +412,10 @@ fn stream_read_to_end_leaves_no_padding_on_error() {
     output.extend_from_slice(b"prefix");
     let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
 
-    assert!(d.read_to_end(&mut output).is_err());
+    assert_matches!(
+        d.read_to_end(&mut output),
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && (e.to_string().contains("unexpected end") || e.to_string().contains("invalid") || e.to_string().contains("truncated"))
+    );
     assert_eq!(&output[..6], b"prefix");
     assert!(
         content.starts_with(&output[6..]),

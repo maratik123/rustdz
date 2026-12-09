@@ -85,8 +85,9 @@ fn header_roundtrip_large_content_size_and_checksum() {
         dict_id: Some(0xFFFF_FFFF),
     };
     let mut out = Vec::new();
+    write_magic(&mut out);
     write_header(&header, &mut out).unwrap();
-    let (parsed, rest) = parse_header(&out).unwrap();
+    let (parsed, rest) = parse_header(&out[4..]).unwrap();
     assert_eq!(rest, []);
     assert_eq!(parsed, header);
 }

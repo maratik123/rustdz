@@ -5,6 +5,36 @@
 //! * An encoder to compress data using zstd and send the output to another writer.
 //! * A decoder to read input data from a reader and decompress it.
 //! * Convenient functions for common tasks.
+//!
+//! # Public modules
+//!
+//! The following modules are part of the crate's adopted public API (they are
+//! `pub` on purpose and will not be hidden):
+//!
+//! * `bulk` — one-shot decompression (`bulk::decompress`, `bulk::Decompressor`).
+//! * `decompress` — frame decoding internals exposed for API parity; the
+//!   high-level [`bulk`](crate::bulk) entry points are the supported path.
+//! * `dict` — dictionary scaffolds (Phase 4).
+//! * `error` — the public error type.
+//! * `format` — Zstandard format parsing/writing (magic, header, content size,
+//!   checksum); exposed as an adopted public API for API parity.
+//! * `stream` — streaming decoder (`stream::read::Decoder`); writer-side
+//!   scaffolds are Phase 3.
+//!
+//! # Window-size cap (RFC 9659)
+//!
+//! RFC 9659 §4 requires HTTP "zstd" content coders to support a `Window_Size` up
+//! to and including 8 MB and forbids encoders from generating frames requiring
+//! a larger window. rustdz does not enforce this cap by default (readers accept
+//! larger windows; enforcement is a Phase 5 concern), but callers implementing
+//! an HTTP zstd content coding SHOULD enforce the 8 MB ceiling.
+//!
+//! # Scaffolds
+//!
+//! [`compress_bound`](crate::compress_bound) and
+//! [`compression_level_range`](crate::compression_level_range) are documented
+//! scaffolds — not implemented yet (Phase 3). They are public for API parity
+//! with `zstd` but must not be relied on until Phase 3 lands.
 
 #![deny(missing_docs)]
 

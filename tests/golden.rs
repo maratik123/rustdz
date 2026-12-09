@@ -128,3 +128,27 @@ fn golden_block_128k_decodes_via_stream() {
     assert_eq!(out.len(), size);
     assert_eq!(sha256_hex(&out), BLOCK_128K_SHA256);
 }
+
+const OFF0_BIN: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/golden-errors/off0.bin.zst"
+));
+
+#[test]
+fn golden_off0_bulk_decompressor_upper_bound_errors() {
+    let Some(size) = Decompressor::upper_bound(OFF0_BIN) else {
+        return;
+    };
+    let mut d = Decompressor::new().unwrap();
+    let out = d.decompress(OFF0_BIN, size);
+    assert!(out.is_err(), "corrupt off0 frame must be rejected");
+}
+
+#[test]
+fn golden_off0_stream_decode_errors() {
+    let mut d = Decoder::new(Cursor::new(OFF0_BIN)).unwrap();
+    let mut out = Vec::new();
+    let r = d.read_to_end(&mut out);
+    assert!(r.is_err(), "corrupt off0 frame must be rejected");
+}
+

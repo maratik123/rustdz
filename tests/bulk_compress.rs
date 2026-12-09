@@ -108,3 +108,96 @@ fn dictionary_paths_are_unsupported() {
     let mut c = Compressor::new(3).unwrap();
     assert!(c.set_dictionary(3, b"dict").is_err());
 }
+
+#[test]
+fn decompress_to_buffer_exact_size() {
+    let data = b"exact-size buffered round trip payload";
+    let frame = compress(data, 3).unwrap();
+    let mut dest = vec![0u8; data.len()];
+    let n = rustdz::bulk::decompress_to_buffer(&frame, &mut dest).unwrap();
+    assert_eq!(n, data.len());
+    assert_eq!(&dest[..n], data);
+}
+
+#[test]
+fn decompress_to_buffer_too_small_errors() {
+    let data = b"payload that does not fit in the tiny buffer";
+    let frame = compress(data, 3).unwrap();
+    let mut dest = [0u8; 4];
+    let err = rustdz::bulk::decompress_to_buffer(&frame, &mut dest).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn decompress_with_insufficient_capacity_errors() {
+    let data = b"this needs more than half capacity";
+    let frame = compress(data, 3).unwrap();
+    let err = decompress(&frame, data.len() / 2).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    let msg = err.to_string();
+    assert!(msg.contains(&data.len().to_string()), "{msg}");
+}
+
+#[test]
+fn decompress_invalid_data_errors() {
+    let err = decompress(&[0xFF, 0xFF, 0xFF, 0xFF], 64).unwrap_err();
+    assert!(
+        err.kind() == std::io::ErrorKind::InvalidData || err.kind() == std::io::ErrorKind::Other
+    );
+}
+
+#[test]
+fn decompressor_upper_bound_matches_recorded_size() {
+    let data = b"upper bound frame";
+    let frame = compress(data, 3).unwrap();
+    assert_eq!(
+        rustdz::bulk::Decompressor::upper_bound(&frame),
+        Some(data.len())
+    );
+}
+
+#[test]
+fn decompressor_upper_bound_on_nonsense_is_none() {
+    assert_eq!(rustdz::bulk::Decompressor::upper_bound(&[0xFF; 32]), None);
+}
+
+#[test]
+fn compress_bound_covers_actual_output() {
+    let mut data = Vec::new();
+    for i in 0..100_000u32 {
+        data.push((i % 251) as u8);
+    }
+    let frame = compress(&data, 3).unwrap();
+    assert!(frame.len() <= rustdz::compress_bound(data.len()));
+}
+
+#[test]
+fn single_byte_roundtrip() {
+    let data = [0x42u8];
+    let frame = compress(&data, 3).unwrap();
+    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+}
+
+#[test]
+fn empty_input_via_compress_to_buffer() {
+    let mut dest = vec![0u8; rustdz::compress_bound(0)];
+    let n = compress_to_buffer(&[], &mut dest, 3).unwrap();
+    assert_eq!(decompress(&dest[..n], 0).unwrap(), []);
+}
+
+#[test]
+fn concatenated_frames_roundtrip_and_upper_bound() {
+    let a = b"first payload";
+    let b = b"second payload";
+    let mut joined = compress(a, 3).unwrap();
+    joined.extend_from_slice(&compress(b, 3).unwrap());
+    let total = a.len() + b.len();
+    assert_eq!(
+        decompress(&joined, total).unwrap(),
+        a.iter().chain(b.iter()).copied().collect::<Vec<u8>>()
+    );
+    assert_eq!(
+        rustdz::bulk::Decompressor::upper_bound(&joined),
+        Some(total)
+    );
+}

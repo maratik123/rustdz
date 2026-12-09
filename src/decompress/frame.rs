@@ -131,15 +131,18 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                 .map_err(|_| Error::InvalidBlock)?;
                 let (seq_count, modes, seq_rest) =
                     parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-                let sequences = if seq_count == 0 {
-                    Vec::new()
+                let (sequences, rest_after) = if seq_count == 0 {
+                    (Vec::new(), seq_rest)
                 } else {
-                    let (sequences, _rest_after, resolved) =
+                    let (sequences, rest_after, resolved) =
                         decode_sequences(seq_rest, seq_count, modes, last.as_ref())
                             .map_err(|_| Error::InvalidBlock)?;
                     last = Some(resolved);
-                    sequences
+                    (sequences, rest_after)
                 };
+                if !rest_after.is_empty() {
+                    return Err(Error::InvalidBlock);
+                }
                 let block_out = execute_with_prev(out.as_slice(), &literals, &sequences)
                     .map_err(|_| Error::InvalidBlock)?;
                 out.extend_from_slice(&block_out);
@@ -231,4 +234,42 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
         rest = rest.get(len..)?;
     }
     usize::try_from(total).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::assert_matches;
+
+    fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
+        // Magic, header (non-single-segment, window 1024, no FCS/checksum),
+        // one compressed block (last) holding raw literals + 0 sequences + slack.
+        let mut body = vec![0x20]; // raw literals, 5-bit size format, size = 4
+        body.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        body.push(0x00); // no sequences
+        body.extend_from_slice(slack);
+        let size = u32::try_from(body.len()).unwrap();
+        let v = 1u32 | (2u32 << 1) | (size << 3);
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00];
+        data.extend_from_slice(&v.to_le_bytes()[..3]);
+        data.extend_from_slice(&body);
+        data
+    }
+
+    #[test]
+    fn compressed_block_with_trailing_slack_is_rejected() {
+        let mut out = Vec::new();
+        assert_matches!(
+            decompress_frame(&synthetic_slack_frame(&[0xFF]), &mut out),
+            Err(Error::InvalidBlock)
+        );
+    }
+
+    #[test]
+    fn compressed_block_without_slack_decodes() {
+        let mut out = Vec::new();
+        let len = decompress_frame(&synthetic_slack_frame(&[]), &mut out).unwrap();
+        assert_eq!(out, [0xAA, 0xBB, 0xCC, 0xDD]);
+        assert_eq!(len, synthetic_slack_frame(&[]).len());
+    }
 }

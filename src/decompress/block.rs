@@ -43,7 +43,8 @@ pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8
     let size = v >> 3;
     // Only raw and RLE blocks declare a decompressed size; compressed block
     // size is the compressed body size and is not bounded by the window size.
-    if matches!(kind, BlockKind::Raw | BlockKind::Rle) && u64::from(size) > window_size.min(131_072) {
+    if matches!(kind, BlockKind::Raw | BlockKind::Rle) && u64::from(size) > window_size.min(131_072)
+    {
         return Err(Error::InvalidBlock);
     }
     Ok((

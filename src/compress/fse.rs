@@ -1,0 +1,644 @@
+//! FSE/tANS table building and bitstream encoding (Phase 3, subtask 3.1.3b).
+
+use crate::error::Error;
+use std::mem::size_of;
+
+/// Smallest table log supported by the FSE encoder.
+const FSE_MIN_TABLELOG: u8 = 5;
+/// Largest table log supported (`FSE_MAX_MEMORY_USAGE` 14 - 2).
+const FSE_MAX_TABLELOG: u8 = 12;
+/// Default table log (`FSE_DEFAULT_MEMORY_USAGE` 13 - 2).
+const FSE_DEFAULT_TABLELOG: u8 = 11;
+
+/// Mirrors C `FSE_TABLESTEP`.
+const fn fse_table_step(table_size: u32) -> u32 {
+    (table_size >> 1) + (table_size >> 3) + 3
+}
+
+/// Mirrors C `ZSTD_highbit32` (returns 0 for input 0).
+pub(crate) const fn highbit32(val: u32) -> u32 {
+    if val == 0 { 0 } else { val.ilog2() }
+}
+
+/// Mirrors C `FSE_minTableLog`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "src_size and max_symbol_value are bounded to u32 by callers"
+)]
+fn min_table_log(src_size: usize, max_symbol_value: usize) -> u32 {
+    let min_bits_src = highbit32(src_size as u32) + 1;
+    let min_bits_symbols = highbit32(max_symbol_value as u32) + 2;
+    min_bits_src.max(min_bits_symbols)
+}
+
+/// Mirrors C `FSE_optimalTableLog` (minus = 2).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "src_size and max_symbol_value are bounded to u32 by callers"
+)]
+pub(crate) fn optimal_table_log(
+    max_table_log: u32,
+    src_size: usize,
+    max_symbol_value: usize,
+) -> u8 {
+    if src_size < 2 {
+        return FSE_MIN_TABLELOG;
+    }
+    let max_bits_src = highbit32(src_size as u32 - 1).saturating_sub(2);
+    let mut table_log = max_table_log;
+    if table_log == 0 {
+        table_log = u32::from(FSE_DEFAULT_TABLELOG);
+    }
+    let min_bits = min_table_log(src_size, max_symbol_value);
+    if max_bits_src < table_log {
+        table_log = max_bits_src;
+    }
+    if min_bits > table_log {
+        table_log = min_bits;
+    }
+    u8::try_from(table_log.clamp(u32::from(FSE_MIN_TABLELOG), u32::from(FSE_MAX_TABLELOG)))
+        .unwrap_or(FSE_DEFAULT_TABLELOG)
+}
+
+/// Per-symbol transform entry (mirrors C `FSE_symbolCompressionTransform`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SymbolTransform {
+    /// Base index into the state table for the lookup.
+    pub(crate) delta_find_state: i32,
+    /// Packed transform value: `(maxNbBits << 16) - minStatePlus`.
+    pub(crate) delta_nb_bits: u32,
+}
+
+/// An FSE table (mirrors C `FSE_CTable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CTable {
+    pub(crate) table_log: u8,
+    pub(crate) max_symbol_value: u8,
+    /// State table: `state_table[u]` is the next state value (`tableSize + u`).
+    pub(crate) state_table: Vec<u16>,
+    pub(crate) symbols: Vec<SymbolTransform>,
+}
+
+/// Mirrors C `FSE_normalizeCount` (with secondary fallback to `FSE_normalizeM2`).
+pub(crate) fn normalize_count(
+    counts: &[u32],
+    max_symbol_value: usize,
+    total: u32,
+    table_log: u8,
+    use_low_prob_count: bool,
+) -> Result<Vec<i16>, Error> {
+    const RTB_TABLE: [u32; 8] = [
+        0, 473_195, 504_333, 520_860, 550_000, 700_000, 750_000, 830_000,
+    ];
+    if !(FSE_MIN_TABLELOG..=FSE_MAX_TABLELOG).contains(&table_log) {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    if u32::from(table_log) < min_table_log(total as usize, max_symbol_value) {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    let low_prob_count: i16 = if use_low_prob_count { -1 } else { 1 };
+    let scale = 62 - u32::from(table_log);
+    let step = (1u64 << 62) / u64::from(total);
+    let v_step = 1u64 << (scale - 20);
+    let low_threshold = total >> table_log;
+
+    let mut normalized = vec![0i16; max_symbol_value + 1];
+    let mut still_to_distribute: i32 = 1 << table_log;
+    let mut largest = 0usize;
+    let mut largest_p: i16 = 0;
+
+    for s in 0..=max_symbol_value {
+        if counts[s] == total {
+            // RLE special case: single symbol covers the whole distribution — never
+            // reached from the encoder (encoding-type selection picks RLE first).
+            return Err(Error::InvalidHuffmanTable);
+        }
+        if counts[s] == 0 {
+            normalized[s] = 0;
+            continue;
+        }
+        if counts[s] <= low_threshold {
+            normalized[s] = low_prob_count;
+            still_to_distribute -= 1;
+        } else {
+            let mut proba = i16::try_from((u64::from(counts[s]) * step) >> scale)
+                .map_err(|_| Error::InvalidHuffmanTable)?;
+            if proba < 8 {
+                let rest_to_beat =
+                    v_step * u64::from(RTB_TABLE[usize::from(proba.cast_unsigned())]);
+                let extra =
+                    u64::from(counts[s]) * step - (u64::from(proba.cast_unsigned()) << scale);
+                proba += i16::from(extra > rest_to_beat);
+            }
+            if proba > largest_p {
+                largest_p = proba;
+                largest = s;
+            }
+            normalized[s] = proba;
+            still_to_distribute -= i32::from(proba);
+        }
+    }
+
+    if -still_to_distribute >= i32::from(normalized[largest] >> 1) {
+        normalize_m2(
+            &mut normalized,
+            table_log,
+            counts,
+            total,
+            max_symbol_value,
+            low_prob_count,
+        )?;
+    } else {
+        normalized[largest] = i16::try_from(i32::from(normalized[largest]) + still_to_distribute)
+            .map_err(|_| Error::InvalidHuffmanTable)?;
+    }
+    Ok(normalized)
+}
+
+/// Mirrors C `FSE_normalizeM2`.
+fn normalize_m2(
+    normalized: &mut [i16],
+    table_log: u8,
+    counts: &[u32],
+    total_in: u32,
+    max_symbol_value: usize,
+    low_prob_count: i16,
+) -> Result<(), Error> {
+    const NOT_YET_ASSIGNED: i16 = -2;
+    let low_threshold = total_in >> table_log;
+    let mut low_one = (total_in * 3) >> (u32::from(table_log) + 1);
+    let mut distributed = 0u32;
+    let mut total = total_in;
+
+    for s in 0..=max_symbol_value {
+        if counts[s] == 0 {
+            normalized[s] = 0;
+            continue;
+        }
+        if counts[s] <= low_threshold {
+            normalized[s] = low_prob_count;
+            distributed += 1;
+            total -= counts[s];
+            continue;
+        }
+        if counts[s] <= low_one {
+            normalized[s] = 1;
+            distributed += 1;
+            total -= counts[s];
+            continue;
+        }
+        normalized[s] = NOT_YET_ASSIGNED;
+    }
+    let mut to_distribute = (1u32 << table_log) - distributed;
+    if to_distribute == 0 {
+        return Ok(());
+    }
+    if total / to_distribute > low_one {
+        low_one = (total * 3) / (to_distribute * 2);
+        for s in 0..=max_symbol_value {
+            if normalized[s] == NOT_YET_ASSIGNED && counts[s] <= low_one {
+                normalized[s] = 1;
+                distributed += 1;
+                total -= counts[s];
+            }
+        }
+        to_distribute = (1u32 << table_log) - distributed;
+    }
+
+    if distributed == u32::try_from(max_symbol_value).map_err(|_| Error::InvalidHuffmanTable)? + 1 {
+        // All values are poor: give all remaining cells to the max symbol.
+        let mut max_v = 0usize;
+        let mut max_c = 0u32;
+        for (s, &c) in counts.iter().enumerate().take(max_symbol_value + 1) {
+            if c > max_c {
+                max_v = s;
+                max_c = c;
+            }
+        }
+        normalized[max_v] = i16::try_from(
+            i32::from(normalized[max_v])
+                + i32::try_from(to_distribute).map_err(|_| Error::InvalidHuffmanTable)?,
+        )
+        .map_err(|_| Error::InvalidHuffmanTable)?;
+        return Ok(());
+    }
+
+    if total == 0 {
+        // Distribute remaining cells over symbols with positive norm.
+        let max_sv1 = max_symbol_value + 1;
+        let mut s = 0usize;
+        loop {
+            if to_distribute == 0 {
+                return Ok(());
+            }
+            if normalized[s] > 0 {
+                to_distribute -= 1;
+                normalized[s] += 1;
+            }
+            s = (s + 1) % max_sv1;
+        }
+    }
+
+    let v_step_log = 62 - u32::from(table_log);
+    let mid = (1u64 << (v_step_log - 1)) - 1;
+    let r_step = ((1u64 << v_step_log) * u64::from(to_distribute) + mid) / u64::from(total);
+    let mut tmp_total = mid;
+    for s in 0..=max_symbol_value {
+        if normalized[s] == NOT_YET_ASSIGNED {
+            let end = tmp_total + u64::from(counts[s]) * r_step;
+            let s_start =
+                u32::try_from(tmp_total >> v_step_log).map_err(|_| Error::InvalidHuffmanTable)?;
+            let s_end = u32::try_from(end >> v_step_log).map_err(|_| Error::InvalidHuffmanTable)?;
+            let weight = s_end - s_start;
+            if weight < 1 {
+                return Err(Error::InvalidHuffmanTable);
+            }
+            normalized[s] = i16::try_from(weight).map_err(|_| Error::InvalidHuffmanTable)?;
+            tmp_total = end;
+        }
+    }
+    Ok(())
+}
+
+/// Mirrors C `FSE_buildCTable`.
+pub(crate) fn build_c_table(
+    normalized: &[i16],
+    max_symbol_value: usize,
+    table_log: u8,
+) -> Result<CTable, Error> {
+    if normalized.len() != max_symbol_value + 1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let table_size = 1u32 << table_log;
+    let table_mask = table_size - 1;
+    let max_sv1 = max_symbol_value + 1;
+    let step = fse_table_step(table_size);
+
+    // Symbol start positions (low-probability symbols are placed at the top).
+    let mut cumul = vec![0u16; max_sv1 + 1];
+    let mut table_symbol = vec![0u8; table_size as usize];
+    let mut high_threshold = table_size - 1;
+
+    for s in 0..max_sv1 {
+        match normalized[s] {
+            -1 => {
+                cumul[s + 1] = cumul[s] + 1;
+                table_symbol[high_threshold as usize] =
+                    u8::try_from(s).map_err(|_| Error::InvalidHuffmanTable)?;
+                high_threshold -= 1;
+            }
+            c => {
+                if c < 0 {
+                    return Err(Error::InvalidHuffmanTable);
+                }
+                cumul[s + 1] = cumul[s].saturating_add(c.cast_unsigned());
+            }
+        }
+    }
+    cumul[max_sv1] = u16::try_from(table_size + 1).map_err(|_| Error::InvalidHuffmanTable)?;
+
+    // Spread symbols across the table (scalar path; unrolled path is pure optimization).
+    let mut position = 0u32;
+    for (symbol, &norm) in normalized.iter().enumerate().take(max_sv1) {
+        let freq = i32::from(norm);
+        for _ in 0..freq {
+            table_symbol[position as usize] =
+                u8::try_from(symbol).map_err(|_| Error::InvalidHuffmanTable)?;
+            position = (position + step) & table_mask;
+            while position > high_threshold {
+                position = (position + step) & table_mask;
+            }
+        }
+    }
+    if position != 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    // Build the state table: cell u stores (tableSize + u) sorted by symbol order.
+    let mut cumul_copy = cumul.clone();
+    let mut state_table = vec![0u16; table_size as usize];
+    for (u, symbol) in table_symbol.iter().enumerate() {
+        let s = *symbol as usize;
+        let idx = cumul_copy[s] as usize;
+        state_table[idx] = u16::try_from(
+            table_size.saturating_add(u32::try_from(u).map_err(|_| Error::InvalidHuffmanTable)?),
+        )
+        .map_err(|_| Error::InvalidHuffmanTable)?;
+        cumul_copy[s] = cumul_copy[s].saturating_add(1);
+    }
+
+    // Build the symbol transformation table.
+    let mut total = 0u32;
+    let mut symbols = Vec::with_capacity(max_sv1);
+    for &c in normalized.iter().take(max_symbol_value + 1) {
+        if c == 0 {
+            // Fill-in, for compatibility with FSE_getMaxNbBits() (max bits out).
+            symbols.push(SymbolTransform {
+                delta_find_state: 0,
+                delta_nb_bits: ((u32::from(table_log) + 1) << 16) - (1 << table_log),
+            });
+        } else if c == -1 || c == 1 {
+            symbols.push(SymbolTransform {
+                delta_find_state: total.cast_signed() - 1,
+                delta_nb_bits: (u32::from(table_log) << 16) - (1 << table_log),
+            });
+            total += 1;
+        } else {
+            let count = u32::from(c.cast_unsigned());
+            let max_bits_out = u32::from(table_log) - highbit32(count.saturating_sub(1));
+            let min_state_plus = count << max_bits_out;
+            symbols.push(SymbolTransform {
+                delta_find_state: total.cast_signed() - count.cast_signed(),
+                delta_nb_bits: (max_bits_out << 16) - min_state_plus,
+            });
+            total += count;
+        }
+    }
+
+    Ok(CTable {
+        table_log,
+        max_symbol_value: u8::try_from(max_symbol_value).map_err(|_| Error::InvalidHuffmanTable)?,
+        state_table,
+        symbols,
+    })
+}
+
+/// Mirrors C `FSE_buildCTable_rle`: fake table for a single symbol.
+pub(crate) fn rle_c_table(symbol: u8) -> CTable {
+    let symbols = std::iter::repeat_with(|| SymbolTransform {
+        delta_find_state: 0,
+        delta_nb_bits: 0,
+    })
+    .take(usize::from(symbol) + 1)
+    .collect();
+    CTable {
+        table_log: 0,
+        max_symbol_value: symbol,
+        state_table: vec![0u16; 2],
+        symbols,
+    }
+}
+
+/// Mirrors C `FSE_writeNCount_generic` (safe path).
+pub(crate) fn write_ncount_body(
+    normalized: &[i16],
+    max_symbol_value: usize,
+    table_log: u8,
+) -> Result<Vec<u8>, Error> {
+    if !(FSE_MIN_TABLELOG..=FSE_MAX_TABLELOG).contains(&table_log) {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    if normalized.len() != max_symbol_value + 1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    let mut out: Vec<u8> = Vec::new();
+    let alphabet_size = max_symbol_value + 1;
+    let mut bit_stream: u32 = 0;
+    let mut bit_count: i32 = 0;
+    let mut symbol = 0usize;
+    let mut previous_is_0 = false;
+    let mut remaining = (1i32 << table_log) + 1;
+    let mut threshold = 1i32 << table_log;
+    let mut nb_bits = i32::from(table_log) + 1;
+
+    bit_stream += (u32::from(table_log) - u32::from(FSE_MIN_TABLELOG)) << bit_count;
+    bit_count += 4;
+
+    while symbol < alphabet_size && remaining > 1 {
+        if previous_is_0 {
+            let mut start = symbol;
+            while symbol < alphabet_size && normalized[symbol] == 0 {
+                symbol += 1;
+            }
+            if symbol == alphabet_size {
+                break; // incorrect distribution
+            }
+            while symbol >= start + 24 {
+                start += 24;
+                bit_stream = bit_stream.wrapping_add(0xFFFF_u32 << bit_count);
+                out.push(u8::try_from(bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+                out.push(
+                    u8::try_from((bit_stream >> 8) & 0xFF)
+                        .map_err(|_| Error::InvalidHuffmanTable)?,
+                );
+                bit_stream >>= 16;
+            }
+            while symbol >= start + 3 {
+                start += 3;
+                bit_stream = bit_stream.wrapping_add(3u32 << bit_count);
+                bit_count += 2;
+            }
+            bit_stream = bit_stream.wrapping_add(
+                u32::try_from(symbol - start).map_err(|_| Error::InvalidHuffmanTable)? << bit_count,
+            );
+            bit_count += 2;
+            if bit_count > 16 {
+                out.push(u8::try_from(bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+                out.push(
+                    u8::try_from((bit_stream >> 8) & 0xFF)
+                        .map_err(|_| Error::InvalidHuffmanTable)?,
+                );
+                bit_stream >>= 16;
+                bit_count -= 16;
+            }
+        }
+
+        let raw_count = normalized[symbol];
+        let max = (2 * threshold - 1) - remaining;
+        remaining -= if raw_count < 0 {
+            -i32::from(raw_count)
+        } else {
+            i32::from(raw_count)
+        };
+        let mut count = i32::from(raw_count) + 1;
+        if count >= threshold {
+            count += max;
+        }
+        bit_stream = bit_stream.wrapping_add(count.cast_unsigned() << bit_count);
+        bit_count += nb_bits;
+        bit_count -= i32::from(count < max);
+        previous_is_0 = count == 1;
+        symbol += 1;
+        if remaining < 1 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        while remaining < threshold {
+            nb_bits -= 1;
+            threshold >>= 1;
+        }
+        if bit_count > 16 {
+            out.push(u8::try_from(bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+            out.push(
+                u8::try_from((bit_stream >> 8) & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?,
+            );
+            bit_stream >>= 16;
+            bit_count -= 16;
+        }
+    }
+
+    if remaining != 1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    // Flush remaining bitStream.
+    out.push(u8::try_from(bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+    out.push(u8::try_from((bit_stream >> 8) & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+    let advanced = (bit_count + 7) / 8;
+    out.truncate(
+        out.len() - 2 + usize::try_from(advanced).map_err(|_| Error::InvalidHuffmanTable)?,
+    );
+
+    Ok(out)
+}
+
+/// An FSE encoder state (mirrors C `FSE_CState_t`).
+#[derive(Debug, Default)]
+pub(crate) struct CState {
+    value: u32,
+    state_table: Vec<u16>,
+    symbols: Vec<SymbolTransform>,
+    table_log: u8,
+}
+
+/// Mirrors C `FSE_initCState`.
+pub(crate) fn init_c_state(state: &mut CState, ct: &CTable) {
+    state.value = 1u32 << ct.table_log;
+    state.state_table.clone_from(&ct.state_table);
+    state.symbols.clone_from(&ct.symbols);
+    state.table_log = ct.table_log;
+}
+
+/// Mirrors C `FSE_initCState2` (state initialized with the last symbol).
+pub(crate) fn init_c_state2(state: &mut CState, ct: &CTable, symbol: u32) -> Result<(), Error> {
+    init_c_state(state, ct);
+    let symbol_tt = ct
+        .symbols
+        .get(symbol as usize)
+        .copied()
+        .ok_or(Error::InvalidHuffmanTable)?;
+    let nb_bits_out = (symbol_tt.delta_nb_bits + (1 << 15)) >> 16;
+    let value = (nb_bits_out << 16) - symbol_tt.delta_nb_bits;
+    let idx = i64::from(value >> nb_bits_out) + i64::from(symbol_tt.delta_find_state);
+    if idx < 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let state_value = state
+        .state_table
+        .get(usize::try_from(idx).map_err(|_| Error::InvalidHuffmanTable)?)
+        .copied()
+        .ok_or(Error::InvalidHuffmanTable)?;
+    state.value = u32::from(state_value);
+    Ok(())
+}
+
+/// Mirrors C `FSE_encodeSymbol`.
+pub(crate) fn encode_symbol(
+    bit_stream: &mut BitCStream,
+    state: &mut CState,
+    symbol: u32,
+) -> Result<(), Error> {
+    let symbol_tt = state
+        .symbols
+        .get(symbol as usize)
+        .copied()
+        .ok_or(Error::InvalidHuffmanTable)?;
+    let nb_bits_out = (state.value + symbol_tt.delta_nb_bits) >> 16;
+    bit_stream.add_bits(state.value, nb_bits_out);
+    let idx = i64::from(state.value >> nb_bits_out) + i64::from(symbol_tt.delta_find_state);
+    if idx < 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let state_value = state
+        .state_table
+        .get(usize::try_from(idx).map_err(|_| Error::InvalidHuffmanTable)?)
+        .copied()
+        .ok_or(Error::InvalidHuffmanTable)?;
+    state.value = u32::from(state_value);
+    Ok(())
+}
+
+/// Mirrors C `FSE_flushCState`.
+pub(crate) fn flush_c_state(bit_stream: &mut BitCStream, state: &CState) {
+    bit_stream.add_bits(state.value, u32::from(state.table_log));
+    bit_stream.flush_bits();
+}
+
+/// The C-style bit writer over a 64-bit accumulator (mirrors 64-bit `BIT_CStream_t`).
+#[derive(Debug)]
+pub(crate) struct BitCStream {
+    out: Vec<u8>,
+    container: u64,
+    bit_pos: u8,
+    ptr: usize,
+    end_ptr: usize,
+}
+
+impl BitCStream {
+    /// Mirrors C `BIT_initCStream`.
+    pub(crate) fn new(capacity: usize) -> Result<Self, Error> {
+        if capacity <= size_of::<u64>() {
+            return Err(Error::Unsupported);
+        }
+        Ok(Self {
+            out: vec![0u8; capacity],
+            container: 0,
+            bit_pos: 0,
+            ptr: 0,
+            end_ptr: capacity - size_of::<u64>(),
+        })
+    }
+
+    /// Mirrors C `BIT_addBits` (safe variant, masks to `nb_bits`).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "nb_bits is at most 32, bit_pos stays < 64"
+    )]
+    pub(crate) fn add_bits(&mut self, value: u32, nb_bits: u32) {
+        let mask = if nb_bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << nb_bits) - 1
+        };
+        let value = u64::from(value) & mask;
+        self.container |= value << self.bit_pos;
+        self.bit_pos += nb_bits as u8;
+    }
+
+    /// Mirrors C `BIT_flushBits`: writes the full 8-byte container, advances
+    /// `ptr` by the number of committed full bytes, and keeps any remaining
+    /// bits in the local register.
+    pub(crate) fn flush_bits(&mut self) {
+        let nb_bytes = (usize::from(self.bit_pos)) >> 3;
+        let end = self.end_ptr;
+        let bytes = self.container.to_le_bytes();
+        self.out[self.ptr..self.ptr + 8].copy_from_slice(&bytes);
+        self.ptr += nb_bytes;
+        if self.ptr > end {
+            self.ptr = end;
+        }
+        self.bit_pos = u8::try_from(usize::from(self.bit_pos) - nb_bytes * 8).unwrap_or(0);
+        self.container >>= nb_bytes * 8;
+    }
+
+    /// Mirrors C `BIT_closeCStream`, returning the stream size in bytes.
+    ///
+    /// Mirrors C overflow semantics: returns `Error::Unsupported` when the stream
+    /// would not fit into the caller's buffer.
+    pub(crate) fn close_stream(&mut self) -> Result<usize, Error> {
+        self.add_bits(1, 1); // endMark
+        self.flush_bits();
+        if self.ptr >= self.end_ptr {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.ptr + usize::from(self.bit_pos > 0))
+    }
+
+    /// The committed bytes (`ptr` worth of stream data).
+    /// The committed bytes: `ptr` committed full bytes, plus the final partial
+    /// byte (uncommitted bits, including the endMark) when present.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.out[..self.ptr + usize::from(self.bit_pos > 0)]
+    }
+}

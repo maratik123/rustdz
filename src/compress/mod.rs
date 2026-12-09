@@ -5,6 +5,11 @@
     not(test),
     expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
 )]
+mod fse;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
+)]
 mod hash_table;
 #[cfg_attr(
     not(test),
@@ -16,3 +21,8 @@ mod huffman;
     expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
 )]
 mod match_finding;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
+)]
+mod sequences;

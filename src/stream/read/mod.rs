@@ -226,6 +226,11 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     ///
     /// Returns an error if the remaining input cannot be consumed.
     pub fn finish_frame(&mut self) -> io::Result<()> {
+        if self.output.is_none() {
+            // No frame has been started yet (no reads have happened): nothing
+            // to consume, matching the reference's no-op case.
+            return Ok(());
+        }
         if !self.frame_complete {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -466,9 +471,21 @@ mod tests {
     }
 
     #[test]
-    fn finish_frame_errors_when_frame_not_complete() {
+    fn finish_frame_ok_when_frame_not_started() {
+        // No read has happened yet: reference treats this as a no-op, Ok.
         let frame = raw_frame(b"data", false);
         let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        assert!(d.finish_frame().is_ok());
+    }
+
+    #[test]
+    fn finish_frame_errors_when_frame_not_complete() {
+        // Read only part of the output: the frame has started but is not done.
+        let frame = raw_frame(b"data", false);
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut buf = [0u8; 2];
+        let n = d.read(&mut buf).unwrap();
+        assert!(n > 0);
         assert!(d.finish_frame().is_err());
     }
 

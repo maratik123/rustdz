@@ -32,10 +32,13 @@ impl HuffmanDecoder {
         if weights.len() > 256 {
             return Err(Error::InvalidHuffmanTable);
         }
+        // Explicit weight bound: weights are 1..=15 (HUF_TABLELOG_MAX+1 range,
+        // the weight cannot exceed the max table log of 11 anyway).
         let mut sum = 0u32;
         let mut rank_one = 0u32;
         for &w in weights {
             if w > 15 {
+                // Explicit weight bound: non-zero weights must be <= 15.
                 return Err(Error::InvalidHuffmanTable);
             }
             if w > 0 {
@@ -740,5 +743,38 @@ mod tests {
             decode_stream_4(&decoder, &src, 8),
             Err(Error::InvalidHuffmanCode)
         );
+    }
+
+    #[test]
+    fn symbol_value_255_accepted() {
+        // 256 symbols, two weight-1 symbols and the rest absent.
+        let mut weights = vec![0u8; 256];
+        weights[0] = 1;
+        weights[255] = 1;
+        assert!(HuffmanDecoder::new(&weights).is_ok());
+    }
+
+    #[test]
+    fn weight_15_is_rejected() {
+        assert_matches!(
+            HuffmanDecoder::new(&[1, 15, 1]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn last_bit_boundary_decodes() {
+        // Decode exactly at the last available bit of the stream.
+        let decoder = HuffmanDecoder::new(&[1, 1]).unwrap();
+        let mut reader = MockReader::new(&bits("1"));
+        assert_eq!(decoder.decode(&mut reader).unwrap(), 1);
+    }
+
+    #[test]
+    fn stream_exhaustion_mid_code_rejected() {
+        // Stream ends exactly after the consumed bits of a partial code.
+        let decoder = HuffmanDecoder::new(&[1, 1, 2]).unwrap();
+        let mut reader = MockReader::new(&bits("1"));
+        assert_matches!(decoder.decode(&mut reader), Err(Error::UnexpectedEof));
     }
 }

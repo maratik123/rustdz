@@ -54,6 +54,39 @@ impl FseDecoder {
         )
     }
 
+    /// Validates a normalized counter table against a table size.
+    ///
+    /// Sum of all entries (-1 counts as 1 cell) must equal the table size, and
+    /// each positive entry (one cell per unit) may not exceed the table size.
+    fn validate_normalized_counter(
+        table_size: usize,
+        normalized_counter: &[i16],
+    ) -> Result<(), Error> {
+        let mut sum = 0i64;
+        for &c in normalized_counter {
+            match c {
+                -1 => sum += 1,
+                c if c > 0 => sum += i64::from(c),
+                0 => {}
+                _ => return Err(Error::InvalidHuffmanTable),
+            }
+        }
+        if sum != i64::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)? {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        // Explicit per-symbol bound: a positive entry is the number of cells
+        // of that symbol and cannot exceed the table size.
+        for &c in normalized_counter {
+            if c > 0
+                && i64::from(c)
+                    > i64::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)?
+            {
+                return Err(Error::InvalidHuffmanTable);
+            }
+        }
+        Ok(())
+    }
+
     /// Builds a decoder with explicit base value / additional-bit tables.
     ///
     /// `base_values[s]` is the baseline value of symbol `s` (e.g. `LL_base/OF_base/
@@ -82,18 +115,7 @@ impl FseDecoder {
             return Err(Error::InvalidHuffmanTable);
         }
         let table_size = 1usize << table_log;
-        let mut sum = 0i64;
-        for &c in normalized_counter {
-            match c {
-                -1 => sum += 1,
-                c if c > 0 => sum += i64::from(c),
-                0 => {}
-                _ => return Err(Error::InvalidHuffmanTable),
-            }
-        }
-        if sum != i64::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)? {
-            return Err(Error::InvalidHuffmanTable);
-        }
+        Self::validate_normalized_counter(table_size, normalized_counter)?;
 
         let mut symbol_next = vec![0u16; normalized_counter.len()];
         let mut table = vec![None; table_size];
@@ -623,5 +645,39 @@ mod tests {
         let bytes = [0x20, 0x7E];
         // Padding zeros changes the decoded stream, so just assert it returns Ok or Err without panic.
         let _ = parse_ncount_body(&bytes, 1);
+    }
+
+    #[test]
+    fn max_symbol_value_255_accepted() {
+        // 256 symbols with the same distribution as a 3-symbol table: only
+        // symbols 0..=2 are allocated above zero weight.
+        let mut counter = vec![0i16; 256];
+        counter[0] = 8;
+        counter[1] = 12;
+        counter[2] = 12;
+        assert!(FseDecoder::new(5, 255, &counter).is_ok());
+    }
+
+    #[test]
+    fn symbol_count_larger_than_table_size_rejected() {
+        // sum check catches this, but we assert the explicit bound too.
+        let mut counter = vec![0i16; 2];
+        counter[0] = 33; // > table_size 32
+        counter[1] = -1;
+        assert_matches!(
+            FseDecoder::new(5, 1, &counter),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn lowprob_and_last_bit_boundary() {
+        // One lowprob symbol (-1) plus normal symbols, decoded symbol stream
+        // must end exactly at the claimed stream length.
+        let decoder = FseDecoder::new(5, 2, &[-1, 16, 15]).unwrap();
+        let symbols = [0u8, 1, 2, 0, 1];
+        let src = encode_fse(&decoder, &symbols);
+        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        assert_eq!(out, symbols);
     }
 }

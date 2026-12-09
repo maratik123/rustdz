@@ -20,11 +20,12 @@ pub(crate) fn longest_match(
     window_size: usize,
     min_len: usize,
     h_bits: u32,
+    mls: u32,
 ) -> Option<Match> {
     if pos >= data.len() {
         return None;
     }
-    let hash = hash_ptr(&data[pos..], h_bits, 4);
+    let hash = hash_ptr(&data[pos..], h_bits, mls);
     let stored = table.lookup(hash)? as usize;
     if stored >= pos || pos - stored > window_size {
         return None;
@@ -60,7 +61,7 @@ mod tests {
     fn finds_known_match() {
         let data = b"ABCDEFABCDEFG"; // match at 6 back to 0 ("ABCDEF", len 6)
         let table = table_before(data, 6, 8);
-        let m = longest_match(data, &table, 6, 64, 4, 8).expect("match");
+        let m = longest_match(data, &table, 6, 64, 4, 8, 4).expect("match");
         assert_eq!(m.offset, 6);
         assert_eq!(m.length, 6);
     }
@@ -69,7 +70,7 @@ mod tests {
     fn respects_min_match_length() {
         let data = b"ABCABC"; // match at 3: "ABC", len 3 < 4
         let table = table_before(data, 3, 8);
-        assert_eq!(longest_match(data, &table, 3, 64, 4, 8), None);
+        assert_eq!(longest_match(data, &table, 3, 64, 4, 8, 4), None);
     }
 
     #[test]
@@ -78,8 +79,8 @@ mod tests {
         data[10..14].copy_from_slice(b"QRSX");
         data[40..44].copy_from_slice(b"QRSX");
         let table = table_before(&data, 40, 8);
-        assert_eq!(longest_match(&data, &table, 40, 20, 4, 8), None);
-        let m = longest_match(&data, &table, 40, 40, 4, 8).expect("match");
+        assert_eq!(longest_match(&data, &table, 40, 20, 4, 8, 4), None);
+        let m = longest_match(&data, &table, 40, 40, 4, 8, 4).expect("match");
         assert_eq!(m.offset, 30);
         assert_eq!(m.length, 4);
     }
@@ -88,7 +89,7 @@ mod tests {
     fn no_match_returns_none() {
         let data = b"abc";
         let table = table_before(data, 2, 8);
-        assert_eq!(longest_match(data, &table, 2, 64, 4, 8), None);
+        assert_eq!(longest_match(data, &table, 2, 64, 4, 8, 4), None);
     }
 
     #[test]
@@ -97,8 +98,8 @@ mod tests {
         let mut table = table_before(data, 6, 8);
         table.insert(hash_ptr(&data[8..], 8, 4), 8); // future position
         assert_eq!(
-            longest_match(data, &table, 6, 64, 4, 8),
-            longest_match(data, &table_before(data, 6, 8), 6, 64, 4, 8)
+            longest_match(data, &table, 6, 64, 4, 8, 4),
+            longest_match(data, &table_before(data, 6, 8), 6, 64, 4, 8, 4)
         );
     }
 }

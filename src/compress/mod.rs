@@ -11,6 +11,8 @@ mod hash_table;
 mod huffman;
 mod match_finding;
 mod params;
+#[cfg(test)]
+mod parity_fixtures;
 mod sequences;
 
 pub use frame::encode_frame;

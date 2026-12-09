@@ -11,12 +11,10 @@ use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
 
 use super::block::build_blocks;
-use super::params::params_for_level;
+use super::params::params_for_level_with_window;
 
 /// Maximum regenerated size of a single block (C reference: 128 KiB).
 const MAX_BLOCK_SIZE: usize = 131_072;
-/// Window size for multi-segment frames (must be >= the max block size and <= 128 KiB).
-const MULTISEGMENT_WINDOW: u64 = 131_072;
 
 /// Encodes `data` as a zstd frame.
 ///
@@ -32,7 +30,18 @@ const MULTISEGMENT_WINDOW: u64 = 131_072;
 /// Returns an error if the level is outside the accepted range, or if block
 /// building or header/checksum writing fails.
 pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<u8>, Error> {
-    let params = params_for_level(level)?;
+    encode_frame_with_window(data, with_checksum, level, 0)
+}
+
+/// Encodes `data` as a zstd frame with an explicit window-log override
+/// (as set via `ZSTD_c_windowLog` in the C reference; 0 = C default).
+pub(crate) fn encode_frame_with_window(
+    data: &[u8],
+    with_checksum: bool,
+    level: i32,
+    window_log: u32,
+) -> Result<Vec<u8>, Error> {
+    let params = params_for_level_with_window(level, data.len(), window_log)?;
     let blocks = build_blocks(data, params)?;
     let total = data.len() as u64;
     let single_segment = total <= MAX_BLOCK_SIZE as u64;
@@ -41,7 +50,7 @@ pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<
         window_size: if single_segment {
             total
         } else {
-            MULTISEGMENT_WINDOW
+            1u64 << params.window_log
         },
         single_segment,
         checksum: checksum_flag,

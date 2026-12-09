@@ -10,12 +10,11 @@ use crate::error::Error;
 use super::hash_table::{HashTable, hash_ptr};
 use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4};
 use super::match_finding::longest_match;
-use super::params::LevelParams;
+use super::params::CParams;
 use super::sequences::encode_sequences;
 
 /// Maximum regenerated size of a single block (C reference: 128 KiB).
 const MAX_BLOCK_SIZE: usize = 131_072;
-const WINDOW_SIZE: usize = MAX_BLOCK_SIZE;
 
 fn block_header_bytes(last: bool, kind: u8, size: u32) -> Vec<u8> {
     let v = u32::from(last) | (u32::from(kind) << 1) | (size << 3);
@@ -97,21 +96,24 @@ fn sequences_header_bytes(nb_seq: u32, modes: u8) -> Result<Vec<u8>, Error> {
 }
 
 /// Splits `data` into literal runs and sequences using longest-match finding.
-fn build_sequences(data: &[u8], params: LevelParams) -> Result<(Vec<u8>, Vec<Sequence>), Error> {
-    let mut table = HashTable::new(params.hash_bits);
+fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Sequence>), Error> {
+    let window_size = 1usize << params.window_log;
+    let mut table = HashTable::new(params.hash_log);
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
     let mut pending_start = 0usize;
     let mut pos = 0usize;
     while pos < data.len() {
-        let hash = hash_ptr(&data[pos..], params.hash_bits, 4);
+        let hash = hash_ptr(&data[pos..], params.hash_log, params.min_match);
+        let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
         let match_found = longest_match(
             data,
             &table,
             pos,
-            WINDOW_SIZE,
+            window_size,
+            min_match,
+            params.hash_log,
             params.min_match,
-            params.hash_bits,
         );
         table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
         if let Some(m) = match_found {
@@ -144,7 +146,7 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
 
 /// Encodes a compressed block. Errors when the literals histogram cannot be
 /// tabled (e.g. a single symbol), which the caller falls back to raw.
-fn encode_compressed(data: &[u8], last_block: bool, params: LevelParams) -> Result<Vec<u8>, Error> {
+fn encode_compressed(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8>, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
@@ -185,7 +187,7 @@ fn encode_compressed(data: &[u8], last_block: bool, params: LevelParams) -> Resu
 }
 
 /// Encodes one block: raw/RLE/compressed selection.
-fn encode_block(data: &[u8], last_block: bool, params: LevelParams) -> Result<Vec<u8>, Error> {
+fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8>, Error> {
     if !data.is_empty() && data.iter().all(|&b| b == data[0]) {
         return Ok(encode_rle_block(
             data[0],
@@ -208,7 +210,7 @@ fn encode_block(data: &[u8], last_block: bool, params: LevelParams) -> Result<Ve
 }
 
 /// Splits `data` into <= 128 KiB blocks and encodes each one. The last block is marked.
-pub(crate) fn build_blocks(data: &[u8], params: LevelParams) -> Result<Vec<Vec<u8>>, Error> {
+pub(crate) fn build_blocks(data: &[u8], params: CParams) -> Result<Vec<Vec<u8>>, Error> {
     let mut blocks = Vec::new();
     let mut rest = data;
     while rest.len() > MAX_BLOCK_SIZE {
@@ -243,9 +245,14 @@ mod tests {
         let data = b"ABCDEFABCDEFG";
         let (literals, seq) = build_sequences(
             data,
-            LevelParams {
-                hash_bits: 8,
+            CParams {
+                window_log: 20,
+                chain_log: 16,
+                hash_log: 8,
+                search_log: 1,
                 min_match: 3,
+                target_length: 0,
+                strategy: crate::compress::params::Strategy::Fast,
             },
         )
         .unwrap();

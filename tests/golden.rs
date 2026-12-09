@@ -152,3 +152,26 @@ fn golden_off0_stream_decode_errors() {
     assert!(r.is_err(), "corrupt off0 frame must be rejected");
 }
 
+
+const TRUNCATED_HUFF_STATE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/golden-errors/truncated_huff_state.zst"
+));
+
+#[test]
+fn golden_truncated_huff_state_bulk_decompressor_errors() {
+    let Some(size) = Decompressor::upper_bound(TRUNCATED_HUFF_STATE) else {
+        return;
+    };
+    let mut d = Decompressor::new().unwrap();
+    let out = d.decompress(TRUNCATED_HUFF_STATE, size);
+    assert!(out.is_err(), "corrupt truncated_huff_state frame must be rejected");
+}
+
+#[test]
+fn golden_truncated_huff_state_stream_decode_errors() {
+    let mut d = Decoder::new(Cursor::new(TRUNCATED_HUFF_STATE)).unwrap();
+    let mut out = Vec::new();
+    let r = d.read_to_end(&mut out);
+    assert!(r.is_err(), "corrupt truncated_huff_state frame must be rejected");
+}

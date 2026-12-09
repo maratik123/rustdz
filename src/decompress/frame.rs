@@ -37,10 +37,7 @@ fn parse_literals_header_c(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, &[
                     if src.len() < 3 {
                         return Err(Error::InvalidBlock);
                     }
-                    (
-                        3usize,
-                        u32::from(u32::from_le_bytes([src[0], src[1], src[2], 0]) >> 4),
-                    )
+                    (3usize, u32::from_le_bytes([src[0], src[1], src[2], 0]) >> 4)
                 }
             };
             Ok((
@@ -154,7 +151,7 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                     last = Some(resolved);
                     sequences
                 };
-                let block_out = execute_with_prev(&out, &literals, &sequences)
+                let block_out = execute_with_prev(out.as_slice(), &literals, &sequences)
                     .map_err(|_| Error::InvalidBlock)?;
                 out.extend_from_slice(&block_out);
             }

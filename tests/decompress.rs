@@ -25,7 +25,8 @@ fn raw_frame(content: &[u8], with_checksum: bool) -> Vec<u8> {
     out.extend_from_slice(&block_header.to_le_bytes()[..3]);
     out.extend_from_slice(content);
     if with_checksum {
-        let checksum = xxhash_rust::xxh64::xxh64(content, 0) as u32;
+        let checksum =
+            u32::try_from(xxhash_rust::xxh64::xxh64(content, 0) & u64::from(u32::MAX)).unwrap();
         out.extend_from_slice(&checksum.to_le_bytes());
     }
     out

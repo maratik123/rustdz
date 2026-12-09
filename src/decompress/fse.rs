@@ -40,7 +40,10 @@ impl FseDecoder {
         normalized_counter: &[i16],
     ) -> Result<Self, Error> {
         let max = usize::from(max_symbol_value);
-        let base: Vec<u32> = (0..=max).map(|s| s as u32).collect();
+        let base: Vec<u32> = (0..=max)
+            .map(u32::try_from)
+            .collect::<Result<Vec<u32>, _>>()
+            .map_err(|_| Error::InvalidHuffmanTable)?;
         let bits = vec![0u8; max + 1];
         Self::new_with_base(
             table_log,
@@ -53,9 +56,12 @@ impl FseDecoder {
 
     /// Builds a decoder with explicit base value / additional-bit tables.
     ///
-    /// `base_values[s]` is the baseline value of symbol `s` (e.g. LL_base/OF_base/
-    /// ML_base) and `additional_bits[s]` is the number of extra bits that follow
-    /// the baseline (e.g. LL_bits/OF_bits/ML_bits).
+    /// `base_values[s]` is the baseline value of symbol `s` (e.g. `LL_base/OF_base/
+    /// ML_base`) and `additional_bits[s]` is the number of extra bits that follow
+    /// the baseline (e.g. `LL_bits/OF_bits/ML_bits`).
+    ///
+    /// # Errors
+    /// Returns `InvalidHuffmanTable` if the tables are inconsistent or the table is invalid.
     pub fn new_with_base(
         table_log: u8,
         max_symbol_value: u8,
@@ -143,13 +149,14 @@ impl FseDecoder {
             let high = if next_state == 0 {
                 -1i16
             } else {
-                15 - next_state.leading_zeros() as i16
+                15 - i16::try_from(next_state.leading_zeros())
+                    .map_err(|_| Error::InvalidHuffmanTable)?
             };
             let nb_bits = i16::from(table_log) - high;
-            if nb_bits < 0 || nb_bits > 255 {
+            if !(0..=255).contains(&nb_bits) {
                 return Err(Error::InvalidHuffmanTable);
             }
-            cell.nb_bits = nb_bits as u8;
+            cell.nb_bits = u8::try_from(nb_bits).map_err(|_| Error::InvalidHuffmanTable)?;
             cell.new_state = u16::try_from(
                 (u32::from(next_state) << u32::from(cell.nb_bits))
                     - u32::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)?,
@@ -169,7 +176,7 @@ impl FseDecoder {
     /// Builds an RLE decoder (single symbol, `accuracy_log` 0).
     ///
     /// `base_value` and `nb_additional_bits` carry the LL/OF/ML base/bits for the
-    /// symbol (from LL_base/LL_bits, OF_base/OF_bits or ML_base/ML_bits).
+    /// symbol (from `LL_base/LL_bits`, `OF_base/OF_bits` or `ML_base/ML_bits`).
     pub(crate) fn rle(symbol: u8, base_value: u32, nb_additional_bits: u8) -> Self {
         Self {
             table: vec![Cell {
@@ -185,7 +192,6 @@ impl FseDecoder {
 
     /// Updates the state from an already-fetched cell, consuming its bits.
     pub(crate) fn update_state_from_cell(
-        &self,
         cell: &Cell,
         reader: &mut StreamBitReader,
     ) -> Result<u16, Error> {
@@ -243,7 +249,7 @@ impl FseDecoder {
     }
 }
 
-/// Parses an FSE NCount header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
+/// Parses an FSE `NCount` header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
 ///
 /// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
 /// `normalized_counter` has length `max_symbol_value + 1`; entries are the
@@ -268,6 +274,15 @@ pub(crate) fn parse_ncount_body(
     parse_ncount_body_inner(src, max_symbol_value)
 }
 
+// Faithful port of the C FSE_readNCount_body control flow; casts mirror the
+// C reference (small, bounded indices).
+#[expect(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+)]
 fn parse_ncount_body_inner(
     src: &[u8],
     max_symbol_value: u8,

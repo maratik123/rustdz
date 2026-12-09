@@ -222,6 +222,8 @@ fn build_decoders(
 /// Returns `InvalidBlock` for mode 3 without previous tables,
 /// `InvalidHuffmanTable` for a corrupt table description, or
 /// `UnexpectedEof`/`InvalidHuffmanCode` from the FSE decoder.
+// A faithful RFC 8878 sequence-decoding loop; splitting it would obscure the state machine.
+#[expect(clippy::too_many_lines, reason = "mirrors the RFC 8878 sequence loop")]
 pub fn decode_sequences<'a>(
     src: &'a [u8],
     number: u32,
@@ -340,9 +342,9 @@ pub fn decode_sequences<'a>(
         }
 
         if !is_last_seq {
-            literals_state = literals_decoder.update_state_from_cell(ll_cell, &mut reader)?;
-            match_state = match_decoder.update_state_from_cell(ml_cell, &mut reader)?;
-            offset_state = offsets_decoder.update_state_from_cell(off_cell, &mut reader)?;
+            literals_state = FseDecoder::update_state_from_cell(ll_cell, &mut reader)?;
+            match_state = FseDecoder::update_state_from_cell(ml_cell, &mut reader)?;
+            offset_state = FseDecoder::update_state_from_cell(off_cell, &mut reader)?;
             let _ = reader.is_unfinished();
         }
 

@@ -15,7 +15,7 @@ fn data_dir() -> PathBuf {
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    format!("{:x}", hasher.finalize())
 }
 
 #[test]
@@ -32,7 +32,11 @@ fn decompresses_cli_fixtures_and_matches_manifest() {
         let zst = std::fs::read(dir.join(name)).unwrap();
         assert_eq!(sha256_hex(&zst), zst_sha, "{name}: .zst sha256 mismatch");
 
-        let out = decode_all(Cursor::new(zst)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(sha256_hex(&out), original_sha, "{name}: decompressed sha256 mismatch");
+        let out = decode_all(Cursor::new(zst)).unwrap();
+        assert_eq!(
+            sha256_hex(&out),
+            original_sha,
+            "{name}: decompressed sha256 mismatch"
+        );
     }
 }

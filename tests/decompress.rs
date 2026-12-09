@@ -357,3 +357,46 @@ fn stream_trailing_garbage_after_frame_errors() {
     let err = d.read_to_end(&mut out).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn stream_invalid_frame_errors_not_panics() {
+    // Invalid frame data via Decoder must produce an error, not a panic.
+    let data = &[1u8, 2u8, 3u8, 4u8, 5u8];
+    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut out = Vec::new();
+    assert!(d.read_to_end(&mut out).is_err());
+}
+
+#[test]
+fn stream_incomplete_frame_errors_not_panics() {
+    // Truncated valid frame via Decoder must produce an error, not a panic.
+    let frame = raw_frame(b"This is a regular string", false);
+    let truncated = &frame[..frame.len() / 2];
+    let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
+    let mut out = Vec::new();
+    assert!(d.read_to_end(&mut out).is_err());
+}
+
+#[test]
+fn stream_read_to_end_leaves_no_padding_on_error() {
+    let content = vec![7u8; 1000];
+    let frame = raw_frame(&content, false);
+    let truncated = &frame[..frame.len() / 2];
+
+    let mut output = Vec::with_capacity(6 + content.len());
+    output.extend_from_slice(b"prefix");
+    let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
+
+    assert!(d.read_to_end(&mut output).is_err());
+    assert_eq!(&output[..6], b"prefix");
+    assert!(
+        content.starts_with(&output[6..]),
+        "padding leaked into the output"
+    );
+}
+
+#[test]
+fn bulk_decompress_impossible_capacity_errors() {
+    let err = decompress(&[0u8], usize::MAX).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::OutOfMemory);
+}

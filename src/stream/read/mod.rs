@@ -407,50 +407,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::checksum::{checksum, write_checksum};
-    use crate::format::header::{FrameHeader, write_header};
-    use crate::format::magic::write_magic;
-
-    fn single_segment_header(content: &[u8], with_checksum: bool) -> Vec<u8> {
-        let header = FrameHeader {
-            window_size: content.len() as u64,
-            single_segment: true,
-            checksum: with_checksum,
-            content_size: Some(content.len() as u64),
-            dict_id: None,
-        };
-        let mut out = Vec::new();
-        write_magic(&mut out);
-        write_header(&header, &mut out).unwrap();
-        out
-    }
-
-    fn block_header(last: bool, kind: u8, size: u32) -> [u8; 3] {
-        let v = u32::from(last) | (u32::from(kind) << 1) | (size << 3);
-        v.to_le_bytes()[..3].try_into().unwrap()
-    }
-
-    fn raw_frame(content: &[u8], with_checksum: bool) -> Vec<u8> {
-        let mut out = single_segment_header(content, with_checksum);
-        out.extend_from_slice(&block_header(
-            true,
-            0,
-            u32::try_from(content.len()).unwrap(),
-        ));
-        out.extend_from_slice(content);
-        if with_checksum {
-            write_checksum(checksum(content), &mut out);
-        }
-        out
-    }
-
-    fn skippable_frame(content: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
-        out.extend_from_slice(&(u32::try_from(content.len()).unwrap()).to_le_bytes());
-        out.extend_from_slice(content);
-        out
-    }
+    use crate::test_util::{compressed_frame, raw_frame, skippable_frame};
 
     #[test]
     fn empty_frame_reads_to_empty() {
@@ -542,21 +499,6 @@ mod tests {
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"buffered");
-    }
-
-    fn compressed_frame(content: &[u8]) -> Vec<u8> {
-        // compressed block: literals header (1) + content (N) + sequences header (1)
-        let mut out = single_segment_header(content, false);
-        out.extend_from_slice(&block_header(
-            true,
-            2,
-            u32::try_from(content.len() + 2).unwrap(),
-        ));
-        let v = u32::try_from(content.len()).unwrap() << 3;
-        out.push(u8::try_from(v).unwrap());
-        out.extend_from_slice(content);
-        out.push(0);
-        out
     }
 
     #[test]

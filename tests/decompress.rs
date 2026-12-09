@@ -3,53 +3,13 @@
 //! Round-trip tests (compress -> decompress) are deferred to Phase 3,
 //! where compression is implemented.
 
+mod common;
+
 use std::io::{Cursor, Read};
 
+use common::{compressed_frame, raw_frame, raw_frame_with_header, rle_frame, skippable_frame};
 use rustdz::bulk::Decompressor;
 use rustdz::{Decoder, decompress};
-
-const MAGIC: u32 = 0xFD2F_B528;
-const SKIPPABLE_MAGIC: u32 = 0x184D_2A50;
-
-fn raw_frame(content: &[u8], with_checksum: bool) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC.to_le_bytes());
-    let mut descriptor = 0x20; // single segment
-    if with_checksum {
-        descriptor |= 0x04;
-    }
-    out.push(descriptor);
-    out.push(u8::try_from(content.len()).unwrap());
-    let size = u32::try_from(content.len()).unwrap();
-    let block_header = 1u32 | (size << 3);
-    out.extend_from_slice(&block_header.to_le_bytes()[..3]);
-    out.extend_from_slice(content);
-    if with_checksum {
-        let checksum =
-            u32::try_from(xxhash_rust::xxh64::xxh64(content, 0) & u64::from(u32::MAX)).unwrap();
-        out.extend_from_slice(&checksum.to_le_bytes());
-    }
-    out
-}
-
-fn rle_frame(byte: u8, count: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC.to_le_bytes());
-    out.push(0x20);
-    out.push(u8::try_from(count).unwrap());
-    let block_header = 1u32 | (1u32 << 1) | (count << 3);
-    out.extend_from_slice(&block_header.to_le_bytes()[..3]);
-    out.push(byte);
-    out
-}
-
-fn skippable_frame(content: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&SKIPPABLE_MAGIC.to_le_bytes());
-    out.extend_from_slice(&u32::try_from(content.len()).unwrap().to_le_bytes());
-    out.extend_from_slice(content);
-    out
-}
 
 #[test]
 fn bulk_decodes_valid_raw_frame() {
@@ -205,21 +165,6 @@ fn stream_single_frame_accepts_single_frame_input() {
     assert_eq!(out, b"first");
 }
 
-fn compressed_frame(content: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC.to_le_bytes());
-    out.push(0x20);
-    out.push(u8::try_from(content.len()).unwrap());
-    let size = u32::try_from(content.len()).unwrap();
-    let block_header = 1u32 | (2u32 << 1) | ((size + 2) << 3);
-    out.extend_from_slice(&block_header.to_le_bytes()[..3]);
-    let literals_header = u8::try_from(size << 3).unwrap();
-    out.push(literals_header);
-    out.extend_from_slice(content);
-    out.push(0); // no sequences
-    out
-}
-
 #[test]
 fn bulk_decodes_compressed_frame() {
     let frame = compressed_frame(b"hello");
@@ -334,16 +279,6 @@ fn stream_single_frame_rejects_multi_frame_input_in_parts() {
     };
     assert!(err.is_some());
     assert_eq!(out, []);
-}
-
-fn raw_frame_with_header(block_header: u32, content: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC.to_le_bytes());
-    out.push(0x20);
-    out.push(u8::try_from(content.len()).unwrap());
-    out.extend_from_slice(&block_header.to_le_bytes()[..3]);
-    out.extend_from_slice(content);
-    out
 }
 
 #[test]

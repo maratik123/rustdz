@@ -50,3 +50,6 @@ pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
 pub const fn compress_bound(size: usize) -> usize {
     size + size / 100 + 64
 }
+
+#[cfg(test)]
+mod test_util;

@@ -175,3 +175,26 @@ fn golden_truncated_huff_state_stream_decode_errors() {
     let r = d.read_to_end(&mut out);
     assert!(r.is_err(), "corrupt truncated_huff_state frame must be rejected");
 }
+
+const ZERO_SEQ_EXTRANEOUS: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/golden-errors/zeroSeq_extraneous.zst"
+));
+
+#[test]
+fn golden_zero_seq_extraneous_bulk_decompressor_errors() {
+    let Some(size) = Decompressor::upper_bound(ZERO_SEQ_EXTRANEOUS) else {
+        return;
+    };
+    let mut d = Decompressor::new().unwrap();
+    let out = d.decompress(ZERO_SEQ_EXTRANEOUS, size);
+    assert!(out.is_err(), "corrupt zeroSeq_extraneous frame must be rejected");
+}
+
+#[test]
+fn golden_zero_seq_extraneous_stream_decode_errors() {
+    let mut d = Decoder::new(Cursor::new(ZERO_SEQ_EXTRANEOUS)).unwrap();
+    let mut out = Vec::new();
+    let r = d.read_to_end(&mut out);
+    assert!(r.is_err(), "corrupt zeroSeq_extraneous frame must be rejected");
+}

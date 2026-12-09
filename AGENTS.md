@@ -70,7 +70,6 @@ Commit yourself as you work — do not wait for owner permission to commit. Comm
 ## Final plan format (for handoff to Build)
 
 - Plan should specify exact files, structures and signatures for each step.
-- Each plan step must specify strictly 1–2 files to change, so the executor can close the plan one file at a time without rescanning the whole repository.
 
 ## Verification
 

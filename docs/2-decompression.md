@@ -1,6 +1,6 @@
 # 2 — decompression
 
-Статус: done
+Статус: in progress
 
 ## Цель
 
@@ -9,7 +9,7 @@
 ## Чеклист
 
 - [x] 2.1 — decompress ([2.1-decompress.md](2.1-decompress.md))
-- [x] 2.2 — tests ([2.2-tests.md](2.2-tests.md))
+- [ ] 2.2 — tests ([2.2-tests.md](2.2-tests.md))
 - [x] 2.3 — fixes before Phase 3 ([2.3-fixes.md](2.3-fixes.md))
 
 ## DoD

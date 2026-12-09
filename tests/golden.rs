@@ -55,3 +55,22 @@ fn golden_rle_first_block_decodes_via_stream() {
     assert_eq!(out.len(), size);
     assert!(out.iter().all(|&b| b == 0), "rle-first-block frame must decode to zero bytes");
 }
+
+const ZERO_SEQ_2B: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden/zeroSeq_2B.zst"));
+
+#[test]
+fn golden_zero_seq_2b_decodes_via_bulk() {
+    let size = Decompressor::upper_bound(ZERO_SEQ_2B).expect("content size missing");
+    let out = decompress(ZERO_SEQ_2B, size).unwrap();
+    assert_eq!(out, b"Hello World!\n");
+}
+
+#[test]
+fn golden_zero_seq_2b_decodes_via_stream() {
+    let size = Decompressor::upper_bound(ZERO_SEQ_2B).expect("content size missing");
+    let mut d = Decoder::new(Cursor::new(ZERO_SEQ_2B)).unwrap();
+    let mut out = Vec::new();
+    d.read_to_end(&mut out).unwrap();
+    assert_eq!(out.len(), size);
+    assert_eq!(out, b"Hello World!\n");
+}

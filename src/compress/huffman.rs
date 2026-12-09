@@ -388,7 +388,11 @@ fn flush(container: &mut u64, bit_pos: &mut u32, bytes: &mut Vec<u8>) -> Result<
         bytes.push(byte);
     }
     *bit_pos -= byte_count * 8;
-    *container >>= byte_count * 8;
+    if byte_count * 8 >= 64 {
+        *container = 0;
+    } else {
+        *container >>= byte_count * 8;
+    }
     Ok(())
 }
 

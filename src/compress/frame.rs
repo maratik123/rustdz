@@ -18,7 +18,14 @@ const MAX_BLOCK_SIZE: usize = 131_072;
 const MULTISEGMENT_WINDOW: u64 = 131_072;
 
 /// Encodes `data` as a zstd frame.
-pub(crate) fn encode_frame(data: &[u8], with_checksum: bool) -> Result<Vec<u8>, Error> {
+///
+/// Scaffold for the ported core tests — not a stable public API (Phase 3.2/3.3
+/// will add the supported bulk/stream compression entry points).
+///
+/// # Errors
+///
+/// Returns an error if block building or header/checksum writing fails.
+pub fn encode_frame(data: &[u8], with_checksum: bool) -> Result<Vec<u8>, Error> {
     let blocks = build_blocks(data)?;
     let total = data.len() as u64;
     let single_segment = total <= MAX_BLOCK_SIZE as u64;

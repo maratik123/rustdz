@@ -1,38 +1,15 @@
-//! Compressor internals (Phase 3, scaffold).
+//! Compressor scaffold (Phase 3).
+//!
+//! Exposes a single provisional entry point, [`encode_frame`](crate::compress::encode_frame),
+//! used as the basis for the ported core tests. Not a stable public API — the
+//! supported bulk/stream compression entry points land in Phase 3.2/3.3.
 
-// Phase 3 scaffold; tests are its consumers so far.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod block;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod frame;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod fse;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod hash_table;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod huffman;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod match_finding;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
-)]
 mod sequences;
+
+pub use frame::encode_frame;

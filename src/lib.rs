@@ -12,6 +12,7 @@
 //! `pub` on purpose and will not be hidden):
 //!
 //! * `bulk` — one-shot decompression (`bulk::decompress`, `bulk::Decompressor`).
+//! * `compress` — provisional frame-assembly scaffold ([`encode_frame`](crate::compress::encode_frame)); Phase 3.2/3.3 will add the supported bulk/stream compression entry points.
 //! * `decompress` — frame decoding internals exposed for API parity; the
 //!   high-level [`bulk`](crate::bulk) entry points are the supported path.
 //! * `dict` — dictionary scaffolds (Phase 4).
@@ -42,7 +43,7 @@ pub mod error;
 mod io_map;
 
 pub mod bulk;
-mod compress;
+pub mod compress;
 pub mod decompress;
 
 pub mod dict;

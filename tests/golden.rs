@@ -1,0 +1,37 @@
+//! Golden-decompression fixtures ported from the zstd reference test suite.
+//! Fixtures are committed under tests/data/golden/ and embedded via
+//! include_bytes! so the tests do not depend on zstd-rs/.
+
+use std::io::{Cursor, Read};
+
+use rustdz::bulk::decompress;
+use rustdz::bulk::decompressor::Decompressor;
+use rustdz::stream::read::Decoder;
+
+const EMPTY_BLOCK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden/empty-block.zst"));
+
+#[test]
+fn golden_empty_block_decodes_via_bulk() {
+    let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
+    let out = decompress(EMPTY_BLOCK, size).unwrap();
+    assert_eq!(out.len(), size);
+    assert!(out.is_empty(), "empty-block frame must decode to zero bytes");
+}
+
+#[test]
+fn golden_empty_block_decodes_via_stream() {
+    let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
+    let mut d = Decoder::new(Cursor::new(EMPTY_BLOCK)).unwrap();
+    let mut out = Vec::new();
+    d.read_to_end(&mut out).unwrap();
+    assert_eq!(out.len(), size);
+    assert!(out.is_empty(), "empty-block frame must decode to zero bytes");
+}
+
+#[test]
+fn golden_empty_block_bulk_decompressor_upper_bound_matches_decoded_len() {
+    let mut d = Decompressor::new().unwrap();
+    let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
+    let out = d.decompress(EMPTY_BLOCK, size).unwrap();
+    assert_eq!(out.len(), size);
+}

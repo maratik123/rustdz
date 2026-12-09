@@ -201,3 +201,59 @@ fn concatenated_frames_roundtrip_and_upper_bound() {
         Some(total)
     );
 }
+
+fn level_probe_data() -> Vec<u8> {
+    let mut data = Vec::new();
+    for i in 0..1000u32 {
+        data.extend_from_slice(
+            format!("line {i:05}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+        );
+    }
+    data
+}
+
+#[test]
+fn different_levels_produce_different_output() {
+    let data = level_probe_data();
+    let outputs: Vec<Vec<u8>> = [1, 3, 10, 22]
+        .iter()
+        .map(|&l| compress(&data, l).unwrap())
+        .collect();
+    for i in 0..outputs.len() {
+        for j in (i + 1)..outputs.len() {
+            assert_ne!(
+                outputs[i], outputs[j],
+                "levels must produce different output"
+            );
+        }
+    }
+}
+
+#[test]
+fn compressor_levels_produce_different_output() {
+    let data = level_probe_data();
+    let mut c = Compressor::new(1).unwrap();
+    let out_1 = c.compress(&data).unwrap();
+    c.set_compression_level(10).unwrap();
+    let out_10 = c.compress(&data).unwrap();
+    assert_ne!(out_1, out_10);
+}
+
+#[test]
+fn level_zero_equals_level_three() {
+    let data = level_probe_data();
+    assert_eq!(compress(&data, 0).unwrap(), compress(&data, 3).unwrap());
+}
+
+#[test]
+fn roundtrip_for_representative_levels() {
+    let data = level_probe_data();
+    for level in [1, 3, 10, 22] {
+        let frame = compress(&data, level).unwrap();
+        assert_eq!(
+            decompress(&frame, data.len()).unwrap(),
+            data,
+            "level {level}"
+        );
+    }
+}

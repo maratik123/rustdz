@@ -39,6 +39,9 @@ pub enum Error {
     /// Out of memory.
     #[error("out of memory: {0}")]
     OutOfMemory(#[source] std::collections::TryReserveError),
+    /// Compression level is outside the accepted range.
+    #[error("invalid compression level: {0}")]
+    InvalidLevel(i32),
     /// Operation is not supported.
     #[error("not implemented")]
     Unsupported,

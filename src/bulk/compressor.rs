@@ -10,6 +10,7 @@ use crate::io_map::{map_error_code, unsupported};
 /// A bulk compressor.
 #[derive(Default, Debug)]
 pub struct Compressor<'a> {
+    level: i32,
     _marker: PhantomData<&'a [u8]>,
 }
 
@@ -22,7 +23,10 @@ impl Compressor<'static> {
     /// ([`crate::compression_level_range()`]).
     pub fn new(level: i32) -> io::Result<Self> {
         validate_level(level)?;
-        Ok(Self::default())
+        Ok(Self {
+            level,
+            _marker: PhantomData,
+        })
     }
 
     /// Creates a new zstd compressor, using the given dictionary.
@@ -59,7 +63,9 @@ impl<'a> Compressor<'a> {
     /// Returns an error if the level is outside the accepted range
     /// ([`crate::compression_level_range()`]).
     pub fn set_compression_level(&mut self, level: i32) -> io::Result<()> {
-        validate_level(level)
+        validate_level(level)?;
+        self.level = level;
+        Ok(())
     }
 
     /// Changes the dictionary and compression level used by this compressor.
@@ -92,15 +98,15 @@ impl<'a> Compressor<'a> {
 
     /// Compresses a block of data and returns the compressed result.
     ///
-    /// The level controls level acceptance only; the Phase 3 core encoder
-    /// builds a single frame (a level of `0` also uses zstd's default
-    /// (currently `3`)).
+    /// The level controls the core encoder's parameters (hash table bits,
+    /// minimum match length); a level of `0` also uses zstd's default
+    /// (currently `3`).
     ///
     /// # Errors
     ///
     /// Returns an error if the data cannot be encoded.
     pub fn compress(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
-        encode_frame(data, false).map_err(map_error_code)
+        encode_frame(data, false, self.level).map_err(map_error_code)
     }
 
     /// Compresses a single block of data to the given destination buffer.
@@ -116,7 +122,7 @@ impl<'a> Compressor<'a> {
         source: &[u8],
         destination: &mut [u8],
     ) -> io::Result<usize> {
-        let frame = encode_frame(source, false).map_err(map_error_code)?;
+        let frame = encode_frame(source, false, self.level).map_err(map_error_code)?;
         if frame.len() > destination.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

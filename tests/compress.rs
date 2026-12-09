@@ -5,9 +5,10 @@
 
 use rustdz::bulk::decompress;
 use rustdz::compress::encode_frame;
+use std::assert_matches;
 
 fn roundtrip(data: &[u8], with_checksum: bool) -> Vec<u8> {
-    let frame = encode_frame(data, with_checksum).unwrap();
+    let frame = encode_frame(data, with_checksum, 3).unwrap();
     decompress(&frame, data.len()).unwrap()
 }
 
@@ -77,4 +78,32 @@ fn roundtrip_multi_block_checksum_verified() {
         data.push((i % 251) as u8);
     }
     assert_eq!(roundtrip(&data, true), data);
+}
+
+#[test]
+fn different_levels_produce_different_frames() {
+    let mut data = Vec::new();
+    for i in 0..1000u32 {
+        data.extend_from_slice(
+            format!("line {i:05}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+        );
+    }
+    let frames = [1, 3, 10].map(|level| encode_frame(&data, false, level).unwrap());
+    assert_ne!(frames[0], frames[1]);
+    assert_ne!(frames[1], frames[2]);
+}
+
+#[test]
+fn out_of_range_level_errors() {
+    let err = encode_frame(b"hello", false, 23).unwrap_err();
+    assert_matches!(err, rustdz::error::Error::InvalidLevel(23));
+}
+
+#[test]
+fn level_zero_uses_default() {
+    let data = b"some compressible payload payload payload payload payload";
+    assert_eq!(
+        encode_frame(data, false, 0).unwrap(),
+        encode_frame(data, false, 3).unwrap()
+    );
 }

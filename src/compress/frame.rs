@@ -11,6 +11,7 @@ use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
 
 use super::block::build_blocks;
+use super::params::params_for_level;
 
 /// Maximum regenerated size of a single block (C reference: 128 KiB).
 const MAX_BLOCK_SIZE: usize = 131_072;
@@ -19,14 +20,20 @@ const MULTISEGMENT_WINDOW: u64 = 131_072;
 
 /// Encodes `data` as a zstd frame.
 ///
+/// `level` is passed to the core and derives match-finding parameters
+/// (hash table bits, minimum match length). A level of 0 selects the default
+/// (3).
+///
 /// Scaffold for the ported core tests — not a stable public API (Phase 3.2/3.3
 /// will add the supported bulk/stream compression entry points).
 ///
 /// # Errors
 ///
-/// Returns an error if block building or header/checksum writing fails.
-pub fn encode_frame(data: &[u8], with_checksum: bool) -> Result<Vec<u8>, Error> {
-    let blocks = build_blocks(data)?;
+/// Returns an error if the level is outside the accepted range, or if block
+/// building or header/checksum writing fails.
+pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<u8>, Error> {
+    let params = params_for_level(level)?;
+    let blocks = build_blocks(data, params)?;
     let total = data.len() as u64;
     let single_segment = total <= MAX_BLOCK_SIZE as u64;
     let checksum_flag = with_checksum && !data.is_empty();
@@ -60,7 +67,7 @@ mod tests {
 
     #[test]
     fn single_segment_empty_frame_roundtrip() {
-        let frame = encode_frame(&[], false).unwrap();
+        let frame = encode_frame(&[], false, 3).unwrap();
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, []);
@@ -69,7 +76,7 @@ mod tests {
     #[test]
     fn single_segment_small_frame_roundtrips_and_is_checksummed() {
         let data = b"hello world";
-        let frame = encode_frame(data, true).unwrap();
+        let frame = encode_frame(data, true, 3).unwrap();
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, data);
@@ -78,7 +85,7 @@ mod tests {
     #[test]
     fn rle_only_frame_roundtrip() {
         let data = vec![0xAA; 300];
-        let frame = encode_frame(&data, false).unwrap();
+        let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, data);
@@ -91,7 +98,7 @@ mod tests {
             data.push(b'a' + (i % 4) as u8);
         }
         let data = data.repeat(10);
-        let frame = encode_frame(&data, false).unwrap();
+        let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, data);
@@ -103,7 +110,7 @@ mod tests {
         for i in 0..200_000u32 {
             data.push(b'a' + (i % 4) as u8);
         }
-        let frame = encode_frame(&data, false).unwrap();
+        let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, data);
@@ -112,7 +119,7 @@ mod tests {
     #[test]
     fn last_block_flag_set_on_final_block() {
         let data = vec![0xAA; 100];
-        let frame = encode_frame(&data, false).unwrap();
+        let frame = encode_frame(&data, false, 3).unwrap();
         let r = &frame[4..];
         let (header, rest) = crate::format::header::parse::parse_header(r).unwrap();
         assert!(header.single_segment);

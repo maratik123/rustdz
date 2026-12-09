@@ -10,13 +10,11 @@ use crate::error::Error;
 use super::hash_table::{HashTable, hash_ptr};
 use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4};
 use super::match_finding::longest_match;
+use super::params::LevelParams;
 use super::sequences::encode_sequences;
 
 /// Maximum regenerated size of a single block (C reference: 128 KiB).
 const MAX_BLOCK_SIZE: usize = 131_072;
-/// Hash table bits used for match finding.
-const H_BITS: u32 = 8;
-const MIN_MATCH: usize = 3;
 const WINDOW_SIZE: usize = MAX_BLOCK_SIZE;
 
 fn block_header_bytes(last: bool, kind: u8, size: u32) -> Vec<u8> {
@@ -99,15 +97,22 @@ fn sequences_header_bytes(nb_seq: u32, modes: u8) -> Result<Vec<u8>, Error> {
 }
 
 /// Splits `data` into literal runs and sequences using longest-match finding.
-fn build_sequences(data: &[u8]) -> Result<(Vec<u8>, Vec<Sequence>), Error> {
-    let mut table = HashTable::new(H_BITS);
+fn build_sequences(data: &[u8], params: LevelParams) -> Result<(Vec<u8>, Vec<Sequence>), Error> {
+    let mut table = HashTable::new(params.hash_bits);
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
     let mut pending_start = 0usize;
     let mut pos = 0usize;
     while pos < data.len() {
-        let hash = hash_ptr(&data[pos..], H_BITS, 4);
-        let match_found = longest_match(data, &table, pos, WINDOW_SIZE, MIN_MATCH, H_BITS);
+        let hash = hash_ptr(&data[pos..], params.hash_bits, 4);
+        let match_found = longest_match(
+            data,
+            &table,
+            pos,
+            WINDOW_SIZE,
+            params.min_match,
+            params.hash_bits,
+        );
         table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
         if let Some(m) = match_found {
             literals.extend_from_slice(&data[pending_start..pos]);
@@ -139,11 +144,11 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
 
 /// Encodes a compressed block. Errors when the literals histogram cannot be
 /// tabled (e.g. a single symbol), which the caller falls back to raw.
-fn encode_compressed(data: &[u8], last_block: bool) -> Result<Vec<u8>, Error> {
+fn encode_compressed(data: &[u8], last_block: bool, params: LevelParams) -> Result<Vec<u8>, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
-    let (literals, sequences) = build_sequences(data)?;
+    let (literals, sequences) = build_sequences(data, params)?;
     let counts = histogram(&literals);
     let table = build_table(&counts, 11)?;
     let tree_header = encode_huffman_tree_header(&table)?;
@@ -180,7 +185,7 @@ fn encode_compressed(data: &[u8], last_block: bool) -> Result<Vec<u8>, Error> {
 }
 
 /// Encodes one block: raw/RLE/compressed selection.
-fn encode_block(data: &[u8], last_block: bool) -> Result<Vec<u8>, Error> {
+fn encode_block(data: &[u8], last_block: bool, params: LevelParams) -> Result<Vec<u8>, Error> {
     if !data.is_empty() && data.iter().all(|&b| b == data[0]) {
         return Ok(encode_rle_block(
             data[0],
@@ -189,7 +194,7 @@ fn encode_block(data: &[u8], last_block: bool) -> Result<Vec<u8>, Error> {
         ));
     }
     // Compressed attempt; fall back to raw when it is not smaller.
-    match encode_compressed(data, last_block) {
+    match encode_compressed(data, last_block, params) {
         Ok(block) => {
             let raw_len = data.len() + 3;
             if block.len() < raw_len {
@@ -203,14 +208,14 @@ fn encode_block(data: &[u8], last_block: bool) -> Result<Vec<u8>, Error> {
 }
 
 /// Splits `data` into <= 128 KiB blocks and encodes each one. The last block is marked.
-pub(crate) fn build_blocks(data: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+pub(crate) fn build_blocks(data: &[u8], params: LevelParams) -> Result<Vec<Vec<u8>>, Error> {
     let mut blocks = Vec::new();
     let mut rest = data;
     while rest.len() > MAX_BLOCK_SIZE {
-        blocks.push(encode_block(&rest[..MAX_BLOCK_SIZE], false)?);
+        blocks.push(encode_block(&rest[..MAX_BLOCK_SIZE], false, params)?);
         rest = &rest[MAX_BLOCK_SIZE..];
     }
-    blocks.push(encode_block(rest, true)?);
+    blocks.push(encode_block(rest, true, params)?);
     Ok(blocks)
 }
 
@@ -236,7 +241,14 @@ mod tests {
     #[test]
     fn build_sequences_finds_known_match() {
         let data = b"ABCDEFABCDEFG";
-        let (literals, seq) = build_sequences(data).unwrap();
+        let (literals, seq) = build_sequences(
+            data,
+            LevelParams {
+                hash_bits: 8,
+                min_match: 3,
+            },
+        )
+        .unwrap();
         assert_eq!(literals, b"ABCDEFG");
         assert_eq!(seq.len(), 1);
         assert_eq!(seq[0].literals_length, 6);

@@ -10,6 +10,7 @@ mod fse;
 mod hash_table;
 mod huffman;
 mod match_finding;
+mod params;
 mod sequences;
 
 pub use frame::encode_frame;

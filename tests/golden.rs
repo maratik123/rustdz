@@ -101,14 +101,19 @@ const BLOCK_128K: &[u8] = include_bytes!(concat!(
     "/tests/data/golden/block-128k.zst"
 ));
 
-const BLOCK_128K_SHA256: &str =
-    "672003418993584239ec5c79232de911699178ad820cd3ca9779abbfe7f7ba7d";
+const BLOCK_128K_SHA256: &str = "672003418993584239ec5c79232de911699178ad820cd3ca9779abbfe7f7ba7d";
 
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write;
     let mut h = Sha256::new();
     h.update(data);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    let digest = h.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 #[test]
@@ -152,7 +157,6 @@ fn golden_off0_stream_decode_errors() {
     assert!(r.is_err(), "corrupt off0 frame must be rejected");
 }
 
-
 const TRUNCATED_HUFF_STATE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/data/golden-errors/truncated_huff_state.zst"
@@ -165,7 +169,10 @@ fn golden_truncated_huff_state_bulk_decompressor_errors() {
     };
     let mut d = Decompressor::new().unwrap();
     let out = d.decompress(TRUNCATED_HUFF_STATE, size);
-    assert!(out.is_err(), "corrupt truncated_huff_state frame must be rejected");
+    assert!(
+        out.is_err(),
+        "corrupt truncated_huff_state frame must be rejected"
+    );
 }
 
 #[test]
@@ -173,7 +180,10 @@ fn golden_truncated_huff_state_stream_decode_errors() {
     let mut d = Decoder::new(Cursor::new(TRUNCATED_HUFF_STATE)).unwrap();
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
-    assert!(r.is_err(), "corrupt truncated_huff_state frame must be rejected");
+    assert!(
+        r.is_err(),
+        "corrupt truncated_huff_state frame must be rejected"
+    );
 }
 
 const ZERO_SEQ_EXTRANEOUS: &[u8] = include_bytes!(concat!(
@@ -188,7 +198,10 @@ fn golden_zero_seq_extraneous_bulk_decompressor_errors() {
     };
     let mut d = Decompressor::new().unwrap();
     let out = d.decompress(ZERO_SEQ_EXTRANEOUS, size);
-    assert!(out.is_err(), "corrupt zeroSeq_extraneous frame must be rejected");
+    assert!(
+        out.is_err(),
+        "corrupt zeroSeq_extraneous frame must be rejected"
+    );
 }
 
 #[test]
@@ -196,5 +209,8 @@ fn golden_zero_seq_extraneous_stream_decode_errors() {
     let mut d = Decoder::new(Cursor::new(ZERO_SEQ_EXTRANEOUS)).unwrap();
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
-    assert!(r.is_err(), "corrupt zeroSeq_extraneous frame must be rejected");
+    assert!(
+        r.is_err(),
+        "corrupt zeroSeq_extraneous frame must be rejected"
+    );
 }

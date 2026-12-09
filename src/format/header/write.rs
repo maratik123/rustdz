@@ -13,7 +13,9 @@ use std::assert_matches;
 ///
 /// `window_size` must be representable as `base + mantissa * (base >> 3)` with
 /// `base = 1 << ilog2(window_size)` and `mantissa <= 7`; otherwise an error is returned.
-/// `single_segment` with a content size >= 256 is allowed (FCS > 0).
+/// `single_segment` with a content size < 256 is the common case (FCS 0, 1 byte).
+/// A multi-segment frame with a content size below 256 encodes it as FCS 0
+/// (unknown) with no field, matching the C reference.
 ///
 /// # Errors
 /// Returns an error if the header cannot be encoded.
@@ -35,14 +37,9 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
         if !mantissa_raw.is_multiple_of(window_base >> 3) || mantissa_raw / (window_base >> 3) > 7 {
             return Err(Error::InvalidHeader);
         }
-        if let Some(size) = header.content_size
-            && size < 256
-        {
-            return Err(Error::InvalidHeader);
-        }
     }
 
-    let fcs_code = content_size_fcs(header.content_size);
+    let fcs_code = content_size_fcs(header.content_size, header.single_segment);
     let dict_code = match header.dict_id {
         None | Some(0) => 0,
         Some(id) if id < 256 => 1,
@@ -132,10 +129,16 @@ mod tests {
     }
 
     #[test]
-    fn write_rejects_small_size_non_single_segment() {
+    fn write_small_size_non_single_segment_encodes_unknown() {
+        // C reference: a small size in a multi-segment frame is FCS 0 (unknown)
+        // with no field written.
         let h = header_non_single(1 << 20, Some(42), None, false);
         let mut out = Vec::new();
-        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert!(!parsed.single_segment);
+        assert_eq!(parsed.content_size, None);
     }
 
     #[test]

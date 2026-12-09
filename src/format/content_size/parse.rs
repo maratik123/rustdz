@@ -3,7 +3,7 @@
 use crate::error::Error;
 
 use super::super::read_fixed_le;
-use super::{FCS_2BYTE_MIN, FCS_4BYTE_MIN};
+use super::FCS_2BYTE_MIN;
 
 #[cfg(test)]
 use std::assert_matches;
@@ -44,9 +44,6 @@ pub fn parse_content_size(
             let Some((v, rest)) = read_fixed_le::<4>(bytes) else {
                 return Err(Error::InvalidContentSize);
             };
-            if v < FCS_4BYTE_MIN {
-                return Err(Error::InvalidContentSize);
-            }
             Ok((Some(v), rest))
         }
         3 => {
@@ -93,12 +90,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_four_byte_below_min_errors() {
-        let mut b = [0u8; 4];
-        b[..2].copy_from_slice(&[0xFF, 0xFF]);
-        assert_matches!(
-            parse_content_size(false, 2, &b),
-            Err(Error::InvalidContentSize)
+    fn parse_four_byte_small_values_accepted() {
+        // RFC 8878 Table 7: 4-byte values are read directly, no minimum/offset.
+        let b = 0u32.to_le_bytes();
+        assert_eq!(
+            parse_content_size(false, 2, &b).unwrap(),
+            (Some(0), &[][..])
+        );
+        let b = 18u32.to_le_bytes();
+        assert_eq!(
+            parse_content_size(false, 2, &b).unwrap(),
+            (Some(18), &[][..])
+        );
+        let b = u32::MAX.to_le_bytes();
+        assert_eq!(
+            parse_content_size(false, 2, &b).unwrap(),
+            (Some(u64::from(u32::MAX)), &[][..])
         );
     }
 

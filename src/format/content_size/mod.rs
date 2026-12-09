@@ -1,7 +1,9 @@
 //! Content size handling in the frame header.
 
 pub(crate) const FCS_2BYTE_MIN: u64 = 256;
+pub(crate) const FCS_2BYTE_MAX: u64 = 256 + 65535;
 pub(crate) const FCS_4BYTE_MIN: u64 = 65536 + 256;
+pub(crate) const FCS_4BYTE_MAX: u64 = 0xFFFF_FFFE;
 pub(crate) const FCS_8BYTE_MIN: u64 = 0xFFFF_FFFF;
 
 pub mod parse;
@@ -9,14 +11,24 @@ pub mod write;
 
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///
-/// Returns 0 for an unknown size.
+/// Matches the C reference (`ZSTD_writeFrameHeader`): flag 0 means fewer than 256
+/// bytes — a 1-byte field is written when `single_segment` is set, and no field
+/// otherwise. Flag 1 is 256..=65791, flag 2 is 65792..=0xFFFFFFFE, flag 3 is
+/// >= 0xFFFFFFFF. Returns 0 for an unknown size.
+///
+/// `single_segment` is kept for signature compatibility with the frame-header
+/// callsite; the flag itself depends on the size only, as in the C reference.
 #[must_use]
-pub const fn content_size_fcs(size: Option<u64>) -> u8 {
-    match size {
-        None | Some(0..FCS_2BYTE_MIN) => 0,
-        Some(FCS_2BYTE_MIN..FCS_4BYTE_MIN) => 1,
-        Some(FCS_4BYTE_MIN..FCS_8BYTE_MIN) => 2,
-        Some(_) => 3,
+pub const fn content_size_fcs(size: Option<u64>, _single_segment: bool) -> u8 {
+    let Some(s) = size else { return 0 };
+    if s < FCS_2BYTE_MIN {
+        0
+    } else if s <= FCS_2BYTE_MAX {
+        1
+    } else if s < FCS_8BYTE_MIN {
+        2
+    } else {
+        3
     }
 }
 
@@ -28,20 +40,35 @@ mod tests {
 
     #[test]
     fn fcs_unknown_size() {
-        assert_eq!(content_size_fcs(None), 0);
+        assert_eq!(content_size_fcs(None, false), 0);
     }
 
     #[test]
-    fn fcs_known_size() {
-        assert_eq!(content_size_fcs(Some(0)), 0);
-        assert_eq!(content_size_fcs(Some(255)), 0);
-        assert_eq!(content_size_fcs(Some(256)), 1);
-        assert_eq!(content_size_fcs(Some(65535 + 256)), 1);
-        assert_eq!(content_size_fcs(Some(65536 + 256)), 2);
-        assert_eq!(content_size_fcs(Some(65535 + 256 + 1)), 2);
-        assert_eq!(content_size_fcs(Some(0xFFFF_FFFE)), 2);
-        assert_eq!(content_size_fcs(Some(0xFFFF_FFFF)), 3);
-        assert_eq!(content_size_fcs(Some(u64::MAX)), 3);
+    fn fcs_known_size_single_segment() {
+        assert_eq!(content_size_fcs(Some(0), true), 0);
+        assert_eq!(content_size_fcs(Some(255), true), 0);
+        assert_eq!(content_size_fcs(Some(256), true), 1);
+        assert_eq!(content_size_fcs(Some(65535 + 256), true), 1);
+        assert_eq!(content_size_fcs(Some(65536 + 256), true), 2);
+        assert_eq!(content_size_fcs(Some(0xFFFF_FFFE), true), 2);
+        assert_eq!(content_size_fcs(Some(0xFFFF_FFFF), true), 3);
+        assert_eq!(content_size_fcs(Some(u64::MAX), true), 3);
+    }
+
+    #[test]
+    fn fcs_known_size_multi_segment() {
+        assert_eq!(content_size_fcs(Some(42), false), 0);
+        assert_eq!(content_size_fcs(Some(256), false), 1);
+        assert_eq!(content_size_fcs(Some(65535 + 256), false), 1);
+        assert_eq!(content_size_fcs(Some(65536 + 256), false), 2);
+        assert_eq!(content_size_fcs(Some(0xFFFF_FFFE), false), 2);
+        assert_eq!(content_size_fcs(Some(0xFFFF_FFFF), false), 3);
+        assert_eq!(content_size_fcs(Some(u64::MAX), false), 3);
+    }
+
+    #[test]
+    fn fcs_multi_segment_unknown_is_zero() {
+        assert_eq!(content_size_fcs(None, false), 0);
     }
 
     #[test]
@@ -57,8 +84,8 @@ mod tests {
             0xFFFF_FFFF,
             u64::MAX,
         ] {
-            let fcs = content_size_fcs(Some(size));
-            let single_segment = fcs == 0;
+            let single_segment = size < 256;
+            let fcs = content_size_fcs(Some(size), single_segment);
             let mut out = Vec::new();
             write_content_size(Some(size), single_segment, &mut out).unwrap();
             assert_eq!(

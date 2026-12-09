@@ -63,7 +63,8 @@ redundant_pub_crate = "allow"
 
 [dependencies]
 thiserror = "2"
-xxhash-rust = { version = "0.8", features = ["xxh32"] }
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
 
 [dev-dependencies]
-xxhash-rust = { version = "0.8", features = ["xxh32"] }
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+sha2 = "0.10"

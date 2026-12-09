@@ -25,7 +25,8 @@ fn raw_frame(content: &[u8], with_checksum: bool) -> Vec<u8> {
     out.extend_from_slice(&block_header.to_le_bytes()[..3]);
     out.extend_from_slice(content);
     if with_checksum {
-        let checksum = xxhash_rust::xxh32::xxh32(content, 0);
+        let checksum =
+            u32::try_from(xxhash_rust::xxh64::xxh64(content, 0) & u64::from(u32::MAX)).unwrap();
         out.extend_from_slice(&checksum.to_le_bytes());
     }
     out
@@ -210,7 +211,7 @@ fn compressed_frame(content: &[u8]) -> Vec<u8> {
     out.push(0x20);
     out.push(u8::try_from(content.len()).unwrap());
     let size = u32::try_from(content.len()).unwrap();
-    let block_header = 1u32 | (2u32 << 1) | (size << 3);
+    let block_header = 1u32 | (2u32 << 1) | ((size + 2) << 3);
     out.extend_from_slice(&block_header.to_le_bytes()[..3]);
     let literals_header = u8::try_from(size << 3).unwrap();
     out.push(literals_header);

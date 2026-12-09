@@ -297,11 +297,12 @@ mod tests {
     }
 
     fn compressed_frame(content: &[u8]) -> Vec<u8> {
+        // compressed block: literals header (1) + content (N) + sequences header (1)
         let mut out = single_segment_header(content, false);
         out.extend_from_slice(&block_header(
             true,
             2,
-            u32::try_from(content.len()).unwrap(),
+            u32::try_from(content.len() + 2).unwrap(),
         ));
         // raw literals header: 2 bits type (0) + 2 bits size_format (0) + 5 bits size
         let v = u32::try_from(content.len()).unwrap() << 3;
@@ -324,11 +325,12 @@ mod tests {
         literals: &[u8],
         sequences_bitstream: &[u8],
     ) -> Vec<u8> {
+        // compressed block: literals header (1) + literals + seq count + modes + bitstream
         let mut out = single_segment_header(content, false);
         out.extend_from_slice(&block_header(
             true,
             2,
-            u32::try_from(content.len()).unwrap(),
+            u32::try_from(literals.len() + sequences_bitstream.len() + 3).unwrap(),
         ));
         // raw literals header: 2 bits type (0) + 2 bits size_format (0) + 5 bits size
         let v = u32::try_from(literals.len()).unwrap() << 3;
@@ -343,12 +345,33 @@ mod tests {
     #[test]
     fn compressed_frame_with_sequences_decompresses() {
         use crate::decompress::fse::FseDecoder;
-        use crate::decompress::sequences::{LITERALS_DEFAULT, MATCH_DEFAULT, OFFSET_DEFAULT};
+        use crate::decompress::sequences::{LITERALS_CONFIG, MATCH_CONFIG, OFFSETS_CONFIG};
 
-        let literals_decoder = FseDecoder::new(6, 35, LITERALS_DEFAULT).unwrap();
-        let offsets_decoder = FseDecoder::new(5, 28, OFFSET_DEFAULT).unwrap();
-        let match_decoder = FseDecoder::new(6, 52, MATCH_DEFAULT).unwrap();
-        // literals_length=2 (code 2), offset_value=4 (code 2), match_length=3 (code 0)
+        let literals_decoder = FseDecoder::new_with_base(
+            LITERALS_CONFIG.default_log,
+            35,
+            LITERALS_CONFIG.default_norm,
+            LITERALS_CONFIG.base,
+            LITERALS_CONFIG.bits,
+        )
+        .unwrap();
+        let offsets_decoder = FseDecoder::new_with_base(
+            OFFSETS_CONFIG.default_log,
+            28,
+            OFFSETS_CONFIG.default_norm,
+            &OFFSETS_CONFIG.base[..29],
+            &OFFSETS_CONFIG.bits[..29],
+        )
+        .unwrap();
+        let match_decoder = FseDecoder::new_with_base(
+            MATCH_CONFIG.default_log,
+            52,
+            MATCH_CONFIG.default_norm,
+            MATCH_CONFIG.base,
+            MATCH_CONFIG.bits,
+        )
+        .unwrap();
+        // literals_length=2 (code 2), offset=1 (symbol 2, base 1 + 0 extra), match_length=3 (code 0)
         let lit_state = literals_decoder
             .table
             .iter()
@@ -365,7 +388,7 @@ mod tests {
             .position(|c| c.symbol == 0)
             .unwrap();
 
-        // 1 sequence: literals_length=2, offset_value=4 (code 2, 2 extra bits = 0), match_length=3 (code 0).
+        // 1 sequence: literals_length=2 (code 2), offset=1 (symbol 2, base 1 + 0 extra), match_length=3 (code 0).
         // Bitstream layout (low address -> high): offset extras (2), match state (6),
         // offset state (5), literals state (6), end mark (1).
         let mut container: u64 = 0;
@@ -395,12 +418,33 @@ mod tests {
     #[test]
     fn compressed_frame_with_repeat_code_sequence_decompresses() {
         use crate::decompress::fse::FseDecoder;
-        use crate::decompress::sequences::{LITERALS_DEFAULT, MATCH_DEFAULT, OFFSET_DEFAULT};
+        use crate::decompress::sequences::{LITERALS_CONFIG, MATCH_CONFIG, OFFSETS_CONFIG};
 
-        let literals_decoder = FseDecoder::new(6, 35, LITERALS_DEFAULT).unwrap();
-        let offsets_decoder = FseDecoder::new(5, 28, OFFSET_DEFAULT).unwrap();
-        let match_decoder = FseDecoder::new(6, 52, MATCH_DEFAULT).unwrap();
-        // literals_length=2 (code 2), offset_value=1 (repeat code 1, symbol 0, no extras), match_length=3 (code 0)
+        let literals_decoder = FseDecoder::new_with_base(
+            LITERALS_CONFIG.default_log,
+            35,
+            LITERALS_CONFIG.default_norm,
+            LITERALS_CONFIG.base,
+            LITERALS_CONFIG.bits,
+        )
+        .unwrap();
+        let offsets_decoder = FseDecoder::new_with_base(
+            OFFSETS_CONFIG.default_log,
+            28,
+            OFFSETS_CONFIG.default_norm,
+            &OFFSETS_CONFIG.base[..29],
+            &OFFSETS_CONFIG.bits[..29],
+        )
+        .unwrap();
+        let match_decoder = FseDecoder::new_with_base(
+            MATCH_CONFIG.default_log,
+            52,
+            MATCH_CONFIG.default_norm,
+            MATCH_CONFIG.base,
+            MATCH_CONFIG.bits,
+        )
+        .unwrap();
+        // literals_length=2 (code 2), offset=RO1=1 (repeat code 1), match_length=3 (code 0)
         let lit_state = literals_decoder
             .table
             .iter()

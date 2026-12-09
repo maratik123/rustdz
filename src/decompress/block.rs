@@ -27,7 +27,7 @@ pub struct Block {
 /// Parses a 3-byte block header from `bytes`.
 ///
 /// # Errors
-/// Returns an error if the bytes are too short, the block type is reserved, or a raw/compressed block size exceeds `min(window_size, 128 KB)`.
+/// Returns an error if the bytes are too short, the block type is reserved, or a raw/RLE block size exceeds `min(window_size, 128 KB)`.
 pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8]), Error> {
     let [b0, b1, b2, rest @ ..] = bytes else {
         return Err(Error::InvalidBlock);
@@ -41,8 +41,10 @@ pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8
         _ => return Err(Error::InvalidBlock),
     };
     let size = v >> 3;
-    let max = window_size.min(131_072);
-    if u64::from(size) > max {
+    // Only raw and RLE blocks declare a decompressed size; compressed block
+    // size is the compressed body size and is not bounded by the window size.
+    if matches!(kind, BlockKind::Raw | BlockKind::Rle) && u64::from(size) > window_size.min(131_072)
+    {
         return Err(Error::InvalidBlock);
     }
     Ok((

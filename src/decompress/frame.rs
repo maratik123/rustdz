@@ -3,14 +3,83 @@
 use crate::decompress::block::{BlockKind, parse_block_header};
 use crate::decompress::compressed::{
     LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
-    decode_treeless_literals, parse_literals_header, parse_sequences_header,
+    decode_treeless_literals, parse_sequences_header,
 };
-use crate::decompress::literals::execute as execute_literals;
-use crate::decompress::sequences::decode_sequences;
+use crate::decompress::literals::execute_with_prev;
+use crate::decompress::sequences::{RepeatTables, decode_sequences};
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse_header;
 use crate::format::magic::check_magic;
+
+/// Parses the literals block header (C `ZSTD_decodeLiteralsBlock`,
+/// `istart[0]` encoding). Returns `(kind, lit_size, lit_csize, rest)` where
+/// `lit_csize` is 0 for raw/RLE and the compressed size for compressed blocks,
+/// and `rest` is the stream starting at the first byte after the header.
+fn parse_literals_header_c(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, &[u8]), Error> {
+    let Some(&byte0) = src.first() else {
+        return Err(Error::InvalidBlock);
+    };
+    let lit_enc = byte0 & 3;
+    let lhl_code = (byte0 >> 2) & 3;
+    match lit_enc {
+        0 | 1 => {
+            // raw / rle: lhSize depends on lhlCode
+            let (lh_size, lit_size) = match lhl_code {
+                0 | 2 => (1usize, u32::from(byte0 >> 3)),
+                1 => {
+                    if src.len() < 2 {
+                        return Err(Error::InvalidBlock);
+                    }
+                    (2usize, u32::from(u16::from_le_bytes([src[0], src[1]]) >> 4))
+                }
+                _ => {
+                    if src.len() < 3 {
+                        return Err(Error::InvalidBlock);
+                    }
+                    (3usize, u32::from_le_bytes([src[0], src[1], src[2], 0]) >> 4)
+                }
+            };
+            Ok((
+                if lit_enc == 0 {
+                    LiteralBlockKind::Raw
+                } else {
+                    LiteralBlockKind::Rle
+                },
+                lit_size,
+                0,
+                &src[lh_size..],
+            ))
+        }
+        2 => {
+            if src.len() < 4 {
+                return Err(Error::InvalidBlock);
+            }
+            let lhc = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+            let (lh_size, lit_size, lit_csize) = match lhl_code {
+                0 | 1 => (3usize, (lhc >> 4) & 0x3FF, (lhc >> 14) & 0x3FF),
+                2 => (4usize, (lhc >> 4) & 0x3FFF, lhc >> 18),
+                _ => {
+                    if src.len() < 5 {
+                        return Err(Error::InvalidBlock);
+                    }
+                    (
+                        5usize,
+                        (lhc >> 4) & 0x3FFFF,
+                        (lhc >> 22) + (u32::from(src[4]) << 10),
+                    )
+                }
+            };
+            Ok((
+                LiteralBlockKind::Compressed,
+                lit_size,
+                lit_csize,
+                &src[lh_size..],
+            ))
+        }
+        _ => Err(Error::InvalidBlock),
+    }
+}
 
 /// Skippable frame magic range (RFC 8878 §3.1.2): `0x184D_2A50`–`0x184D_2A5F`.
 const SKIPPABLE_MAGIC_MIN: u32 = 0x184D_2A50;
@@ -32,6 +101,7 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
     check_magic(data)?;
     let (header, mut rest) = parse_header(&data[4..])?;
     let start = out.len();
+    let mut last: Option<RepeatTables> = None;
     loop {
         let (block, rest2) = parse_block_header(rest, header.window_size)?;
         rest = rest2;
@@ -52,8 +122,13 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                 out.extend(std::iter::repeat_n(byte, block.size as usize));
             }
             BlockKind::Compressed => {
+                if rest.len() < block.size as usize {
+                    return Err(Error::InvalidBlock);
+                }
+                let block_src = &rest[..block.size as usize];
+                rest = &rest[block.size as usize..];
                 let (lit_kind, regenerated, compressed, lit_rest) =
-                    parse_literals_header(rest).map_err(|_| Error::InvalidBlock)?;
+                    parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
                 let (literals, seq_rest) = match lit_kind {
                     LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
                     LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
@@ -67,17 +142,18 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                 .map_err(|_| Error::InvalidBlock)?;
                 let (seq_count, modes, seq_rest) =
                     parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-                let (sequences, seq_rest_after) = if seq_count == 0 {
-                    (Vec::new(), seq_rest)
+                let sequences = if seq_count == 0 {
+                    Vec::new()
                 } else {
-                    let (sequences, rest) = decode_sequences(seq_rest, seq_count, modes)?;
-                    let consumed = seq_rest.len() - rest.len();
-                    (sequences, &seq_rest[consumed..])
+                    let (sequences, _rest_after, resolved) =
+                        decode_sequences(seq_rest, seq_count, modes, last.as_ref())
+                            .map_err(|_| Error::InvalidBlock)?;
+                    last = Some(resolved);
+                    sequences
                 };
-                let block_out =
-                    execute_literals(&literals, &sequences).map_err(|_| Error::InvalidBlock)?;
+                let block_out = execute_with_prev(out.as_slice(), &literals, &sequences)
+                    .map_err(|_| Error::InvalidBlock)?;
                 out.extend_from_slice(&block_out);
-                rest = seq_rest_after;
             }
         }
         if block.last_block {
@@ -165,7 +241,7 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
             let regenerated = match block.kind {
                 BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
                 BlockKind::Compressed => {
-                    let (_, regenerated, _, _) = parse_literals_header(r).ok()?;
+                    let (_, regenerated, _, _) = parse_literals_header_c(r).ok()?;
                     u64::from(regenerated)
                 }
             };

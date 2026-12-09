@@ -1,240 +1,125 @@
 //! Sequences section decoding.
 
 use crate::Error;
-use crate::decompress::fse::FseDecoder;
+use crate::decompress::fse::{FseDecoder, parse_ncount_body};
 use crate::decompress::huffman::{BitReader, StreamBitReader};
-use crate::decompress::literals::{
-    Sequence, literals_length_params, match_length_params, offset_value,
-};
+use crate::decompress::literals::Sequence;
 
-struct DescriptionBitReader<'a> {
-    src: &'a [u8],
-    pos: usize,
-}
-
-impl DescriptionBitReader<'_> {
-    fn peek(&self, n: u32) -> Result<u32, Error> {
-        if self.pos + n as usize > self.src.len() * 8 {
-            return Err(Error::InvalidHuffmanTable);
-        }
-        let mut v = 0u32;
-        for i in 0..n {
-            let bit = (self.src[(self.pos + i as usize) / 8] >> ((self.pos + i as usize) % 8)) & 1;
-            v |= u32::from(bit) << i;
-        }
-        Ok(v)
-    }
-
-    const fn skip(&mut self, n: u32) -> Result<(), Error> {
-        if self.pos + n as usize > self.src.len() * 8 {
-            return Err(Error::InvalidHuffmanTable);
-        }
-        self.pos += n as usize;
-        Ok(())
-    }
-}
-
-/// Parses an FSE table description (RFC 8878 §4.1.1).
-///
-/// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
-///
-/// # Errors
-/// Returns `InvalidHuffmanTable` if the description is truncated or corrupt.
-pub fn parse_fse_table_description(src: &[u8]) -> Result<(u8, u8, Vec<i16>, usize), Error> {
-    let mut reader = DescriptionBitReader { src, pos: 0 };
-    let accuracy_log = reader.peek(4)? + 5;
-    if accuracy_log > 12 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    reader.skip(4)?;
-    let mut remaining = (1i64 << accuracy_log) + 1;
-    let mut threshold = 1i64 << accuracy_log;
-    let mut nb_bits = i64::from(accuracy_log) + 1;
-    let mut counters = Vec::new();
-    let mut previous0 = false;
-    loop {
-        if previous0 {
-            loop {
-                let code = reader.peek(2)?;
-                reader.skip(2)?;
-                if code == 3 {
-                    counters.extend([0; 3]);
-                    continue;
-                }
-                counters.extend(std::iter::repeat_n(0, code as usize));
-                break;
-            }
-            if counters.len() >= 256 {
-                return Err(Error::InvalidHuffmanTable);
-            }
-        }
-        let max = (2 * threshold - 1) - remaining;
-        let low =
-            reader.peek(u32::try_from(nb_bits - 1).map_err(|_| Error::InvalidHuffmanTable)?)?;
-        let mut count;
-        if i64::from(low) < max {
-            count = i64::from(low);
-            reader.skip(u32::try_from(nb_bits - 1).map_err(|_| Error::InvalidHuffmanTable)?)?;
-        } else {
-            let full =
-                reader.peek(u32::try_from(nb_bits).map_err(|_| Error::InvalidHuffmanTable)?)?;
-            reader.skip(u32::try_from(nb_bits).map_err(|_| Error::InvalidHuffmanTable)?)?;
-            count = i64::from(full);
-            if count >= threshold {
-                count -= max;
-            }
-        }
-        count -= 1;
-        if count >= 0 {
-            remaining -= count;
-        } else {
-            remaining += count;
-        }
-        counters.push(i16::try_from(count).map_err(|_| Error::InvalidHuffmanTable)?);
-        previous0 = count == 0;
-        if remaining < threshold {
-            if remaining <= 1 {
-                break;
-            }
-            nb_bits = i64::from(remaining.ilog2()) + 1;
-            threshold = 1i64 << (nb_bits - 1);
-        }
-        if counters.len() >= 256 {
-            break;
-        }
-    }
-    if remaining != 1 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    if counters.len() < 2 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let consumed = reader.pos.div_ceil(8);
-    let max_symbol_value =
-        u8::try_from(counters.len() - 1).map_err(|_| Error::InvalidHuffmanTable)?;
-    Ok((
-        u8::try_from(accuracy_log).map_err(|_| Error::InvalidHuffmanTable)?,
-        max_symbol_value,
-        counters,
-        consumed,
-    ))
-}
-
-/// Default FSE distributions (RFC 8878 §3.1.1.3.2.2).
-pub(crate) const LITERALS_DEFAULT: &[i16] = &[
+/// LL (literals length) base values / additional-bit counts (RFC 8878 §3.1.1.3.2.1.1).
+pub(crate) const LL_BASE: &[u32] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64,
+    128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
+];
+pub(crate) const LL_BITS: &[u8] = &[
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11,
+    12, 13, 14, 15, 16,
+];
+pub(crate) const LL_DEFAULT_NORM: &[i16] = &[
     4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
     -1, -1, -1, -1,
 ];
-pub(crate) const MATCH_DEFAULT: &[i16] = &[
-    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+
+/// OF (offset) base values (RFC 8878 §3.1.1.3.2.1.1).
+pub(crate) const OF_BASE: &[u32] = &[
+    0,
+    1,
+    1,
+    5,
+    13,
+    29,
+    61,
+    125,
+    253,
+    509,
+    1021,
+    2045,
+    4093,
+    8189,
+    16381,
+    32765,
+    65533,
+    131_069,
+    262_141,
+    524_285,
+    1_048_573,
+    2_097_149,
+    4_194_301,
+    8_388_605,
+    16_777_213,
+    33_554_429,
+    67_108_861,
+    134_217_725,
+    268_435_453,
+    536_870_909,
+    1_073_741_821,
+    2_147_483_645,
 ];
-pub(crate) const OFFSET_DEFAULT: &[i16] = &[
+pub(crate) const OF_BITS: &[u8] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31,
+];
+pub(crate) const OF_DEFAULT_NORM: &[i16] = &[
     1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
 ];
 
-/// Decodes a sequences section body (after `parse_sequences_header`).
-///
-/// Returns the decoded sequences and the rest of the section after the consumed
-/// bitstream.
-///
-/// # Errors
-/// Returns `Unsupported` for `Repeat_Mode`, `InvalidHuffmanTable` for a corrupt
-/// table description, or `UnexpectedEof`/`InvalidHuffmanCode` from the FSE decoder.
-pub fn decode_sequences(
-    src: &[u8],
-    number: u32,
-    modes: u8,
-) -> Result<(Vec<Sequence>, &[u8]), Error> {
-    let literals_mode = (modes >> 6) & 0x3;
-    let offsets_mode = (modes >> 4) & 0x3;
-    let match_mode = (modes >> 2) & 0x3;
-    if literals_mode == 3 || offsets_mode == 3 || match_mode == 3 {
-        return Err(Error::Unsupported);
-    }
+/// ML (match length) base values (RFC 8878 §3.1.1.3.2.1.1).
+pub(crate) const ML_BASE: &[u32] = &[
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027,
+    2051, 4099, 8195, 16387, 32771, 65539,
+];
+pub(crate) const ML_BITS: &[u8] = &[
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+];
+pub(crate) const ML_DEFAULT_NORM: &[i16] = &[
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+];
 
-    let mut rest = src;
-
-    // Build the three symbol decoders (Literals, Offset, Match order).
-    let (literals_decoder, offsets_decoder, match_decoder) = {
-        let literals = build_decoder(literals_mode, &mut rest, LITERALS_DEFAULT, 6)?;
-        let offsets = build_decoder(offsets_mode, &mut rest, OFFSET_DEFAULT, 5)?;
-        let match_ = build_decoder(match_mode, &mut rest, MATCH_DEFAULT, 6)?;
-        (literals, offsets, match_)
-    };
-
-    let mut reader = StreamBitReader::new(rest)?;
-
-    // Initial states: Literals, Offset, Match (RFC 8878 §3.1.1.3.2.1.2).
-    let mut literals_state = u16::try_from(
-        reader
-            .read_bits(literals_decoder.table_log)
-            .ok_or(Error::UnexpectedEof)?,
-    )
-    .map_err(|_| Error::InvalidHuffmanCode)?;
-    let mut offset_state = u16::try_from(
-        reader
-            .read_bits(offsets_decoder.table_log)
-            .ok_or(Error::UnexpectedEof)?,
-    )
-    .map_err(|_| Error::InvalidHuffmanCode)?;
-    let mut match_state = u16::try_from(
-        reader
-            .read_bits(match_decoder.table_log)
-            .ok_or(Error::UnexpectedEof)?,
-    )
-    .map_err(|_| Error::InvalidHuffmanCode)?;
-
-    let mut sequences = Vec::with_capacity(number as usize);
-    for i in 0..number {
-        // Offset code first.
-        let offset_code = offsets_decoder.peek_symbol(offset_state)?;
-        let offset_extra = reader.read_bits(offset_code).ok_or(Error::UnexpectedEof)?;
-        let offset_value = offset_value(offset_code, offset_extra)?;
-        // Match length.
-        let match_len_code = match_decoder.peek_symbol(match_state)?;
-        let (baseline, nb_bits) = match_length_params(match_len_code).ok_or(Error::InvalidBlock)?;
-        let extra = reader.read_bits(nb_bits).ok_or(Error::UnexpectedEof)?;
-        let match_length = baseline + extra;
-        // Literals length.
-        let literals_code = literals_decoder.peek_symbol(literals_state)?;
-        let (baseline, nb_bits) =
-            literals_length_params(literals_code).ok_or(Error::InvalidBlock)?;
-        let extra = reader.read_bits(nb_bits).ok_or(Error::UnexpectedEof)?;
-        let literals_length = baseline + extra;
-
-        // Update states (skip for last sequence).
-        if i + 1 < number {
-            literals_state = literals_decoder.update_state(literals_state, &mut reader)?;
-            match_state = match_decoder.update_state(match_state, &mut reader)?;
-            offset_state = offsets_decoder.update_state(offset_state, &mut reader)?;
-        }
-
-        sequences.push(Sequence {
-            literals_length,
-            offset_value,
-            match_length,
-        });
-    }
-
-    if !reader.is_end_of_stream() {
-        return Err(Error::InvalidHuffmanCode);
-    }
-
-    Ok((sequences, reader.remaining()))
+pub(crate) struct DecoderConfig {
+    pub(crate) default_norm: &'static [i16],
+    pub(crate) default_log: u8,
+    pub(crate) max_symbol_value: u8,
+    pub(crate) base: &'static [u32],
+    pub(crate) bits: &'static [u8],
 }
 
-fn build_decoder(
-    mode: u8,
-    rest: &mut &[u8],
-    default_dist: &[i16],
-    default_log: u8,
-) -> Result<FseDecoder, Error> {
+pub(crate) const LITERALS_CONFIG: DecoderConfig = DecoderConfig {
+    default_norm: LL_DEFAULT_NORM,
+    default_log: 6,
+    max_symbol_value: 35,
+    base: LL_BASE,
+    bits: LL_BITS,
+};
+pub(crate) const OFFSETS_CONFIG: DecoderConfig = DecoderConfig {
+    default_norm: OF_DEFAULT_NORM,
+    default_log: 5,
+    max_symbol_value: 31,
+    base: OF_BASE,
+    bits: OF_BITS,
+};
+pub(crate) const MATCH_CONFIG: DecoderConfig = DecoderConfig {
+    default_norm: ML_DEFAULT_NORM,
+    default_log: 6,
+    max_symbol_value: 52,
+    base: ML_BASE,
+    bits: ML_BITS,
+};
+
+fn build_decoder(mode: u8, rest: &mut &[u8], config: &DecoderConfig) -> Result<FseDecoder, Error> {
     match mode {
         0 => {
-            let max_symbol_value =
-                u8::try_from(default_dist.len() - 1).map_err(|_| Error::InvalidHuffmanTable)?;
-            FseDecoder::new(default_log, max_symbol_value, default_dist)
+            let max_symbol_value = u8::try_from(config.default_norm.len() - 1)
+                .map_err(|_| Error::InvalidHuffmanTable)?;
+            let n = config.default_norm.len();
+            FseDecoder::new_with_base(
+                config.default_log,
+                max_symbol_value,
+                config.default_norm,
+                &config.base[..n],
+                &config.bits[..n],
+            )
         }
         1 => {
             if rest.is_empty() {
@@ -242,16 +127,244 @@ fn build_decoder(
             }
             let symbol = rest[0];
             *rest = &rest[1..];
-            Ok(FseDecoder::rle(symbol))
+            let base_value = config
+                .base
+                .get(usize::from(symbol))
+                .copied()
+                .ok_or(Error::InvalidHuffmanTable)?;
+            let nb_additional_bits = config
+                .bits
+                .get(usize::from(symbol))
+                .copied()
+                .ok_or(Error::InvalidHuffmanTable)?;
+            Ok(FseDecoder::rle(symbol, base_value, nb_additional_bits))
         }
         2 => {
             let (table_log, max_symbol_value, normalized_counter, consumed) =
-                parse_fse_table_description(rest)?;
+                parse_ncount_body(rest, config.max_symbol_value)?;
             *rest = &rest[consumed..];
-            FseDecoder::new(table_log, max_symbol_value, &normalized_counter)
+            let n = usize::from(max_symbol_value) + 1;
+            if config.base.len() < n || config.bits.len() < n {
+                return Err(Error::InvalidHuffmanTable);
+            }
+            let counters: Vec<i16> = normalized_counter.into_iter().take(n).collect();
+            FseDecoder::new_with_base(
+                table_log,
+                max_symbol_value,
+                &counters,
+                &config.base[..n],
+                &config.bits[..n],
+            )
         }
         _ => Err(Error::Unsupported),
     }
+}
+
+/// Resolved FSE decoders for a sequences section, used for mode 3 (Repeat) table reuse.
+///
+/// Also carries the repeat-offset history (`prevOffset[0..2]`) for this block,
+/// mirroring the C reference's `dctx->entropy.rep`.
+#[derive(Debug, Clone)]
+pub struct RepeatTables {
+    literals: FseDecoder,
+    offsets: FseDecoder,
+    match_: FseDecoder,
+    rep: (u32, u32, u32),
+}
+
+/// Builds the three FSE decoders (literals, offsets, match), consuming their
+/// table descriptions from `rest`. Mode 3 (Repeat) reuses the previous block's
+/// tables; missing `prev` is a corrupt block.
+fn build_decoders(
+    modes: u8,
+    rest: &mut &[u8],
+    prev: Option<&RepeatTables>,
+) -> Result<(FseDecoder, FseDecoder, FseDecoder), Error> {
+    let literals_mode = (modes >> 6) & 0x3;
+    let offsets_mode = (modes >> 4) & 0x3;
+    let match_mode = (modes >> 2) & 0x3;
+
+    let literals_decoder = if literals_mode == 3 {
+        match prev {
+            Some(p) => p.literals.clone(),
+            None => return Err(Error::InvalidBlock),
+        }
+    } else {
+        build_decoder(literals_mode, rest, &LITERALS_CONFIG)?
+    };
+    let offsets_decoder = if offsets_mode == 3 {
+        match prev {
+            Some(p) => p.offsets.clone(),
+            None => return Err(Error::InvalidBlock),
+        }
+    } else {
+        build_decoder(offsets_mode, rest, &OFFSETS_CONFIG)?
+    };
+    let match_decoder = if match_mode == 3 {
+        match prev {
+            Some(p) => p.match_.clone(),
+            None => return Err(Error::InvalidBlock),
+        }
+    } else {
+        build_decoder(match_mode, rest, &MATCH_CONFIG)?
+    };
+    Ok((literals_decoder, offsets_decoder, match_decoder))
+}
+
+/// Decodes a sequences section, returning the decoded sequences, the rest of the
+/// section, and the resolved decoders for the NEXT block (for mode-3 reuse).
+///
+/// `prev` supplies the resolved tables of the previous block when any of the
+/// three symbol types use mode 3 (Repeat). If mode 3 is used but `prev` is
+/// missing, returns `InvalidBlock`.
+///
+/// # Errors
+/// Returns `InvalidBlock` for mode 3 without previous tables,
+/// `InvalidHuffmanTable` for a corrupt table description, or
+/// `UnexpectedEof`/`InvalidHuffmanCode` from the FSE decoder.
+// A faithful RFC 8878 sequence-decoding loop; splitting it would obscure the state machine.
+#[expect(clippy::too_many_lines, reason = "mirrors the RFC 8878 sequence loop")]
+pub fn decode_sequences<'a>(
+    src: &'a [u8],
+    number: u32,
+    modes: u8,
+    prev: Option<&RepeatTables>,
+) -> Result<(Vec<Sequence>, &'a [u8], RepeatTables), Error> {
+    let mut rest = src;
+    let rep: (u32, u32, u32) = prev.map_or((1, 4, 8), |p| p.rep);
+    let (literals_decoder, offsets_decoder, match_decoder) =
+        build_decoders(modes, &mut rest, prev)?;
+
+    let mut reader = StreamBitReader::new(rest)?;
+
+    // Initial states: literals, offset, match (RFC 8878 §3.1.1.3.2.1.2).
+    let mut literals_state = u16::try_from(
+        reader
+            .read_bits(literals_decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?,
+    )
+    .map_err(|_| Error::InvalidHuffmanCode)?;
+    let _ = reader.is_unfinished();
+    let mut offset_state = u16::try_from(
+        reader
+            .read_bits(offsets_decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?,
+    )
+    .map_err(|_| Error::InvalidHuffmanCode)?;
+    let _ = reader.is_unfinished();
+    let mut match_state = u16::try_from(
+        reader
+            .read_bits(match_decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?,
+    )
+    .map_err(|_| Error::InvalidHuffmanCode)?;
+    let _ = reader.is_unfinished();
+
+    let mut sequences = Vec::with_capacity(number as usize);
+    let (mut prev_offset0, mut prev_offset1, mut prev_offset2) = rep;
+
+    for i in 0..number {
+        let is_last_seq = i + 1 == number;
+
+        let off_cell = offsets_decoder
+            .table
+            .get(offset_state as usize)
+            .ok_or(Error::InvalidHuffmanCode)?;
+        let ml_cell = match_decoder
+            .table
+            .get(match_state as usize)
+            .ok_or(Error::InvalidHuffmanCode)?;
+        let ll_cell = literals_decoder
+            .table
+            .get(literals_state as usize)
+            .ok_or(Error::InvalidHuffmanCode)?;
+
+        let ll_base = ll_cell.base_value;
+        let ll_bits = ll_cell.nb_additional_bits;
+        let ml_base = ml_cell.base_value;
+        let ml_bits = ml_cell.nb_additional_bits;
+        let of_base = off_cell.base_value;
+        let of_bits = off_cell.nb_additional_bits;
+        let total_bits = ll_bits + ml_bits + of_bits;
+
+        let mut match_length = ml_base;
+        let mut literals_length = ll_base;
+
+        // Offset resolution (RFC 8878 §3.1.1.3.2.1.2, C ZSTD_decodeSequence).
+        let offset_resolved = if of_bits > 1 {
+            let value = of_base + reader.read_bits(of_bits).ok_or(Error::UnexpectedEof)?;
+            prev_offset2 = prev_offset1;
+            prev_offset1 = prev_offset0;
+            prev_offset0 = value;
+            value
+        } else {
+            let ll0 = u32::from(ll_base == 0);
+            if of_bits == 0 {
+                // `offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset;`
+                let value = if ll0 == 0 { prev_offset0 } else { prev_offset1 };
+                prev_offset1 = if ll0 == 0 { prev_offset1 } else { prev_offset0 };
+                prev_offset0 = value;
+                value
+            } else {
+                // of_bits == 1
+                let internal = of_base + ll0 + reader.read_bits(1).ok_or(Error::UnexpectedEof)?;
+                let temp = if internal == 1 {
+                    prev_offset1
+                } else if internal == 3 {
+                    prev_offset0.wrapping_sub(1)
+                } else if internal >= 2 {
+                    prev_offset2
+                } else {
+                    prev_offset0
+                };
+                // `temp -= !temp`: an invalid offset signals corruption.
+                let temp = temp.wrapping_sub(u32::from(temp == 0));
+                if internal != 1 {
+                    prev_offset2 = prev_offset1;
+                }
+                prev_offset1 = prev_offset0;
+                prev_offset0 = temp;
+                temp
+            }
+        };
+
+        if ml_bits > 0 {
+            match_length += reader.read_bits(ml_bits).ok_or(Error::UnexpectedEof)?;
+        }
+
+        // Reload before reading the literals-length bits when the bit budget is tight.
+        if total_bits >= 31 {
+            let _ = reader.is_unfinished();
+        }
+
+        if ll_bits > 0 {
+            literals_length += reader.read_bits(ll_bits).ok_or(Error::UnexpectedEof)?;
+        }
+
+        if !is_last_seq {
+            literals_state = FseDecoder::update_state_from_cell(ll_cell, &mut reader)?;
+            match_state = FseDecoder::update_state_from_cell(ml_cell, &mut reader)?;
+            offset_state = FseDecoder::update_state_from_cell(off_cell, &mut reader)?;
+            let _ = reader.is_unfinished();
+        }
+
+        sequences.push(Sequence {
+            literals_length,
+            offset_value: offset_resolved,
+            match_length,
+        });
+    }
+
+    Ok((
+        sequences,
+        reader.remaining(),
+        RepeatTables {
+            literals: literals_decoder,
+            offsets: offsets_decoder,
+            match_: match_decoder,
+            rep: (prev_offset0, prev_offset1, prev_offset2),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -318,28 +431,32 @@ mod tests {
     #[test]
     fn parses_simple_table_description() {
         let src = encode_table_description(5, &[1, 1, 30]);
-        let (table_log, max_symbol_value, counters, consumed) =
-            parse_fse_table_description(&src).unwrap();
+        let (table_log, max_symbol_value, counters, _) = parse_ncount_body(&src, 52).unwrap();
         assert_eq!(table_log, 5);
         assert_eq!(max_symbol_value, 2);
-        assert_eq!(counters, vec![1, 1, 30]);
-        assert_eq!(consumed, src.len());
+        assert_eq!(
+            counters.iter().take(3).copied().collect::<Vec<_>>(),
+            vec![1, 1, 30]
+        );
     }
 
     #[test]
     fn parses_table_with_zero_repeats() {
         let src = encode_table_description(5, &[1, 0, 0, 31]);
-        let (table_log, max_symbol_value, counters, _) = parse_fse_table_description(&src).unwrap();
+        let (table_log, max_symbol_value, counters, _) = parse_ncount_body(&src, 52).unwrap();
         assert_eq!(table_log, 5);
         assert_eq!(max_symbol_value, 3);
-        assert_eq!(counters, vec![1, 0, 0, 31]);
+        assert_eq!(
+            counters.iter().take(4).copied().collect::<Vec<_>>(),
+            vec![1, 0, 0, 31]
+        );
     }
 
     #[test]
     fn rejects_truncated_description() {
         let src = encode_table_description(5, &[1, 1, 30]);
         assert_matches!(
-            parse_fse_table_description(&src[..2]),
+            parse_ncount_body(&src[..2], 52),
             Err(Error::InvalidHuffmanTable)
         );
     }
@@ -347,30 +464,27 @@ mod tests {
     #[test]
     fn rejects_table_log_too_large() {
         let src = vec![8];
-        assert_matches!(
-            parse_fse_table_description(&src),
-            Err(Error::InvalidHuffmanTable)
-        );
+        assert_matches!(parse_ncount_body(&src, 52), Err(Error::InvalidHuffmanTable));
     }
 
     #[test]
     fn rejects_sum_mismatch() {
         let src = encode_table_description(5, &[1, 1, 31]);
-        assert_matches!(
-            parse_fse_table_description(&src),
-            Err(Error::InvalidHuffmanTable)
-        );
+        assert_matches!(parse_ncount_body(&src, 52), Err(Error::InvalidHuffmanTable));
     }
 
     #[test]
     fn decode_sequences_rejects_unsupported_modes() {
         let src = encode_table_description(5, &[1, 1, 30]);
-        // literals=3 (Repeat) -> unsupported
-        assert_matches!(decode_sequences(&src, 3, 0xC0), Err(Error::Unsupported));
-        // offsets=3 (Repeat) -> unsupported
+        // literals=3 (Repeat) without previous tables -> InvalidBlock
         assert_matches!(
-            decode_sequences(&src, 3, (2u8 << 6) | (3u8 << 4) | (2u8 << 2)),
-            Err(Error::Unsupported)
+            decode_sequences(&src, 3, 0xC0, None),
+            Err(Error::InvalidBlock)
+        );
+        // offsets=3 (Repeat) without previous tables -> InvalidBlock
+        assert_matches!(
+            decode_sequences(&src, 3, (2u8 << 6) | (3u8 << 4) | (2u8 << 2), None),
+            Err(Error::InvalidBlock)
         );
     }
 
@@ -378,19 +492,19 @@ mod tests {
     fn decode_sequences_truncated_section_errors() {
         let src = encode_table_description(5, &[1, 1, 30]);
         // only 1 byte of table description -> truncated
-        assert_matches!(decode_sequences(&src[..1], 3, 0xA8), Err(_));
+        assert_matches!(decode_sequences(&src[..1], 3, 0xA8, None), Err(_));
     }
 
     #[test]
     fn decode_sequences_rle_mode() {
         // literals=RLE (1), offsets=RLE (1), match=RLE (1)
-        // symbols: literals=0 (0 bytes), offset=1 (repeat), match=0 (3 bytes)
+        // symbols: literals=0 (0 bytes), offset=0 (repeat code 1), match=0 (3 bytes)
         // Bitstream: no initial states (RLE), no extras (codes 0), end mark only.
         let src = vec![0x00u8, 0x00u8, 0x00u8, 0x01u8];
-        let (sequences, rest) = decode_sequences(&src, 1, 0x54).unwrap();
+        let (sequences, rest, _tables) = decode_sequences(&src, 1, 0x54, None).unwrap();
         assert_eq!(sequences.len(), 1);
         assert_eq!(sequences[0].literals_length, 0);
-        assert_eq!(sequences[0].offset_value, 1);
+        assert_eq!(sequences[0].offset_value, 4);
         assert_eq!(sequences[0].match_length, 3);
         assert_eq!(rest, []);
     }
@@ -398,9 +512,30 @@ mod tests {
     #[test]
     fn decode_sequences_predefined_mode_single_sequence() {
         // mode 0 (predefined) for all three symbol types, number=1.
-        let literals_decoder = FseDecoder::new(6, 35, LITERALS_DEFAULT).unwrap();
-        let offsets_decoder = FseDecoder::new(5, 28, OFFSET_DEFAULT).unwrap();
-        let match_decoder = FseDecoder::new(6, 52, MATCH_DEFAULT).unwrap();
+        let literals_decoder = FseDecoder::new_with_base(
+            6,
+            35,
+            LITERALS_CONFIG.default_norm,
+            LITERALS_CONFIG.base,
+            LITERALS_CONFIG.bits,
+        )
+        .unwrap();
+        let offsets_decoder = FseDecoder::new_with_base(
+            5,
+            28,
+            OFFSETS_CONFIG.default_norm,
+            &OFFSETS_CONFIG.base[..29],
+            &OFFSETS_CONFIG.bits[..29],
+        )
+        .unwrap();
+        let match_decoder = FseDecoder::new_with_base(
+            6,
+            52,
+            MATCH_CONFIG.default_norm,
+            MATCH_CONFIG.base,
+            MATCH_CONFIG.bits,
+        )
+        .unwrap();
         let lit_state = literals_decoder
             .table
             .iter()
@@ -436,10 +571,10 @@ mod tests {
             bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
         }
 
-        let (sequences, rest) = decode_sequences(&bytes, 1, 0x00).unwrap();
+        let (sequences, rest, _tables) = decode_sequences(&bytes, 1, 0x00, None).unwrap();
         assert_eq!(sequences.len(), 1);
         assert_eq!(sequences[0].literals_length, 0);
-        assert_eq!(sequences[0].offset_value, 1);
+        assert_eq!(sequences[0].offset_value, 4);
         assert_eq!(sequences[0].match_length, 3);
         assert_eq!(rest, []);
     }

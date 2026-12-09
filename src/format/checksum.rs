@@ -4,7 +4,7 @@ use crate::Error;
 
 #[cfg(test)]
 use std::assert_matches;
-use xxhash_rust::xxh32::xxh32;
+use xxhash_rust::xxh64::xxh64;
 
 /// Returns whether the checksum flag is set in the frame header descriptor.
 #[must_use]
@@ -28,10 +28,10 @@ pub fn write_checksum(checksum: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(&checksum.to_le_bytes());
 }
 
-/// Computes the frame checksum for `data` (XXH32, seed 0).
+/// Computes the frame checksum for `data` (XXH64, seed 0, truncated to 32 bits).
 #[must_use]
 pub fn checksum(data: &[u8]) -> u32 {
-    xxh32(data, 0)
+    u32::try_from(xxh64(data, 0) & 0xFFFF_FFFF).unwrap_or(0)
 }
 
 /// Verifies that `data` matches the expected checksum.
@@ -82,16 +82,16 @@ mod tests {
 
     #[test]
     fn checksum_known_vectors() {
-        assert_eq!(checksum(b""), 0x02cc_5d05);
-        assert_eq!(checksum(b"hello"), 0xfb00_77f9);
+        assert_eq!(checksum(b""), 0x51d8_e999);
+        assert_eq!(checksum(b"hello"), 0x889f_6da3);
         assert_eq!(
             checksum(b"The quick brown fox jumps over the lazy dog"),
-            0xe85e_a4de
+            0x1fda_71bc
         );
-        assert_eq!(checksum(b"a"), 0x550d_7456);
+        assert_eq!(checksum(b"a"), 0xa98c_6e5b);
         assert_eq!(
             checksum(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"),
-            0x3ac2_9e22
+            0x3ef6_4798
         );
     }
 

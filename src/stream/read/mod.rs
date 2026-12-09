@@ -545,11 +545,12 @@ mod tests {
     }
 
     fn compressed_frame(content: &[u8]) -> Vec<u8> {
+        // compressed block: literals header (1) + content (N) + sequences header (1)
         let mut out = single_segment_header(content, false);
         out.extend_from_slice(&block_header(
             true,
             2,
-            u32::try_from(content.len()).unwrap(),
+            u32::try_from(content.len() + 2).unwrap(),
         ));
         let v = u32::try_from(content.len()).unwrap() << 3;
         out.push(u8::try_from(v).unwrap());

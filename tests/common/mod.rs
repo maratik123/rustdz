@@ -60,7 +60,16 @@ pub(crate) fn skippable_frame(content: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn compressed_frame(content: &[u8]) -> Vec<u8> {
-    let mut out = single_segment_header(content, false);
+    let header = FrameHeader {
+        window_size: 1024,
+        single_segment: false,
+        checksum: false,
+        content_size: None,
+        dict_id: None,
+    };
+    let mut out = Vec::new();
+    write_magic(&mut out);
+    write_header(&header, &mut out).unwrap();
     out.extend_from_slice(&block_header(
         true,
         2,

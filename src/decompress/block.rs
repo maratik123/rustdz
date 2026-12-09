@@ -41,10 +41,10 @@ pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8
         _ => return Err(Error::InvalidBlock),
     };
     let size = v >> 3;
-    // Only raw and RLE blocks declare a decompressed size; compressed block
-    // size is the compressed body size and is not bounded by the window size.
-    if matches!(kind, BlockKind::Raw | BlockKind::Rle) && u64::from(size) > window_size.min(131_072)
-    {
+    // RFC 8878 §3.1.1.2.4: every block type is capped at min(window_size, 128 KB).
+    // For compressed blocks the header size is the compressed body size, which is
+    // still bounded by this same limit.
+    if u64::from(size) > window_size.min(131_072) {
         return Err(Error::InvalidBlock);
     }
     Ok((
@@ -90,6 +90,15 @@ mod tests {
         let bytes = header(false, 1, 200_000);
         let err = parse_block_header(&bytes, 100_000).unwrap_err();
         assert_matches!(err, Error::InvalidBlock);
+    }
+
+    #[test]
+    fn compressed_block_size_exceeds_128k_rejected() {
+        let bytes = header(false, 2, 131_073);
+        assert_matches!(
+            parse_block_header(&bytes, 1 << 30),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]

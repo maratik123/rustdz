@@ -119,7 +119,7 @@ pub const fn offset_value(code: u8, extra_bits: u32) -> Result<u32, Error> {
 /// Returns `InvalidBlock` if literals are overrun, the offset exceeds the
 /// output produced so far, or the match length is out of range.
 pub fn execute(literals: &[u8], sequences: &[Sequence]) -> Result<Vec<u8>, Error> {
-    execute_with_prev(&[], literals, sequences)
+    execute_with_prev(&[], literals, sequences, u64::MAX)
 }
 
 /// Same as `execute`, but allows matches to reference bytes produced by
@@ -134,15 +134,21 @@ pub(crate) fn execute_with_prev(
     prev: &[u8],
     literals: &[u8],
     sequences: &[Sequence],
+    window_size: u64,
 ) -> Result<Vec<u8>, Error> {
+    let limit = window_size.min(131_072);
     let mut out = prev.to_vec();
     let mut lit_pos = 0usize;
+    let new_out = |out: &[u8]| out.len() - prev.len();
     for seq in sequences {
         if seq.match_length < 3 {
             return Err(Error::InvalidBlock);
         }
         let need = usize::try_from(seq.literals_length).map_err(|_| Error::InvalidBlock)?;
         if lit_pos + need > literals.len() {
+            return Err(Error::InvalidBlock);
+        }
+        if new_out(&out) + need > limit as usize {
             return Err(Error::InvalidBlock);
         }
         out.extend_from_slice(&literals[lit_pos..lit_pos + need]);
@@ -152,6 +158,9 @@ pub(crate) fn execute_with_prev(
             return Err(Error::InvalidBlock);
         }
         let match_len = usize::try_from(seq.match_length).map_err(|_| Error::InvalidBlock)?;
+        if new_out(&out) + match_len > limit as usize {
+            return Err(Error::InvalidBlock);
+        }
         let start = out.len();
         out.resize(start + match_len, 0);
         let mut done = 0usize;
@@ -163,6 +172,10 @@ pub(crate) fn execute_with_prev(
             );
             done += chunk;
         }
+    }
+    let rest = literals.len() - lit_pos;
+    if new_out(&out) + rest > limit as usize {
+        return Err(Error::InvalidBlock);
     }
     out.extend_from_slice(&literals[lit_pos..]);
     Ok(out.split_off(prev.len()))
@@ -289,6 +302,32 @@ mod tests {
             match_length: 3,
         };
         assert_matches!(execute(&[1, 2, 3], &[seq]), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn execute_with_prev_output_over_128k_errors() {
+        let seq = Sequence {
+            literals_length: 1,
+            offset_value: 1,
+            match_length: 131_074,
+        };
+        assert_matches!(
+            execute_with_prev(&[], &[0x41], &[seq], 1 << 30),
+            Err(Error::InvalidBlock)
+        );
+    }
+
+    #[test]
+    fn execute_with_prev_output_over_window_size_errors() {
+        let seq = Sequence {
+            literals_length: 1,
+            offset_value: 1,
+            match_length: 10,
+        };
+        assert_matches!(
+            execute_with_prev(&[], &[0x41], &[seq], 8),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]

@@ -148,10 +148,7 @@ mod tests {
     use crate::format::header::FrameHeader;
     use crate::format::header::write::write_header;
     use crate::format::magic::write_magic;
-    use crate::test_util::{
-        block_header, compressed_frame, raw_frame, rle_frame, single_segment_header,
-        skippable_frame,
-    };
+    use crate::test_util::{block_header, compressed_frame, raw_frame, rle_frame, skippable_frame};
 
     #[test]
     fn empty_frame_decompresses_to_empty() {
@@ -259,12 +256,21 @@ mod tests {
     }
 
     fn compressed_frame_with_sequences(
-        content: &[u8],
+        _content: &[u8],
         literals: &[u8],
         sequences_bitstream: &[u8],
     ) -> Vec<u8> {
         // compressed block: literals header (1) + literals + seq count + modes + bitstream
-        let mut out = single_segment_header(content, false);
+        let header = FrameHeader {
+            window_size: 1024,
+            single_segment: false,
+            checksum: false,
+            content_size: None,
+            dict_id: None,
+        };
+        let mut out = Vec::new();
+        write_magic(&mut out);
+        write_header(&header, &mut out).unwrap();
         out.extend_from_slice(&block_header(
             true,
             2,

@@ -102,10 +102,11 @@ fn header_parse_rejects_unknown_size_non_single_segment() {
 }
 
 #[test]
-fn content_size_non_single_segment_small_size_uses_four_byte() {
-    // RFC 8878 Table 7: a small size may be written with a compatible variant.
-    assert_eq!(content_size_fcs(Some(42), false), 2);
+fn content_size_non_single_segment_small_size_is_unknown() {
+    // C reference: a small size in a multi-segment frame is encoded as FCS 0
+    // (unknown) — no content-size field is written.
+    assert_eq!(content_size_fcs(Some(42), false), 0);
     let mut out = Vec::new();
     write_content_size(Some(42), false, &mut out).unwrap();
-    assert_eq!(out, 42u32.to_le_bytes());
+    assert_eq!(out, []);
 }

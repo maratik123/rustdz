@@ -2,12 +2,15 @@
 
 use crate::error::Error;
 
-use super::{FCS_2BYTE_MAX, FCS_2BYTE_MIN};
+use super::{FCS_2BYTE_MAX, FCS_2BYTE_MIN, FCS_4BYTE_MAX, FCS_4BYTE_MIN};
 
 /// Appends the encoded content-size field bytes to `out`.
 ///
-/// `single_segment` selects the 1-byte encoding for sizes under 256; otherwise an unknown size
-/// is written (no bytes).
+/// Matches the C reference (`ZSTD_writeFrameHeader` / `ZSTD_writeFrameContentSize`):
+/// sizes under 256 use the 1-byte field only for single-segment frames (otherwise
+/// the size is unknown and no field is written); 256..=65791 uses a LE16 field
+/// with a 256 offset; 65792..=0xFFFFFFFE uses a LE32 field (direct);
+/// >= 0xFFFFFFFF uses a LE64 field.
 ///
 /// # Errors
 /// Returns an error if the size cannot be encoded.
@@ -19,8 +22,10 @@ pub fn write_content_size(
     let Some(s) = size else {
         return Ok(());
     };
-    if single_segment && s <= 255 {
-        out.push(u8::try_from(s).map_err(Error::ContentSizeOutOfRange)?);
+    if s < FCS_2BYTE_MIN {
+        if single_segment {
+            out.push(u8::try_from(s).map_err(Error::ContentSizeOutOfRange)?);
+        }
         return Ok(());
     }
     if (FCS_2BYTE_MIN..=FCS_2BYTE_MAX).contains(&s) {
@@ -28,10 +33,12 @@ pub fn write_content_size(
         out.extend_from_slice(&v.to_le_bytes());
         return Ok(());
     }
-    if let Ok(v) = u32::try_from(s) {
+    if (FCS_4BYTE_MIN..=FCS_4BYTE_MAX).contains(&s) {
+        let v = u32::try_from(s).map_err(Error::ContentSizeOutOfRange)?;
         out.extend_from_slice(&v.to_le_bytes());
         return Ok(());
     }
+    // s >= FCS_8BYTE_MIN (0xFFFF_FFFF): 8-byte field
     out.extend_from_slice(&s.to_le_bytes());
     Ok(())
 }
@@ -55,12 +62,12 @@ mod tests {
     }
 
     #[test]
-    fn write_small_non_single_segment_uses_four_byte() {
-        // RFC 8878 Table 7: any size may use a compatible variant; the encoder
-        // uses the 4-byte field for small sizes in multi-segment frames.
+    fn write_small_non_single_segment_writes_nothing() {
+        // C reference: multi-segment frames encode a small size as FCS 0
+        // (unknown), leaving the field absent.
         let mut out = Vec::new();
         write_content_size(Some(42), false, &mut out).unwrap();
-        assert_eq!(out, 42u32.to_le_bytes());
+        assert_eq!(out, []);
     }
 
     #[test]
@@ -81,10 +88,17 @@ mod tests {
     }
 
     #[test]
-    fn write_four_byte_includes_u32_max() {
+    fn write_four_byte_includes_max_four_byte_value() {
+        let mut out = Vec::new();
+        write_content_size(Some(0xFFFF_FFFE), false, &mut out).unwrap();
+        assert_eq!(out, 0xFFFF_FFFEu32.to_le_bytes());
+    }
+
+    #[test]
+    fn write_eight_byte_at_u32_max() {
         let mut out = Vec::new();
         write_content_size(Some(0xFFFF_FFFF), false, &mut out).unwrap();
-        assert_eq!(out, u32::MAX.to_le_bytes());
+        assert_eq!(out, 0xFFFF_FFFFu64.to_le_bytes());
     }
 
     #[test]

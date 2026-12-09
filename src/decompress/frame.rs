@@ -18,19 +18,18 @@ use crate::format::magic::check_magic;
 /// and `rest` is the stream starting at the first byte after the header.
 ///
 /// Delegates to [`parse_literals_header`] but keeps the C-compat flavor: treeless
-/// blocks are rejected, and a compressed block header requires at least 4 bytes.
+/// blocks are allowed, and a compressed/treeless block header requires at least 4 bytes.
 fn parse_literals_header_c(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, &[u8]), Error> {
     let (kind, lit_size, lit_csize, rest) =
         parse_literals_header(src).map_err(|_| Error::InvalidBlock)?;
     match kind {
         LiteralBlockKind::Raw | LiteralBlockKind::Rle => Ok((kind, lit_size, lit_csize, rest)),
-        LiteralBlockKind::Compressed => {
+        LiteralBlockKind::Compressed | LiteralBlockKind::Treeless => {
             if src.len() < 4 {
                 return Err(Error::InvalidBlock);
             }
             Ok((kind, lit_size, lit_csize, rest))
         }
-        LiteralBlockKind::Treeless => Err(Error::InvalidBlock),
     }
 }
 
@@ -93,12 +92,59 @@ fn skip_skippable(rest: &[u8]) -> Result<Option<&[u8]>, Error> {
     Ok(Some(&rest[8 + size..]))
 }
 
+// Effective window size: single-segment frames carry no window descriptor, so
+// the frame content size is the window (RFC 8878 §3.1.1.1.1.2).
+fn effective_window(header: &crate::format::header::FrameHeader) -> u64 {
+    if header.single_segment {
+        header.content_size.unwrap_or(0)
+    } else {
+        header.window_size
+    }
+}
+
+// Sum of block regenerated sizes parsed from block headers, used to fail fast
+// when the declared content size is inconsistent with the block structure.
+fn regenerated_size_sum(
+    rest: &[u8],
+    header: &crate::format::header::FrameHeader,
+) -> Result<u64, Error> {
+    let mut r = rest;
+    let mut total = 0u64;
+    loop {
+        let (block, r2) = parse_block_header(r, effective_window(header))?;
+        r = r2;
+        let regenerated = match block.kind {
+            BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
+            BlockKind::Compressed => {
+                let (_, regenerated, _, _) =
+                    parse_literals_header_c(r).map_err(|_| Error::InvalidBlock)?;
+                u64::from(regenerated)
+            }
+        };
+        total = total.checked_add(regenerated).ok_or(Error::InvalidBlock)?;
+        if block.last_block {
+            return Ok(total);
+        }
+        let consumed = block_consumed(block, r)?;
+        r = &r[consumed..];
+    }
+}
+
 pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
     let (header, mut rest) = parse_frame_start(data)?;
     let start = out.len();
+    if let Some(size) = header.content_size {
+        // Cheap fail-fast: the declared content size can never be smaller than the
+        // literals produced by the block structure (match expansion can only add bytes).
+        let literals_sum = regenerated_size_sum(rest, &header)?;
+        if literals_sum > size {
+            return Err(Error::InvalidHeader);
+        }
+    }
     let mut last: Option<RepeatTables> = None;
+    let mut prev_weights: Option<Vec<u8>> = None;
     loop {
-        let (block, rest2) = parse_block_header(rest, header.window_size)?;
+        let (block, rest2) = parse_block_header(rest, effective_window(&header))?;
         rest = rest2;
         let consumed = block_consumed(block, rest)?;
         match block.kind {
@@ -122,10 +168,18 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                     LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
                     LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
                     LiteralBlockKind::Compressed => {
-                        decode_compressed_literals(lit_rest, regenerated, compressed)
+                        decode_compressed_literals(lit_rest, regenerated, compressed).map(
+                            |(literals, rest, weights)| {
+                                prev_weights = Some(weights);
+                                (literals, rest)
+                            },
+                        )
                     }
                     LiteralBlockKind::Treeless => {
-                        decode_treeless_literals(lit_rest, regenerated, compressed)
+                        // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
+                        // from the previous block, which is not present here.
+                        let weights = prev_weights.as_ref().ok_or(Error::InvalidBlock)?;
+                        decode_treeless_literals(lit_rest, regenerated, compressed, weights)
                     }
                 }
                 .map_err(|_| Error::InvalidBlock)?;
@@ -143,8 +197,13 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                 if !rest_after.is_empty() {
                     return Err(Error::InvalidBlock);
                 }
-                let block_out = execute_with_prev(out.as_slice(), &literals, &sequences)
-                    .map_err(|_| Error::InvalidBlock)?;
+                let block_out = execute_with_prev(
+                    out.as_slice(),
+                    &literals,
+                    &sequences,
+                    effective_window(&header),
+                )
+                .map_err(|_| Error::InvalidBlock)?;
                 out.extend_from_slice(&block_out);
             }
         }
@@ -206,7 +265,7 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
         let mut r = header_rest;
         let mut frame_total = 0u64;
         loop {
-            let (block, r2) = parse_block_header(r, header.window_size).ok()?;
+            let (block, r2) = parse_block_header(r, effective_window(&header)).ok()?;
             r = r2;
             let consumed = block_consumed(block, r).ok()?;
             let regenerated = match block.kind {
@@ -263,6 +322,136 @@ mod tests {
             decompress_frame(&synthetic_slack_frame(&[0xFF]), &mut out),
             Err(Error::InvalidBlock)
         );
+    }
+
+    fn direct_tree(weights: &[u8]) -> Vec<u8> {
+        let o_size = weights.len();
+        let mut src = vec![u8::try_from(127 + o_size).unwrap()];
+        for (n, &w) in weights.iter().enumerate() {
+            if n % 2 == 0 {
+                src.push(w << 4);
+            } else {
+                let last = src.len() - 1;
+                src[last] |= w & 0x0F;
+            }
+        }
+        src
+    }
+
+    fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
+        let mut sum = 0u32;
+        for &w in weights {
+            if w > 0 {
+                sum += 1u32 << (w - 1);
+            }
+        }
+        let max_bits = u8::try_from(if sum.is_power_of_two() {
+            sum.trailing_zeros()
+        } else {
+            sum.ilog2() + 1
+        })
+        .unwrap();
+        let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
+        order.sort_by_key(|&i| weights[i]);
+        let mut codes = vec![0u32; weights.len()];
+        let mut u_start = 0usize;
+        for &i in &order {
+            let w = weights[i];
+            let nb_bits = max_bits + 1 - w;
+            let length = 1usize << (w - 1);
+            codes[i] = u32::try_from(u_start).unwrap() >> (max_bits - nb_bits);
+            u_start += length;
+        }
+        let mut bits: Vec<u8> = Vec::new();
+        for &sym in symbols.iter().rev() {
+            let w = weights[sym as usize];
+            let nb_bits = max_bits + 1 - w;
+            let code = codes[sym as usize];
+            for i in 0..nb_bits {
+                bits.push(u8::try_from((code >> i) & 1).unwrap());
+            }
+        }
+        bits.push(1);
+        let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+        for (i, &b) in bits.iter().enumerate() {
+            bytes[i / 8] |= b << (i % 8);
+        }
+        bytes
+    }
+
+    fn compressed_block_body(weights: &[u8], symbols: &[u8], treeless: bool) -> Vec<u8> {
+        let stream = encode_stream(weights, symbols);
+        let mut body = Vec::new();
+        let regenerated = u32::try_from(symbols.len()).unwrap();
+        let (kind, tree) = if treeless {
+            (3u32, Vec::new())
+        } else {
+            (2u32, direct_tree(&weights[..weights.len() - 1]))
+        };
+        // literals header is followed by the literals section (tree + stream):
+        // the "compressed" field counts the whole section.
+        let compressed = u32::try_from(tree.len() + stream.len()).unwrap();
+        // literals header: 2 bits type + 2 bits size_format (0) + 10 bits regenerated + 10 bits compressed
+        let v = kind | (regenerated << 4) | (compressed << 14);
+        body.extend_from_slice(&v.to_le_bytes()[..3]);
+        body.extend_from_slice(&tree);
+        body.extend_from_slice(&stream);
+        body.push(0x00); // no sequences
+        body
+    }
+
+    fn block_header(last: bool, kind: u8, size: u32) -> [u8; 3] {
+        let v = u32::from(last) | (u32::from(kind) << 1) | (size << 3);
+        v.to_le_bytes()[..3].try_into().unwrap()
+    }
+
+    fn treeless_frame(weights: &[u8], first: &[u8], second: &[u8]) -> Vec<u8> {
+        let body1 = compressed_block_body(weights, first, false);
+        let body2 = compressed_block_body(weights, second, true);
+        let size1 = u32::try_from(body1.len()).unwrap();
+        let size2 = u32::try_from(body2.len()).unwrap();
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00]; // magic, header (window 1024)
+        data.extend_from_slice(&block_header(false, 2, size1));
+        data.extend_from_slice(&body1);
+        data.extend_from_slice(&block_header(true, 2, size2));
+        data.extend_from_slice(&body2);
+        data
+    }
+
+    #[test]
+    fn declared_content_size_above_literals_sum_errors() {
+        // non-single-segment, FCS=3 (8-byte field), one Raw block of 5 bytes,
+        // declared content size 2 -> must fail fast with InvalidHeader.
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD, 0xC0, 0x00];
+        data.extend_from_slice(&2u64.to_le_bytes());
+        let v = 1u32 | (5u32 << 3);
+        data.extend_from_slice(&v.to_le_bytes()[..3]);
+        data.extend_from_slice(b"12345");
+        let mut out = Vec::new();
+        assert_matches!(decompress_frame(&data, &mut out), Err(Error::InvalidHeader));
+        assert_eq!(out, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn treeless_block_in_second_block_decompresses() {
+        let weights = [1u8, 1u8, 2u8];
+        let data = treeless_frame(&weights, &[0, 1, 0, 1], &[0, 1, 0, 1, 0, 1]);
+        let mut out = Vec::new();
+        let len = decompress_frame(&data, &mut out).unwrap();
+        assert_eq!(out, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+        assert_eq!(len, data.len());
+    }
+
+    #[test]
+    fn treeless_block_without_previous_compressed_block_errors() {
+        let weights = [1u8, 1u8, 2u8];
+        let body = compressed_block_body(&weights, &[0, 1], true);
+        let size = u32::try_from(body.len()).unwrap();
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00];
+        data.extend_from_slice(&block_header(true, 2, size));
+        data.extend_from_slice(&body);
+        let mut out = Vec::new();
+        assert_matches!(decompress_frame(&data, &mut out), Err(Error::InvalidBlock));
     }
 
     #[test]

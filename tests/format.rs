@@ -38,7 +38,7 @@ fn content_size_roundtrip() {
         (Some(u64::MAX), false),
     ];
     for (size, single_segment) in cases {
-        let fcs = content_size_fcs(size);
+        let fcs = content_size_fcs(size, single_segment);
         let mut out = Vec::new();
         write_content_size(size, single_segment, &mut out).unwrap();
         let (parsed, rest) = parse_content_size(single_segment, fcs, &out).unwrap();
@@ -102,11 +102,10 @@ fn header_parse_rejects_unknown_size_non_single_segment() {
 }
 
 #[test]
-fn content_size_non_single_segment_small_size_is_unknown() {
-    // Known sizes < 256 cannot be encoded in non-single-segment frames.
-    assert_eq!(content_size_fcs(Some(42)), 0);
+fn content_size_non_single_segment_small_size_uses_four_byte() {
+    // RFC 8878 Table 7: a small size may be written with a compatible variant.
+    assert_eq!(content_size_fcs(Some(42), false), 2);
     let mut out = Vec::new();
-    let err = write_content_size(Some(42), false, &mut out).unwrap_err();
-    assert_eq!(err.to_string(), "invalid content size");
-    assert_eq!(out, []);
+    write_content_size(Some(42), false, &mut out).unwrap();
+    assert_eq!(out, 42u32.to_le_bytes());
 }

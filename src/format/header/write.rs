@@ -42,7 +42,7 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
         }
     }
 
-    let fcs_code = content_size_fcs(header.content_size);
+    let fcs_code = content_size_fcs(header.content_size, header.single_segment);
     let dict_code = match header.dict_id {
         None | Some(0) => 0,
         Some(id) if id < 256 => 1,

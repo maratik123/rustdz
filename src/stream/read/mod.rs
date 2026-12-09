@@ -5,8 +5,7 @@ use std::marker::PhantomData;
 
 use crate::decompress::frame::decompress_all;
 use crate::dict::{DecoderDictionary, EncoderDictionary};
-use crate::error::Error;
-use crate::io_map::map_error_code;
+use crate::io_map::{map_error_code, unsupported};
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
@@ -93,7 +92,7 @@ impl<R: BufRead> Decoder<'static, R> {
     ///
     /// Always returns an error (not implemented).
     pub fn with_dictionary(_reader: R, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 
     /// Creates a decoder using a dictionary, returning the reader on error.
@@ -104,7 +103,7 @@ impl<R: BufRead> Decoder<'static, R> {
     ///
     /// Always returns an error (not implemented).
     pub fn try_with_dictionary(reader: R, _dictionary: &[u8]) -> Result<Self, (R, io::Error)> {
-        Err((reader, map_error_code(Error::Unsupported)))
+        Err((reader, unsupported()))
     }
 }
 
@@ -144,7 +143,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 
     /// Creates a decoder using a prepared dictionary, returning the reader on error.
@@ -161,7 +160,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        Err((reader, map_error_code(Error::Unsupported)))
+        Err((reader, unsupported()))
     }
 
     /// Creates a new decoder, using a ref prefix.
@@ -175,7 +174,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 
     /// Creates a decoder using a reference prefix, returning the reader on error.
@@ -189,7 +188,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        Err((reader, map_error_code(Error::Unsupported)))
+        Err((reader, unsupported()))
     }
 
     /// Recommendation for the size of the output buffer.
@@ -300,10 +299,7 @@ impl<R: Read> Encoder<'static, BufReader<R>> {
     ///
     /// Always returns an error (not implemented).
     pub fn new(_reader: R, _level: i32) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -316,10 +312,7 @@ impl<R: BufRead> Encoder<'static, R> {
     ///
     /// Always returns an error (not implemented).
     pub fn with_buffer(_reader: R, _level: i32) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Creates a new encoder, using an existing dictionary.
@@ -330,10 +323,7 @@ impl<R: BufRead> Encoder<'static, R> {
     ///
     /// Always returns an error (not implemented).
     pub fn with_dictionary(_reader: R, _level: i32, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -362,10 +352,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     where
         'b: 'a,
     {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Recommendation for the size of the output buffer.
@@ -392,10 +379,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     ///
     /// Always returns an error (not implemented).
     pub fn flush(&mut self, _out: &mut [u8]) -> io::Result<usize> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Return the inner `Read`.

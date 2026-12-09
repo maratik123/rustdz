@@ -5,7 +5,7 @@ use std::io;
 use crate::decompress::frame::decompress_all as decompress_all_data;
 use crate::format::header::parse_header;
 use crate::format::magic::check_magic;
-use crate::io_map::map_error_code;
+use crate::io_map::{map_error_code, unsupported};
 
 /// Decompresses a frame and returns the decompressed size, if recorded.
 #[must_use]
@@ -56,10 +56,7 @@ where
 ///
 /// Always returns an error (not implemented).
 pub fn encode_all<R: io::Read>(_source: R, _level: i32) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Copies compressed data from source to destination.
@@ -74,10 +71,7 @@ where
     R: io::Read,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Compresses a source of known size and returns the result.
@@ -88,10 +82,7 @@ where
 ///
 /// Always returns an error (not implemented).
 pub fn compress_sized<R: io::Read>(_source: R, _level: i32, _size: u64) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Compresses a source of known size into a destination.
@@ -111,10 +102,7 @@ where
     R: io::Read,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Compresses a file and returns the result.
@@ -125,10 +113,7 @@ where
 ///
 /// Always returns an error (not implemented).
 pub fn compress_file<P: AsRef<std::path::Path>>(_path: P, _level: i32) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Compresses a file into a destination.
@@ -143,10 +128,7 @@ where
     P: AsRef<std::path::Path>,
     W: io::Write,
 {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 #[cfg(test)]

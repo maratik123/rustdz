@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::io_map::create_dict_context;
+use crate::io_map::{create_dict_context, unsupported};
 
 /// Prepared dictionary for compression. Scaffold — not implemented yet.
 pub struct EncoderDictionary<'a> {
@@ -40,10 +40,7 @@ impl EncoderDictionary<'static> {
     /// Always returns an error (not implemented).
     pub fn try_copy(dictionary: &[u8], level: i32) -> io::Result<Self> {
         let _ = (dictionary, level);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -71,10 +68,7 @@ impl<'a> EncoderDictionary<'a> {
     /// Always returns an error (not implemented).
     pub fn try_new(dictionary: &'a [u8], level: i32) -> io::Result<Self> {
         let _ = (dictionary, level);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -112,10 +106,7 @@ impl DecoderDictionary<'static> {
     /// Always returns an error (not implemented).
     pub fn try_copy(dictionary: &[u8]) -> io::Result<Self> {
         let _ = dictionary;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -143,10 +134,7 @@ impl<'a> DecoderDictionary<'a> {
     /// Always returns an error (not implemented).
     pub fn try_new(dict: &'a [u8]) -> io::Result<Self> {
         let _ = dict;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 

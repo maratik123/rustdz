@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 
 use crate::dict::{DecoderDictionary, EncoderDictionary};
+use crate::io_map::unsupported;
 
 /// A writer-side encoder. Scaffold — not implemented yet.
 pub struct Encoder<'a, W> {
@@ -115,10 +116,7 @@ impl<W: Write> Encoder<'static, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn new(_writer: W, _level: i32) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Creates a new encoder, using an existing dictionary.
@@ -129,10 +127,7 @@ impl<W: Write> Encoder<'static, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn with_dictionary(_writer: W, _level: i32, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Creates a new encoder with a prefix it owns, as single-use dictionary.
@@ -147,10 +142,7 @@ impl<W: Write> Encoder<'static, W> {
         P: std::ops::Deref + Send + Sync + 'static,
         P::Target: AsRef<[u8]>,
     {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -199,10 +191,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     where
         'b: 'a,
     {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Creates a new encoder, using a ref prefix.
@@ -216,10 +205,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     where
         'b: 'a,
     {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
@@ -262,10 +248,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn finish(self) -> io::Result<W> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// **Required**: Attempts to finish the stream.
@@ -277,10 +260,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Always returns an error (not implemented).
     pub fn try_finish(mut self) -> Result<W, (Self, io::Error)> {
         let _ = self.do_finish();
-        Err((
-            self,
-            io::Error::new(io::ErrorKind::Unsupported, "not implemented"),
-        ))
+        Err((self, unsupported()))
     }
 
     /// Attempts to finish the stream.
@@ -291,10 +271,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn do_finish(&mut self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -311,10 +288,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn set_parameter<P>(&mut self, _parameter: P) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Sets the expected size of the input.
@@ -325,10 +299,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn set_pledged_src_size(&mut self, _size: Option<u64>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
@@ -339,10 +310,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn include_checksum(&mut self, _include_checksum: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Enables multithreaded compression.
@@ -353,10 +321,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn multithread(&mut self, _n_workers: u32) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Enables or disables storing of the dict id.
@@ -367,10 +332,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn include_dictid(&mut self, _include_dictid: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Enables or disables storing of the contentsize.
@@ -381,10 +343,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn include_contentsize(&mut self, _include_contentsize: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Enables or disables long-distance matching.
@@ -395,10 +354,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn long_distance_matching(&mut self, _long_distance_matching: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Sets the target size for compressed blocks.
@@ -409,10 +365,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn set_target_cblock_size(&mut self, _target_size: Option<u32>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Sets the maximum back-reference distance.
@@ -423,10 +376,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn window_log(&mut self, _log_distance: u32) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Enables or disables the magic bytes at the beginning of each frame.
@@ -437,26 +387,17 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn include_magicbytes(&mut self, _include_magicbytes: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
 impl<W: Write> Write for Encoder<'_, W> {
     fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -469,10 +410,7 @@ impl<W: Write> Decoder<'static, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn new(_writer: W) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Creates a new decoder, using an existing dictionary.
@@ -483,10 +421,7 @@ impl<W: Write> Decoder<'static, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn with_dictionary(_writer: W, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
@@ -535,10 +470,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     where
         'b: 'a,
     {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Acquires a reference to the underlying writer.
@@ -565,10 +497,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// Always returns an error (not implemented).
     pub fn finish(mut self) -> io::Result<W> {
         let _ = self.do_finish();
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Attempts to finish the stream.
@@ -579,10 +508,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn do_finish(&mut self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -621,10 +547,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn set_parameter<P>(&mut self, _parameter: P) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Sets the expected size of the input.
@@ -635,10 +558,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn set_pledged_src_size(&mut self, _size: Option<u64>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Sets the maximum back-reference distance.
@@ -649,10 +569,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn window_log_max(&mut self, _log_distance: u32) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     /// Enables or disables expecting the 4-byte magic header.
@@ -663,26 +580,17 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Always returns an error (not implemented).
     pub fn include_magicbytes(&mut self, _include_magicbytes: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 
 impl<W: Write> Write for Decoder<'_, W> {
     fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not implemented",
-        ))
+        Err(unsupported())
     }
 }
 

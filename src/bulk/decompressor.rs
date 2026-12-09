@@ -5,8 +5,7 @@ use std::marker::PhantomData;
 
 use crate::decompress::frame::{decompress_all, upper_bound};
 use crate::dict::DecoderDictionary;
-use crate::error::Error;
-use crate::io_map::{map_error_code, vec_with_capacity};
+use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 
 /// A bulk decompressor.
 #[derive(Default)]
@@ -32,7 +31,7 @@ impl Decompressor<'static> {
     ///
     /// Always returns an error (not implemented).
     pub fn with_dictionary(_dictionary: &[u8]) -> io::Result<Self> {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 }
 
@@ -48,7 +47,7 @@ impl<'a> Decompressor<'a> {
     where
         'b: 'a,
     {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 
     /// Changes the dictionary used by this decompressor.
@@ -59,7 +58,7 @@ impl<'a> Decompressor<'a> {
     ///
     /// Always returns an error (not implemented).
     pub fn set_dictionary(&mut self, _dictionary: &[u8]) -> io::Result<()> {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 
     /// Changes the dictionary used by this decompressor.
@@ -76,7 +75,7 @@ impl<'a> Decompressor<'a> {
     where
         'b: 'a,
     {
-        Err(map_error_code(Error::Unsupported))
+        Err(unsupported())
     }
 
     /// Decompresses a single block of data to the given destination buffer.

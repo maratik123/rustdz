@@ -9,6 +9,12 @@ pub(crate) fn map_error_code(err: Error) -> io::Error {
     io::Error::from(err)
 }
 
+/// Builds the "not implemented" scaffold error. Canonical path for all
+/// scaffold errors; it is crate-internal, not public API.
+pub(crate) fn unsupported() -> io::Error {
+    map_error_code(Error::Unsupported)
+}
+
 /// Allocates a `Vec<u8>` with the given capacity, returning an `OutOfMemory`
 /// error instead of aborting on allocation failure.
 pub(crate) fn vec_with_capacity(capacity: usize) -> io::Result<Vec<u8>> {
@@ -21,27 +27,18 @@ pub(crate) fn vec_with_capacity(capacity: usize) -> io::Result<Vec<u8>> {
 /// Scaffold — bulk context creation lands in Phase 2/3.
 #[expect(dead_code, reason = "scaffold helper used once Phase 2/3 lands")]
 pub(crate) fn create_bulk_context() -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Scaffold — stream context creation lands in Phase 2/3.
 #[expect(dead_code, reason = "scaffold helper used once Phase 2/3 lands")]
 pub(crate) fn create_stream_context() -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 /// Scaffold — dictionary context creation lands in Phase 4.
 pub(crate) fn create_dict_context() -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "not implemented",
-    ))
+    Err(unsupported())
 }
 
 #[cfg(test)]

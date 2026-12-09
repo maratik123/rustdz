@@ -1,7 +1,7 @@
 //! FSE decoding.
 
-use crate::Error;
 use crate::decompress::huffman::{BitReader, StreamBitReader};
+use crate::error::Error;
 
 /// Decoding table entry.
 #[derive(Debug, Clone, Copy)]

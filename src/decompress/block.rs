@@ -1,6 +1,6 @@
 //! Block header parsing.
 
-use crate::Error;
+use crate::error::Error;
 
 /// Block type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

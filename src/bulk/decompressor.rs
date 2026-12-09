@@ -145,7 +145,8 @@ impl<'a> Decompressor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::header::{FrameHeader, write_header};
+    use crate::format::header::FrameHeader;
+    use crate::format::header::write::write_header;
     use crate::format::magic::write_magic;
     use crate::test_util::{
         block_header, compressed_frame, raw_frame, rle_frame, single_segment_header,

@@ -1,7 +1,9 @@
-use crate::Error;
+//! Frame header parsing.
+
+use crate::error::Error;
 
 use super::super::checksum::checksum_flag;
-use super::super::content_size::parse_content_size;
+use super::super::content_size::parse::parse_content_size;
 use super::super::read_fixed_le;
 use super::FrameHeader;
 

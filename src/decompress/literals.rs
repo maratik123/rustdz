@@ -1,6 +1,6 @@
 //! Literals & sequences decoding.
 
-use crate::Error;
+use crate::error::Error;
 
 /// A decoded sequence: literal copy + match copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 //! Zstandard frame magic bytes.
 
-use crate::Error;
+use crate::error::Error;
 
 #[cfg(test)]
 use std::assert_matches;

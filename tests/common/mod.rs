@@ -6,7 +6,8 @@
 )]
 
 use rustdz::format::checksum::{checksum, write_checksum};
-use rustdz::format::header::{FrameHeader, write_header};
+use rustdz::format::header::FrameHeader;
+use rustdz::format::header::write::write_header;
 use rustdz::format::magic::write_magic;
 
 pub(crate) fn single_segment_header(content: &[u8], with_checksum: bool) -> Vec<u8> {

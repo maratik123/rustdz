@@ -1,10 +1,10 @@
 //! Compress and decompress data in bulk.
 
-mod compressor;
-mod decompressor;
+pub mod compressor;
+pub mod decompressor;
 
-pub use self::compressor::Compressor;
-pub use self::decompressor::Decompressor;
+use compressor::Compressor;
+use decompressor::Decompressor;
 
 use std::io;
 

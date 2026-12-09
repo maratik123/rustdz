@@ -3,7 +3,7 @@
 use std::io;
 
 use crate::decompress::frame::decompress_all as decompress_all_data;
-use crate::format::header::parse_header;
+use crate::format::header::parse::parse_header;
 use crate::format::magic::check_magic;
 use crate::io_map::{map_error_code, unsupported};
 

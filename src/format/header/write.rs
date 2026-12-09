@@ -1,6 +1,9 @@
-use crate::Error;
+//! Frame header serialization.
 
-use super::super::content_size::{content_size_fcs, write_content_size};
+use crate::error::Error;
+
+use super::super::content_size::content_size_fcs;
+use super::super::content_size::write::write_content_size;
 use super::FrameHeader;
 
 #[cfg(test)]

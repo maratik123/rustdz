@@ -1,7 +1,11 @@
 //! Format-layer integration tests.
 use rustdz::format::checksum::{checksum, parse_checksum, verify_checksum, write_checksum};
-use rustdz::format::content_size::{content_size_fcs, parse_content_size, write_content_size};
-use rustdz::format::header::{FrameHeader, parse_header, write_header};
+use rustdz::format::content_size::content_size_fcs;
+use rustdz::format::content_size::parse::parse_content_size;
+use rustdz::format::content_size::write::write_content_size;
+use rustdz::format::header::FrameHeader;
+use rustdz::format::header::parse::parse_header;
+use rustdz::format::header::write::write_header;
 use rustdz::format::magic::{check_magic, write_magic};
 
 #[test]

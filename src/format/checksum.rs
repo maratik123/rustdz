@@ -1,6 +1,6 @@
 //! Frame checksum handling (optional 4-byte field at the end of the frame).
 
-use crate::Error;
+use crate::error::Error;
 
 #[cfg(test)]
 use std::assert_matches;

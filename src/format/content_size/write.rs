@@ -1,4 +1,6 @@
-use crate::Error;
+//! Content size field serialization.
+
+use crate::error::Error;
 
 use super::{FCS_2BYTE_MIN, FCS_4BYTE_MIN, FCS_8BYTE_MIN};
 

@@ -1,9 +1,9 @@
 //! Sequences section decoding.
 
-use crate::Error;
 use crate::decompress::fse::{FseDecoder, parse_ncount_body};
 use crate::decompress::huffman::{BitReader, StreamBitReader};
 use crate::decompress::literals::Sequence;
+use crate::error::Error;
 
 /// LL (literals length) base values / additional-bit counts (RFC 8878 §3.1.1.3.2.1.1).
 pub(crate) const LL_BASE: &[u32] = &[

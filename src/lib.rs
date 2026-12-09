@@ -8,27 +8,14 @@
 
 #![deny(missing_docs)]
 
-mod error;
+pub mod error;
 mod io_map;
-pub use error::Error;
 
 pub mod bulk;
 pub mod decompress;
 pub mod dict;
 pub mod format;
 pub mod stream;
-
-pub use bulk::{
-    Compressor, Decompressor, compress, compress_to_buffer, decompress, decompress_to_buffer,
-};
-pub use dict::{
-    DecoderDictionary, EncoderDictionary, from_continuous, from_files, from_sample_iterator,
-    from_samples,
-};
-pub use stream::{
-    Decoder, Encoder, compress_file, compress_file_into, compress_sized, compress_sized_into,
-    copy_decode, copy_encode, decode_all, decompressed_size, encode_all,
-};
 
 /// Default compression level.
 pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;

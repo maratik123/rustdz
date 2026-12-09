@@ -1,8 +1,8 @@
 //! FSE-mode Huffman tree parsing and symbol decoding.
 
-use crate::Error;
 use crate::decompress::fse::{FseDecoder, parse_ncount_body};
 use crate::decompress::huffman::StreamBitReader;
+use crate::error::Error;
 
 /// Parses a Huffman tree description (RFC 8878 §4.2.1 / C reference `HUF_readStats_body`).
 ///

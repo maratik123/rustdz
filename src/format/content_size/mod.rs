@@ -4,10 +4,8 @@ pub(crate) const FCS_2BYTE_MIN: u64 = 256;
 pub(crate) const FCS_4BYTE_MIN: u64 = 65536 + 256;
 pub(crate) const FCS_8BYTE_MIN: u64 = 0xFFFF_FFFF;
 
-pub use parse::parse_content_size;
-pub use write::write_content_size;
-mod parse;
-mod write;
+pub mod parse;
+pub mod write;
 
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///
@@ -24,6 +22,8 @@ pub const fn content_size_fcs(size: Option<u64>) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::parse::parse_content_size;
+    use super::write::write_content_size;
     use super::*;
 
     #[test]

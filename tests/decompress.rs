@@ -8,8 +8,9 @@ mod common;
 use std::io::{Cursor, Read};
 
 use common::{compressed_frame, raw_frame, raw_frame_with_header, rle_frame, skippable_frame};
-use rustdz::bulk::Decompressor;
-use rustdz::{Decoder, decompress};
+use rustdz::bulk::decompress;
+use rustdz::bulk::decompressor::Decompressor;
+use rustdz::stream::read::Decoder;
 
 #[test]
 fn bulk_decodes_valid_raw_frame() {

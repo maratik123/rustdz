@@ -1,6 +1,6 @@
 //! Huffman decoding.
 
-use crate::Error;
+use crate::error::Error;
 
 /// Bit reader abstraction for Huffman-coded streams.
 pub trait BitReader {

@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use rustdz::decode_all;
+use rustdz::stream::functions::decode_all;
 use sha2::{Digest, Sha256};
 
 fn data_dir() -> PathBuf {

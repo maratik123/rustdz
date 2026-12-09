@@ -1,9 +1,9 @@
-use crate::Error;
 use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
+use crate::error::Error;
 
-mod fse_decode;
+pub mod fse_decode;
 
-pub use fse_decode::parse_huffman_tree;
+use fse_decode::parse_huffman_tree;
 
 /// Literals block type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

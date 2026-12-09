@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::Error;
+use crate::error::Error;
 
 /// Maps an internal `Error` to `std::io::Error`.
 pub(crate) fn map_error_code(err: Error) -> io::Error {

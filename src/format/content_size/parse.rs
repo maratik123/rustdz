@@ -1,4 +1,6 @@
-use crate::Error;
+//! Content size field parsing.
+
+use crate::error::Error;
 
 use super::super::read_fixed_le;
 use super::{FCS_2BYTE_MIN, FCS_4BYTE_MIN};

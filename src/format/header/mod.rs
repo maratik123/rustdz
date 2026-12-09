@@ -1,10 +1,7 @@
 //! Frame header parsing and serialization.
 
-mod parse;
-mod write;
-
-pub use parse::parse_header;
-pub use write::write_header;
+pub mod parse;
+pub mod write;
 
 /// Frame header fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +20,8 @@ pub struct FrameHeader {
 
 #[cfg(test)]
 mod tests {
+    use super::parse::parse_header;
+    use super::write::write_header;
     use super::*;
 
     fn header_non_single(

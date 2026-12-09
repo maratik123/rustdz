@@ -1,7 +1,8 @@
 //! Shared helpers for unit tests. Not public API; only compiled under `#[cfg(test)]`.
 
 use crate::format::checksum::{checksum, write_checksum};
-use crate::format::header::{FrameHeader, write_header};
+use crate::format::header::FrameHeader;
+use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
 
 pub(crate) fn single_segment_header(content: &[u8], with_checksum: bool) -> Vec<u8> {

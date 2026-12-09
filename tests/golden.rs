@@ -95,3 +95,36 @@ fn golden_zero_seq_2b_decodes_via_stream() {
     assert_eq!(out.len(), size);
     assert_eq!(out, b"Hello World!\n");
 }
+
+const BLOCK_128K: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/golden/block-128k.zst"
+));
+
+const BLOCK_128K_SHA256: &str =
+    "672003418993584239ec5c79232de911699178ad820cd3ca9779abbfe7f7ba7d";
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn golden_block_128k_decodes_via_bulk() {
+    let size = Decompressor::upper_bound(BLOCK_128K).expect("content size missing");
+    let out = decompress(BLOCK_128K, size).unwrap();
+    assert_eq!(out.len(), size);
+    assert_eq!(sha256_hex(&out), BLOCK_128K_SHA256);
+}
+
+#[test]
+fn golden_block_128k_decodes_via_stream() {
+    let size = Decompressor::upper_bound(BLOCK_128K).expect("content size missing");
+    let mut d = Decoder::new(Cursor::new(BLOCK_128K)).unwrap();
+    let mut out = Vec::new();
+    d.read_to_end(&mut out).unwrap();
+    assert_eq!(out.len(), size);
+    assert_eq!(sha256_hex(&out), BLOCK_128K_SHA256);
+}

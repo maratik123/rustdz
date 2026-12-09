@@ -10,4 +10,9 @@ mod hash_table;
     not(test),
     expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
 )]
+mod huffman;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "scaffold for Phase 3; no product caller yet")
+)]
 mod match_finding;

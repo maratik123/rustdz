@@ -22,3 +22,40 @@ same commit + same zstd version + same level => same bytes.
 
 `manifest.txt` records, per `.zst` file, the sha256 of the original content and
 of the `.zst` file itself.
+
+## Byte-exact parity fixtures (`parity/`)
+
+Golden `.zst` frames produced by the C reference implementation
+(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded, `ZSTD_c_nbWorkers=1`),
+used by byte-exact parity tests (3.1.10). Generation is deterministic:
+same C source + same compiler/flags => byte-identical frames.
+
+Requirements: git, gcc, python3. `zstd-rs/` is gitignored (not tracked);
+the script copies it into `target/ref-build/` (also gitignored).
+
+Reproduce / regenerate:
+
+```sh
+./scripts/generate-goldens.sh
+```
+
+The script copies the C source into `target/ref-build/`, amalgamates
+`zstd-in.c` via `build/single_file_libs/combine.py`, compiles a generator
+with `gcc -O2`, and writes frames into `tests/data/parity/`.
+
+Matrix (per docs/3.1.7-parity-fixtures.md):
+
+- Levels 0/1/10/22 (default 3) at `W17` (128 KB); multi-block input at `L3`
+  with `W14`/`W17`/`W23`; `L3 × W23` on ~1 MiB large input; `L3 × W17` on
+  empty and single-block input; text payload at `L0/L1/L10/L22`.
+
+Input generation (all deterministic, seeded splitmix64, seed `0x5EED`):
+
+- **empty**: zero bytes.
+- **text payload** (8192 B): repeating sentence with a monotonic counter.
+- **single block** (100 KiB) and **multi-block** (300 KiB): 4 KiB seeded-PRNG
+  block repeated, with a per-block counter in the last 4 bytes of each block.
+- **large** (1 MiB): same repeated-block scheme as multi-block.
+
+Files are self-contained frames (magic + payload); the compressed output
+of ~1 MiB pseudo-random-counter data is far below 1 MiB.

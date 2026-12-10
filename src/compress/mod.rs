@@ -6,10 +6,9 @@
 
 mod block;
 mod btlazy2;
-#[cfg(test)]
 mod btopt_finder;
-#[cfg(test)]
 mod btopt_price;
+mod btopt_sequences;
 mod double_fast;
 mod fast;
 mod frame;

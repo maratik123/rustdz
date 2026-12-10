@@ -7,6 +7,7 @@
 use super::sequences::CompressSeq;
 use crate::error::Error;
 
+use super::btopt_sequences::btopt_sequences;
 use super::btlazy2::btlazy2_sequences;
 use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
@@ -122,7 +123,7 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
         return btlazy2_sequences(data, &params);
     }
     if params.strategy == Strategy::BtOpt {
-        todo!("docs/3.1.8.7-bt-opt.md — pending fix");
+        return btopt_sequences(data, &params);
     }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);

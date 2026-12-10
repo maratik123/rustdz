@@ -210,6 +210,33 @@ impl OptPriceState {
         self.off_code_sum_base_price = weight(self.off_code_sum, opt_level);
     }
 
+    /// Mirrors `ZSTD_updateStats` (noDict): counts the literals of one
+    /// stored sequence plus the literal/match-length / offset-code codes.
+    pub(crate) fn add_sequence_stats(
+        &mut self,
+        literals: &[u8],
+        lit_length: u32,
+        off_base: u32,
+        match_length: u32,
+    ) {
+        if self.compressed_literals {
+            for &b in literals.iter().take(lit_length as usize) {
+                self.lit_freq[b as usize] += 2;
+            }
+            self.lit_sum += lit_length * 2;
+        }
+        let ll_code = llcode(lit_length) as usize;
+        self.lit_length_freq[ll_code] += 1;
+        self.lit_length_sum += 1;
+        let off_code = highbit32(off_base) as usize;
+        self.off_code_freq[off_code] += 1;
+        self.off_code_sum += 1;
+        let ml_base = match_length - MINMATCH;
+        let ml_code = mlcode(ml_base) as usize;
+        self.match_length_freq[ml_code] += 1;
+        self.match_length_sum += 1;
+    }
+
     /// Mirrors the noDict branch of `ZSTD_rescaleFreqs`. First block (when
     /// `lit_length_sum == 0`): inits entropy stats from the source (literals)
     /// plus baseline sequence tables. Subsequent blocks: scale down
@@ -372,18 +399,20 @@ impl PriceTable {
     /// Mirrors the `opt[0]` init + minMatch fill of the forward pass.
     /// `litlen` is the literal run length before the first match. The
     /// `last_pos` is computed from the matches in `set_initial_match_prices`.
+    /// `rep` is the offset history of the stretch (set on `stretches[0]`).
     pub(crate) fn init_first_stretch(
         &mut self,
         litlen: u32,
         state: &OptPriceState,
         opt_level: i32,
         min_match: u32,
+        rep: [u32; 3],
     ) {
         let s = &mut self.stretches[0];
         s.mlen = 0;
         s.litlen = litlen;
         s.price = state.lit_length_price(litlen, opt_level).cast_signed();
-        s.rep = REP_START;
+        s.rep = rep;
 
         for (pos, s) in self
             .stretches
@@ -675,7 +704,7 @@ mod tests {
         let s = dynamic_state(&src, 0);
         let min_match = 5u32;
         let mut table = PriceTable::new();
-        table.init_first_stretch(0, &s, 0, min_match);
+        table.init_first_stretch(0, &s, 0, min_match, REP_START);
         let matches = [Match { off: 10, len: 5 }, Match { off: 12, len: 6 }];
         let last_pos = table.set_initial_match_prices(&matches, min_match, &s, 0);
         // opt[0].price = LL_PRICE(0) = 768
@@ -725,7 +754,7 @@ mod tests {
         let src = [0x61u8; 12];
         let s = dynamic_state(&src, 0);
         let mut table = PriceTable::new();
-        table.init_first_stretch(0, &s, 0, 5);
+        table.init_first_stretch(0, &s, 0, 5, REP_START);
         table.stretch_mut(3).price = 4000;
         table.stretch_mut(3).litlen = 0;
         table.stretch_mut(3).mlen = 0;

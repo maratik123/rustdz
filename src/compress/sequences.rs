@@ -2,12 +2,13 @@
 //!
 //! Faithful port of the C reference `ZSTD_seqToCodes` /
 //! `ZSTD_buildSequencesStatistics` / `ZSTD_selectEncodingType` /
-//! `ZSTD_buildCTable` / `ZSTD_encodeSequences_body` (MEM_64bits, no
+//! `ZSTD_buildCTable` / `ZSTD_encodeSequences_body` (`MEM_64bits`, no
 //! long-offset splits).
 
 use crate::compress::fse::{
-    BitCStream, CState, CTable, build_c_table, bit_cost, encode_symbol, flush_c_state, highbit32,
-    init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table, write_ncount_body,
+    BitCStream, CState, CTable, bit_cost, build_c_table, encode_symbol, flush_c_state, highbit32,
+    init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table,
+    write_ncount_body,
 };
 use crate::error::Error;
 
@@ -25,9 +26,7 @@ const STREAM_ACCUMULATOR_MIN: u32 = 57;
 const MAXLL: usize = 35;
 const MAXOF: usize = 31;
 const MAXML: usize = 52;
-const MAXSEQ: usize = MAXML; // MaxSeq == MAX(MaxLL, MaxML)
 const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
-const FSE_NCOUNTBOUND: usize = 512;
 
 /// LL (literals length) additional-bit counts (RFC 8878 §3.1.1.3.2.1.1).
 pub(crate) const LL_BITS: &[u8] = &[
@@ -58,28 +57,19 @@ pub(crate) const ML_DEFAULT_NORM: &[i16] = &[
 /// If x == 0: Return 0
 /// Else: Return floor(-log2(x / 256) * 256).
 const K_INVERSE_PROBABILITY_LOG_256: &[u32; 256] = &[
-    0, 2048, 1792, 1642, 1536, 1453, 1386, 1329, 1280, 1236, 1197, 1162,
-    1130, 1100, 1073, 1047, 1024, 1001, 980, 960, 941, 923, 906, 889,
-    874, 859, 844, 830, 817, 804, 791, 779, 768, 756, 745, 734,
-    724, 714, 704, 694, 685, 676, 667, 658, 650, 642, 633, 626,
-    618, 610, 603, 595, 588, 581, 574, 567, 561, 554, 548, 542,
-    535, 529, 523, 517, 512, 506, 500, 495, 489, 484, 478, 473,
-    468, 463, 458, 453, 448, 443, 438, 434, 429, 424, 420, 415,
-    411, 407, 402, 398, 394, 390, 386, 382, 377, 373, 370, 366,
-    362, 358, 354, 350, 347, 343, 339, 336, 332, 329, 325, 322,
-    318, 315, 311, 308, 305, 302, 298, 295, 292, 289, 286, 282,
-    279, 276, 273, 270, 267, 264, 261, 258, 256, 253, 250, 247,
-    244, 241, 239, 236, 233, 230, 228, 225, 222, 220, 217, 215,
-    212, 209, 207, 204, 202, 199, 197, 194, 192, 190, 187, 185,
-    182, 180, 178, 175, 173, 171, 168, 166, 164, 162, 159, 157,
-    155, 153, 151, 149, 146, 144, 142, 140, 138, 136, 134, 132,
-    130, 128, 126, 123, 121, 119, 117, 115, 114, 112, 110, 108,
-    106, 104, 102, 100, 98, 96, 94, 93, 91, 89, 87, 85,
-    83, 82, 80, 78, 76, 74, 73, 71, 69, 67, 66, 64,
-    62, 61, 59, 57, 55, 54, 52, 50, 49, 47, 46, 44,
-    42, 41, 39, 37, 36, 34, 33, 31, 30, 28, 26, 25,
-    23, 22, 20, 19, 17, 16, 14, 13, 11, 10, 8, 7,
-    5, 4, 2, 1,
+    0, 2048, 1792, 1642, 1536, 1453, 1386, 1329, 1280, 1236, 1197, 1162, 1130, 1100, 1073, 1047,
+    1024, 1001, 980, 960, 941, 923, 906, 889, 874, 859, 844, 830, 817, 804, 791, 779, 768, 756,
+    745, 734, 724, 714, 704, 694, 685, 676, 667, 658, 650, 642, 633, 626, 618, 610, 603, 595, 588,
+    581, 574, 567, 561, 554, 548, 542, 535, 529, 523, 517, 512, 506, 500, 495, 489, 484, 478, 473,
+    468, 463, 458, 453, 448, 443, 438, 434, 429, 424, 420, 415, 411, 407, 402, 398, 394, 390, 386,
+    382, 377, 373, 370, 366, 362, 358, 354, 350, 347, 343, 339, 336, 332, 329, 325, 322, 318, 315,
+    311, 308, 305, 302, 298, 295, 292, 289, 286, 282, 279, 276, 273, 270, 267, 264, 261, 258, 256,
+    253, 250, 247, 244, 241, 239, 236, 233, 230, 228, 225, 222, 220, 217, 215, 212, 209, 207, 204,
+    202, 199, 197, 194, 192, 190, 187, 185, 182, 180, 178, 175, 173, 171, 168, 166, 164, 162, 159,
+    157, 155, 153, 151, 149, 146, 144, 142, 140, 138, 136, 134, 132, 130, 128, 126, 123, 121, 119,
+    117, 115, 114, 112, 110, 108, 106, 104, 102, 100, 98, 96, 94, 93, 91, 89, 87, 85, 83, 82, 80,
+    78, 76, 74, 73, 71, 69, 67, 66, 64, 62, 61, 59, 57, 55, 54, 52, 50, 49, 47, 46, 44, 42, 41, 39,
+    37, 36, 34, 33, 31, 30, 28, 26, 25, 23, 22, 20, 19, 17, 16, 14, 13, 11, 10, 8, 7, 5, 4, 2, 1,
 ];
 
 /// A sequence ready for encoding: the raw match length equals
@@ -118,14 +108,12 @@ const LL_CODE: [u8; 64] = [
 
 /// ML (match length) codes, mirroring C `ML_Code`.
 const ML_CODE: [u8; 128] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-    32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37,
-    38, 38, 38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39,
-    40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
-    41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
-    42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
-    42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37, 38, 38,
+    38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+    40, 40, 40, 40, 40, 40, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 42, 42,
+    42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+    42, 42, 42, 42, 42, 42,
 ];
 
 /// Mirrors C `ZSTD_LLcode` (litLength > 63 → highbit32 + 19).
@@ -202,12 +190,12 @@ pub(crate) struct SeqStore {
 }
 
 impl SeqStore {
-    pub(crate) fn nb_seq(&self) -> usize {
+    pub(crate) const fn nb_seq(&self) -> usize {
         self.sequences.len()
     }
 }
 
-/// Mirrors C `ZSTD_seqToCodes` (MEM_64bits — longOffsets always 0).
+/// Mirrors C `ZSTD_seqToCodes` (`MEM_64bits` — longOffsets always 0).
 fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
     let nb_seq = store.sequences.len();
     if store.ll_code.len() != nb_seq {
@@ -227,10 +215,12 @@ fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
         }
     }
     if store.long_length_type == LongLengthType::LiteralLength {
-        store.ll_code[store.long_length_pos] = MAXLL as u8;
+        let code = u8::try_from(MAXLL).map_err(|_| Error::InvalidBlock)?;
+        store.ll_code[store.long_length_pos] = code;
     }
     if store.long_length_type == LongLengthType::MatchLength {
-        store.ml_code[store.long_length_pos] = MAXML as u8;
+        let code = u8::try_from(MAXML).map_err(|_| Error::InvalidBlock)?;
+        store.ml_code[store.long_length_pos] = code;
     }
     Ok(())
 }
@@ -244,10 +234,11 @@ const fn use_low_prob_count(nb_seq: usize) -> bool {
 fn entropy_cost(count: &[u32], max: usize, total: usize) -> usize {
     let total = total as u64;
     let mut cost = 0u64;
-    for s in 0..=max {
-        let norm = (256 * u64::from(count[s]) / total) as u32;
-        let norm = if count[s] != 0 && norm == 0 { 1 } else { norm };
-        cost += u64::from(count[s]) * u64::from(K_INVERSE_PROBABILITY_LOG_256[norm as usize]);
+    for &count_s in count.iter().take(max + 1) {
+        let norm_raw = 256 * u64::from(count_s) / total;
+        let norm = u32::try_from(norm_raw).unwrap_or(0);
+        let norm = if count_s != 0 && norm == 0 { 1 } else { norm };
+        cost += u64::from(count_s) * u64::from(K_INVERSE_PROBABILITY_LOG_256[norm as usize]);
     }
     (cost >> 8) as usize
 }
@@ -256,10 +247,15 @@ fn entropy_cost(count: &[u32], max: usize, total: usize) -> usize {
 fn cross_entropy_cost(norm: &[i16], accuracy_log: u32, count: &[u32], max: usize) -> usize {
     let shift = 8 - accuracy_log;
     let mut cost = 0u64;
-    for s in 0..=max {
-        let norm_acc = if norm[s] != -1 { norm[s] as u32 } else { 1 };
+    for (&norm_s, &count_s) in norm.iter().zip(count.iter()).take(max + 1) {
+        let norm_acc = if norm_s == -1 {
+            1u32
+        } else {
+            u32::try_from(norm_s).unwrap_or(0)
+        };
         let norm_256 = norm_acc << shift;
-        cost += u64::from(count[s]) * u64::from(K_INVERSE_PROBABILITY_LOG_256[(norm_256 & 0xFF) as usize]);
+        cost += u64::from(count_s)
+            * u64::from(K_INVERSE_PROBABILITY_LOG_256[(norm_256 & 0xFF) as usize]);
     }
     (cost >> 8) as usize
 }
@@ -275,25 +271,27 @@ fn fse_bit_cost(ct: &CTable, count: &[u32], max: usize) -> Result<usize, Error> 
     init_c_state(&mut state, ct);
     let table_log = u32::from(state.table_log);
     let mut cost = 0u64;
-    for s in 0..=max {
-        let bad_cost = (table_log + 1) << K_ACCURACY_LOG;
-        let bit_cost_val = bit_cost(ct, table_log, s as u32, K_ACCURACY_LOG);
-        if count[s] == 0 {
+    for (s, &count_s) in count.iter().take(max + 1).enumerate() {
+        if count_s == 0 {
             continue;
         }
+        let s32 = u32::try_from(s).map_err(|_| Error::InvalidHuffmanTable)?;
+        let bad_cost = (table_log + 1) << K_ACCURACY_LOG;
+        let bit_cost_val = bit_cost(ct, table_log, s32, K_ACCURACY_LOG);
         if bit_cost_val >= bad_cost {
             return Err(Error::InvalidHuffmanTable);
         }
-        cost += u64::from(count[s]) * u64::from(bit_cost_val);
+        cost += u64::from(count_s) * u64::from(bit_cost_val);
     }
     Ok((cost >> K_ACCURACY_LOG) as usize)
 }
 
-/// Mirrors C `ZSTD_NCountCost` (bit cost of the NCount header, in bits).
+/// Mirrors C `ZSTD_NCountCost` (bit cost of the `NCount` header, in bits).
 fn n_count_cost(count: &[u32], max: usize, nb_seq: usize, fse_log: u32) -> Result<usize, Error> {
     let table_log = optimal_table_log(fse_log, nb_seq, max);
     let use_low_prob = use_low_prob_count(nb_seq);
-    let norm = normalize_count(count, max, nb_seq as u32, table_log, use_low_prob)?;
+    let nb_seq32 = u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?;
+    let norm = normalize_count(count, max, nb_seq32, table_log, use_low_prob)?;
     let wksp = write_ncount_body(&norm, max, table_log)?;
     Ok(wksp.len())
 }
@@ -321,6 +319,7 @@ fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, usize, usize
 }
 
 /// Mirrors C `ZSTD_selectEncodingType`.
+#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
 fn select_encoding_type(
     repeat_mode: &mut RepeatMode,
     count: &[u32],
@@ -341,19 +340,19 @@ fn select_encoding_type(
         }
         return Ok(SymbolEncodingType::Rle);
     }
-    if strategy < 4 /* ZSTD_lazy */ {
+    if strategy < 4
+    /* ZSTD_lazy */
+    {
         if default_allowed {
             const STATIC_FSE_NB_SEQ_MAX: usize = 1000;
-            let mult = 10i32 - i32::try_from(strategy).map_err(|_| Error::InvalidBlock)?;
-            let mult = mult as usize;
             const BASE_LOG: usize = 3;
+            let mult = 10i32 - i32::try_from(strategy).map_err(|_| Error::InvalidBlock)?;
+            let mult = usize::try_from(mult).map_err(|_| Error::InvalidBlock)?;
             let dynamic_fse_nb_seq_min = ((1usize << default_log) * mult) >> BASE_LOG;
             if *repeat_mode == RepeatMode::Valid && nb_seq < STATIC_FSE_NB_SEQ_MAX {
                 return Ok(SymbolEncodingType::Repeat);
             }
-            if nb_seq < dynamic_fse_nb_seq_min
-                || most_frequent < (nb_seq >> (default_log - 1))
-            {
+            if nb_seq < dynamic_fse_nb_seq_min || most_frequent < (nb_seq >> (default_log - 1)) {
                 *repeat_mode = RepeatMode::None;
                 return Ok(SymbolEncodingType::Basic);
             }
@@ -364,13 +363,14 @@ fn select_encoding_type(
         } else {
             usize::MAX
         };
-        let repeat_cost = if *repeat_mode != RepeatMode::None {
-            fse_bit_cost(prev_ctable, count, max).unwrap_or(usize::MAX)
-        } else {
+        let repeat_cost = if *repeat_mode == RepeatMode::None {
             usize::MAX
+        } else {
+            fse_bit_cost(prev_ctable, count, max).unwrap_or(usize::MAX)
         };
         let n_count_cost_val = n_count_cost(count, max, nb_seq, fse_log)?;
-        let compressed_cost = (n_count_cost_val << 3).saturating_add(entropy_cost(count, max, nb_seq));
+        let compressed_cost =
+            (n_count_cost_val << 3).saturating_add(entropy_cost(count, max, nb_seq));
         if basic_cost <= repeat_cost && basic_cost <= compressed_cost {
             *repeat_mode = RepeatMode::None;
             return Ok(SymbolEncodingType::Basic);
@@ -383,14 +383,15 @@ fn select_encoding_type(
     Ok(SymbolEncodingType::Compressed)
 }
 
-/// Mirrors C `ZSTD_buildCTable` (set_rle / set_basic / set_repeat / set_compressed).
+/// Mirrors C `ZSTD_buildCTable` (`set_rle` / `set_basic` / `set_repeat` / `set_compressed`).
 ///
 /// On success, `next` holds the table and `header` is appended with the serialized
-/// table description (1 byte for set_rle, 0 bytes for basic/repeat, the
-/// NCount header for set_compressed).
+/// table description (1 byte for `set_rle`, 0 bytes for basic/repeat, the
+/// `NCount` header for `set_compressed`).
+#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
 fn build_table(
     type_: SymbolEncodingType,
-    count: &mut [u32],
+    count: &[u32],
     max: usize,
     code_table: &[u8],
     nb_seq: usize,
@@ -404,7 +405,7 @@ fn build_table(
 ) -> Result<usize, Error> {
     match type_ {
         SymbolEncodingType::Rle => {
-            let table = rle_c_table(max as u8);
+            let table = rle_c_table(u8::try_from(max).map_err(|_| Error::InvalidBlock)?);
             *next = table;
             if code_table.is_empty() {
                 return Err(Error::InvalidBlock);
@@ -414,7 +415,11 @@ fn build_table(
             Ok(1)
         }
         SymbolEncodingType::Basic => {
-            let table = build_c_table(default_norm, default_max, default_log as u8)?;
+            let table = build_c_table(
+                default_norm,
+                default_max,
+                u8::try_from(default_log).map_err(|_| Error::InvalidBlock)?,
+            )?;
             *next = table;
             header.clear();
             Ok(0)
@@ -440,7 +445,13 @@ fn build_table(
             }
             let table_log = optimal_table_log(fse_log, nb_seq, max);
             let use_low_prob = use_low_prob_count(nb_seq_1);
-            let norm = normalize_count(&count_work, max, nb_seq_1 as u32, table_log, use_low_prob)?;
+            let norm = normalize_count(
+                &count_work,
+                max,
+                u32::try_from(nb_seq_1).map_err(|_| Error::InvalidBlock)?,
+                table_log,
+                use_low_prob,
+            )?;
             let ncount = write_ncount_body(&norm, max, table_log)?;
             let table = build_c_table(&norm, max, table_log)?;
             *next = table;
@@ -451,9 +462,9 @@ fn build_table(
     }
 }
 
-/// Mirrors C `ZSTD_buildSequencesStatistics` (MEM_64bits; writes LL/OF/ML table
+/// Mirrors C `ZSTD_buildSequencesStatistics` (`MEM_64bits`; writes LL/OF/ML table
 /// bodies into `out` and updates `next` tables + repeat modes).
-#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
+#[expect(clippy::too_many_lines, reason = "faithful port of the C function")]
 fn build_sequences_statistics(
     store: &SeqStore,
     nb_seq: usize,
@@ -461,7 +472,15 @@ fn build_sequences_statistics(
     next: &mut FseEntropy,
     strategy: u32,
     out: &mut Vec<u8>,
-) -> Result<(SymbolEncodingType, SymbolEncodingType, SymbolEncodingType, usize), Error> {
+) -> Result<
+    (
+        SymbolEncodingType,
+        SymbolEncodingType,
+        SymbolEncodingType,
+        usize,
+    ),
+    Error,
+> {
     let ll_codes = &store.ll_code;
     let of_codes = &store.of_code;
     let ml_codes = &store.ml_code;
@@ -486,10 +505,9 @@ fn build_sequences_statistics(
     )?;
     next.litlength_repeat_mode = ll_repeat;
     let mut header = Vec::new();
-    let mut counts_work = count.clone();
     let ll_size = build_table(
         ll_type,
-        &mut counts_work,
+        &count,
         max,
         ll_codes,
         nb_seq,
@@ -525,10 +543,9 @@ fn build_sequences_statistics(
     )?;
     next.offcode_repeat_mode = of_repeat;
     let mut header = Vec::new();
-    let mut counts_work = count.clone();
     let of_size = build_table(
         of_type,
-        &mut counts_work,
+        &count,
         max,
         of_codes,
         nb_seq,
@@ -563,10 +580,9 @@ fn build_sequences_statistics(
     )?;
     next.matchlength_repeat_mode = ml_repeat;
     let mut header = Vec::new();
-    let mut counts_work = count.clone();
     let ml_size = build_table(
         ml_type,
-        &mut counts_work,
+        &count,
         max,
         ml_codes,
         nb_seq,
@@ -584,32 +600,6 @@ fn build_sequences_statistics(
     out.extend_from_slice(&header);
 
     Ok((ll_type, of_type, ml_type, last_count_size))
-}
-
-
-/// Repeat mode for huffman tables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HuffmanRepeatMode {
-    None,
-    Valid,
-    Check,
-}
-
-/// Huffman tables state (mirror C `ZSTD_hufCTables_t`).
-#[derive(Debug, Clone)]
-pub(crate) struct HufEntropyState {
-    pub repeat_mode: HuffmanRepeatMode,
-    pub table: crate::compress::huffman::HuffmanTable,
-}
-
-impl Default for HufEntropyState {
-    fn default() -> Self {
-        Self {
-            repeat_mode: HuffmanRepeatMode::None,
-            table: crate::compress::huffman::HuffmanTable::default(),
-
-        }
-    }
 }
 
 /// FSE tables state (mirror C `ZSTD_fseCTables_t`).
@@ -636,9 +626,9 @@ impl Default for FseEntropy {
     }
 }
 
-/// Mirrors C `ZSTD_encodeSequences_body` (MEM_64bits, no longOffsets).
+/// Mirrors C `ZSTD_encodeSequences_body` (`MEM_64bits`, no longOffsets).
 fn encode_sequences_body(
-    store: &mut SeqStore,
+    store: &SeqStore,
     next: &FseEntropy,
     out: &mut Vec<u8>,
 ) -> Result<usize, Error> {
@@ -655,16 +645,34 @@ fn encode_sequences_body(
     let mut of_state = CState::default();
     let mut ll_state = CState::default();
 
-    init_c_state2(&mut ml_state, &next.matchlength_c_table, u32::from(ml_codes[nb_seq - 1]))?;
-    init_c_state2(&mut of_state, &next.offcode_c_table, u32::from(of_codes[nb_seq - 1]))?;
-    init_c_state2(&mut ll_state, &next.litlength_c_table, u32::from(ll_codes[nb_seq - 1]))?;
+    init_c_state2(
+        &mut ml_state,
+        &next.matchlength_c_table,
+        u32::from(ml_codes[nb_seq - 1]),
+    )?;
+    init_c_state2(
+        &mut of_state,
+        &next.offcode_c_table,
+        u32::from(of_codes[nb_seq - 1]),
+    )?;
+    init_c_state2(
+        &mut ll_state,
+        &next.litlength_c_table,
+        u32::from(ll_codes[nb_seq - 1]),
+    )?;
 
     let ll_bits_first = u32::from(LL_BITS[ll_codes[nb_seq - 1] as usize]);
     let ml_bits_first = u32::from(ML_BITS[ml_codes[nb_seq - 1] as usize]);
 
     stream.add_bits(sequences[nb_seq - 1].literals_length, ll_bits_first);
-    stream.add_bits(sequences[nb_seq - 1].match_length.saturating_sub(MINMATCH), ml_bits_first);
-    stream.add_bits(sequences[nb_seq - 1].off_base, u32::from(of_codes[nb_seq - 1]));
+    stream.add_bits(
+        sequences[nb_seq - 1].match_length.saturating_sub(MINMATCH),
+        ml_bits_first,
+    );
+    stream.add_bits(
+        sequences[nb_seq - 1].off_base,
+        u32::from(of_codes[nb_seq - 1]),
+    );
     stream.flush_bits();
 
     for n in (0..nb_seq - 1).rev() {
@@ -675,8 +683,8 @@ fn encode_sequences_body(
         let of_bits = u32::from(of_c);
         let ml_bits = u32::from(ML_BITS[ml_c as usize]);
         encode_symbol(&mut stream, &mut of_state, u32::from(of_c))?;
-        encode_symbol(&mut stream, &mut ml_state, u32::from(ml_c))?;
-        encode_symbol(&mut stream, &mut ll_state, u32::from(ll_c))?;
+        encode_symbol(&mut stream, &mut ml_state, ml_c)?;
+        encode_symbol(&mut stream, &mut ll_state, ll_c)?;
         if of_bits + ml_bits + ll_bits >= 64 - 7 - (LL_FSE_LOG + ML_FSE_LOG + OF_FSE_LOG) {
             stream.flush_bits();
         }
@@ -704,10 +712,10 @@ fn encode_sequences_body(
 /// Mirrors C `ZSTD_entropyCompressSeqStore_internal` sequences section:
 /// nbSeq header + seqHead + per-type table bodies + bitstream.
 ///
-/// Returns (bytes_written, lastCountSize).
-#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
+/// Returns (`bytes_written`, `lastCountSize`).
 pub(crate) fn encode_sequences_section(
     store: &mut SeqStore,
+    // note: `store` is mutated via `seq_to_codes` below
     prev: &FseEntropy,
     next: &mut FseEntropy,
     strategy: u32,
@@ -717,13 +725,13 @@ pub(crate) fn encode_sequences_section(
     if nb_seq < 128 {
         out.push(u8::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?);
     } else if nb_seq < LONGNBSEQ {
-        out.push(((nb_seq >> 8) + 0x80) as u8);
-        out.push((nb_seq & 0xFF) as u8);
+        out.push(u8::try_from((nb_seq >> 8) + 0x80).map_err(|_| Error::InvalidBlock)?);
+        out.push(u8::try_from(nb_seq & 0xFF).map_err(|_| Error::InvalidBlock)?);
     } else {
         out.push(0xFF);
-        let low = (nb_seq - LONGNBSEQ) as u16;
-        out.push((low & 0xFF) as u8);
-        out.push((low >> 8) as u8);
+        let low = u16::try_from(nb_seq - LONGNBSEQ).map_err(|_| Error::InvalidBlock)?;
+        out.push(low.to_le_bytes()[0]);
+        out.push(low.to_le_bytes()[1]);
     }
     if nb_seq == 0 {
         // C: keep the nbSeq header, reuse prev tables, return (nbSeq bytes, 0).

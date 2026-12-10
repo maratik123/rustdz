@@ -503,7 +503,7 @@ pub(crate) struct CState {
 }
 
 impl CTable {
-    pub(crate) fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self {
             table_log: 0,
             max_symbol_value: 0,

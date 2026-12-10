@@ -23,7 +23,7 @@ use crate::error::Error;
 
 /// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`):
 /// `MIN(maxBlockSize, 1 << windowLog)` where the default cap is 128 KiB.
-fn max_block_size(params: &CParams) -> usize {
+const fn max_block_size(params: &CParams) -> usize {
     let mut cap = 131_072usize;
     let window_cap = 1usize << params.window_log;
     if window_cap < cap {

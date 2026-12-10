@@ -606,6 +606,189 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
     Ok(out)
 }
 
+/// Number of distinct symbols present (all entries with count != 0).
+/// Mirrors C `HUF_cardinality`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) fn cardinality(count: &[u32], max_symbol_value: usize) -> u32 {
+    let mut cardinality = 0u32;
+    for &c in count.iter().take(max_symbol_value + 1) {
+        if c != 0 {
+            cardinality += 1;
+        }
+    }
+    cardinality
+}
+
+/// Minimum Huffman table log for a symbol cardinality (`highbit32 + 1`).
+/// Mirrors C `HUF_minTableLog`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) const fn min_table_log(symbol_cardinality: u32) -> u32 {
+    highbit32(symbol_cardinality) + 1
+}
+
+/// Estimated compressed size in bytes for a table over `count`
+/// (`sum(nbBits * count) >> 3`). Mirrors C `HUF_estimateCompressedSize`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) fn estimate_compressed_size(
+    table: &HuffmanTable,
+    count: &[u32],
+    max_symbol_value: usize,
+) -> usize {
+    let mut nb_bits = 0u64;
+    let max_bits = u32::from(table.max_bits);
+    for (n, &count_s) in count.iter().enumerate().take(max_symbol_value + 1) {
+        let w = table.weights[n];
+        if w == 0 {
+            continue;
+        }
+        let nb_bits_sym = max_bits + 1 - u32::from(w);
+        nb_bits += u64::from(nb_bits_sym) * u64::from(count_s);
+    }
+    (nb_bits >> 3) as usize
+}
+
+/// Validates a table against a histogram: the header's maxSymbolValue must be
+/// at least `max_symbol_value`, and every symbol with count != 0 must be tabled.
+/// Mirrors C `HUF_validateCTable`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) fn validate_c_table(
+    table: &HuffmanTable,
+    count: &[u32],
+    max_symbol_value: usize,
+) -> bool {
+    // C returns false when the header maxSymbolValue is smaller than expected.
+    let header_max = table.max_symbol_value().unwrap_or(usize::MAX);
+    if header_max < max_symbol_value {
+        return false;
+    }
+    for (n, &count_s) in count.iter().enumerate().take(max_symbol_value + 1) {
+        if count_s != 0 && table.weights[n] == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Mirrors C `HUF_compressWeights`: encodes the 4-bit weight values into an
+/// FSE-compressed stream appended to `out`.
+///
+/// Returns the number of bytes written. Returns 0 or 1 when the FSE path is
+/// unusable (caller falls back to the raw 4-bit path).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) fn compress_weights(weights: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
+    const MAX_WEIGHTS: usize = 13; // HUF_TABLELOG_MAX + 1
+    const MAX_FSE_TABLELOG_FOR_HUFF_HEADER: u32 = 6;
+
+    let wt_size = weights.len();
+    if wt_size <= 1 {
+        return Ok(0); // Not compressible
+    }
+
+    // Scan input and build symbol stats (mirrors C `HIST_count_simple`).
+    let mut count = vec![0u32; MAX_WEIGHTS];
+    let mut largest_present = 0usize;
+    for &w in weights {
+        let w = usize::from(w);
+        if w >= MAX_WEIGHTS {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        count[w] += 1;
+        if w > largest_present {
+            largest_present = w;
+        }
+    }
+    let mut max_count = 0u32;
+    for &c in &count {
+        if c > max_count {
+            max_count = c;
+        }
+    }
+    if max_count == u32::try_from(wt_size).map_err(|_| Error::InvalidHuffmanTable)? {
+        return Ok(1); // only a single symbol in src: rle
+    }
+    if max_count == 1 {
+        return Ok(0); // each symbol present maximum once: not compressible
+    }
+
+    let table_log = optimal_table_log(MAX_FSE_TABLELOG_FOR_HUFF_HEADER, wt_size, largest_present);
+    let normalized = normalize_count(
+        &count,
+        largest_present,
+        u32::try_from(wt_size).map_err(|_| Error::InvalidHuffmanTable)?,
+        table_log,
+        false,
+    )?;
+    let ncount = write_ncount_body(&normalized, largest_present, table_log)?;
+    let ct = build_c_table(&normalized, largest_present, table_log)?;
+    let fse_bytes = compress_using_c_table(weights, &ct, true)?;
+
+    let h_size = ncount.len() + fse_bytes.len();
+    if h_size == 0 {
+        return Ok(0); // not enough space for compressed data
+    }
+    out.extend_from_slice(&ncount);
+    out.extend_from_slice(&fse_bytes);
+    Ok(h_size)
+}
+
+/// Mirrors C `HUF_compress1X_usingCTable`: 1-stream Huffman-coded block.
+/// Equivalent to `encode_stream` (byte-identical, verified against the
+/// pinned C reference fixture).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) fn compress_1x(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<u8>, Error> {
+    encode_stream(table, symbols)
+}
+
+/// Mirrors C `HUF_compress4X_usingCTable`: 4-stream Huffman-coded block.
+/// Equivalent to `encode_stream_4` (byte-identical, verified against the
+/// pinned C reference fixture).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
+    )
+)]
+pub(crate) fn compress_4x(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<u8>, Error> {
+    encode_stream_4(table, symbols)
+}
+
 /// Builds a canonical Huffman table from the per-symbol histogram.
 ///
 /// # Errors
@@ -947,6 +1130,72 @@ mod tests {
         assert_eq!(encoded_1x, stream_1x);
         let encoded_4x = encode_stream_4(&table, &symbols).unwrap();
         assert_eq!(encoded_4x, stream_4x);
+
+        assert_eq!(compress_1x(&table, &symbols).unwrap(), encoded_1x);
+        assert_eq!(compress_4x(&table, &symbols).unwrap(), encoded_4x);
+    }
+
+    #[test]
+    fn cardinality_counts_present_symbols() {
+        let count = [3u32, 0, 2, 0, 1];
+        assert_eq!(cardinality(&count, 4), 3);
+    }
+
+    #[test]
+    fn min_table_log_is_highbit_plus_one() {
+        assert_eq!(min_table_log(1), 1);
+        assert_eq!(min_table_log(2), 2);
+        assert_eq!(min_table_log(3), 2);
+        assert_eq!(min_table_log(5), 3);
+    }
+
+    #[test]
+    fn estimate_compressed_size_positive_for_present_table() {
+        let mut counts = [0u32; 256];
+        counts[0] = 3;
+        counts[1] = 2;
+        counts[2] = 3;
+        counts[3] = 2;
+        counts[4] = 3;
+        let table = build_table(&counts, 11).unwrap();
+        assert!(estimate_compressed_size(&table, &counts, 4) > 0);
+    }
+
+    #[test]
+    fn validate_c_table_rejects_missing_symbol() {
+        let mut counts = [0u32; 256];
+        counts[0] = 12;
+        counts[1] = 12;
+        let table = build_table(&counts, 11).unwrap();
+        assert!(validate_c_table(&table, &counts, 1));
+
+        let mut missing = counts;
+        missing[2] = 1; // symbol 2 present in counts but has no table weight
+        assert!(!validate_c_table(&table, &missing, 2));
+    }
+
+    #[test]
+    fn compress_weights_rle_marker_and_zero_paths() {
+        let weights = [2u8; 4];
+        let mut out = Vec::new();
+        assert_eq!(compress_weights(&weights, &mut out).unwrap(), 1);
+
+        let weights = [1u8];
+        let mut out = Vec::new();
+        assert_eq!(compress_weights(&weights, &mut out).unwrap(), 0);
+
+        let weights = [1u8, 2, 3];
+        let mut out = Vec::new();
+        assert_eq!(compress_weights(&weights, &mut out).unwrap(), 0);
+    }
+
+    #[test]
+    fn compress_weights_fse_path_produces_bytes() {
+        let weights = [1u8, 1, 2, 2, 3, 3, 4, 4];
+        let mut out = Vec::new();
+        let h_size = compress_weights(&weights, &mut out).unwrap();
+        assert!(h_size > 1);
+        assert_eq!(out.len(), h_size);
     }
 
     #[test]

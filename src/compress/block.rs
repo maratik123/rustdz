@@ -1,11 +1,9 @@
 //! Block building: raw/RLE/compressed selection (Phase 3, subtask 3.1.4).
 //!
-//! A single block caps at 128 KiB regenerated size. Selection rule: raw
-//! (default), RLE (all bytes identical), or compressed (any other data when
-//! it beats the raw encoding).
-
-use super::sequences::CompressSeq;
-use crate::error::Error;
+//! A single block caps at 128 KiB regenerated size. Selection rule: RLE
+//! (all bytes identical), raw (fallback), or compressed (when it beats the
+//! raw encoding). Compressed blocks delegate literals encoding and sequences
+//! encoding to `huffman.rs` and `sequences.rs`.
 
 use super::btlazy2::btlazy2_sequences;
 use super::btopt_sequences::{btopt_sequences, btultra2_sequences};
@@ -18,10 +16,13 @@ use super::lazy::lazy_sequences;
 use super::lazy2::lazy2_sequences;
 use super::match_finding::longest_match;
 use super::params::{CParams, Strategy};
-use super::sequences::encode_sequences;
+use super::sequences::{
+    CompressSeq, FseEntropy, LongLengthType, SeqStore, encode_sequences_section,
+};
+use crate::error::Error;
 
-/// Maximum regenerated size of a single block (C reference: `ZSTD_getBlockSize_deprecated`):
-/// `MIN(maxBlockSize, 1 << windowLog)` where `maxBlockSize` defaults to 128 KiB.
+/// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`):
+/// `MIN(maxBlockSize, 1 << windowLog)` where the default cap is 128 KiB.
 fn max_block_size(params: &CParams) -> usize {
     let mut cap = 131_072usize;
     let window_cap = 1usize << params.window_log;
@@ -51,20 +52,24 @@ pub(crate) fn encode_rle_block(byte: u8, count: u32, last_block: bool) -> Vec<u8
     out
 }
 
-/// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
-fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
-    write_header(table, 131_072)
-}
+/// Minimum source size above which even the default compression attempt runs
+/// (mirrors C `MIN_CBLOCK_SIZE + ZSTD_blockHeaderSize + 2` with MIN_CBLOCK_SIZE=2).
+const MIN_PRESKIP_SIZE: usize = 2 + 3 + 1 + 1;
 
-/// Literals section header: 2 bits kind (2 = compressed), 2 bits size format,
-/// then regenerated/compressed sizes (bit order LSB-first, matching the parser).
-fn literals_header_bytes(regenerated: u32, compressed: u32) -> Result<Vec<u8>, Error> {
+/// Literal section header: 2 bits kind (2 = compressed), 2 bits size_format
+/// (0 = 1-stream, 1 = 4-stream, 2 = 14-bit, 3 = 18-bit), then regenerated and
+/// compressed sizes in LSB-first order (matching the parser).
+fn literals_header_bytes(
+    regenerated: u32,
+    compressed: u32,
+    single_stream: bool,
+) -> Result<Vec<u8>, Error> {
     let (size_format, r_bits, c_bits) = if regenerated < 1024 && compressed < 1024 {
-        (0u32, 10u32, 10u32)
+        (u32::from(!single_stream), 10u32, 10u32)
     } else if regenerated < 16_384 && compressed < 16_384 {
-        (2u32, 14u32, 14u32)
+        (2, 14, 14)
     } else if regenerated < 262_144 && compressed < 262_144 {
-        (3u32, 18u32, 18u32)
+        (3, 18, 18)
     } else {
         return Err(Error::InvalidBlock);
     };
@@ -78,25 +83,12 @@ fn literals_header_bytes(regenerated: u32, compressed: u32) -> Result<Vec<u8>, E
     Ok(bytes[..n_bytes].to_vec())
 }
 
-fn sequences_header_bytes(nb_seq: u32, modes: u8) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    if nb_seq < 128 {
-        out.push(u8::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?);
-    } else if nb_seq < 0x7F00 {
-        let byte = u8::try_from(128 + (nb_seq >> 8)).map_err(|_| Error::InvalidBlock)?;
-        out.push(byte);
-        out.push(u8::try_from(nb_seq & 0xFF).map_err(|_| Error::InvalidBlock)?);
-    } else {
-        out.push(0xFF);
-        let v = nb_seq - 0x7F00;
-        out.push(u8::try_from(v & 0xFF).map_err(|_| Error::InvalidBlock)?);
-        out.push(u8::try_from(v >> 8).map_err(|_| Error::InvalidBlock)?);
-    }
-    out.push(modes);
-    Ok(out)
+/// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
+fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
+    write_header(table, 131_072)
 }
 
-/// Splits `data` into literal runs and sequences using longest-match finding.
+/// Builds the matching-finding sequences and literals for `data`.
 fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     if params.strategy == Strategy::Fast {
         return fast_sequences(data, &params);
@@ -171,63 +163,92 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
     counts
 }
 
-/// Encodes a compressed block. Errors when the literals histogram cannot be
-/// tabled (e.g. a single symbol), which the caller falls back to raw.
-fn encode_compressed(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8>, Error> {
+/// Encodes a compressed block body: literals section (tree header + stream) +
+/// sequences section (nbSeq header + seqHead + per-type table bodies + bitstream).
+///
+/// Errors when the literals histogram cannot be tabled (e.g. a single symbol),
+/// which the caller falls back to raw.
+fn encode_compressed_body(
+    data: &[u8],
+    literals: Vec<u8>,
+    sequences: Vec<CompressSeq>,
+    params: CParams,
+    out: &mut Vec<u8>,
+) -> Result<usize, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
-    let (literals, sequences) = build_sequences(data, params)?;
     let counts = histogram(&literals);
     let table = build_table(&counts, 11)?;
     let tree_header = encode_huffman_tree_header(&table)?;
-    let stream = if literals.len() > 128 {
-        encode_stream_4(&table, &literals)?
-    } else {
+    let single_stream = literals.len() <= 128;
+    let stream = if single_stream {
         encode_stream(&table, &literals)?
+    } else {
+        encode_stream_4(&table, &literals)?
     };
     let compressed_len = tree_header.len() + stream.len();
     let lit_header = literals_header_bytes(
         u32::try_from(literals.len()).map_err(|_| Error::InvalidBlock)?,
         u32::try_from(compressed_len).map_err(|_| Error::InvalidBlock)?,
+        single_stream,
     )?;
-    let encoded_seq = encode_sequences(&sequences)?;
-    let mut body = lit_header;
-    body.extend_from_slice(&tree_header);
-    body.extend_from_slice(&stream);
-    if encoded_seq.nb_seq == 0 {
-        body.push(0);
-    } else {
-        body.extend_from_slice(&sequences_header_bytes(
-            encoded_seq.nb_seq,
-            encoded_seq.modes,
-        )?);
-        body.extend_from_slice(&encoded_seq.src);
-    }
-    if body.len() > max_block_size(&params) {
+
+    let mut store = SeqStore {
+        sequences,
+        ll_code: Vec::new(),
+        of_code: Vec::new(),
+        ml_code: Vec::new(),
+        long_length_type: LongLengthType::None,
+        long_length_pos: 0,
+    };
+    let prev = FseEntropy::default();
+    let mut next = FseEntropy::default();
+    let seq_section_start = out.len();
+    out.extend_from_slice(&lit_header);
+    out.extend_from_slice(&tree_header);
+    out.extend_from_slice(&stream);
+    let _seq_section_len = encode_sequences_section(
+        &mut store,
+        &prev,
+        &mut next,
+        u32::try_from(params.strategy as u8).unwrap_or(0),
+        out,
+    )?;
+    let size = out.len() - seq_section_start;
+    if size > max_block_size(&params) {
         return Err(Error::InvalidBlock);
     }
-    let size = u32::try_from(body.len()).map_err(|_| Error::InvalidBlock)?;
-    let mut block = block_header_bytes(last_block, 2, size);
-    block.extend_from_slice(&body);
-    Ok(block)
+    Ok(size)
 }
 
 /// Encodes one block: raw/RLE/compressed selection.
 fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8>, Error> {
-    if !data.is_empty() && data.iter().all(|&b| b == data[0]) {
+    if data.is_empty() {
+        return Ok(encode_raw_block(data, last_block));
+    }
+    if data.iter().all(|&b| b == data[0]) {
         return Ok(encode_rle_block(
             data[0],
             u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
             last_block,
         ));
     }
-    // Compressed attempt; fall back to raw when it is not smaller.
-    match encode_compressed(data, last_block, params) {
-        Ok(block) => {
+    // C-faithful pre-skip: below the minimum block size, never attempt compression.
+    if data.len() < MIN_PRESKIP_SIZE {
+        return Ok(encode_raw_block(data, last_block));
+    }
+    let (literals, sequences) = build_sequences(data, params)?;
+    let mut body = Vec::new();
+    let compressed = encode_compressed_body(data, literals, sequences, params, &mut body);
+    match compressed {
+        Ok(_) => {
             let raw_len = data.len() + 3;
-            if block.len() < raw_len {
-                Ok(block)
+            let compressed_len = body.len() + 3;
+            if compressed_len < raw_len {
+                let mut out = block_header_bytes(last_block, 2, (body.len()) as u32);
+                out.extend_from_slice(&body);
+                Ok(out)
             } else {
                 Ok(encode_raw_block(data, last_block))
             }
@@ -236,7 +257,8 @@ fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8
     }
 }
 
-/// Splits `data` into <= 128 KiB blocks and encodes each one. The last block is marked.
+/// Splits `data` into <= max_block_size blocks and encodes each one. The last
+/// block is marked. Returns the blocks in order.
 pub(crate) fn build_blocks(data: &[u8], params: CParams) -> Result<Vec<Vec<u8>>, Error> {
     let mut blocks = Vec::new();
     let mut rest = data;

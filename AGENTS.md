@@ -57,6 +57,8 @@ Work TDD: write/port the failing test first, then implement.
 
 Subagents (any kind) are always launched sequentially, never in parallel. Each subagent commits its own work at the end of its task.
 
+If a subagent needs to check how the C implementation behaves (e.g. println-debug), it may copy `zstd-rs/zstd-safe/zstd-sys/zstd` into `target/` and build it there. `target/` is gitignored; do not modify the `zstd-rs/` copy itself.
+
 ## Git workflow
 
 Commit yourself as you work — do not wait for owner permission to commit. Commit after each logically completed change (file/plan step). Never push without explicit owner permission; pushing is the action that requires owner approval.

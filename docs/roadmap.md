@@ -26,7 +26,7 @@ DoD: valid frames decode; round-trip with known vectors.
 
 ## Phase 3: Compression
 
-- [x] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md))
+- [ ] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md)) — in progress: 3.1.8 strategies 1–6 done; BtOpt (3.1.8.7a/b/c) + entropy coding (3.1.8.10a/b/c) pending
 - [x] `compress bulk API` — `compress`, `Compressor`, `compress_bound`, `compression_level_range()`, `DEFAULT_COMPRESSION_LEVEL` ([3.2-compress-bulk.md](3.2-compress-bulk.md))
 - [ ] `compress stream write side` — `Encoder`/`AutoFinishEncoder`/`AutoFlushDecoder`, перенос stub из read side ([3.3-compress-stream.md](3.3-compress-stream.md))
 - [ ] Port tests for compression (compress → decompress round-trip; empty-frame round-trip) ([3.4-tests.md](3.4-tests.md)). Round-trip tests deferred from 2.2 (compression not yet implemented).

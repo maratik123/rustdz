@@ -53,16 +53,23 @@ fn fill_deterministic(n: usize) -> Vec<u8> {
 }
 
 fn fill_text(n: usize) -> Vec<u8> {
-    let mut buf = Vec::new();
+    // Mirrors the C generator (scripts/generate-goldens.sh): full lines are
+    // written with snprintf; a truncated final line writes rem-1 bytes then a
+    // NUL, leaving the remainder zero-filled.
+    let mut buf = vec![0u8; n];
+    let mut pos = 0usize;
     let mut counter = 0usize;
-    while buf.len() < n {
+    while pos < n {
         let s = format!("The quick brown fox jumps over the lazy dog {counter:06}. ");
-        if buf.len() + s.len() > n {
-            let want = n - buf.len();
-            buf.extend_from_slice(&s.as_bytes()[..want]);
+        let rem = n - pos;
+        if s.len() > rem {
+            let write = rem.saturating_sub(1);
+            buf[pos..pos + write].copy_from_slice(&s.as_bytes()[..write]);
+            // NUL + zero padding remainder (memzeroed by the initial vec![0u8; n])
             break;
         }
-        buf.extend_from_slice(s.as_bytes());
+        buf[pos..pos + s.len()].copy_from_slice(s.as_bytes());
+        pos += s.len();
         counter += 1;
     }
     buf
@@ -163,23 +170,27 @@ mod tests {
         }
     }
 
-    fn fixture_len_check(name: &str, data: &[u8], level: i32, window_log: u32) {
-        let golden = std::fs::read(fixture_path().join(name)).unwrap();
-        let ours = encode_frame_with_window(data, false, level, window_log).unwrap();
-        assert_eq!(
-            ours.len(),
-            golden.len(),
-            "{name}: length mismatch (got {} golden {})",
-            ours.len(),
-            golden.len()
-        );
-        assert_eq!(ours, golden, "{name}: bytes differ");
-    }
-
     #[test]
     fn fixture_parity() {
+        let mut failures = Vec::new();
         for f in FIXTURES {
-            fixture_len_check(f.name, &data_for(f.kind), f.level, f.window_log);
+            let ours = encode_frame_with_window(&data_for(f.kind), false, f.level, f.window_log);
+            let golden = std::fs::read(fixture_path().join(f.name)).unwrap();
+            match ours {
+                Ok(bytes) if bytes == golden => {}
+                Ok(bytes) => failures.push(format!(
+                    "{}: length mismatch (got {} golden {})",
+                    f.name,
+                    bytes.len(),
+                    golden.len()
+                )),
+                Err(e) => failures.push(format!("{}: encode failed: {e}", f.name)),
+            }
         }
+        assert!(
+            failures.is_empty(),
+            "parity failures:\n{}",
+            failures.join("\n")
+        );
     }
 }

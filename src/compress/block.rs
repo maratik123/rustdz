@@ -4,13 +4,14 @@
 //! (default), RLE (all bytes identical), or compressed (any other data when
 //! it beats the raw encoding).
 
-use crate::decompress::literals::Sequence;
+use super::sequences::CompressSeq;
 use crate::error::Error;
 
+use super::fast::fast_sequences;
 use super::hash_table::{HashTable, hash_ptr};
 use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4};
 use super::match_finding::longest_match;
-use super::params::CParams;
+use super::params::{CParams, Strategy};
 use super::sequences::encode_sequences;
 
 /// Maximum regenerated size of a single block (C reference: 128 KiB).
@@ -96,7 +97,10 @@ fn sequences_header_bytes(nb_seq: u32, modes: u8) -> Result<Vec<u8>, Error> {
 }
 
 /// Splits `data` into literal runs and sequences using longest-match finding.
-fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Sequence>), Error> {
+fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    if params.strategy == Strategy::Fast {
+        return fast_sequences(data, &params);
+    }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);
     let mut literals = Vec::new();
@@ -118,12 +122,11 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Sequenc
         table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
         if let Some(m) = match_found {
             literals.extend_from_slice(&data[pending_start..pos]);
-            sequences.push(Sequence {
-                literals_length: u32::try_from(pos - pending_start)
-                    .map_err(|_| Error::InvalidBlock)?,
-                offset_value: m.offset,
-                match_length: m.length,
-            });
+            sequences.push(CompressSeq::plain(
+                u32::try_from(pos - pending_start).map_err(|_| Error::InvalidBlock)?,
+                m.offset,
+                m.length,
+            )?);
             pos += m.length as usize;
             pending_start = pos;
         } else {
@@ -252,14 +255,14 @@ mod tests {
                 search_log: 1,
                 min_match: 3,
                 target_length: 0,
-                strategy: crate::compress::params::Strategy::Fast,
+                strategy: Strategy::Greedy,
             },
         )
         .unwrap();
         assert_eq!(literals, b"ABCDEFG");
         assert_eq!(seq.len(), 1);
         assert_eq!(seq[0].literals_length, 6);
-        assert_eq!(seq[0].offset_value, 6);
+        assert_eq!(seq[0].off_base, 6 + 3);
         assert_eq!(seq[0].match_length, 6);
     }
 }

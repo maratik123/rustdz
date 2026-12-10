@@ -5,6 +5,7 @@
 //! supported bulk/stream compression entry points land in Phase 3.2/3.3.
 
 mod block;
+mod fast;
 mod frame;
 mod fse;
 mod hash_table;

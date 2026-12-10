@@ -7,7 +7,6 @@ use crate::compress::fse::{
     BitCStream, CState, CTable, build_c_table, encode_symbol, flush_c_state, highbit32,
     init_c_state2, normalize_count, optimal_table_log, rle_c_table, write_ncount_body,
 };
-use crate::decompress::literals::Sequence;
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_DEFAULT_NORM,
 };
@@ -22,6 +21,33 @@ const LL_DEFAULT_LOG: u8 = 6;
 const OF_DEFAULT_LOG: u8 = 5;
 const ML_DEFAULT_LOG: u8 = 6;
 const DEFAULTMAXOF: u32 = 28;
+/// A sequence ready for encoding: the C-encoded `offBase` value (1..3 for
+/// repcodes, >= 4 for plain offsets) plus the raw match length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompressSeq {
+    pub literals_length: u32,
+    pub off_base: u32,
+    pub match_length: u32,
+}
+
+impl CompressSeq {
+    /// A plain-offset sequence (offBase = offset + 3), mirroring C
+    /// `OFFSET_TO_OFFBASE`.
+    pub(crate) fn plain(literals: u32, offset: u32, match_len: u32) -> Result<Self, Error> {
+        if offset == 0 {
+            return Err(Error::InvalidBlock);
+        }
+        let off_base = offset
+            .checked_add(ZSTD_REP_NUM)
+            .ok_or(Error::InvalidBlock)?;
+        Ok(Self {
+            literals_length: literals,
+            off_base,
+            match_length: match_len,
+        })
+    }
+}
+
 const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
 const STREAM_ACCUMULATOR_MIN: u32 = 57;
 
@@ -197,11 +223,11 @@ pub(crate) struct EncodedSequences {
     reason = "faithful port of C ZSTD_encodeSequences_body; keeping the port linear instead of splitting semantics"
 )]
 ///
-/// Offsets are encoded as full offsets (never repcodes), so decode reproduces
-/// the original offsets without rep-history reliance. Table selection is the
+/// Sequences are encoded with the raw C `offBase` values from the caller
+/// (plain offsets as `offset + 3`, repcodes as 1..3). Table selection is the
 /// "simple heuristics" rule: single-symbol distribution → RLE (or basic when
 /// default tables are allowed and `nb_seq` <= 2); otherwise compressed.
-pub(crate) fn encode_sequences(seq: &[Sequence]) -> Result<EncodedSequences, Error> {
+pub(crate) fn encode_sequences(seq: &[CompressSeq]) -> Result<EncodedSequences, Error> {
     let nb_seq = seq.len();
     if nb_seq == 0 {
         return Ok(EncodedSequences {
@@ -215,11 +241,10 @@ pub(crate) fn encode_sequences(seq: &[Sequence]) -> Result<EncodedSequences, Err
         if s.match_length < MINMATCH {
             return Err(Error::InvalidBlock);
         }
-        if s.offset_value == 0 {
+        if s.off_base == 0 {
             return Err(Error::InvalidBlock);
         }
-        let off_base = s.offset_value + ZSTD_REP_NUM;
-        if highbit32(off_base) >= STREAM_ACCUMULATOR_MIN {
+        if highbit32(s.off_base) >= STREAM_ACCUMULATOR_MIN {
             return Err(Error::InvalidBlock);
         }
         let ml_v = s.match_length - MINMATCH;
@@ -244,11 +269,10 @@ pub(crate) fn encode_sequences(seq: &[Sequence]) -> Result<EncodedSequences, Err
         ll_code[i] = llcode(s.literals_length);
         let ml_v = s.match_length - MINMATCH;
         ml_code[i] = mlcode(ml_v);
-        let off_v = s.offset_value + ZSTD_REP_NUM;
-        of_code[i] = ofcode(off_v);
+        of_code[i] = ofcode(s.off_base);
         ll_base[i] = s.literals_length;
         ml_base[i] = ml_v;
-        off_base[i] = off_v;
+        off_base[i] = s.off_base;
     }
 
     let (ll_type, ll_header, ll_table) = build_table_for(
@@ -362,25 +386,29 @@ pub(crate) fn encode_sequences(seq: &[Sequence]) -> Result<EncodedSequences, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decompress::literals::Sequence;
     use crate::decompress::sequences::decode_sequences;
 
-    fn round_trip(seq: &[Sequence]) {
+    fn round_trip(seq: &[CompressSeq]) {
         let encoded = encode_sequences(seq).expect("encode should succeed");
         let (decoded, _, _) = decode_sequences(&encoded.src, encoded.nb_seq, encoded.modes, None)
             .expect("decode should succeed");
+        let expected: Vec<Sequence> = seq
+            .iter()
+            .map(|s| Sequence {
+                literals_length: s.literals_length,
+                offset_value: s.off_base.saturating_sub(3),
+                match_length: s.match_length,
+            })
+            .collect();
         assert_eq!(
-            decoded,
-            seq.to_vec(),
+            decoded, expected,
             "decode should reproduce the original sequences"
         );
     }
 
-    fn make_seq(lit: u32, off: u32, ml: u32) -> Sequence {
-        Sequence {
-            literals_length: lit,
-            offset_value: off,
-            match_length: ml,
-        }
+    fn make_seq(lit: u32, off: u32, ml: u32) -> CompressSeq {
+        CompressSeq::plain(lit, off, ml).expect("plain seq")
     }
 
     #[test]
@@ -478,7 +506,11 @@ mod tests {
         let seq = vec![make_seq(5, 2, 2)];
         assert!(encode_sequences(&seq).is_err());
         // Zero offset is rejected.
-        let seq = vec![make_seq(5, 0, 3)];
+        let seq = vec![CompressSeq {
+            literals_length: 5,
+            off_base: 0,
+            match_length: 3,
+        }];
         assert!(encode_sequences(&seq).is_err());
     }
 }

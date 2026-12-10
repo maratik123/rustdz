@@ -13,6 +13,7 @@ mod greedy;
 mod hash_table;
 mod huffman;
 mod lazy;
+mod lazy2;
 mod match_finding;
 mod params;
 #[cfg(test)]

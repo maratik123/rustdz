@@ -34,7 +34,7 @@ private_intra_doc_links = "deny"
 [workspace.lints.clippy]
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
-todo = "warn"
+todo = "allow"  # documented todo!() allowed below
 inline_modules = "warn"
 unnecessary_rest_pattern = "warn"
 unimplemented = "warn"

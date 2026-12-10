@@ -40,6 +40,8 @@ Work TDD: write/port the failing test first, then implement.
 - zstd-rs is a read-only reference for API shape and behavior; port its tests rather than copying code.
 - `unsafe` is forbidden (`forbid(unsafe_code)`); no exceptions.
 - No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are `std::io::Error` (as in zstd-rs).
+- `unreachable!(...)` is allowed only with a reason string explaining why the case cannot occur.
+- `todo!(...)` is allowed only with a reason string referencing the `docs/` file of the pending fix (e.g. `todo!("docs/x.y-problem.md — pending fix")`).
 - Exception: the zstd-rs compatibility layer (1.3) may contain panic-versions when the original library panics (e.g. `EncoderDictionary::new`/`copy`). Document with a `# Panics` section; use `#[allow(clippy::panic, clippy::expect_used)]` with a reason comment.
 - Dev-deps (e.g. `proptest`, `criterion`, `rand`) are allowed.
 - Dependency versions follow semver-minimized rules: `0.x.y` is written as `0.x` (e.g. `env_logger = "0.11"`), and `x.y.z` is written as `x` (e.g. `serde = { version = "1", ... }`). The package's own `version` and `rust-version` are exempt.

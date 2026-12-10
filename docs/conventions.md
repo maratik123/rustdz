@@ -16,6 +16,8 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
 
 - `unsafe` is forbidden (`forbid(unsafe_code)`), no exceptions.
 - No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Format-module functions return the public `Error` enum; `std::io::Error` is used only at the zstd-rs compatibility boundary (1.3).
+- `unreachable!(...)` is allowed only with a reason string explaining why the case cannot occur.
+- `todo!(...)` is allowed only with a reason string referencing the `docs/` file of the pending fix (e.g. `todo!("docs/3.1.8.7-bt-opt.md — pending fix")`).
 - Exception: the zstd-rs compatibility layer (1.3) may contain panic-versions when the original library panics (e.g. `EncoderDictionary::new`/`copy`, `DecoderDictionary::new`/`copy`). They must be documented with a `# Panics` section, use `#[allow(clippy::panic, clippy::expect_used)]` with a reason comment, and must not be used in non-compat code.
 - No C/FFI — pure Rust only.
 
@@ -26,7 +28,7 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
   `unused_qualifications = "warn"`, `missing_docs = "warn"`.
 - `rustdoc`: `broken_intra_doc_links = "deny"`, `private_intra_doc_links = "deny"`.
 - `clippy`: `pedantic = warn`, `nursery = warn`, `allow_attributes = warn`,
-  `allow_attributes_without_reason = warn`, `todo = warn`, `inline_modules = warn`,
+  `allow_attributes_without_reason = warn`, `todo = allow` (documented todo!() with docs/ reference), `inline_modules = warn`,
   `unnecessary_rest_pattern = warn`, `unimplemented = warn`, `missing_errors_doc = warn`,
   `missing_panics_doc = warn`, `must_use_candidate = warn`, `module_name_repetitions = allow`,
   `cast_precision_loss = warn`, `option_option = warn`, `items_after_statements = warn`,

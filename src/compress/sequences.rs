@@ -73,7 +73,7 @@ const ML_CODE: [u8; 128] = [
     clippy::cast_possible_truncation,
     reason = "code is at most 60 by construction"
 )]
-const fn llcode(lit_length: u32) -> u8 {
+pub(crate) const fn llcode(lit_length: u32) -> u8 {
     if lit_length > 63 {
         (highbit32(lit_length) + 19) as u8
     } else {
@@ -86,7 +86,7 @@ const fn llcode(lit_length: u32) -> u8 {
     clippy::cast_possible_truncation,
     reason = "code is at most 61 by construction"
 )]
-const fn mlcode(ml_base: u32) -> u8 {
+pub(crate) const fn mlcode(ml_base: u32) -> u8 {
     if ml_base > 127 {
         (highbit32(ml_base) + 36) as u8
     } else {

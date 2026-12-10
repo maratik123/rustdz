@@ -8,6 +8,8 @@ mod block;
 mod btlazy2;
 #[cfg(test)]
 mod btopt_finder;
+#[cfg(test)]
+mod btopt_price;
 mod double_fast;
 mod fast;
 mod frame;

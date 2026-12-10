@@ -4,9 +4,13 @@
 //! `HUF_setMaxHeight` / `HUF_buildCTableFromTree`
 //! (`zstd-rs/zstd-safe/zstd-sys/zstd/lib/compress/huf_compress.c`).
 
+use crate::compress::fse::{
+    build_c_table, compress_using_c_table, normalize_count, optimal_table_log, write_ncount_body,
+};
 use crate::error::Error;
 
 const HUF_TABLELOG_MAX: u8 = 12;
+const HUF_SYMBOLVALUE_MAX: usize = 255;
 const HUF_TABLELOG_DEFAULT: u8 = 11;
 /// First parent-node index (`HUF_SYMBOLVALUE_MAX + 1`).
 const STARTNODE: i32 = 256;
@@ -488,6 +492,108 @@ impl HuffmanTable {
     pub(crate) const fn weights(&self) -> &[u8; 256] {
         &self.weights
     }
+
+    /// Max symbol index with a present weight (C: maxSymbolValue).
+    pub(crate) fn max_symbol_value(&self) -> Option<usize> {
+        self.weights.iter().rposition(|&w| w > 0)
+    }
+}
+
+/// Mirrors C `HUF_writeCTable_wksp` (`maxSymbolValue <= 128` or FSE-compressed path).
+///
+/// Returns the Huffman table description header bytes: either a FSE-compressed
+/// weight stream (`op[0] = hSize`, followed by hSize bytes) or the raw 4-bit
+/// values with `op[0] = 128 + maxSymbolValue - 1`.
+///
+/// # Errors
+/// Returns `InvalidHuffmanTable` if the table cannot be represented (e.g.
+/// maxSymbolValue > 128 with the raw path, or both paths fail).
+pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<Vec<u8>, Error> {
+    const MAX_FSE_TABLELOG_FOR_HUFF_HEADER: u8 = 6;
+    const MAX_WEIGHTS: usize = 13; // HUF_TABLELOG_MAX + 1
+
+    let max_symbol_value = table.max_symbol_value().ok_or(Error::InvalidHuffmanTable)?;
+    if max_symbol_value > HUF_SYMBOLVALUE_MAX {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    if max_dst_size < 1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    // weights[n] for n in 0..maxSymbolValue (C: wksp->huffWeight).
+    // Weight 0 for absent symbols (bitsToWeight[0] = 0).
+    let weights = table.weights();
+
+    // FSE-compressed path.
+    {
+        let mut count = vec![0u32; MAX_WEIGHTS];
+        let mut largest_count = 0u32;
+        for &w in weights.iter().take(max_symbol_value) {
+            let w = usize::from(w);
+            if w > 0 {
+                count[w] += 1;
+            }
+        }
+        let largest_present = count
+            .iter()
+            .rposition(|&c| c > 0)
+            .ok_or(Error::InvalidHuffmanTable)?;
+        for &c in &count {
+            if c > largest_count {
+                largest_count = c;
+            }
+        }
+        let wt_size = max_symbol_value;
+        if wt_size > 1
+            && largest_count > 1
+            && largest_count != u32::try_from(wt_size).map_err(|_| Error::InvalidHuffmanTable)?
+        {
+            let table_log = optimal_table_log(
+                MAX_FSE_TABLELOG_FOR_HUFF_HEADER.into(),
+                wt_size,
+                largest_present,
+            );
+            let normalized = normalize_count(
+                &count,
+                largest_present,
+                u32::try_from(wt_size).map_err(|_| Error::InvalidHuffmanTable)?,
+                table_log,
+                false,
+            )?;
+            let ncount = write_ncount_body(&normalized, largest_present, table_log)?;
+            let ct = build_c_table(&normalized, largest_present, table_log)?;
+            let fse_bytes = compress_using_c_table(&weights[..wt_size], &ct, true)?;
+            // hSize = FSE stream size (ncount header + encoded symbols)
+            let h_size = ncount.len() + fse_bytes.len();
+            if h_size > 1 && h_size < max_symbol_value / 2 {
+                let mut out = Vec::with_capacity(h_size + 1);
+                out.push(u8::try_from(h_size).map_err(|_| Error::InvalidHuffmanTable)?);
+                out.extend_from_slice(&ncount);
+                out.extend_from_slice(&fse_bytes);
+                return Ok(out);
+            }
+        }
+    }
+
+    // Raw 4-bit path.
+    if max_symbol_value > (256 - 128) {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    if max_symbol_value.div_ceil(2) + 1 > max_dst_size {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let mut out = Vec::with_capacity(max_symbol_value.div_ceil(2) + 1);
+    out.push(128 + u8::try_from(max_symbol_value - 1).map_err(|_| Error::InvalidHuffmanTable)?);
+    for n in (0..max_symbol_value).step_by(2) {
+        let w0 = weights[n] << 4;
+        let w1 = if n + 1 < max_symbol_value {
+            weights[n + 1]
+        } else {
+            0
+        } & 0x0F;
+        out.push(w0 | w1);
+    }
+    Ok(out)
 }
 
 /// Builds a canonical Huffman table from the per-symbol histogram.
@@ -781,5 +887,64 @@ mod tests {
             encode_stream(&table, &[123]),
             Err(Error::InvalidHuffmanCode)
         );
+    }
+
+    fn parse_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/huffman/huffman-probe-w17-lit.txt"
+        ));
+        let mut litbytes = None;
+        let mut header = None;
+        let mut stream_1x = None;
+        let mut stream_4x = None;
+        for line in text.lines() {
+            if let Some(hex) = line.strip_prefix("litbytes=") {
+                litbytes = Some(hex_decode(hex));
+            } else if let Some(hex) = line.strip_prefix("header=") {
+                header = Some(hex_decode(hex));
+            } else if let Some(hex) = line.strip_prefix("1x=") {
+                stream_1x = Some(hex_decode(hex));
+            } else if let Some(hex) = line.strip_prefix("4x=") {
+                stream_4x = Some(hex_decode(hex));
+            }
+        }
+        let litbytes = litbytes.unwrap();
+        let header = header.unwrap();
+        let stream_1x = stream_1x.unwrap();
+        let stream_4x = stream_4x.unwrap();
+        (litbytes, header, stream_1x, stream_4x)
+    }
+
+    fn hex_decode(hex: &str) -> Vec<u8> {
+        let hex = hex.split_whitespace().collect::<Vec<_>>().join("");
+        let mut out = Vec::with_capacity(hex.len() / 2);
+        let mut chars = hex.chars();
+        while let (Some(hi), Some(lo)) = (chars.next(), chars.next()) {
+            let hi = hi.to_digit(16).unwrap();
+            let lo = lo.to_digit(16).unwrap();
+            out.push(u8::try_from((hi << 4) | lo).unwrap());
+        }
+        out
+    }
+
+    #[test]
+    fn pinned_block_streams_match_c_reference() {
+        let (symbols, _header, stream_1x, stream_4x) = parse_fixture();
+        let counts = counts_from(&symbols);
+        let table = build_table(&counts, 11).unwrap();
+        let encoded_1x = encode_stream(&table, &symbols).unwrap();
+        assert_eq!(encoded_1x, stream_1x);
+        let encoded_4x = encode_stream_4(&table, &symbols).unwrap();
+        assert_eq!(encoded_4x, stream_4x);
+    }
+
+    #[test]
+    fn pinned_block_header_matches_c_reference() {
+        let (symbols, header, _s1x, _s4x) = parse_fixture();
+        let counts = counts_from(&symbols);
+        let table = build_table(&counts, 11).unwrap();
+        let hdr = write_header(&table, 4096).unwrap();
+        assert_eq!(hdr, header);
     }
 }

@@ -28,7 +28,7 @@ pub(crate) const fn highbit32(val: u32) -> u32 {
 fn min_table_log(src_size: usize, max_symbol_value: usize) -> u32 {
     let min_bits_src = highbit32(src_size as u32) + 1;
     let min_bits_symbols = highbit32(max_symbol_value as u32) + 2;
-    min_bits_src.max(min_bits_symbols)
+    min_bits_src.min(min_bits_symbols)
 }
 
 /// Mirrors C `FSE_optimalTableLog` (minus = 2).
@@ -622,6 +622,17 @@ impl BitCStream {
         self.container >>= nb_bytes * 8;
     }
 
+    /// Mirrors C `BIT_flushBitsFast`: like `flush_bits`, but does not clamp
+    /// `ptr` to `end_ptr` (used when the buffer bound is already proven).
+    pub(crate) fn flush_bits_unchecked(&mut self) {
+        let nb_bytes = (usize::from(self.bit_pos)) >> 3;
+        let bytes = self.container.to_le_bytes();
+        self.out[self.ptr..self.ptr + 8].copy_from_slice(&bytes);
+        self.ptr += nb_bytes;
+        self.bit_pos = u8::try_from(usize::from(self.bit_pos) - nb_bytes * 8).unwrap_or(0);
+        self.container >>= nb_bytes * 8;
+    }
+
     /// Mirrors C `BIT_closeCStream`, returning the stream size in bytes.
     ///
     /// Mirrors C overflow semantics: returns `Error::Unsupported` when the stream
@@ -640,5 +651,81 @@ impl BitCStream {
     /// byte (uncommitted bits, including the endMark) when present.
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.out[..self.ptr + usize::from(self.bit_pos > 0)]
+    }
+}
+
+/// Mirrors C `FSE_compress_usingCTable_generic` (`sizeof(bitContainer)*8`
+/// is 64 on this target, so the 4-encoding and join-to-mod-4 branches are
+/// always taken; the safe/unchecked flush writer is selected by `fast`).
+///
+/// Returns the compressed byte stream; 0 bytes when `src.len() <= 2` (as in C).
+pub(crate) fn compress_using_c_table(
+    src: &[u8],
+    ct: &CTable,
+    fast: bool,
+) -> Result<Vec<u8>, Error> {
+    let src_size = src.len();
+    if src_size <= 2 {
+        return Ok(Vec::new());
+    }
+    // Mirrors C `FSE_BLOCKBOUND(srcSize)`.
+    let bound = src_size + (src_size >> 7) + 4 + 8;
+    let mut stream = BitCStream::new(bound)?;
+    let mut c_state1 = CState::default();
+    let mut c_state2 = CState::default();
+
+    let mut ip = src_size; // index of the next symbol to consume (from the back)
+    #[expect(
+        clippy::branches_sharing_code,
+        reason = "C's control flow mirrors the odd/even srcSize fork"
+    )]
+    if src_size & 1 != 0 {
+        ip -= 1;
+        init_c_state2(&mut c_state1, ct, u32::from(src[ip]))?;
+        ip -= 1;
+        init_c_state2(&mut c_state2, ct, u32::from(src[ip]))?;
+        ip -= 1;
+        encode_symbol(&mut stream, &mut c_state1, u32::from(src[ip]))?;
+        flush_stream(&mut stream, fast);
+    } else {
+        ip -= 1;
+        init_c_state2(&mut c_state2, ct, u32::from(src[ip]))?;
+        ip -= 1;
+        init_c_state2(&mut c_state1, ct, u32::from(src[ip]))?;
+    }
+
+    let src_size_remaining = src_size - 2;
+    if src_size_remaining & 2 != 0 {
+        // JOIN-to-mod-4 block (64-bit always true).
+        encode_symbol(&mut stream, &mut c_state2, u32::from(src[ip - 1]))?;
+        ip -= 1;
+        encode_symbol(&mut stream, &mut c_state1, u32::from(src[ip - 1]))?;
+        ip -= 1;
+        flush_stream(&mut stream, fast);
+    }
+
+    while ip > 0 {
+        encode_symbol(&mut stream, &mut c_state2, u32::from(src[ip - 1]))?;
+        ip -= 1;
+        encode_symbol(&mut stream, &mut c_state1, u32::from(src[ip - 1]))?;
+        ip -= 1;
+        encode_symbol(&mut stream, &mut c_state2, u32::from(src[ip - 1]))?;
+        ip -= 1;
+        encode_symbol(&mut stream, &mut c_state1, u32::from(src[ip - 1]))?;
+        ip -= 1;
+        flush_stream(&mut stream, fast);
+    }
+
+    flush_c_state(&mut stream, &c_state2);
+    flush_c_state(&mut stream, &c_state1);
+    let total_size = stream.close_stream()?;
+    Ok(stream.bytes()[..total_size].to_vec())
+}
+
+fn flush_stream(stream: &mut BitCStream, fast: bool) {
+    if fast {
+        stream.flush_bits_unchecked();
+    } else {
+        stream.flush_bits();
     }
 }

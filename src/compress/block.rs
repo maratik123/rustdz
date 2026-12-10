@@ -13,7 +13,7 @@ use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
-use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4};
+use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4, write_header};
 use super::lazy::lazy_sequences;
 use super::lazy2::lazy2_sequences;
 use super::match_finding::longest_match;
@@ -43,23 +43,9 @@ pub(crate) fn encode_rle_block(byte: u8, count: u32, last_block: bool) -> Vec<u8
     out
 }
 
+/// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
 fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
-    // Direct mode: writes weights for symbols 0..o_size-1; the highest non-zero
-    // symbol is implied at index o_size (C: op[0] = 128 + maxSymbolValue - 1).
-    let Some(o_size) = table.weights().iter().rposition(|&w| w > 0) else {
-        return Err(Error::InvalidHuffmanTable);
-    };
-    if o_size > 128 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let mut out = vec![u8::try_from(127 + o_size).map_err(|_| Error::InvalidHuffmanTable)?];
-    let weights = table.weights();
-    for chunk in weights[..o_size].chunks(2) {
-        let w0 = chunk[0] << 4;
-        let w1 = chunk.get(1).copied().unwrap_or(0) & 0x0F;
-        out.push(w0 | w1);
-    }
-    Ok(out)
+    write_header(table, MAX_BLOCK_SIZE)
 }
 
 /// Literals section header: 2 bits kind (2 = compressed), 2 bits size format,

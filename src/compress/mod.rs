@@ -9,6 +9,7 @@ mod double_fast;
 mod fast;
 mod frame;
 mod fse;
+mod greedy;
 mod hash_table;
 mod huffman;
 mod match_finding;

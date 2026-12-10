@@ -9,6 +9,7 @@ use crate::error::Error;
 
 use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
+use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
 use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4};
 use super::match_finding::longest_match;
@@ -104,6 +105,9 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
     }
     if params.strategy == Strategy::DFast {
         return double_fast_sequences(data, &params);
+    }
+    if params.strategy == Strategy::Greedy {
+        return greedy_sequences(data, &params);
     }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);
@@ -259,7 +263,7 @@ mod tests {
                 search_log: 1,
                 min_match: 3,
                 target_length: 0,
-                strategy: Strategy::Greedy,
+                strategy: Strategy::Lazy,
             },
         )
         .unwrap();

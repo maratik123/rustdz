@@ -25,7 +25,7 @@ impl Splitmix {
     }
 }
 
-fn fill_deterministic(n: usize) -> Vec<u8> {
+pub(crate) fn fill_deterministic(n: usize) -> Vec<u8> {
     let mut rng = Splitmix::new();
     let mut block = [0u8; 4096];
     for i in (0..4096).step_by(8) {

@@ -7,6 +7,7 @@
 use super::sequences::CompressSeq;
 use crate::error::Error;
 
+use super::btlazy2::btlazy2_sequences;
 use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
@@ -116,6 +117,9 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
     }
     if params.strategy == Strategy::Lazy2 {
         return lazy2_sequences(data, &params);
+    }
+    if params.strategy == Strategy::BtLazy2 {
+        return btlazy2_sequences(data, &params);
     }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);

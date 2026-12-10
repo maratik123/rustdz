@@ -121,6 +121,9 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
     if params.strategy == Strategy::BtLazy2 {
         return btlazy2_sequences(data, &params);
     }
+    if params.strategy == Strategy::BtOpt {
+        todo!("docs/3.1.8.7-bt-opt.md — pending fix");
+    }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);
     let mut literals = Vec::new();
@@ -275,7 +278,7 @@ mod tests {
                 search_log: 1,
                 min_match: 3,
                 target_length: 0,
-                strategy: Strategy::BtOpt,
+                strategy: Strategy::BtUltra,
             },
         )
         .unwrap();

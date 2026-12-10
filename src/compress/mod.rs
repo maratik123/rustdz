@@ -6,6 +6,8 @@
 
 mod block;
 mod btlazy2;
+#[cfg(test)]
+mod btopt_finder;
 mod double_fast;
 mod fast;
 mod frame;

@@ -1,0 +1,513 @@
+//! DUBT all-matches finder — faithful port of the C reference
+//! `ZSTD_selectBtGetAllMatches` / `ZSTD_btGetAllMatches_internal` (`zstd_opt.c`,
+//! noDict only).
+//!
+//! Unlike `btlazy2` (best-match), this returns **all** matches with lens >= minMatch:
+//! positions are inserted into a binary tree over `chainTable` (`insert_bt1`
+//! via `update_tree`), then the tree is searched (`insert_bt_and_get_all_matches`)
+//! with the repcode candidate checked first.
+//!
+//! Position bookkeeping mirrors the C reference's referential: position 2 is the
+//! first byte of the source (`ZSTD_WINDOW_START_INDEX` = 2); data index `i` is
+//! the C position `i + 2`. Internally callers pass `i` (data index); all tree
+//! comparisons happen in C referential.
+//!
+//! Scope: noDict only, HC3 path skipped (mls >= 4). `mls` = clamp(minMatch, 3, 6).
+
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+)]
+
+use super::greedy::{REP_NUM, count_match, offset_to_offbase, read_le32};
+use super::hash_table::hash_ptr;
+use super::params::CParams;
+
+/// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
+const WINDOW_START_INDEX: usize = 2;
+
+/// Mirrors `ZSTD_OPT_NUM` (1 << 12).
+const ZSTD_OPT_NUM: usize = 1 << 12;
+
+/// Mirrors `ZSTD_readMINMATCH(memPtr, 4)` (minMatch == 4 for mls != 3).
+fn read_min_match(data: &[u8], index: usize, min_match: u32) -> u32 {
+    match min_match {
+        3 => read_le32(data, index) << 8,
+        _ => read_le32(data, index),
+    }
+}
+
+/// Mirrors `ZSTD_getLowestMatchIndex` (noDict, loadedDictEnd == 0).
+const fn get_lowest_match_index(curr_c: usize, low_limit: usize, window_log: u32) -> usize {
+    let max_distance = 1usize << window_log;
+    if curr_c - low_limit > max_distance {
+        curr_c - max_distance
+    } else {
+        low_limit
+    }
+}
+
+/// A match found by the finder: `off` is an offBase (`OFFSET_TO_OFFBASE` /
+/// `REPCODE_TO_OFFBASE`) and `len` is the match length in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FoundMatch {
+    pub off: u32,
+    pub len: u32,
+}
+
+/// State shared between tree insertion and search (noDict).
+pub(crate) struct BtOptFinder<'a> {
+    data: &'a [u8],
+    hash_log: u32,
+    chain_log: u32,
+    window_log: u32,
+    search_log: u32,
+    target_length: u32,
+    hash_table: Vec<u32>,
+    chain_table: Vec<u32>,
+    next_to_update: usize, // C referential: data index + WINDOW_START_INDEX
+}
+
+impl<'a> BtOptFinder<'a> {
+    pub(crate) fn new(data: &'a [u8], params: &CParams) -> Self {
+        let hash_table = vec![0u32; 1usize << params.hash_log];
+        let chain_table = vec![0u32; 1usize << params.chain_log];
+        Self {
+            data,
+            hash_log: params.hash_log,
+            chain_log: params.chain_log,
+            window_log: params.window_log,
+            search_log: params.search_log,
+            target_length: params.target_length,
+            hash_table,
+            chain_table,
+            next_to_update: WINDOW_START_INDEX,
+        }
+    }
+
+    /// Data-relative next tree position to insert (0 = first byte).
+    #[cfg(test)]
+    pub(crate) const fn next_to_update_data_relative(&self) -> usize {
+        self.next_to_update.saturating_sub(WINDOW_START_INDEX)
+    }
+
+    const fn bt_mask(&self) -> usize {
+        (1usize << (self.chain_log - 1)) - 1
+    }
+
+    /// Mirrors C `ZSTD_insertBt1` for the noDict case. `pos_c` is the position
+    /// being inserted (C referential), `target_c` the C referential target (the
+    /// position updateTree is filling up to), `i_limit` the data-relative end
+    /// of the buffer, `mls` the matchfinder class. Returns the number of
+    /// positions to skip (`idx += forward`).
+    fn insert_bt1(&mut self, pos_c: usize, target_c: usize, i_limit: usize, mls: u32) -> usize {
+        let data = self.data;
+        let bt_mask = self.bt_mask();
+        let bt_low = pos_c.saturating_sub(bt_mask);
+        let data_idx = pos_c - WINDOW_START_INDEX;
+        let h = hash_ptr(&data[data_idx..], self.hash_log, mls) as usize;
+        let mut match_index = self.hash_table[h] as usize;
+        let mut common_smaller = 0usize;
+        let mut common_larger = 0usize;
+        // windowLow is based on target (fill-to-target requirement)
+        let window_low = get_lowest_match_index(target_c, WINDOW_START_INDEX, self.window_log);
+        // C referential: curr+8+1
+        let mut match_end_idx = pos_c as u32 + 8 + 1;
+        let mut best_length = 8usize;
+        let mut nb_compares = 1usize << self.search_log;
+
+        self.hash_table[h] = pos_c as u32;
+
+        let mut smaller_ptr = 2 * (pos_c & bt_mask);
+        let mut larger_ptr = smaller_ptr + 1;
+        let mut smaller_dummy = false;
+        let mut larger_dummy = false;
+
+        while nb_compares > 0 && match_index >= window_low {
+            nb_compares -= 1;
+            let next_ptr = 2 * (match_index & bt_mask);
+            let mut match_length = common_smaller.min(common_larger);
+            let match_idx = match_index - WINDOW_START_INDEX;
+            match_length += count_match(
+                data,
+                data_idx + match_length,
+                match_idx + match_length,
+                i_limit,
+            );
+
+            if match_length > best_length {
+                best_length = match_length;
+                if match_length > match_end_idx.saturating_sub(match_index as u32) as usize {
+                    match_end_idx = match_index as u32 + match_length as u32;
+                }
+            }
+
+            if data_idx + match_length == i_limit {
+                break;
+            }
+
+            let byte_ip = data.get(data_idx + match_length).copied().unwrap_or(0);
+            let byte_match = data.get(match_idx + match_length).copied().unwrap_or(0);
+            if byte_match < byte_ip {
+                // match smaller than current
+                self.chain_table[smaller_ptr] = match_index as u32;
+                common_smaller = match_length;
+                if match_index <= bt_low {
+                    smaller_dummy = true;
+                    break;
+                }
+                smaller_ptr = next_ptr + 1;
+                match_index = self.chain_table[next_ptr + 1] as usize;
+            } else {
+                // match larger than current
+                self.chain_table[larger_ptr] = match_index as u32;
+                common_larger = match_length;
+                if match_index <= bt_low {
+                    larger_dummy = true;
+                    break;
+                }
+                larger_ptr = next_ptr;
+                match_index = self.chain_table[next_ptr] as usize;
+            }
+        }
+
+        if !smaller_dummy {
+            self.chain_table[smaller_ptr] = 0;
+        }
+        if !larger_dummy {
+            self.chain_table[larger_ptr] = 0;
+        }
+
+        let positions = if best_length > 384 {
+            192usize.min(best_length - 384)
+        } else {
+            0
+        };
+        let forward = match_end_idx.saturating_sub((pos_c as u32) + 8) as usize;
+        forward.max(positions)
+    }
+
+    /// Mirrors C `ZSTD_updateTree_internal` (noDict). Fills the tree up to
+    /// (not including) `target` (data-relative).
+    fn update_tree(&mut self, target: usize, i_limit: usize, mls: u32) {
+        let target_c = target + WINDOW_START_INDEX;
+        let mut idx = self.next_to_update;
+        while idx < target_c {
+            let forward = self.insert_bt1(idx, target_c, i_limit, mls);
+            idx += forward.max(1);
+        }
+        self.next_to_update = target_c;
+    }
+
+    /// Mirrors C `ZSTD_insertBtAndGetAllMatches` (noDict, mls != 3). `ip_idx`
+    /// is the data index being searched; `i_limit` is the data-relative buffer
+    /// end. Returns the found matches (off = offBase, len in bytes); may early
+    /// return without updating `next_to_update`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "faithful port of ZSTD_insertBtAndGetAllMatches"
+    )]
+    fn insert_bt_and_get_all_matches(
+        &mut self,
+        ip_idx: usize,
+        i_limit: usize,
+        rep: [u32; REP_NUM as usize],
+        ll0: u32,
+        length_to_beat: u32,
+        mls: u32,
+    ) -> (Vec<FoundMatch>, usize) {
+        let data = self.data;
+        let bt_mask = self.bt_mask();
+        let curr = ip_idx + WINDOW_START_INDEX;
+        let min_match = if mls == 3 { 3 } else { 4 };
+        let sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
+        let h = hash_ptr(&data[ip_idx..], self.hash_log, mls) as usize;
+        let mut match_index = self.hash_table[h] as usize;
+        let bt_low = curr.saturating_sub(bt_mask);
+        let window_low = get_lowest_match_index(curr, WINDOW_START_INDEX, self.window_log);
+        let match_low = if window_low == 0 { 1 } else { window_low };
+        let smaller_ptr = 2 * (curr & bt_mask);
+        let larger_ptr = smaller_ptr + 1;
+        let mut match_end_idx = curr as u32 + 8 + 1;
+        let mut mnum = 0usize;
+        let mut nb_compares = 1usize << self.search_log;
+        let mut common_smaller = 0usize;
+        let mut common_larger = 0usize;
+        let mut best_length = length_to_beat.saturating_sub(1) as usize;
+        let mut matches = Vec::new();
+
+        // repcode check first
+        {
+            let last_r = REP_NUM as usize + ll0 as usize;
+            let mut rep_code = ll0 as usize;
+            while rep_code < last_r {
+                let rep_offset = if rep_code as u32 == REP_NUM {
+                    rep[0].saturating_sub(1)
+                } else {
+                    rep[rep_code]
+                };
+                let rep_index = curr.saturating_sub(rep_offset as usize);
+                // intentional unsigned semantics: repOffset-1 < curr-dictLimit
+                let rep_len = if ((rep_offset.wrapping_sub(1)) as usize)
+                    < curr.saturating_sub(WINDOW_START_INDEX)
+                    && rep_index >= window_low
+                    && read_min_match(data, ip_idx, min_match)
+                        == read_min_match(
+                            data,
+                            ip_idx.saturating_sub(rep_offset as usize),
+                            min_match,
+                        ) {
+                    count_match(
+                        data,
+                        ip_idx + min_match as usize,
+                        ip_idx + min_match as usize - rep_offset as usize,
+                        i_limit,
+                    ) + min_match as usize
+                } else {
+                    0 // noDict: the else branch leaves rep_len = 0
+                };
+                if rep_len > best_length {
+                    best_length = rep_len;
+                    matches.push(FoundMatch {
+                        off: (rep_code - ll0 as usize + 1) as u32,
+                        len: rep_len as u32,
+                    });
+                    mnum += 1;
+                    if rep_len > sufficient_len || ip_idx + rep_len == i_limit {
+                        return (matches, mnum);
+                    }
+                }
+                rep_code += 1;
+            }
+        }
+
+        // HC3 path skipped (mls != 3)
+        // hashTable[h] = curr (Update Hash Table)
+        self.hash_table[h] = curr as u32;
+
+        let mut smaller_ptr = smaller_ptr;
+        let mut larger_ptr = larger_ptr;
+        let mut smaller_dummy = false;
+        let mut larger_dummy = false;
+
+        while nb_compares > 0 && match_index >= match_low {
+            nb_compares -= 1;
+            let next_ptr = 2 * (match_index & bt_mask);
+            let mut match_length = common_smaller.min(common_larger);
+            let match_idx = match_index - WINDOW_START_INDEX;
+            match_length += count_match(
+                data,
+                ip_idx + match_length,
+                match_idx + match_length,
+                i_limit,
+            );
+
+            if match_length > best_length {
+                if match_length > match_end_idx.saturating_sub(match_index as u32) as usize {
+                    match_end_idx = match_index as u32 + match_length as u32;
+                }
+                best_length = match_length;
+                matches.push(FoundMatch {
+                    off: offset_to_offbase((curr - match_index) as u32),
+                    len: match_length as u32,
+                });
+                mnum += 1;
+                if match_length > ZSTD_OPT_NUM || ip_idx + match_length == i_limit {
+                    break;
+                }
+            }
+
+            let byte_ip = data.get(ip_idx + match_length).copied().unwrap_or(0);
+            let byte_match = data.get(match_idx + match_length).copied().unwrap_or(0);
+            if byte_match < byte_ip {
+                // match smaller than current
+                self.chain_table[smaller_ptr] = match_index as u32;
+                common_smaller = match_length;
+                if match_index <= bt_low {
+                    smaller_dummy = true;
+                    break;
+                }
+                smaller_ptr = next_ptr + 1;
+                match_index = self.chain_table[next_ptr + 1] as usize;
+            } else {
+                // match larger than current
+                self.chain_table[larger_ptr] = match_index as u32;
+                common_larger = match_length;
+                if match_index <= bt_low {
+                    larger_dummy = true;
+                    break;
+                }
+                larger_ptr = next_ptr;
+                match_index = self.chain_table[next_ptr] as usize;
+            }
+        }
+
+        if !smaller_dummy {
+            self.chain_table[smaller_ptr] = 0;
+        }
+        if !larger_dummy {
+            self.chain_table[larger_ptr] = 0;
+        }
+
+        self.next_to_update = match_end_idx
+            .saturating_sub(8)
+            .max(WINDOW_START_INDEX as u32) as usize;
+        (matches, mnum)
+    }
+
+    /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
+    /// data-relative buffer end (`iend` in C).
+    pub(crate) fn get_all_matches(
+        &mut self,
+        ip_idx: usize,
+        i_limit: usize,
+        rep: [u32; REP_NUM as usize],
+        ll0: u32,
+        length_to_beat: u32,
+        mls: u32,
+    ) -> Vec<FoundMatch> {
+        let curr = ip_idx + WINDOW_START_INDEX;
+        if curr < self.next_to_update {
+            return Vec::new(); // skipped area
+        }
+        self.update_tree(ip_idx, i_limit, mls);
+        let (matches, _mnum) =
+            self.insert_bt_and_get_all_matches(ip_idx, i_limit, rep, ll0, length_to_beat, mls);
+        matches
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::params::Strategy;
+    use super::super::parity_fixtures::fill_deterministic;
+    use super::*;
+
+    /// Block size used by the W17 fixture (128 KiB).
+    const BLOCK_BYTES: usize = 131_072;
+
+    const FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/btopt/btopt-w17.txt"
+    ));
+
+    struct ExpectedBlock {
+        pos: usize,
+        ll0: u32,
+        rep: [u32; REP_NUM as usize],
+        length_to_beat: u32,
+        matches: Vec<(u32, u32)>,
+        next_to_update: usize,
+    }
+
+    fn fixture_params() -> CParams {
+        CParams {
+            window_log: 17,
+            chain_log: 15,
+            hash_log: 16,
+            search_log: 2,
+            min_match: 5,
+            target_length: 0,
+            strategy: Strategy::BtOpt,
+        }
+    }
+
+    fn parse_fixture() -> Vec<ExpectedBlock> {
+        let mut blocks = Vec::new();
+        let mut current: Option<ExpectedBlock> = None;
+        for raw in FIXTURE.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("pos=") {
+                if let Some(prev) = current.take() {
+                    blocks.push(prev);
+                }
+                current = Some(ExpectedBlock {
+                    pos: rest.parse().expect("fixture pos parses"),
+                    ll0: 0,
+                    rep: [1, 4, 8],
+                    length_to_beat: 4,
+                    matches: Vec::new(),
+                    next_to_update: 0,
+                });
+                continue;
+            }
+            let Some(ref mut blk) = current.as_mut() else {
+                continue;
+            };
+            if let Some(rest) = line.strip_prefix("ll0=") {
+                blk.ll0 = rest.parse().expect("fixture ll0 parses");
+            } else if let Some(rest) = line.strip_prefix("rep=") {
+                let parts: Vec<&str> = rest.split(',').collect();
+                assert_eq!(parts.len(), 3, "fixture rep has 3 values");
+                for (i, parts_i) in parts.into_iter().enumerate() {
+                    blk.rep[i] = parts_i.parse().expect("fixture rep value parses");
+                }
+            } else if let Some(rest) = line.strip_prefix("len=") {
+                blk.length_to_beat = rest.parse().expect("fixture lengthToBeat parses");
+            } else if let Some(rest) = line.strip_prefix("match off=") {
+                let mut parts = rest.split(" len=");
+                let off: u32 = parts
+                    .next()
+                    .expect("fixture match off")
+                    .parse()
+                    .expect("parse");
+                let len: u32 = parts
+                    .next()
+                    .expect("fixture match len")
+                    .parse()
+                    .expect("parse");
+                blk.matches.push((off, len));
+            } else if let Some(rest) = line.strip_prefix("nextToUpdate_after=") {
+                blk.next_to_update = rest.parse().expect("fixture nextToUpdate parses");
+            }
+        }
+        if let Some(last) = current.take() {
+            blocks.push(last);
+        }
+        blocks
+    }
+
+    #[test]
+    fn btopt_finder_matches_c_fixture() {
+        let data = fill_deterministic(BLOCK_BYTES);
+        let expected = parse_fixture();
+        assert!(expected.len() >= 30, "fixture has enough positions");
+
+        let params = fixture_params();
+        let mut finder = BtOptFinder::new(&data, &params);
+        // minMatch == 5 => mls = BOUNDED(3, 5, 6) = 5
+        let mls = 5u32;
+
+        for (i, blk) in expected.iter().enumerate() {
+            let matches = finder.get_all_matches(
+                blk.pos,
+                BLOCK_BYTES,
+                blk.rep,
+                blk.ll0,
+                blk.length_to_beat,
+                mls,
+            );
+            assert_eq!(
+                matches.len(),
+                blk.matches.len(),
+                "pos={} match count",
+                blk.pos
+            );
+            for (j, m) in matches.iter().enumerate() {
+                let (e_off, e_len) = blk.matches[j];
+                assert_eq!(m.off, e_off, "pos={} match {} off", blk.pos, j);
+                assert_eq!(m.len, e_len, "pos={} match {} len", blk.pos, j);
+            }
+            assert_eq!(
+                finder.next_to_update_data_relative(),
+                blk.next_to_update,
+                "pos={} next_to_update (step {})",
+                blk.pos,
+                i
+            );
+        }
+    }
+}

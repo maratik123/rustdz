@@ -59,3 +59,25 @@ Input generation (all deterministic, seeded splitmix64, seed `0x5EED`):
 
 Files are self-contained frames (magic + payload); the compressed output
 of ~1 MiB pseudo-random-counter data is far below 1 MiB.
+
+## DUBT all-matches finder fixture (`btopt/`)
+
+Per-position dump of the C reference `ZSTD_selectBtGetAllMatches` /
+`ZSTD_btGetAllMatches_noDict_5` output for the W17 level-3 block
+(`srcSize = 131072`, window_log=17, chain_log=15, hash_log=16,
+search_log=2, min_match=5, strategy=btopt). Produced by an instrumented C
+probe (`target/btopt-probe/`, not tracked; the C tree is copied into
+`target/` and never modified in-place). Replay: a finder driven through the
+same position order reproduces `nb`, each `match off=… len=…` and the
+`nextToUpdate` value line-by-line.
+
+Fixture format:
+
+- Header lines (`#`-prefixed comments, then `block_bytes=`, `window_log=`,
+  `chain_log=`, `hash_log=`, `search_log=`, `min_match=`, `strategy=`,
+  `window_start_index=`).
+- Per position block: `pos=`, `ll0=`, `rep=a,b,c`, `len=` (lengthToBeat),
+  `limit=` (bytes remaining in block), `nb=`, `match off=… len=…` (`nb`
+  times), `nextToUpdate_before=`, `nextToUpdate_after=` (data-relative).
+- Expected RNG seed/block data is the shared `fill_deterministic` (splitmix64,
+  seed `0x5EED`) pattern from `src/compress/parity_fixtures.rs`.

@@ -1,19 +1,475 @@
 //! Huffman table building and literals encoding (Phase 3).
+//!
+//! Faithful port of the C reference `HUF_sort` / `HUF_buildTree` /
+//! `HUF_setMaxHeight` / `HUF_buildCTableFromTree`
+//! (`zstd-rs/zstd-safe/zstd-sys/zstd/lib/compress/huf_compress.c`).
 
 use crate::error::Error;
 
-/// Number of nodes in the tree arrays (`2 * (HUF_SYMBOLVALUE_MAX + 1)`).
-const TABLE_NODES: usize = 2 * 256;
+const HUF_TABLELOG_MAX: u8 = 12;
+const HUF_TABLELOG_DEFAULT: u8 = 11;
 /// First parent-node index (`HUF_SYMBOLVALUE_MAX + 1`).
-const STARTNODE: usize = 256;
+const STARTNODE: i32 = 256;
+/// Size of the rankPosition bucket table (C: `RANK_POSITION_TABLE_SIZE`).
+const RANK_POSITION_TABLE_SIZE: usize = 192;
+/// Log-bucket base: `(RANK_POSITION_TABLE_SIZE - 1) - 32 - 1 = 158`.
+const RANK_POSITION_LOG_BUCKETS_BEGIN: u32 = 158;
+/// Distinct-count bucket cutoff (C: `RANK_POSITION_LOG_BUCKETS_BEGIN` + `ZSTD_highbit32` thereof = 165).
+const RANK_POSITION_DISTINCT_COUNT_CUTOFF: usize = 165;
+/// Distinct-count bucket cutoff as u32 (same value as the usize constant).
+const RANK_POSITION_DISTINCT_COUNT_CUTOFF_U32: u32 = 165;
 /// Sentinel for an undefined rankLast entry (`0xF0F0F0F0` in C).
-const NO_SYMBOL: usize = 0xF0F0_F0F0;
+const NO_SYMBOL: u32 = 0xF0F0_F0F0;
+/// Count of the fake barrier entry at index -1 in C (`huffNode0[0]`).
+const FAKE_BARRIER_COUNT: u32 = 1 << 31;
+/// Count of the barrier nodes between the two parents (`1U << 30`).
+const BARRIER_COUNT: u32 = 1 << 30;
+/// Number of nodes in the tree arrays (`2 * (HUF_SYMBOLVALUE_MAX + 1)`) plus the fake barrier entry slot.
+const TABLE_NODES: usize = 2 * 256 + 1;
+
+/// Highest set bit position (C: `ZSTD_highbit32`). Input is non-zero by caller invariant.
+const fn highbit32(val: u32) -> u32 {
+    val.ilog2()
+}
+
+/// Bucket index for a count (C: `HUF_getIndex`).
+fn get_index(count: u32) -> usize {
+    if count < RANK_POSITION_DISTINCT_COUNT_CUTOFF_U32 {
+        usize::try_from(count).unwrap_or(0)
+    } else {
+        usize::try_from(highbit32(count) + RANK_POSITION_LOG_BUCKETS_BEGIN).unwrap_or(0)
+    }
+}
+
+/// Caller invariant: index fits i32 by construction.
+fn idx_i32(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or_else(|_| unreachable!("n fits i32 by construction"))
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Node {
     count: u32,
-    parent: usize,
+    parent: u16,
+    byte: u8,
     nb_bits: u8,
+}
+
+/// Maps C index `i` (>= -1) to the node array position (`i + 1`); C index `-1` is the fake barrier entry.
+fn node_index(c_index: i32) -> usize {
+    usize::try_from(c_index + 1).unwrap_or_else(|_| unreachable!("c_index >= -1 by C semantics"))
+}
+
+fn node_at(nodes: &[Node], c_index: i32) -> &Node {
+    &nodes[node_index(c_index)]
+}
+
+fn node_at_mut(nodes: &mut [Node], c_index: i32) -> &mut Node {
+    &mut nodes[node_index(c_index)]
+}
+
+/// Count of a node at C index (-1 reads the fake barrier entry).
+fn node_count(nodes: &[Node], c_index: i32) -> u32 {
+    node_at(nodes, c_index).count
+}
+
+/// Insertion sort by descending count (C: `HUF_insertionSort`).
+const fn insertion_sort(arr: &mut [Node], low: usize, high: usize) {
+    let mut i = low + 1;
+    while i <= high {
+        let key = arr[i];
+        let mut j = i;
+        while j > low && arr[j - 1].count < key.count {
+            arr[j] = arr[j - 1];
+            j -= 1;
+        }
+        arr[j] = key;
+        i += 1;
+    }
+}
+
+/// Quicksort partition using the rightmost element as pivot (C: `HUF_quickSortPartition`).
+const fn quick_sort_partition(arr: &mut [Node], low: usize, high: usize) -> usize {
+    let pivot = arr[high].count;
+    let mut i = low.cast_signed() - 1;
+    let mut j = low;
+    while j < high {
+        if arr[j].count > pivot {
+            i += 1;
+            arr.swap(i.cast_unsigned(), j);
+        }
+        j += 1;
+    }
+    arr.swap((i + 1).cast_unsigned(), high);
+    (i + 1).cast_unsigned()
+}
+
+/// Classic quicksort by descending order, with insertion sort below threshold (C: `HUF_simpleQuickSort`).
+const fn simple_quick_sort(arr: &mut [Node], low: usize, high: usize) {
+    const INSERTION_THRESHOLD: usize = 8;
+    if low > high {
+        return;
+    }
+    if high - low < INSERTION_THRESHOLD {
+        insertion_sort(arr, low, high);
+        return;
+    }
+    let mut low = low;
+    let mut high = high;
+    while low < high {
+        let idx = quick_sort_partition(arr, low, high);
+        if idx - low < high - idx {
+            // C calls insertion_sort(low, idx - 1) with idx == low, which is a no-op.
+            if idx > low {
+                simple_quick_sort(arr, low, idx - 1);
+            }
+            low = idx + 1;
+        } else {
+            // Branch condition guarantees idx >= 1, so `idx - 1` is a valid bound.
+            if idx < high {
+                simple_quick_sort(arr, idx + 1, high);
+            }
+            high = idx - 1;
+        }
+    }
+}
+
+/// `HUF_sort`: sorts symbols [0, maxSymbolValue] by count descending via a bucket sort.
+fn huf_sort(nodes: &mut [Node], counts: &[u32; 256], max_symbol_value: usize) -> Result<(), Error> {
+    let alphabet = max_symbol_value + 1;
+    let mut rank_position = [(0usize, 0usize); RANK_POSITION_TABLE_SIZE];
+
+    // Compute base, set curr to base.
+    for &c in &counts[..alphabet] {
+        let lower_rank = get_index(c);
+        rank_position[lower_rank].0 += 1;
+    }
+
+    // Set up the rankPosition table (suffix accumulation).
+    for n in (1..RANK_POSITION_TABLE_SIZE).rev() {
+        rank_position[n - 1].0 += rank_position[n].0;
+        rank_position[n - 1].1 = rank_position[n - 1].0;
+    }
+
+    // Insert each symbol into its appropriate bucket, setting up rankPosition table.
+    for (n, &c) in counts[..alphabet].iter().enumerate() {
+        let r = get_index(c) + 1;
+        let pos = rank_position[r].1;
+        rank_position[r].1 += 1;
+        if pos >= alphabet {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        let byte = u8::try_from(n).map_err(|_| Error::InvalidHuffmanTable)?;
+        let idx = idx_i32(pos);
+        node_at_mut(nodes, idx).count = c;
+        node_at_mut(nodes, idx).byte = byte;
+    }
+
+    // Sort each log-bucket.
+    for &(bucket_start_idx, bucket_end) in &rank_position[RANK_POSITION_DISTINCT_COUNT_CUTOFF..] {
+        let bucket_size = bucket_end - bucket_start_idx;
+        if bucket_size > 1 {
+            let slice_start = bucket_start_idx + 1;
+            let slice_end = slice_start + bucket_size;
+            simple_quick_sort(&mut nodes[slice_start..slice_end], 0, bucket_size - 1);
+        }
+    }
+    Ok(())
+}
+
+/// `HUF_buildTree`: builds the unlimited-depth Huffman tree; returns the last non-null rank index.
+fn huf_build_tree(nodes: &mut [Node], max_symbol_value: u32) -> Result<i32, Error> {
+    let mut non_null_rank = max_symbol_value.cast_signed();
+    while node_at(nodes, non_null_rank).count == 0 {
+        non_null_rank -= 1;
+    }
+    // A single non-null symbol is RLE-encoded by the caller, not tabled.
+    if non_null_rank < 1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+
+    let low_s0 = non_null_rank;
+    let node_root = STARTNODE + low_s0 - 1;
+    let mut low_n = STARTNODE;
+    let low_s0_count = node_at(nodes, low_s0).count;
+    let low_s0_parent = u16::try_from(STARTNODE).map_err(|_| Error::InvalidHuffmanTable)?;
+    node_at_mut(nodes, STARTNODE).count = low_s0_count + node_at(nodes, low_s0 - 1).count;
+    node_at_mut(nodes, low_s0).parent = low_s0_parent;
+    node_at_mut(nodes, low_s0 - 1).parent = low_s0_parent;
+    let initial_node = STARTNODE + 1;
+    let mut low_s = low_s0 - 2;
+
+    // Barrier nodes (1U << 30) and the fake entry at index -1 (1U << 31).
+    for n in initial_node..=node_root {
+        node_at_mut(nodes, n).count = BARRIER_COUNT;
+    }
+    node_at_mut(nodes, -1).count = FAKE_BARRIER_COUNT;
+
+    let mut node_nb = initial_node;
+    while node_nb <= node_root {
+        let n1 = if node_count(nodes, low_s) < node_count(nodes, low_n) {
+            let v = low_s;
+            low_s -= 1;
+            v
+        } else {
+            let v = low_n;
+            low_n += 1;
+            v
+        };
+        let n2 = if node_count(nodes, low_s) < node_count(nodes, low_n) {
+            let v = low_s;
+            low_s -= 1;
+            v
+        } else {
+            let v = low_n;
+            low_n += 1;
+            v
+        };
+        if n1 < -1 || n2 < -1 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        node_at_mut(nodes, node_nb).count = node_count(nodes, n1) + node_count(nodes, n2);
+        let parent_idx = u16::try_from(node_nb).map_err(|_| Error::InvalidHuffmanTable)?;
+        node_at_mut(nodes, n1).parent = parent_idx;
+        node_at_mut(nodes, n2).parent = parent_idx;
+        node_nb += 1;
+    }
+
+    // Distribute bit counts (unlimited tree height).
+    node_at_mut(nodes, node_root).nb_bits = 0;
+    for n in (STARTNODE..node_root).rev() {
+        let parent = node_at(nodes, n).parent;
+        node_at_mut(nodes, n).nb_bits = node_at(nodes, i32::from(parent)).nb_bits + 1;
+    }
+    for n in 0..=non_null_rank {
+        let parent = node_at(nodes, n).parent;
+        node_at_mut(nodes, n).nb_bits = node_at(nodes, i32::from(parent)).nb_bits + 1;
+    }
+    Ok(non_null_rank)
+}
+
+/// `HUF_setMaxHeight`: returns the max nbBits after clamping to `target_nb_bits`.
+fn huf_set_max_height(
+    nodes: &mut [Node],
+    last_non_null: i32,
+    target_nb_bits: u8,
+) -> Result<u8, Error> {
+    let largest_bits = node_at(nodes, last_non_null).nb_bits;
+    if u32::from(largest_bits) <= u32::from(target_nb_bits) {
+        return Ok(largest_bits);
+    }
+
+    let (total_cost_in, n) = clamp_to_target(nodes, last_non_null, target_nb_bits, largest_bits)?;
+    let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
+    init_rank_last(nodes, &mut rank_last, n, target_nb_bits)?;
+
+    let total_cost = pay_cost(nodes, &mut rank_last, target_nb_bits, total_cost_in)?;
+    repay_cost(nodes, &mut rank_last, n, target_nb_bits, total_cost)?;
+
+    Ok(target_nb_bits)
+}
+
+/// Clamps oversized ranks to `target_nb_bits`; returns the normalized excess cost
+/// and the index of the last node below the target.
+fn clamp_to_target(
+    nodes: &mut [Node],
+    last_non_null: i32,
+    target_nb_bits: u8,
+    largest_bits: u8,
+) -> Result<(i32, i32), Error> {
+    let base_cost = 1u32 << (u32::from(largest_bits) - u32::from(target_nb_bits));
+    let mut total_cost: i32 = 0;
+    let mut n = last_non_null;
+
+    while u32::from(node_at(nodes, n).nb_bits) > u32::from(target_nb_bits) {
+        let nb = node_at(nodes, n).nb_bits;
+        total_cost += base_cost.cast_signed() - (1 << (u32::from(largest_bits) - u32::from(nb)));
+        node_at_mut(nodes, n).nb_bits = target_nb_bits;
+        n -= 1;
+    }
+    if n < 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    // n stops at the first symbol using fewer bits than targetNbBits.
+    while node_at(nodes, n).nb_bits == target_nb_bits {
+        n -= 1;
+        if n < 0 {
+            return Err(Error::InvalidHuffmanTable);
+        }
+    }
+
+    // Renormalize cost from 2^largestBits to 2^targetNbBits.
+    total_cost >>= u32::from(largest_bits) - u32::from(target_nb_bits);
+    if total_cost <= 0 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    Ok((total_cost, n))
+}
+
+/// Initializes rankLast with the first symbol of each distinct nbBits level.
+fn init_rank_last(
+    nodes: &[Node],
+    rank_last: &mut [u32; HUF_TABLELOG_MAX as usize + 2],
+    n: i32,
+    target_nb_bits: u8,
+) -> Result<(), Error> {
+    let mut current_nb_bits = u32::from(target_nb_bits);
+    let mut pos = n;
+    while pos >= 0 {
+        let nb = u32::from(node_at(nodes, pos).nb_bits);
+        if nb >= current_nb_bits {
+            pos -= 1;
+            continue;
+        }
+        current_nb_bits = nb;
+        let idx = usize::try_from(u32::from(target_nb_bits) - current_nb_bits)
+            .map_err(|_| Error::InvalidHuffmanTable)?;
+        rank_last[idx] = pos.cast_unsigned();
+        pos -= 1;
+    }
+    Ok(())
+}
+
+/// Pays the normalized cost (increasing bits on the cheapest ranks).
+fn pay_cost(
+    nodes: &mut [Node],
+    rank_last: &mut [u32; HUF_TABLELOG_MAX as usize + 2],
+    target_nb_bits: u8,
+    mut total_cost: i32,
+) -> Result<i32, Error> {
+    while total_cost > 0 {
+        let mut n_bits_to_decrease = highbit32(total_cost.cast_unsigned()) + 1;
+        while n_bits_to_decrease > 1 {
+            let idx = usize::try_from(n_bits_to_decrease).unwrap_or(0);
+            let high_pos = rank_last[idx];
+            let low_pos = rank_last[usize::try_from(n_bits_to_decrease - 1).unwrap_or(0)];
+            if high_pos == NO_SYMBOL {
+                n_bits_to_decrease -= 1;
+                continue;
+            }
+            if low_pos == NO_SYMBOL {
+                break;
+            }
+            let high_total = node_at(nodes, high_pos.cast_signed()).count;
+            let low_total = 2 * node_at(nodes, low_pos.cast_signed()).count;
+            if high_total <= low_total {
+                break;
+            }
+            n_bits_to_decrease -= 1;
+        }
+        while (n_bits_to_decrease <= u32::from(HUF_TABLELOG_MAX))
+            && rank_last[usize::try_from(n_bits_to_decrease).unwrap_or(0)] == NO_SYMBOL
+        {
+            n_bits_to_decrease += 1;
+        }
+        let idx = usize::try_from(n_bits_to_decrease).unwrap_or(0);
+        if rank_last[idx] == NO_SYMBOL {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        // Increase the number of bits to gain back half the rank cost.
+        total_cost -= 1 << (n_bits_to_decrease - 1);
+        let rank_pos = rank_last[idx];
+        node_at_mut(nodes, rank_pos.cast_signed()).nb_bits += 1;
+
+        let low_idx = usize::try_from(n_bits_to_decrease - 1).unwrap_or(0);
+        if rank_last[low_idx] == NO_SYMBOL {
+            rank_last[low_idx] = rank_pos;
+        }
+        if rank_pos == 0 {
+            rank_last[idx] = NO_SYMBOL;
+        } else {
+            let new_pos = rank_pos - 1;
+            rank_last[idx] = new_pos;
+            let nb = node_at(nodes, new_pos.cast_signed()).nb_bits;
+            let expected = i32::from(target_nb_bits) - n_bits_to_decrease.cast_signed();
+            if i32::from(nb) != expected {
+                rank_last[idx] = NO_SYMBOL;
+            }
+        }
+    }
+    Ok(total_cost)
+}
+
+/// Repays the normalized cost (decreasing bits on the most-used symbols).
+fn repay_cost(
+    nodes: &mut [Node],
+    rank_last: &mut [u32; HUF_TABLELOG_MAX as usize + 2],
+    n: i32,
+    target_nb_bits: u8,
+    mut total_cost: i32,
+) -> Result<i32, Error> {
+    let mut n = n;
+    while total_cost < 0 {
+        // Special case: no rank 1 symbol (using targetNbBits-1);
+        // create one from the largest rank 0 symbol (using targetNbBits).
+        if rank_last[1] == NO_SYMBOL {
+            while node_at(nodes, n).nb_bits == target_nb_bits {
+                n -= 1;
+                if n < 0 {
+                    return Err(Error::InvalidHuffmanTable);
+                }
+            }
+            node_at_mut(nodes, n + 1).nb_bits -= 1;
+            rank_last[1] = u32::try_from(n + 1).map_err(|_| Error::InvalidHuffmanTable)?;
+            total_cost += 1;
+            continue;
+        }
+        let rank1_pos = rank_last[1].cast_signed();
+        node_at_mut(nodes, rank1_pos + 1).nb_bits -= 1;
+        rank_last[1] = u32::try_from(rank1_pos + 1).map_err(|_| Error::InvalidHuffmanTable)?;
+        total_cost += 1;
+    }
+    Ok(total_cost)
+}
+
+/// `HUF_buildCTableFromTree`: exact maximum nbBits plus canonical codes.
+fn huf_build_ctable_from_tree(
+    nodes: &[Node],
+    non_null_rank: i32,
+    max_symbol_value: usize,
+    max_nb_bits: u8,
+) -> Result<([u8; 256], [u32; 256]), Error> {
+    let alphabet_size = max_symbol_value + 1;
+    let mut nb_per_rank = [0u16; HUF_TABLELOG_MAX as usize + 1];
+    let mut val_per_rank = [0u16; HUF_TABLELOG_MAX as usize + 1];
+
+    for n in 0..=non_null_rank {
+        nb_per_rank[node_at(nodes, n).nb_bits as usize] += 1;
+    }
+    // Determine starting value per rank.
+    let mut min = 0u16;
+    for n in (1..=usize::from(max_nb_bits)).rev() {
+        val_per_rank[n] = min;
+        min += nb_per_rank[n];
+        min >>= 1;
+    }
+
+    // Assign nbBits per symbol (symbol order).
+    let mut nb_bits_per_symbol = [0u8; 256];
+    for n in 0..alphabet_size {
+        let n32 = i32::try_from(n).unwrap_or(-1);
+        let nb_bits = node_at(nodes, n32).nb_bits;
+        if nb_bits == 0 {
+            continue;
+        }
+        let byte = usize::from(node_at(nodes, n32).byte);
+        nb_bits_per_symbol[byte] = nb_bits;
+    }
+
+    // Assign values within each rank (symbol order).
+    let mut weights = [0u8; 256];
+    let mut codes = [0u32; 256];
+    for n in 0..alphabet_size {
+        let nb_bits = nb_bits_per_symbol[n];
+        if nb_bits == 0 {
+            continue;
+        }
+        weights[n] = u8::try_from(u32::from(max_nb_bits) + 1 - u32::from(nb_bits))
+            .map_err(|_| Error::InvalidHuffmanTable)?;
+        codes[n] = u32::from(val_per_rank[usize::from(nb_bits)]);
+        val_per_rank[usize::from(nb_bits)] += 1;
+    }
+
+    Ok((weights, codes))
 }
 
 /// A canonical Huffman table built from per-symbol counts.
@@ -21,7 +477,7 @@ struct Node {
 pub(crate) struct HuffmanTable {
     /// Per-symbol weight (1..=15 for present symbols, 0 otherwise).
     weights: [u8; 256],
-    /// Depth of the table (number of bits in the canonical code).
+    /// Exact maximum nbBits of the tree after clamping (tableLog).
     max_bits: u8,
     /// Canonical code per present symbol (0 otherwise).
     codes: [u32; 256],
@@ -41,317 +497,44 @@ impl HuffmanTable {
 /// present (the reference implementation RLE-encodes single-symbol input instead),
 /// or if the tree cannot be built within `max_table_log` bits.
 pub(crate) fn build_table(counts: &[u32; 256], max_table_log: u8) -> Result<HuffmanTable, Error> {
-    if max_table_log == 0 {
+    let max_table_log = if max_table_log == 0 {
+        HUF_TABLELOG_DEFAULT
+    } else {
+        max_table_log
+    };
+    if max_table_log > HUF_TABLELOG_MAX {
         return Err(Error::InvalidHuffmanTable);
     }
+
     let mut max_symbol = None;
     for (i, &c) in counts.iter().enumerate() {
         if c > 0 {
             max_symbol = Some(i);
         }
     }
-    let alphabet_size = max_symbol.map_or(0, |s| s + 1);
-    if alphabet_size == 0 {
+    let Some(max_symbol) = max_symbol else {
+        return Err(Error::InvalidHuffmanTable);
+    };
+
+    let mut nodes = vec![Node::default(); TABLE_NODES];
+    huf_sort(&mut nodes, counts, max_symbol)?;
+
+    let non_null_rank = huf_build_tree(&mut nodes, u32::try_from(max_symbol).unwrap_or(0))?;
+
+    let max_nb_bits = huf_set_max_height(&mut nodes, non_null_rank, max_table_log)?;
+    if max_nb_bits > HUF_TABLELOG_MAX {
         return Err(Error::InvalidHuffmanTable);
     }
 
-    // Sort by count descending; stable sort keeps symbol index order within
-    // equal counts (matching the decoder's tie-break convention).
-    let mut sorted: Vec<usize> = (0..alphabet_size).collect();
-    sorted.sort_by(|&a, &b| counts[b].cmp(&counts[a]));
-
-    let (mut nodes, non_null) = build_tree(counts, &sorted, alphabet_size)?;
-
-    // Enforce max height (HUF_setMaxHeight).
-    let max_bits = enforce_max_height(&mut nodes, non_null, max_table_log)?;
-    if max_bits > 11 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-
-    // Convert nb_bits to weights, then assign canonical codes in symbol order
-    // within each rank (stable sort by weight keeps symbol index order).
-    let mut weights = [0u8; 256];
-    for (rank, &sym) in sorted.iter().enumerate() {
-        if nodes[rank].count > 0 {
-            weights[sym] = max_bits + 1 - nodes[rank].nb_bits;
-        }
-    }
-    let mut codes = [0u32; 256];
-    let mut symbol_order: Vec<usize> = (0..alphabet_size).filter(|&s| weights[s] > 0).collect();
-    symbol_order.sort_by_key(|&s| weights[s]);
-    let mut u_start = 0usize;
-    for &s in &symbol_order {
-        let w = u32::from(weights[s]);
-        let length = 1usize << (w - 1);
-        codes[s] = u32::try_from(u_start >> (w - 1)).map_err(|_| Error::InvalidHuffmanTable)?;
-        u_start += length;
-    }
+    let (weights, codes) =
+        huf_build_ctable_from_tree(&nodes, non_null_rank, max_symbol, max_nb_bits)?;
 
     Ok(HuffmanTable {
         weights,
-        max_bits,
+        max_bits: max_nb_bits,
         codes,
     })
 }
-
-/// `HUF_sort/HUF_buildTree`: sorts symbols by count descending and builds the unlimited-height tree.
-fn build_tree(
-    counts: &[u32; 256],
-    sorted: &[usize],
-    alphabet_size: usize,
-) -> Result<(Vec<Node>, usize), Error> {
-    let mut nodes = vec![Node::default(); TABLE_NODES];
-    for (rank, &sym) in sorted.iter().enumerate() {
-        nodes[rank].count = counts[sym];
-    }
-    let mut non_null = 0usize;
-    while non_null < alphabet_size && nodes[non_null].count > 0 {
-        non_null += 1;
-    }
-    if non_null < 2 {
-        // A single nonzero symbol is RLE-encoded by the caller, not tabled.
-        return Err(Error::InvalidHuffmanTable);
-    }
-    non_null -= 1; // position of the last nonzero-count symbol
-
-    let low_s = non_null;
-    let node_root = STARTNODE + non_null - 1;
-    nodes[STARTNODE].count = nodes[low_s].count + nodes[low_s - 1].count;
-    nodes[low_s].parent = STARTNODE;
-    nodes[low_s - 1].parent = STARTNODE;
-    let initial_node = STARTNODE + 1;
-    // After decrementing twice, lowS starts at non_null - 2 and may be -1; the
-    // C code uses a fake barrier entry (1<<31) to stand in for the negative index.
-    // Keep lowS as isize and treat a negative value as the barrier.
-    let mut low_first: isize = non_null.cast_signed() - 2;
-    let mut low_n2: isize = STARTNODE.cast_signed();
-    if node_root >= initial_node {
-        for node in nodes
-            .iter_mut()
-            .skip(initial_node)
-            .take(node_root - initial_node + 1)
-        {
-            node.count = 1u32 << 30;
-        }
-    }
-
-    let mut node_nb = initial_node;
-    while node_nb <= node_root {
-        // HUF_buildTree: two candidates, re-evaluating the condition between
-        // them (faithful port of the C code).
-        let low_s_count = if low_first < 0 {
-            1u32 << 31
-        } else {
-            nodes[low_first.cast_unsigned()].count
-        };
-        let n1 = if low_s_count < nodes[low_n2.cast_unsigned()].count {
-            let v = low_first;
-            low_first -= 1;
-            v
-        } else {
-            let v = low_n2;
-            low_n2 += 1;
-            v
-        };
-        let low_s_count = if low_first < 0 {
-            1u32 << 31
-        } else {
-            nodes[low_first.cast_unsigned()].count
-        };
-        let n2 = if low_s_count < nodes[low_n2.cast_unsigned()].count {
-            let v = low_first;
-            low_first -= 1;
-            v
-        } else {
-            let v = low_n2;
-            low_n2 += 1;
-            v
-        };
-        if n1 < 0 || n2 < 0 {
-            return Err(Error::InvalidHuffmanTable);
-        }
-        let (n1, n2) = (n1.cast_unsigned(), n2.cast_unsigned());
-        nodes[node_nb].count = nodes[n1].count + nodes[n2].count;
-        nodes[n1].parent = node_nb;
-        nodes[n2].parent = node_nb;
-        node_nb += 1;
-    }
-
-    // Distribute bit counts (unlimited tree height).
-    nodes[node_root].nb_bits = 0;
-    for n in (STARTNODE..node_root).rev() {
-        let parent = nodes[n].parent;
-        nodes[n].nb_bits = nodes[parent].nb_bits + 1;
-    }
-    for i in 0..=non_null {
-        let parent = nodes[i].parent;
-        nodes[i].nb_bits = nodes[parent].nb_bits + 1;
-    }
-
-    Ok((nodes, non_null))
-}
-
-/// `HUF_setMaxHeight`: adjust the tree so every symbol uses at most `target_nb_bits`.
-fn enforce_max_height(
-    nodes: &mut [Node],
-    last_non_null: usize,
-    target_nb_bits: u8,
-) -> Result<u8, Error> {
-    let largest_bits = nodes[last_non_null].nb_bits;
-    if largest_bits <= target_nb_bits {
-        return Ok(largest_bits);
-    }
-    let (mut total_cost, n) =
-        adjust_oversized_ranks(nodes, last_non_null, target_nb_bits, largest_bits)?;
-    if total_cost == 0 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let mut rank_last = [NO_SYMBOL; 14];
-    init_rank_last(nodes, n, target_nb_bits, &mut rank_last);
-    while total_cost > 0 {
-        total_cost = pay_cost(nodes, &mut rank_last, target_nb_bits, total_cost)?;
-    }
-    while total_cost < 0 {
-        total_cost = repay_cost(
-            nodes,
-            &mut rank_last,
-            n,
-            last_non_null,
-            target_nb_bits,
-            total_cost,
-        )?;
-    }
-    Ok(target_nb_bits)
-}
-
-/// Clamp any oversized ranks to `target_nb_bits` and compute the normalized excess cost.
-/// Also returns the index of the last node below the target rank (stops at the first
-/// symbol using fewer bits than `target_nb_bits`).
-fn adjust_oversized_ranks(
-    nodes: &mut [Node],
-    last_non_null: usize,
-    target_nb_bits: u8,
-    largest_bits: u8,
-) -> Result<(i64, isize), Error> {
-    let base_cost: u64 = 1u64 << (largest_bits - target_nb_bits);
-    let mut total_cost: i64 = 0;
-    let mut n: isize = last_non_null.cast_signed();
-    while u32::from(nodes[n.cast_unsigned()].nb_bits) > u32::from(target_nb_bits) {
-        let nb_bits = nodes[n.cast_unsigned()].nb_bits;
-        total_cost += base_cost.cast_signed() - i64::from(1u32 << (largest_bits - nb_bits));
-        nodes[n.cast_unsigned()].nb_bits = target_nb_bits;
-        n -= 1;
-    }
-    if n < 0 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    while nodes[n.cast_unsigned()].nb_bits == target_nb_bits {
-        n -= 1;
-        if n < 0 {
-            return Err(Error::InvalidHuffmanTable);
-        }
-    }
-    total_cost >>= largest_bits - target_nb_bits;
-    Ok((total_cost, n))
-}
-
-/// Populate `rank_last`: the last (smallest by count) symbol of each rank.
-fn init_rank_last(nodes: &[Node], n: isize, target_nb_bits: u8, rank_last: &mut [usize; 14]) {
-    let mut current_nb_bits = u32::from(target_nb_bits);
-    for pos in (0..=n.cast_unsigned()).rev() {
-        if u32::from(nodes[pos].nb_bits) >= current_nb_bits {
-            continue;
-        }
-        current_nb_bits = u32::from(nodes[pos].nb_bits);
-        let rank_index = u32::from(target_nb_bits) - current_nb_bits;
-        rank_last[rank_index as usize] = pos;
-    }
-}
-
-/// Pay one rank of excess cost: increase the bit width of the smallest symbol of the
-/// chosen rank, then fix up the new and old ranks.
-fn pay_cost(
-    nodes: &mut [Node],
-    rank_last: &mut [usize; 14],
-    target_nb_bits: u8,
-    total_cost: i64,
-) -> Result<i64, Error> {
-    let mut n_bits_to_decrease = total_cost.cast_unsigned().ilog2() + 1;
-    while n_bits_to_decrease > 1 {
-        let high_pos = rank_last[n_bits_to_decrease as usize];
-        let low_pos = rank_last[(n_bits_to_decrease - 1) as usize];
-        if high_pos == NO_SYMBOL {
-            n_bits_to_decrease -= 1;
-            continue;
-        }
-        if low_pos == NO_SYMBOL {
-            break;
-        }
-        let high_total = nodes[high_pos].count;
-        let low_total = 2 * u64::from(nodes[low_pos].count);
-        if u64::from(high_total) <= low_total {
-            break;
-        }
-        n_bits_to_decrease -= 1;
-    }
-    while rank_last[n_bits_to_decrease as usize] == NO_SYMBOL {
-        n_bits_to_decrease += 1;
-        if n_bits_to_decrease > 12 {
-            return Err(Error::InvalidHuffmanTable);
-        }
-    }
-    let remaining = total_cost - (1i64 << (n_bits_to_decrease - 1));
-    let rank_pos = rank_last[n_bits_to_decrease as usize];
-    nodes[rank_pos].nb_bits += 1;
-    if rank_last[(n_bits_to_decrease - 1) as usize] == NO_SYMBOL {
-        rank_last[(n_bits_to_decrease - 1) as usize] = rank_pos;
-    }
-    if rank_pos == 0 {
-        rank_last[n_bits_to_decrease as usize] = NO_SYMBOL;
-    } else {
-        let new_pos = rank_pos - 1;
-        rank_last[n_bits_to_decrease as usize] = new_pos;
-        if u32::from(nodes[new_pos].nb_bits) != u32::from(target_nb_bits) - n_bits_to_decrease {
-            rank_last[n_bits_to_decrease as usize] = NO_SYMBOL;
-        }
-    }
-    Ok(remaining)
-}
-
-/// Repay normalized cost: move the smallest nodes of the lowest rank up one rank.
-const fn repay_cost(
-    nodes: &mut [Node],
-    rank_last: &mut [usize; 14],
-    n: isize,
-    last_non_null: usize,
-    target_nb_bits: u8,
-    total_cost: i64,
-) -> Result<i64, Error> {
-    if rank_last[1] == NO_SYMBOL {
-        let mut p = n;
-        while nodes[p.cast_unsigned()].nb_bits == target_nb_bits {
-            p -= 1;
-            if p < 0 {
-                return Err(Error::InvalidHuffmanTable);
-            }
-        }
-        nodes[(p + 1).cast_unsigned()].nb_bits -= 1;
-        rank_last[1] = (p + 1).cast_unsigned();
-        return Ok(total_cost + 1);
-    }
-    let rank_pos = rank_last[1];
-    if rank_pos >= last_non_null {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    nodes[rank_pos + 1].nb_bits -= 1;
-    rank_last[1] += 1;
-    Ok(total_cost + 1)
-}
-
-/// Encodes `symbols` into a 1-stream Huffman-coded block.
-///
-/// # Errors
-/// Returns `InvalidHuffmanCode` if a symbol is not present in the table.
 pub(crate) fn encode_stream(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     let mut container: u64 = 0;
@@ -431,6 +614,65 @@ pub(crate) fn encode_stream_4(table: &HuffmanTable, symbols: &[u8]) -> Result<Ve
 
 #[cfg(test)]
 mod tests {
+    // Pinned histogram from an 8192-byte deterministic block (repeated text),
+    // captured from the instrumented C reference (target/probe/ref.txt).
+    const PINNED_HISTOGRAM: [u32; 256] = [
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 1575, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 157, 0, 607, 93, 36, 36, 36, 33, 26, 25,
+        25, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 158,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 157, 158, 158, 157, 472, 158, 157, 315, 158, 158, 158,
+        157, 158, 158, 631, 158, 158, 315, 158, 157, 316, 157, 158, 158, 157, 157, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
+    /// `(nbBits, value)` per symbol from the C reference for `PINNED_HISTOGRAM`.
+    const PINNED_CODES: [(usize, u8, u32); 40] = [
+        (0, 9, 0),
+        (32, 2, 3),
+        (46, 6, 2),
+        (48, 4, 8),
+        (49, 6, 3),
+        (50, 8, 1),
+        (51, 8, 2),
+        (52, 8, 3),
+        (53, 8, 4),
+        (54, 8, 5),
+        (55, 8, 6),
+        (56, 8, 7),
+        (57, 9, 1),
+        (84, 5, 12),
+        (97, 6, 4),
+        (98, 5, 13),
+        (99, 6, 5),
+        (100, 6, 6),
+        (101, 4, 9),
+        (102, 6, 7),
+        (103, 6, 8),
+        (104, 5, 14),
+        (105, 6, 9),
+        (106, 6, 10),
+        (107, 6, 11),
+        (108, 6, 12),
+        (109, 6, 13),
+        (110, 6, 14),
+        (111, 4, 10),
+        (112, 6, 15),
+        (113, 6, 16),
+        (114, 5, 15),
+        (115, 6, 17),
+        (116, 6, 18),
+        (117, 4, 11),
+        (118, 6, 19),
+        (119, 6, 20),
+        (120, 6, 21),
+        (121, 6, 22),
+        (122, 6, 23),
+    ];
+
     use super::*;
     use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
     use std::assert_matches;
@@ -463,6 +705,25 @@ mod tests {
         let mut counts = [0u32; 256];
         counts[7] = 10;
         assert_matches!(build_table(&counts, 11), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn matches_c_reference_on_pinned_block() {
+        let table = build_table(&PINNED_HISTOGRAM, 11).unwrap();
+        assert_eq!(table.max_bits, 9);
+        for &(sym, nb_bits, value) in &PINNED_CODES {
+            assert_eq!(table.weights[sym], (table.max_bits + 1 - nb_bits));
+            assert_eq!(table.codes[sym], value);
+        }
+        // No other symbols present in the pinned histogram are tabled.
+        let mut expected = [0u8; 256];
+        let mut expected_codes = [0u32; 256];
+        for &(sym, nb_bits, value) in &PINNED_CODES {
+            expected[sym] = table.max_bits + 1 - nb_bits;
+            expected_codes[sym] = value;
+        }
+        assert_eq!(table.weights, expected);
+        assert_eq!(table.codes, expected_codes);
     }
 
     #[test]

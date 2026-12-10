@@ -53,10 +53,37 @@ pub(crate) fn encode_rle_block(byte: u8, count: u32, last_block: bool) -> Vec<u8
 }
 
 /// Minimum source size above which even the default compression attempt runs
-/// (mirrors C `MIN_CBLOCK_SIZE + ZSTD_blockHeaderSize + 2` with MIN_CBLOCK_SIZE=2).
+/// (mirrors C `MIN_CBLOCK_SIZE + ZSTD_blockHeaderSize + 2` with `MIN_CBLOCK_SIZE=2`).
 const MIN_PRESKIP_SIZE: usize = 2 + 3 + 1 + 1;
 
-/// Literal section header: 2 bits kind (2 = compressed), 2 bits size_format
+/// Maximum compressed body size below which an RLE block is preferred
+/// (C reference: `rleMaxLength`).
+const RLE_MAX_LENGTH: usize = 25;
+
+/// Sort key mirroring the C reference `ZSTD_strategy` order (Fast=1 .. BtUltra2=9).
+const fn strategy_order(strategy: Strategy) -> u8 {
+    match strategy {
+        Strategy::Fast => 1,
+        Strategy::DFast => 2,
+        Strategy::Greedy => 3,
+        Strategy::Lazy => 4,
+        Strategy::Lazy2 => 5,
+        Strategy::BtLazy2 => 6,
+        Strategy::BtOpt => 7,
+        Strategy::BtUltra => 8,
+        Strategy::BtUltra2 => 9,
+    }
+}
+
+/// Minimum compression required to emit a compressed block (C reference:
+/// `ZSTD_minGain`, non-btultra: `srcSize >> 6 + 2`; BtUltra/BtUltra2: `srcSize >> (strat-1) + 2`).
+const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
+    let order = strategy_order(strategy);
+    let minlog = if order >= 8 { order - 1 } else { 6 };
+    (src_size >> minlog) + 2
+}
+
+/// Literal section header: 2 bits kind (2 = compressed), 2 bits `size_format`
 /// (0 = 1-stream, 1 = 4-stream, 2 = 14-bit, 3 = 18-bit), then regenerated and
 /// compressed sizes in LSB-first order (matching the parser).
 fn literals_header_bytes(
@@ -170,7 +197,7 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
 /// which the caller falls back to raw.
 fn encode_compressed_body(
     data: &[u8],
-    literals: Vec<u8>,
+    literals: &[u8],
     sequences: Vec<CompressSeq>,
     params: CParams,
     out: &mut Vec<u8>,
@@ -178,14 +205,14 @@ fn encode_compressed_body(
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
-    let counts = histogram(&literals);
+    let counts = histogram(literals);
     let table = build_table(&counts, 11)?;
     let tree_header = encode_huffman_tree_header(&table)?;
     let single_stream = literals.len() <= 128;
     let stream = if single_stream {
-        encode_stream(&table, &literals)?
+        encode_stream(&table, literals)?
     } else {
-        encode_stream_4(&table, &literals)?
+        encode_stream_4(&table, literals)?
     };
     let compressed_len = tree_header.len() + stream.len();
     let lit_header = literals_header_bytes(
@@ -212,7 +239,7 @@ fn encode_compressed_body(
         &mut store,
         &prev,
         &mut next,
-        u32::try_from(params.strategy as u8).unwrap_or(0),
+        u32::from(strategy_order(params.strategy)),
         out,
     )?;
     let size = out.len() - seq_section_start;
@@ -222,17 +249,16 @@ fn encode_compressed_body(
     Ok(size)
 }
 
-/// Encodes one block: raw/RLE/compressed selection.
-fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8>, Error> {
+/// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
+/// C reference, which suppresses RLE emission for the first frame block.
+fn encode_block(
+    data: &[u8],
+    last_block: bool,
+    first_block: bool,
+    params: CParams,
+) -> Result<Vec<u8>, Error> {
     if data.is_empty() {
         return Ok(encode_raw_block(data, last_block));
-    }
-    if data.iter().all(|&b| b == data[0]) {
-        return Ok(encode_rle_block(
-            data[0],
-            u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
-            last_block,
-        ));
     }
     // C-faithful pre-skip: below the minimum block size, never attempt compression.
     if data.len() < MIN_PRESKIP_SIZE {
@@ -240,13 +266,30 @@ fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8
     }
     let (literals, sequences) = build_sequences(data, params)?;
     let mut body = Vec::new();
-    let compressed = encode_compressed_body(data, literals, sequences, params, &mut body);
+    let compressed = encode_compressed_body(data, &literals, sequences, params, &mut body);
     match compressed {
-        Ok(_) => {
+        Ok(c_size) => {
+            let all_identical = data.iter().all(|&b| b == data[0]);
+            // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`
+            // and not the first block).
+            if !first_block && c_size < RLE_MAX_LENGTH && all_identical {
+                return Ok(encode_rle_block(
+                    data[0],
+                    u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
+                    last_block,
+                ));
+            }
+            // Savings accounting (C reference: `ZSTD_minGain`).
+            let max_c_size = data.len() - min_gain(data.len(), params.strategy);
+            if c_size >= max_c_size {
+                return Ok(encode_raw_block(data, last_block));
+            }
             let raw_len = data.len() + 3;
             let compressed_len = body.len() + 3;
             if compressed_len < raw_len {
-                let mut out = block_header_bytes(last_block, 2, (body.len()) as u32);
+                // C reference: the compressed block header stores the compressed
+                // body size, not the regenerated size.
+                let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
                 out.extend_from_slice(&body);
                 Ok(out)
             } else {
@@ -257,17 +300,24 @@ fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8
     }
 }
 
-/// Splits `data` into <= max_block_size blocks and encodes each one. The last
+/// Splits `data` into <= `max_block_size` blocks and encodes each one. The last
 /// block is marked. Returns the blocks in order.
 pub(crate) fn build_blocks(data: &[u8], params: CParams) -> Result<Vec<Vec<u8>>, Error> {
     let mut blocks = Vec::new();
     let mut rest = data;
     let max_block = max_block_size(&params);
+    let mut first_block = true;
     while rest.len() > max_block {
-        blocks.push(encode_block(&rest[..max_block], false, params)?);
+        blocks.push(encode_block(
+            &rest[..max_block],
+            false,
+            first_block,
+            params,
+        )?);
+        first_block = false;
         rest = &rest[max_block..];
     }
-    blocks.push(encode_block(rest, true, params)?);
+    blocks.push(encode_block(rest, true, first_block, params)?);
     Ok(blocks)
 }
 

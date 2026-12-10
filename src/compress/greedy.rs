@@ -23,36 +23,36 @@ use super::hash_table::hash_ptr;
 use super::params::CParams;
 use super::sequences::CompressSeq;
 
-const REP_NUM: u32 = 3;
+pub(crate) const REP_NUM: u32 = 3;
 /// Mirrors `repStartValue[3]` in the C reference.
-const REP_START_1: u32 = 1;
-const REP_START_2: u32 = 4;
-const K_SEARCH_STRENGTH: usize = 8;
-const K_LAZY_SKIPPING_STEP: usize = 8;
+pub(crate) const REP_START_1: u32 = 1;
+pub(crate) const REP_START_2: u32 = 4;
+pub(crate) const K_SEARCH_STRENGTH: usize = 8;
+pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;
 /// Mirrors `OFFSET_TO_OFFBASE`: plain offsets are stored as `offset + 3`.
-const fn offset_to_offbase(offset: u32) -> u32 {
+pub(crate) const fn offset_to_offbase(offset: u32) -> u32 {
     offset + REP_NUM
 }
-const fn offbase_is_offset(offbase: u32) -> bool {
+pub(crate) const fn offbase_is_offset(offbase: u32) -> bool {
     offbase > REP_NUM
 }
-const fn offbase_to_offset(offbase: u32) -> u32 {
+pub(crate) const fn offbase_to_offset(offbase: u32) -> u32 {
     offbase - REP_NUM
 }
 
 /// Little-endian reads; short/missing data reads as zero (mirrors the scaffold
 /// in `hash_table.rs`).
-fn read_le32(data: &[u8], index: usize) -> u32 {
+pub(crate) fn read_le32(data: &[u8], index: usize) -> u32 {
     let bytes = data.get(index..index + 4).unwrap_or(&[0, 0, 0, 0]);
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-fn read_le16(data: &[u8], index: usize) -> u16 {
+pub(crate) fn read_le16(data: &[u8], index: usize) -> u16 {
     let bytes = data.get(index..index + 2).unwrap_or(&[0, 0]);
     u16::from_le_bytes([bytes[0], bytes[1]])
 }
 
-fn read_le64(data: &[u8], index: usize) -> u64 {
+pub(crate) fn read_le64(data: &[u8], index: usize) -> u64 {
     let bytes = data.get(index..index + 8).unwrap_or(&[0; 8]);
     let mut arr = [0u8; 8];
     arr.copy_from_slice(bytes);
@@ -62,13 +62,13 @@ fn read_le64(data: &[u8], index: usize) -> u64 {
 /// Number of leading bytes common to the first 8 bytes at `match_pos`/`ins`.
 /// Mirrors C `ZSTD_NbCommonBytes` on little-endian 64-bit reads:
 /// `trailing_zeros64 >> 3`.
-const fn nb_common_bytes(diff: u64) -> usize {
+pub(crate) const fn nb_common_bytes(diff: u64) -> usize {
     (diff.trailing_zeros() >> 3) as usize
 }
 
 /// Mirrors C `ZSTD_count` (64-bit fast path, 32/16/byte tail). `p_in_limit` is
 /// `iLimit` (or `iend` for the repcode paths).
-fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit: usize) -> usize {
+pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit: usize) -> usize {
     let p_start = ins;
     let p_loop_limit = p_in_limit.saturating_sub(size_of::<usize>() - 1);
     let mut ins = ins;
@@ -107,24 +107,24 @@ fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit: usize) -> 
 
 /// Column-based chain table matchfinder state, mirroring C `ZSTD_MatchState_t`
 /// fields used by `search_hashChain`.
-struct ColumnState<'a> {
-    data: &'a [u8],
-    hash_log: u32,
-    chain_log: u32,
-    hash_table: Vec<usize>,
-    chain_table: Vec<usize>,
-    next_to_update: usize,
-    lazy_skipping: bool,
-    window_log: u32,
-    search_log: u32,
+pub(crate) struct ColumnState<'a> {
+    pub data: &'a [u8],
+    pub hash_log: u32,
+    pub chain_log: u32,
+    pub hash_table: Vec<usize>,
+    pub chain_table: Vec<usize>,
+    pub next_to_update: usize,
+    pub lazy_skipping: bool,
+    pub window_log: u32,
+    pub search_log: u32,
 }
 
 impl ColumnState<'_> {
-    const fn chain_mask(&self) -> usize {
+    pub(crate) const fn chain_mask(&self) -> usize {
         (1usize << self.chain_log) - 1
     }
 
-    const fn chain_size(&self) -> usize {
+    pub(crate) const fn chain_size(&self) -> usize {
         1usize << self.chain_log
     }
 
@@ -132,7 +132,7 @@ impl ColumnState<'_> {
     /// `next_to_update..target-1` into the hash table, then return the hash
     /// table entry for `ip` (the position is never inserted itself). The
     /// lazy-skipping mode inserts at most one position.
-    fn insert_and_find_first_index(&mut self, ip: usize, mls: u32) -> usize {
+    pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: u32) -> usize {
         let target = ip; // base is istart; positions are relative
         let mask = self.chain_mask();
         let mut idx = self.next_to_update;
@@ -152,7 +152,7 @@ impl ColumnState<'_> {
 
     /// Mirrors C `ZSTD_HcFindBestMatch` (column path). Returns the match length
     /// and the offset as an offBase (or `u32::MAX` sentinel when nothing improved).
-    fn hc_find_best_match(
+    pub(crate) fn hc_find_best_match(
         &mut self,
         ip: usize,
         i_limit: usize,

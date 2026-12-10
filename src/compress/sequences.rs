@@ -714,14 +714,6 @@ pub(crate) fn encode_sequences_section(
     out: &mut Vec<u8>,
 ) -> Result<(usize, usize), Error> {
     let nb_seq = store.nb_seq();
-    if nb_seq == 0 {
-        out.clear();
-        *next = prev.clone();
-        return Ok((0, 0));
-    }
-
-    seq_to_codes(store)?;
-
     if nb_seq < 128 {
         out.push(u8::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?);
     } else if nb_seq < LONGNBSEQ {
@@ -733,6 +725,14 @@ pub(crate) fn encode_sequences_section(
         out.push((low & 0xFF) as u8);
         out.push((low >> 8) as u8);
     }
+    if nb_seq == 0 {
+        // C: keep the nbSeq header, reuse prev tables, return (nbSeq bytes, 0).
+        *next = prev.clone();
+        return Ok((out.len(), 0));
+    }
+
+    seq_to_codes(store)?;
+
     let seq_head_pos = out.len();
     out.push(0); // seqHead placeholder
 

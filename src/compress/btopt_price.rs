@@ -55,12 +55,12 @@ pub(crate) const fn highbit32(val: u32) -> u32 {
 }
 
 /// Mirrors `ZSTD_bitWeight` (opt == 0 -> approximate bit accuracy).
-fn bit_weight(stat: u32) -> u32 {
+const fn bit_weight(stat: u32) -> u32 {
     highbit32(stat + 1) * BITCOST_MULTIPLIER
 }
 
 /// Mirrors `ZSTD_fracWeight` (opt != 0 -> fractional bit accuracy).
-fn frac_weight(raw_stat: u32) -> u32 {
+const fn frac_weight(raw_stat: u32) -> u32 {
     let stat = raw_stat + 1;
     let hb = highbit32(stat);
     let b_weight = hb * BITCOST_MULTIPLIER;
@@ -69,7 +69,7 @@ fn frac_weight(raw_stat: u32) -> u32 {
 }
 
 /// Mirrors `WEIGHT(stat, opt)`: opt == 0 -> bitWeight, opt != 0 -> fracWeight.
-fn weight(stat: u32, opt_level: i32) -> u32 {
+const fn weight(stat: u32, opt_level: i32) -> u32 {
     if opt_level != 0 {
         frac_weight(stat)
     } else {
@@ -136,7 +136,8 @@ fn scale_stats(table: &mut [u32], last_elt_index: usize, log_target: u32) -> u32
 }
 
 /// Mirrors `ZSTD_freqFromBitCost`.
-fn freq_from_bit_cost(bit_cost: u32, scale_log: u32) -> u32 {
+#[cfg(test)]
+const fn freq_from_bit_cost(bit_cost: u32, scale_log: u32) -> u32 {
     if bit_cost > 0 && bit_cost < scale_log {
         1u32 << (scale_log - bit_cost)
     } else {
@@ -177,7 +178,7 @@ fn count_literals(lit_freq: &mut [u32; MAX_LIT + 1], src: &[u8]) {
 }
 
 impl OptPriceState {
-    pub(crate) fn new(compressed_literals: bool) -> Self {
+    pub(crate) const fn new(compressed_literals: bool) -> Self {
         Self {
             price_type: PriceType::Dynamic,
             compressed_literals,
@@ -196,12 +197,13 @@ impl OptPriceState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn price_type(&self) -> PriceType {
         self.price_type
     }
 
     /// Mirrors `ZSTD_setBasePrices`.
-    pub(crate) fn set_base_prices(&mut self, opt_level: i32) {
+    pub(crate) const fn set_base_prices(&mut self, opt_level: i32) {
         if self.compressed_literals {
             self.lit_sum_base_price = weight(self.lit_sum, opt_level);
         }

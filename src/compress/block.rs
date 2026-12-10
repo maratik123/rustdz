@@ -7,8 +7,8 @@
 use super::sequences::CompressSeq;
 use crate::error::Error;
 
-use super::btopt_sequences::btopt_sequences;
 use super::btlazy2::btlazy2_sequences;
+use super::btopt_sequences::btopt_sequences;
 use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;

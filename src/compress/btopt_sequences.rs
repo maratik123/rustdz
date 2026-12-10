@@ -1,33 +1,38 @@
-//! BtOpt sequence builder (subtask 3.1.8.7c) — faithful port of the noDict
+//! `BtOpt` sequence builder (subtask 3.1.8.7c) — faithful port of the noDict
 //! branch of `ZSTD_compressBlock_opt_generic` (`zstd_opt.c`, optLevel 0):
 //! repcode history (`ZSTD_updateRep` / `ZSTD_newRep`), the forward pass over
 //! the price table, the `_shortestPath` reverse pass that rewrites stretches
 //! into sequences, and `ZSTD_updateStats` / `ZSTD_setBasePrices` after each
 //! stored sequence.
 //!
-//! LDM helpers (`ZSTD_optLdm_*`) are intentionally omitted: in the noDict
-//! path `ms->ldmSeqStore` is NULL, so `optLdm.seqStore` is a null store and
+//! LDM helpers (`ZSTD_optLdm_*`) are intentionally omitted: for the noDict
+//! path `ms->optLdmSeqStore` is NULL, so `optLdm.seqStore` is a null store and
 //! every LDM call is a no-op. The `with1literal` match+1-literal improvement
-//! is also omitted (only for optLevel >= 1; this port uses optLevel 0).
-//! `ZSTD_storeSeq` is omitted (it copies literals into a sequence store; the
-//! port only needs the sequence list and the literal runs via `literals`).
+//! is also omitted (optLevel >= 1 only; this port uses optLevel 0).
 //!
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "block positions and lengths are < 2^24 (128 KiB blocks)"
+)]
+
 //! Contract mirrors `btlazy2_sequences`: `(literals, sequences)` where
 //! `literals` is the concatenation of every stored sequence's literal run
 //! plus the final `data[anchor..iend]` run, and each `CompressSeq` carries
 //! the raw C `offBase` (1..3 for repcodes, `offset + 3` for plain offsets).
 
 use super::btopt_finder::BtOptFinder;
+use super::btopt_price::{Match, OptPriceState, PriceTable, REP_START, Stretch, ZSTD_OPT_NUM};
 use super::greedy::REP_NUM;
-use super::btopt_price::{Match, OptPriceState, PriceTable, Stretch, REP_START, ZSTD_OPT_NUM};
 use super::params::CParams;
 use super::sequences::CompressSeq;
 use crate::error::Error;
 
-const BITCOST_MULTIPLIER: u32 = 1 << 8;
+const BITCOST_MULTIPLIER: i32 = 1 << 8;
 
-/// Mirrors C `ZSTD_updateRep` / `ZSTD_newRep`.
-fn update_rep(rep: &mut [u32; 3], off_base: u32, ll0: u32) {
+/// Mirrors C `ZSTD_updateRep` (`zstd_compress_internal.h`): updates the
+/// offset history in place. `offBase` uses `ZSTD_storeSeq()` sumtype format
+/// (repcode 1..3, or `offset + REP_NUM`).
+const fn update_rep(rep: &mut [u32; 3], off_base: u32, ll0: u32) {
     if off_base > REP_NUM {
         // full offset
         rep[2] = rep[1];
@@ -49,7 +54,9 @@ fn update_rep(rep: &mut [u32; 3], off_base: u32, ll0: u32) {
     }
 }
 
-fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
+/// Mirrors C `ZSTD_newRep` (`zstd_compress_internal.h`): returns the updated
+/// history (copy + update).
+const fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
     let mut new_reps = rep;
     update_rep(&mut new_reps, off_base, ll0);
     new_reps
@@ -57,6 +64,10 @@ fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
 
 /// noDict `BtOpt` sequences over a block. Mirrors the noDict branch of
 /// `ZSTD_compressBlock_opt_generic` (single block, optLevel 0).
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the C reference structure one-to-one"
+)]
 pub(crate) fn btopt_sequences(
     data: &[u8],
     params: &CParams,
@@ -67,11 +78,11 @@ pub(crate) fn btopt_sequences(
     let min_match = if params.min_match == 3 { 3 } else { 4 };
     let sufficient_len = params.target_length.min((ZSTD_OPT_NUM - 1) as u32);
 
+    let mut rep = REP_START;
+    let mut opt = PriceTable::new();
     let mut state = OptPriceState::new(true);
     state.rescale_freqs(data, 0);
-
-    let mut opt = PriceTable::new();
-    let mut rep = REP_START;
+    state.set_base_prices(0);
 
     let mut sequences = Vec::new();
     let mut literals = Vec::new();
@@ -91,11 +102,14 @@ pub(crate) fn btopt_sequences(
             continue;
         }
         let matches: Vec<Match> = matches_found
-            .iter()
-            .map(|m| Match { off: m.off, len: m.len })
+            .into_iter()
+            .map(|m| Match {
+                off: m.off,
+                len: m.len,
+            })
             .collect();
 
-        // opt[0] init
+        // initialize opt[0] (stretch: match with litlen literals before it)
         opt.stretch_mut(0).mlen = 0;
         opt.stretch_mut(0).litlen = litlen;
         opt.stretch_mut(0).price = state.lit_length_price(litlen, 0).cast_signed();
@@ -112,16 +126,15 @@ pub(crate) fn btopt_sequences(
                 litlen: 0,
                 rep: [0, 0, 0],
             };
-            let last_pos = max_ml;
             let cur = 0usize;
+            let last_pos = max_ml;
 
-            // history update: litlen == 0 -> newRep(opt[cur].rep, off, opt[cur].litlen == 0)
-            let new_reps = new_rep(
-                opt.stretch(cur).rep,
+            // history update (litlen == 0 -> newReps from confirmed stretch)
+            rep = new_rep(
+                opt.stretch(0).rep,
                 last_stretch.off,
-                u32::from(opt.stretch(cur).litlen == 0),
+                u32::from(opt.stretch(0).litlen == 0),
             );
-            rep = new_reps;
 
             emit_sequences(
                 &mut opt,
@@ -143,13 +156,11 @@ pub(crate) fn btopt_sequences(
         let mut last_pos = opt.set_initial_match_prices(&matches, min_match, &state, 0);
 
         // check further positions
-        let mut goto_shortest_path = false;
-        let mut last_stretch: Option<Stretch> = None;
         let mut cur = 1usize;
-        loop {
-            if cur as u32 > last_pos {
-                break;
-            }
+        let mut goto_shortest_path = false;
+        let mut goto_last_stretch: Option<Stretch> = None;
+        let mut goto_last_pos = 0u32;
+        while cur as u32 <= last_pos {
             let inr = ip + cur;
 
             // Fix current position with one literal if cheaper
@@ -159,7 +170,8 @@ pub(crate) fn btopt_sequences(
             {
                 let cur_litlen = opt.stretch(cur).litlen;
                 if cur_litlen == 0 {
-                    let prev = cur.saturating_sub(opt.stretch(cur).mlen as usize);
+                    let mlen = opt.stretch(cur).mlen as usize;
+                    let prev = cur - mlen;
                     let prev_litlen = opt.stretch(prev).litlen;
                     let new_reps = new_rep(
                         opt.stretch(prev).rep,
@@ -179,25 +191,25 @@ pub(crate) fn btopt_sequences(
                 break;
             }
             // early update abort (optLevel 0)
-            if opt.stretch(cur + 1).price <= opt.stretch(cur).price + (BITCOST_MULTIPLIER / 2) as i32 {
+            if opt.stretch(cur + 1).price <= opt.stretch(cur).price + BITCOST_MULTIPLIER / 2 {
                 cur += 1;
                 continue;
             }
 
             let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
-            let ll0_current_rep = opt.stretch(cur).rep;
-            let base_price =
-                opt.stretch(cur).price + state.lit_length_price(0, 0).cast_signed();
-            let _ = base_price;
 
-            let matches_cur = finder.get_all_matches(inr, iend, ll0_current_rep, ll0_cur, min_match, mls);
+            let matches_cur =
+                finder.get_all_matches(inr, iend, opt.stretch(cur).rep, ll0_cur, min_match, mls);
             if matches_cur.is_empty() {
                 cur += 1;
                 continue;
             }
             let matches_cur: Vec<Match> = matches_cur
-                .iter()
-                .map(|m| Match { off: m.off, len: m.len })
+                .into_iter()
+                .map(|m| Match {
+                    off: m.off,
+                    len: m.len,
+                })
                 .collect();
 
             let longest_ml = matches_cur[matches_cur.len() - 1].len;
@@ -205,14 +217,14 @@ pub(crate) fn btopt_sequences(
                 || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
                 || (ip + cur + longest_ml as usize) >= iend
             {
-                last_stretch = Some(Stretch {
+                goto_last_stretch = Some(Stretch {
                     price: 0,
                     off: matches_cur[matches_cur.len() - 1].off,
                     mlen: longest_ml,
                     litlen: 0,
                     rep: [0, 0, 0],
                 });
-                last_pos = (cur + longest_ml as usize) as u32;
+                goto_last_pos = (cur + longest_ml as usize) as u32;
                 goto_shortest_path = true;
                 break;
             }
@@ -222,21 +234,21 @@ pub(crate) fn btopt_sequences(
         }
 
         if goto_shortest_path {
-            let last_stretch = last_stretch.unwrap_or(Stretch {
+            let last_stretch = goto_last_stretch.unwrap_or(Stretch {
                 price: 0,
                 off: 0,
                 mlen: 0,
                 litlen: 0,
                 rep: [0, 0, 0],
             });
-
-            // history update for the last stretch (litlen == 0)
-            let new_reps = new_rep(
+            let last_pos = goto_last_pos;
+            // cur is the current position in the forward loop
+            // history update
+            rep = new_rep(
                 opt.stretch(cur).rep,
                 last_stretch.off,
                 u32::from(opt.stretch(cur).litlen == 0),
             );
-            rep = new_reps;
 
             emit_sequences(
                 &mut opt,
@@ -254,8 +266,8 @@ pub(crate) fn btopt_sequences(
         }
 
         // normal end of forward pass
-        let last_stretch = opt.stretch(last_pos as usize).clone();
-        cur = (last_pos as usize).saturating_sub(last_stretch.mlen as usize);
+        let last_stretch = *opt.stretch(last_pos as usize);
+        let cur = (last_pos as usize).saturating_sub(last_stretch.mlen as usize);
 
         if last_stretch.mlen == 0 {
             // no solution: all matches converted into literals
@@ -265,15 +277,14 @@ pub(crate) fn btopt_sequences(
 
         // history update
         if last_stretch.litlen == 0 {
-            let new_reps = new_rep(
+            rep = new_rep(
                 opt.stretch(cur).rep,
                 last_stretch.off,
                 u32::from(opt.stretch(cur).litlen == 0),
             );
-            rep = new_reps;
         } else {
             rep = last_stretch.rep;
-            cur = cur.saturating_sub(last_stretch.litlen as usize);
+            // cur adjusted below
         }
 
         emit_sequences(
@@ -285,7 +296,11 @@ pub(crate) fn btopt_sequences(
             &mut anchor,
             &mut ip,
             last_stretch,
-            cur,
+            if last_stretch.litlen == 0 {
+                cur
+            } else {
+                cur.saturating_sub(last_stretch.litlen as usize)
+            },
             last_pos,
         )?;
     }
@@ -296,7 +311,10 @@ pub(crate) fn btopt_sequences(
 
 /// `_shortestPath` save phase: rewrites the price table into sequences
 /// (storeStart..=storeEnd), emitting stored sequences and the final literals run.
-#[expect(clippy::too_many_arguments, reason = "mirrors C _shortestPath save phase")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors C _shortestPath save phase"
+)]
 fn emit_sequences(
     opt: &mut PriceTable,
     state: &mut OptPriceState,
@@ -311,18 +329,18 @@ fn emit_sequences(
 ) -> Result<(), Error> {
     // Reverse traversal: opt[storeEnd] = lastStretch (litlen fixed in loop).
     let store_end = cur + 2;
-    let mut store_start = store_end;
-    let mut stretch_pos = cur;
-
     opt.stretch_mut(store_end).mlen = last_stretch.mlen;
     opt.stretch_mut(store_end).off = last_stretch.off;
     opt.stretch_mut(store_end).rep = last_stretch.rep;
     opt.stretch_mut(store_end).price = last_stretch.price;
+    opt.stretch_mut(store_end).litlen = last_stretch.litlen;
+
+    let mut store_start = store_end;
+    let mut stretch_pos = cur;
 
     loop {
-        let next_stretch = opt.stretch(stretch_pos).clone();
-        let litlen = next_stretch.litlen;
-        opt.stretch_mut(store_start).litlen = litlen;
+        let next_stretch = *opt.stretch(stretch_pos);
+        opt.stretch_mut(store_start).litlen = next_stretch.litlen;
         if next_stretch.mlen == 0 {
             break;
         }
@@ -331,8 +349,9 @@ fn emit_sequences(
         opt.stretch_mut(store_start).off = next_stretch.off;
         opt.stretch_mut(store_start).rep = next_stretch.rep;
         opt.stretch_mut(store_start).price = next_stretch.price;
-        // litlen is fixed by the next loop iteration
-        stretch_pos = stretch_pos.saturating_sub(next_stretch.litlen as usize + next_stretch.mlen as usize);
+        // litlen of store_start is fixed by the next loop iteration
+        stretch_pos =
+            stretch_pos.saturating_sub(next_stretch.litlen as usize + next_stretch.mlen as usize);
     }
 
     // save sequences
@@ -360,10 +379,110 @@ fn emit_sequences(
             match_length: mlen,
         });
         literals.extend_from_slice(lit_run);
-        *anchor = *anchor + advance as usize;
+        *anchor += advance as usize;
         *ip = *anchor;
     }
 
     state.set_base_prices(0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::params::Strategy;
+    use super::super::parity_fixtures::fill_deterministic;
+    use super::*;
+
+    fn hex_decode(hex: &str) -> Vec<u8> {
+        hex.as_bytes()
+            .chunks(2)
+            .filter_map(|pair| {
+                let s = std::str::from_utf8(pair).ok()?;
+                u8::from_str_radix(s, 16).ok()
+            })
+            .collect()
+    }
+
+    fn w17_params() -> CParams {
+        CParams {
+            window_log: 17,
+            chain_log: 15,
+            hash_log: 16,
+            search_log: 2,
+            min_match: 5,
+            target_length: 0,
+            strategy: Strategy::BtOpt,
+        }
+    }
+
+    const SEQ_FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/btopt/btopt-seq-w17.txt"
+    ));
+
+    #[test]
+    fn btopt_sequences_match_c_reference_fixture() {
+        let params = w17_params();
+        let data = fill_deterministic(131_072);
+
+        let mut litbytes = String::new();
+        let mut lastlitbytes = String::new();
+        let mut expected_seqs = Vec::new();
+        let mut expected_nb_seq = None;
+        for line in SEQ_FIXTURE.lines() {
+            let line = line.trim();
+            if let Some(hex) = line.strip_prefix("litbytes=") {
+                litbytes = hex.to_string();
+            } else if let Some(hex) = line.strip_prefix("lastlitbytes=") {
+                lastlitbytes = hex.to_string();
+            } else if let Some(v) = line.strip_prefix("nbSeq=") {
+                expected_nb_seq = Some(v.parse().expect("nbSeq"));
+            } else if let Some(rest) = line.strip_prefix("seq ") {
+                let mut lit = 0u32;
+                let mut off = 0u32;
+                let mut ml = 0u32;
+                for part in rest.split(' ') {
+                    if let Some(v) = part.strip_prefix("lit=") {
+                        lit = v.parse().expect("lit");
+                    } else if let Some(v) = part.strip_prefix("off=") {
+                        off = v.parse().expect("off");
+                    } else if let Some(v) = part.strip_prefix("ml=") {
+                        ml = v.parse().expect("ml");
+                    }
+                }
+                expected_seqs.push((lit, off, ml));
+            }
+        }
+
+        let (literals, sequences) = btopt_sequences(&data, &params).expect("btopt should succeed");
+
+        assert_eq!(
+            sequences.len(),
+            expected_seqs.len(),
+            "sequence count must match the C reference"
+        );
+        if let Some(n) = expected_nb_seq {
+            assert_eq!(
+                sequences.len(),
+                n,
+                "sequence count must match fixture nbSeq"
+            );
+        }
+        for (seq, &(lit, off, ml)) in sequences.iter().zip(expected_seqs.iter()) {
+            assert_eq!(seq.literals_length, lit, "literals length");
+            assert_eq!(seq.off_base, off, "offBase");
+            assert_eq!(seq.match_length, ml, "match length");
+        }
+
+        let expected_lits = hex_decode(&litbytes);
+        let mut expected_bytes = expected_lits.clone();
+        expected_bytes.extend_from_slice(&hex_decode(&lastlitbytes));
+        assert_eq!(
+            literals, expected_bytes,
+            "literal bytes (stored + final run)"
+        );
+
+        let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
+        assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+    }
 }

@@ -6,7 +6,6 @@
 
 mod block;
 mod btlazy2;
-mod btopt;
 mod double_fast;
 mod fast;
 mod frame;

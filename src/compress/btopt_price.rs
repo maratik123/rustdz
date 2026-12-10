@@ -466,26 +466,27 @@ impl PriceTable {
 
     /// Mirrors the "Fix current position with one literal if cheaper" block
     /// (WITHOUT the repcode history update / `with1literal` improvement —
-    /// those are 3.1.8.7c). Returns true if the literal improved the
-    /// price at `cur`.
+    /// those are 3.1.8.7c). Returns `Some(prevMatch)` (the stretch at `cur`
+    /// before the update) if the literal improved the price at `cur`.
     pub(crate) fn literal_step(
         &mut self,
         cur: usize,
         literal: u8,
         state: &OptPriceState,
         opt_level: i32,
-    ) -> bool {
+    ) -> Option<Stretch> {
         let lit_len = self.stretches[cur - 1].litlen + 1;
         let price = self.stretches[cur - 1].price
             + literal_price(literal, state, opt_level).cast_signed()
             + ll_inc_price(lit_len, state, opt_level);
         if price <= self.stretches[cur].price {
+            let prev_match = self.stretches[cur];
             self.stretches[cur] = self.stretches[cur - 1];
             self.stretches[cur].litlen = lit_len;
             self.stretches[cur].price = price;
-            true
+            Some(prev_match)
         } else {
-            false
+            None
         }
     }
 
@@ -762,7 +763,7 @@ mod tests {
         table.stretch_mut(3).mlen = 0;
         // now a literal at pos 4: price = 4000 + lit_price(0x61) + ll_inc_price(1)
         let improved = table.literal_step(4, 0x61, &s, 0);
-        assert!(improved);
+        assert!(improved.is_some());
         // recompute: price(3)=4000; litlen(4) = litlen(3)+1 = 1; price = 4000 + 256 + 256
         assert_eq!(table.stretch(4).price, 4000 + 256 + 256);
         assert_eq!(table.stretch(4).litlen, 1);

@@ -123,7 +123,10 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
         return btlazy2_sequences(data, &params);
     }
     if params.strategy == Strategy::BtOpt {
-        return btopt_sequences(data, &params);
+        return btopt_sequences(data, &params, 0);
+    }
+    if params.strategy == Strategy::BtUltra {
+        return btopt_sequences(data, &params, 2);
     }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);
@@ -279,7 +282,7 @@ mod tests {
                 search_log: 1,
                 min_match: 3,
                 target_length: 0,
-                strategy: Strategy::BtUltra,
+                strategy: Strategy::BtUltra2,
             },
         )
         .unwrap();

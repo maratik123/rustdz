@@ -487,6 +487,16 @@ pub(crate) struct HuffmanTable {
     codes: [u32; 256],
 }
 
+impl Default for HuffmanTable {
+    fn default() -> Self {
+        Self {
+            weights: [0; 256],
+            max_bits: 0,
+            codes: [0; 256],
+        }
+    }
+}
+
 impl HuffmanTable {
     /// Per-symbol canonical weight (1..=15 for present symbols, 0 otherwise).
     pub(crate) const fn weights(&self) -> &[u8; 256] {

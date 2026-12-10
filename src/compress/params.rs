@@ -333,14 +333,30 @@ const fn row_size_to_table_id(r_size: u64) -> usize {
     table_id
 }
 
+const WINDOWLOG_ABSOLUTE_MIN: u32 = 10;
+
+fn dict_and_window_log(window_log: u32, src_size: u64, dict_size: u64) -> u32 {
+    if dict_size == 0 {
+        return window_log;
+    }
+    let window_size = 1u64 << window_log;
+    let dict_and_window_size = dict_size + window_size;
+    let max_window_size = 1u64 << WINDOWLOG_MAX;
+    if window_size >= dict_size + src_size {
+        window_log
+    } else if dict_and_window_size >= max_window_size {
+        WINDOWLOG_MAX
+    } else {
+        highbit32(u32::try_from(dict_and_window_size).unwrap_or(u32::MAX) - 1) + 1
+    }
+}
+
 fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
-    const MIN_SRC_SIZE: u64 = 513;
     const MAX_WINDOW_RESIZE: u64 = 1u64 << 30;
-    let _ = MIN_SRC_SIZE;
 
     // Resize windowLog if the input is small enough.
     if src_size <= MAX_WINDOW_RESIZE {
-        let t_size = src_size;
+        let t_size = src_size; // no dictionary: tSize = srcSize + dictSize
         let hash_size_min = 1u32 << HASHLOG_MIN;
         let src_log = if t_size < u64::from(hash_size_min) {
             HASHLOG_MIN
@@ -352,7 +368,7 @@ fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
         }
     }
     if src_size != ZSTD_CONTENTSIZE_UNKNOWN {
-        let dict_and_window_log = c_params.window_log; // no dictionary: windowLog unchanged
+        let dict_and_window_log = dict_and_window_log(c_params.window_log, src_size, 0);
         let cycle_log = cycle_log(c_params.chain_log, c_params.strategy);
         if c_params.hash_log > dict_and_window_log + 1 {
             c_params.hash_log = dict_and_window_log + 1;
@@ -362,6 +378,9 @@ fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
                 .chain_log
                 .saturating_sub(cycle_log - dict_and_window_log);
         }
+    }
+    if c_params.window_log < WINDOWLOG_ABSOLUTE_MIN {
+        c_params.window_log = WINDOWLOG_ABSOLUTE_MIN;
     }
 
     // Conservatively assume row match finder is enabled (it only disables for

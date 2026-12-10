@@ -20,8 +20,16 @@ use super::match_finding::longest_match;
 use super::params::{CParams, Strategy};
 use super::sequences::encode_sequences;
 
-/// Maximum regenerated size of a single block (C reference: 128 KiB).
-const MAX_BLOCK_SIZE: usize = 131_072;
+/// Maximum regenerated size of a single block (C reference: `ZSTD_getBlockSize_deprecated`):
+/// `MIN(maxBlockSize, 1 << windowLog)` where `maxBlockSize` defaults to 128 KiB.
+fn max_block_size(params: &CParams) -> usize {
+    let mut cap = 131_072usize;
+    let window_cap = 1usize << params.window_log;
+    if window_cap < cap {
+        cap = window_cap;
+    }
+    cap
+}
 
 fn block_header_bytes(last: bool, kind: u8, size: u32) -> Vec<u8> {
     let v = u32::from(last) | (u32::from(kind) << 1) | (size << 3);
@@ -45,7 +53,7 @@ pub(crate) fn encode_rle_block(byte: u8, count: u32, last_block: bool) -> Vec<u8
 
 /// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
 fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
-    write_header(table, MAX_BLOCK_SIZE)
+    write_header(table, 131_072)
 }
 
 /// Literals section header: 2 bits kind (2 = compressed), 2 bits size format,
@@ -196,7 +204,7 @@ fn encode_compressed(data: &[u8], last_block: bool, params: CParams) -> Result<V
         )?);
         body.extend_from_slice(&encoded_seq.src);
     }
-    if body.len() > MAX_BLOCK_SIZE {
+    if body.len() > max_block_size(&params) {
         return Err(Error::InvalidBlock);
     }
     let size = u32::try_from(body.len()).map_err(|_| Error::InvalidBlock)?;
@@ -232,9 +240,10 @@ fn encode_block(data: &[u8], last_block: bool, params: CParams) -> Result<Vec<u8
 pub(crate) fn build_blocks(data: &[u8], params: CParams) -> Result<Vec<Vec<u8>>, Error> {
     let mut blocks = Vec::new();
     let mut rest = data;
-    while rest.len() > MAX_BLOCK_SIZE {
-        blocks.push(encode_block(&rest[..MAX_BLOCK_SIZE], false, params)?);
-        rest = &rest[MAX_BLOCK_SIZE..];
+    let max_block = max_block_size(&params);
+    while rest.len() > max_block {
+        blocks.push(encode_block(&rest[..max_block], false, params)?);
+        rest = &rest[max_block..];
     }
     blocks.push(encode_block(rest, true, params)?);
     Ok(blocks)

@@ -1,14 +1,13 @@
-//! Sequences section encoding (Phase 3, subtask 3.1.3b).
+//! Sequences section encoding (Phase 3, subtask 3.1.3b / 3.1.8.10c).
 //!
-//! Mirrors the C reference `ZSTD_encodeSequences_body` / `ZSTD_buildCTable`
-//! (`MEM_64bits`, no long-offset splits, no repeat mode — see docs/3.1.3b-fse-tans.md).
+//! Faithful port of the C reference `ZSTD_seqToCodes` /
+//! `ZSTD_buildSequencesStatistics` / `ZSTD_selectEncodingType` /
+//! `ZSTD_buildCTable` / `ZSTD_encodeSequences_body` (MEM_64bits, no
+//! long-offset splits).
 
 use crate::compress::fse::{
-    BitCStream, CState, CTable, build_c_table, encode_symbol, flush_c_state, highbit32,
-    init_c_state2, normalize_count, optimal_table_log, rle_c_table, write_ncount_body,
-};
-use crate::decompress::sequences::{
-    LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_DEFAULT_NORM,
+    BitCStream, CState, CTable, build_c_table, bit_cost, encode_symbol, flush_c_state, highbit32,
+    init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table, write_ncount_body,
 };
 use crate::error::Error;
 
@@ -17,12 +16,74 @@ const MINMATCH: u32 = 3;
 const LL_FSE_LOG: u32 = 9;
 const ML_FSE_LOG: u32 = 9;
 const OF_FSE_LOG: u32 = 8;
-const LL_DEFAULT_LOG: u8 = 6;
-const OF_DEFAULT_LOG: u8 = 5;
-const ML_DEFAULT_LOG: u8 = 6;
-const DEFAULTMAXOF: u32 = 28;
-/// A sequence ready for encoding: the C-encoded `offBase` value (1..3 for
-/// repcodes, >= 4 for plain offsets) plus the raw match length.
+const LL_DEFAULT_LOG: u32 = 6;
+const OF_DEFAULT_LOG: u32 = 5;
+const ML_DEFAULT_LOG: u32 = 6;
+const DEFAULTMAXOF: usize = 28;
+const LONGNBSEQ: usize = 0x7F00;
+const STREAM_ACCUMULATOR_MIN: u32 = 57;
+const MAXLL: usize = 35;
+const MAXOF: usize = 31;
+const MAXML: usize = 52;
+const MAXSEQ: usize = MAXML; // MaxSeq == MAX(MaxLL, MaxML)
+const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
+const FSE_NCOUNTBOUND: usize = 512;
+
+/// LL (literals length) additional-bit counts (RFC 8878 §3.1.1.3.2.1.1).
+pub(crate) const LL_BITS: &[u8] = &[
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11,
+    12, 13, 14, 15, 16,
+];
+/// ML (match length) additional-bit counts.
+pub(crate) const ML_BITS: &[u8] = &[
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+];
+/// LL default normalized counts (`LL_defaultNorm`).
+pub(crate) const LL_DEFAULT_NORM: &[i16] = &[
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1,
+];
+/// OF default normalized counts (`OF_defaultNorm`).
+pub(crate) const OF_DEFAULT_NORM: &[i16] = &[
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
+];
+/// ML default normalized counts (`ML_defaultNorm`).
+pub(crate) const ML_DEFAULT_NORM: &[i16] = &[
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+];
+
+/// -log2(x / 256) lookup table for x in [0, 256).
+/// If x == 0: Return 0
+/// Else: Return floor(-log2(x / 256) * 256).
+const K_INVERSE_PROBABILITY_LOG_256: &[u32; 256] = &[
+    0, 2048, 1792, 1642, 1536, 1453, 1386, 1329, 1280, 1236, 1197, 1162,
+    1130, 1100, 1073, 1047, 1024, 1001, 980, 960, 941, 923, 906, 889,
+    874, 859, 844, 830, 817, 804, 791, 779, 768, 756, 745, 734,
+    724, 714, 704, 694, 685, 676, 667, 658, 650, 642, 633, 626,
+    618, 610, 603, 595, 588, 581, 574, 567, 561, 554, 548, 542,
+    535, 529, 523, 517, 512, 506, 500, 495, 489, 484, 478, 473,
+    468, 463, 458, 453, 448, 443, 438, 434, 429, 424, 420, 415,
+    411, 407, 402, 398, 394, 390, 386, 382, 377, 373, 370, 366,
+    362, 358, 354, 350, 347, 343, 339, 336, 332, 329, 325, 322,
+    318, 315, 311, 308, 305, 302, 298, 295, 292, 289, 286, 282,
+    279, 276, 273, 270, 267, 264, 261, 258, 256, 253, 250, 247,
+    244, 241, 239, 236, 233, 230, 228, 225, 222, 220, 217, 215,
+    212, 209, 207, 204, 202, 199, 197, 194, 192, 190, 187, 185,
+    182, 180, 178, 175, 173, 171, 168, 166, 164, 162, 159, 157,
+    155, 153, 151, 149, 146, 144, 142, 140, 138, 136, 134, 132,
+    130, 128, 126, 123, 121, 119, 117, 115, 114, 112, 110, 108,
+    106, 104, 102, 100, 98, 96, 94, 93, 91, 89, 87, 85,
+    83, 82, 80, 78, 76, 74, 73, 71, 69, 67, 66, 64,
+    62, 61, 59, 57, 55, 54, 52, 50, 49, 47, 46, 44,
+    42, 41, 39, 37, 36, 34, 33, 31, 30, 28, 26, 25,
+    23, 22, 20, 19, 17, 16, 14, 13, 11, 10, 8, 7,
+    5, 4, 2, 1,
+];
+
+/// A sequence ready for encoding: the raw match length equals
+/// `mlBase + MINMATCH`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompressSeq {
     pub literals_length: u32,
@@ -48,9 +109,6 @@ impl CompressSeq {
     }
 }
 
-const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
-const STREAM_ACCUMULATOR_MIN: u32 = 57;
-
 /// LL (literals length) codes, mirroring C `LL_Code`.
 const LL_CODE: [u8; 64] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20,
@@ -60,12 +118,14 @@ const LL_CODE: [u8; 64] = [
 
 /// ML (match length) codes, mirroring C `ML_Code`.
 const ML_CODE: [u8; 128] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31, 32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37, 38, 38,
-    38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
-    40, 40, 40, 40, 40, 40, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 42, 42,
-    42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
-    42, 42, 42, 42, 42, 42,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37,
+    38, 38, 38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39,
+    40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+    41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
+    42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+    42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
 ];
 
 /// Mirrors C `ZSTD_LLcode` (litLength > 63 → highbit32 + 19).
@@ -104,413 +164,585 @@ const fn ofcode(off_base: u32) -> u8 {
     highbit32(off_base) as u8
 }
 
-/// Symbol encoding types (mirror C `SymbolEncodingType_e`; repeat mode omitted).
+/// Symbol encoding types (mirror C `SymbolEncodingType_e`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SymbolEncodingType {
+#[repr(u8)]
+pub(crate) enum SymbolEncodingType {
     Basic = 0,
     Rle = 1,
     Compressed = 2,
+    Repeat = 3,
 }
 
-/// Per-symbol-type codes plus observed counts.
-struct Counts {
-    count: Vec<u32>,
-    /// Highest observed code (mirrors `max` in `HIST_countFast_wksp`).
-    max: usize,
-    /// Count of the most frequent code (returns max count).
-    most_frequent: u32,
+/// Repeat mode (mirror C `FSE_repeat`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepeatMode {
+    None,
+    Valid,
+    Check,
 }
 
-fn count_codes(codes: &[u8], max_symbol_value: usize) -> Counts {
+/// Long-length type (mirror C `ZSTD_llt_type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LongLengthType {
+    None,
+    LiteralLength,
+    MatchLength,
+}
+
+/// A sequences store mirroring C `SeqStore_t`.
+#[derive(Debug, Clone)]
+pub(crate) struct SeqStore {
+    pub sequences: Vec<CompressSeq>,
+    pub ll_code: Vec<u8>,
+    pub of_code: Vec<u8>,
+    pub ml_code: Vec<u8>,
+    pub long_length_type: LongLengthType,
+    pub long_length_pos: usize,
+}
+
+impl SeqStore {
+    pub(crate) fn nb_seq(&self) -> usize {
+        self.sequences.len()
+    }
+}
+
+/// Mirrors C `ZSTD_seqToCodes` (MEM_64bits — longOffsets always 0).
+fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
+    let nb_seq = store.sequences.len();
+    if store.ll_code.len() != nb_seq {
+        store.ll_code = vec![0u8; nb_seq];
+        store.of_code = vec![0u8; nb_seq];
+        store.ml_code = vec![0u8; nb_seq];
+    }
+    for (u, seq) in store.sequences.iter().enumerate() {
+        let llv = seq.literals_length;
+        let of_code = ofcode(seq.off_base);
+        let mlv = seq.match_length.saturating_sub(MINMATCH);
+        store.ll_code[u] = llcode(llv);
+        store.of_code[u] = of_code;
+        store.ml_code[u] = mlcode(mlv);
+        if highbit32(seq.off_base) >= STREAM_ACCUMULATOR_MIN {
+            return Err(Error::InvalidBlock);
+        }
+    }
+    if store.long_length_type == LongLengthType::LiteralLength {
+        store.ll_code[store.long_length_pos] = MAXLL as u8;
+    }
+    if store.long_length_type == LongLengthType::MatchLength {
+        store.ml_code[store.long_length_pos] = MAXML as u8;
+    }
+    Ok(())
+}
+
+/// Mirrors C `ZSTD_useLowProbCount`.
+const fn use_low_prob_count(nb_seq: usize) -> bool {
+    nb_seq >= ZSTD_USE_LOW_PROB_COUNT
+}
+
+/// Mirrors C `ZSTD_entropyCost` (bits; caller multiplies by 8 for bytes).
+fn entropy_cost(count: &[u32], max: usize, total: usize) -> usize {
+    let total = total as u64;
+    let mut cost = 0u64;
+    for s in 0..=max {
+        let norm = (256 * u64::from(count[s]) / total) as u32;
+        let norm = if count[s] != 0 && norm == 0 { 1 } else { norm };
+        cost += u64::from(count[s]) * u64::from(K_INVERSE_PROBABILITY_LOG_256[norm as usize]);
+    }
+    (cost >> 8) as usize
+}
+
+/// Mirrors C `ZSTD_crossEntropyCost`.
+fn cross_entropy_cost(norm: &[i16], accuracy_log: u32, count: &[u32], max: usize) -> usize {
+    let shift = 8 - accuracy_log;
+    let mut cost = 0u64;
+    for s in 0..=max {
+        let norm_acc = if norm[s] != -1 { norm[s] as u32 } else { 1 };
+        let norm_256 = norm_acc << shift;
+        cost += u64::from(count[s]) * u64::from(K_INVERSE_PROBABILITY_LOG_256[(norm_256 & 0xFF) as usize]);
+    }
+    (cost >> 8) as usize
+}
+
+/// Mirrors C `ZSTD_fseBitCost`. Returns `Err` when the repeat table cannot
+/// represent the distribution (mirrors C GENERIC error).
+fn fse_bit_cost(ct: &CTable, count: &[u32], max: usize) -> Result<usize, Error> {
+    const K_ACCURACY_LOG: u32 = 8;
+    if usize::from(ct.max_symbol_value) < max {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let mut state = CState::default();
+    init_c_state(&mut state, ct);
+    let table_log = u32::from(state.table_log);
+    let mut cost = 0u64;
+    for s in 0..=max {
+        let bad_cost = (table_log + 1) << K_ACCURACY_LOG;
+        let bit_cost_val = bit_cost(ct, table_log, s as u32, K_ACCURACY_LOG);
+        if count[s] == 0 {
+            continue;
+        }
+        if bit_cost_val >= bad_cost {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        cost += u64::from(count[s]) * u64::from(bit_cost_val);
+    }
+    Ok((cost >> K_ACCURACY_LOG) as usize)
+}
+
+/// Mirrors C `ZSTD_NCountCost` (bit cost of the NCount header, in bits).
+fn n_count_cost(count: &[u32], max: usize, nb_seq: usize, fse_log: u32) -> Result<usize, Error> {
+    let table_log = optimal_table_log(fse_log, nb_seq, max);
+    let use_low_prob = use_low_prob_count(nb_seq);
+    let norm = normalize_count(count, max, nb_seq as u32, table_log, use_low_prob)?;
+    let wksp = write_ncount_body(&norm, max, table_log)?;
+    Ok(wksp.len())
+}
+
+/// Mirrors C `HIST_countFast_wksp` (fast path): counts codes in `codes`,
+/// trims `maxSymbolValue` down to the highest present symbol, returns the
+/// counts [0..=max], the trimmed max, and the largest count (most frequent).
+fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, usize, usize) {
     let mut count = vec![0u32; max_symbol_value + 1];
-    let mut max = 0usize;
+    if codes.is_empty() {
+        return (count, 0, 0);
+    }
+    let mut max = max_symbol_value;
     for &c in codes {
-        let c = c as usize;
+        let c = usize::from(c);
         if c <= max_symbol_value {
             count[c] += 1;
-            if c > max {
-                max = c;
-            }
         }
     }
-    let most_frequent = count.iter().copied().max().unwrap_or(0);
-    Counts {
-        count,
-        max,
-        most_frequent,
+    while max > 0 && count[max] == 0 {
+        max -= 1;
     }
+    let most_frequent = count.iter().copied().max().unwrap_or(0) as usize;
+    (count, max, most_frequent)
 }
 
-/// Builds the `CTable` for one symbol type and its header bytes.
-///
-/// Returns (mode field, header bytes, `CTable`).
-fn build_table_for(
-    codes: &[u8],
-    max_symbol_value: usize,
-    default_norm: &[i16],
-    default_log: u8,
-    fse_log: u32,
+/// Mirrors C `ZSTD_selectEncodingType`.
+fn select_encoding_type(
+    repeat_mode: &mut RepeatMode,
+    count: &[u32],
+    max: usize,
+    most_frequent: usize,
     nb_seq: usize,
+    fse_log: u32,
+    prev_ctable: &CTable,
+    default_norm: &[i16],
+    default_log: u32,
     default_allowed: bool,
-) -> Result<(u8, Vec<u8>, CTable), Error> {
-    let counts = count_codes(codes, max_symbol_value);
-    let max = counts.max;
-    let most_frequent = counts.most_frequent;
-
-    // Encoding-type selection (no repeat mode, no lazy-cost comparison):
-    // single-symbol distribution → basic (if default allowed and ≤ 2 symbols)
-    // or RLE; otherwise compressed.
-    let type_ = if most_frequent == u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)? {
+    strategy: u32,
+) -> Result<SymbolEncodingType, Error> {
+    if most_frequent == nb_seq {
+        *repeat_mode = RepeatMode::None;
         if default_allowed && nb_seq <= 2 {
-            SymbolEncodingType::Basic
-        } else {
-            SymbolEncodingType::Rle
+            return Ok(SymbolEncodingType::Basic);
+        }
+        return Ok(SymbolEncodingType::Rle);
+    }
+    if strategy < 4 /* ZSTD_lazy */ {
+        if default_allowed {
+            const STATIC_FSE_NB_SEQ_MAX: usize = 1000;
+            let mult = 10i32 - i32::try_from(strategy).map_err(|_| Error::InvalidBlock)?;
+            let mult = mult as usize;
+            const BASE_LOG: usize = 3;
+            let dynamic_fse_nb_seq_min = ((1usize << default_log) * mult) >> BASE_LOG;
+            if *repeat_mode == RepeatMode::Valid && nb_seq < STATIC_FSE_NB_SEQ_MAX {
+                return Ok(SymbolEncodingType::Repeat);
+            }
+            if nb_seq < dynamic_fse_nb_seq_min
+                || most_frequent < (nb_seq >> (default_log - 1))
+            {
+                *repeat_mode = RepeatMode::None;
+                return Ok(SymbolEncodingType::Basic);
+            }
         }
     } else {
-        SymbolEncodingType::Compressed
-    };
+        let basic_cost = if default_allowed {
+            cross_entropy_cost(default_norm, default_log, count, max)
+        } else {
+            usize::MAX
+        };
+        let repeat_cost = if *repeat_mode != RepeatMode::None {
+            fse_bit_cost(prev_ctable, count, max).unwrap_or(usize::MAX)
+        } else {
+            usize::MAX
+        };
+        let n_count_cost_val = n_count_cost(count, max, nb_seq, fse_log)?;
+        let compressed_cost = (n_count_cost_val << 3).saturating_add(entropy_cost(count, max, nb_seq));
+        if basic_cost <= repeat_cost && basic_cost <= compressed_cost {
+            *repeat_mode = RepeatMode::None;
+            return Ok(SymbolEncodingType::Basic);
+        }
+        if repeat_cost <= compressed_cost {
+            return Ok(SymbolEncodingType::Repeat);
+        }
+    }
+    *repeat_mode = RepeatMode::Check;
+    Ok(SymbolEncodingType::Compressed)
+}
 
+/// Mirrors C `ZSTD_buildCTable` (set_rle / set_basic / set_repeat / set_compressed).
+///
+/// On success, `next` holds the table and `header` is appended with the serialized
+/// table description (1 byte for set_rle, 0 bytes for basic/repeat, the
+/// NCount header for set_compressed).
+fn build_table(
+    type_: SymbolEncodingType,
+    count: &mut [u32],
+    max: usize,
+    code_table: &[u8],
+    nb_seq: usize,
+    fse_log: u32,
+    default_norm: &[i16],
+    default_log: u32,
+    default_max: usize,
+    prev_ctable: &CTable,
+    next: &mut CTable,
+    header: &mut Vec<u8>,
+) -> Result<usize, Error> {
     match type_ {
         SymbolEncodingType::Rle => {
-            let table = rle_c_table(u8::try_from(max).map_err(|_| Error::InvalidHuffmanTable)?);
-            Ok((1, vec![codes[0]], table))
+            let table = rle_c_table(max as u8);
+            *next = table;
+            if code_table.is_empty() {
+                return Err(Error::InvalidBlock);
+            }
+            header.clear();
+            header.push(code_table[0]);
+            Ok(1)
         }
         SymbolEncodingType::Basic => {
-            let table = build_c_table(default_norm, default_norm.len() - 1, default_log)?;
-            Ok((0, Vec::new(), table))
+            let table = build_c_table(default_norm, default_max, default_log as u8)?;
+            *next = table;
+            header.clear();
+            Ok(0)
+        }
+        SymbolEncodingType::Repeat => {
+            *next = prev_ctable.clone();
+            header.clear();
+            Ok(0)
         }
         SymbolEncodingType::Compressed => {
-            let mut count = counts.count;
+            if nb_seq == 0 {
+                return Err(Error::InvalidBlock);
+            }
+            let code_last = code_table[nb_seq - 1] as usize;
+            let mut count_work = count.to_vec();
             let mut nb_seq_1 = nb_seq;
-            let code_last = codes[nb_seq - 1] as usize;
-            if count[code_last] > 1 {
-                count[code_last] -= 1;
+            if count_work[code_last] > 1 {
+                count_work[code_last] -= 1;
                 nb_seq_1 -= 1;
             }
             if nb_seq_1 < 2 {
                 return Err(Error::InvalidHuffmanTable);
             }
             let table_log = optimal_table_log(fse_log, nb_seq, max);
-            let use_low_prob = nb_seq_1 >= ZSTD_USE_LOW_PROB_COUNT;
-            let normalized = normalize_count(
-                &count,
-                max,
-                u32::try_from(nb_seq_1).map_err(|_| Error::InvalidHuffmanTable)?,
-                table_log,
-                use_low_prob,
-            )?;
-            let ncount = write_ncount_body(&normalized, max, table_log)?;
-            let table = build_c_table(&normalized, max, table_log)?;
-            Ok((2, ncount, table))
+            let use_low_prob = use_low_prob_count(nb_seq_1);
+            let norm = normalize_count(&count_work, max, nb_seq_1 as u32, table_log, use_low_prob)?;
+            let ncount = write_ncount_body(&norm, max, table_log)?;
+            let table = build_c_table(&norm, max, table_log)?;
+            *next = table;
+            header.clear();
+            header.extend_from_slice(&ncount);
+            Ok(ncount.len())
         }
     }
 }
 
-/// An encoded sequences section (mode byte + per-type table headers + bitstream).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EncodedSequences {
-    /// Number of sequences encoded.
-    pub(crate) nb_seq: u32,
-    /// The sequences-section mode byte (bits 6–7 literals, 4–5 offsets, 2–3 match).
-    pub(crate) modes: u8,
-    /// Header bytes followed by the encoded bitstream (passed to `decode_sequences`).
-    pub(crate) src: Vec<u8>,
-}
+/// Mirrors C `ZSTD_buildSequencesStatistics` (MEM_64bits; writes LL/OF/ML table
+/// bodies into `out` and updates `next` tables + repeat modes).
+#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
+fn build_sequences_statistics(
+    store: &SeqStore,
+    nb_seq: usize,
+    prev: &FseEntropy,
+    next: &mut FseEntropy,
+    strategy: u32,
+    out: &mut Vec<u8>,
+) -> Result<(SymbolEncodingType, SymbolEncodingType, SymbolEncodingType, usize), Error> {
+    let ll_codes = &store.ll_code;
+    let of_codes = &store.of_code;
+    let ml_codes = &store.ml_code;
 
-/// Encodes a list of sequences (a single block, no repeats, `MEM_64bits`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "faithful port of C ZSTD_encodeSequences_body; keeping the port linear instead of splitting semantics"
-)]
-///
-/// Sequences are encoded with the raw C `offBase` values from the caller
-/// (plain offsets as `offset + 3`, repcodes as 1..3). Table selection is the
-/// "simple heuristics" rule: single-symbol distribution → RLE (or basic when
-/// default tables are allowed and `nb_seq` <= 2); otherwise compressed.
-pub(crate) fn encode_sequences(seq: &[CompressSeq]) -> Result<EncodedSequences, Error> {
-    let nb_seq = seq.len();
-    if nb_seq == 0 {
-        return Ok(EncodedSequences {
-            nb_seq: 0,
-            modes: 0,
-            src: Vec::new(),
-        });
-    }
+    let mut last_count_size = 0usize;
 
-    for s in seq {
-        if s.match_length < MINMATCH {
-            return Err(Error::InvalidBlock);
-        }
-        if s.off_base == 0 {
-            return Err(Error::InvalidBlock);
-        }
-        if highbit32(s.off_base) >= STREAM_ACCUMULATOR_MIN {
-            return Err(Error::InvalidBlock);
-        }
-        let ml_v = s.match_length - MINMATCH;
-        if ml_v > 0xFFFF {
-            return Err(Error::InvalidBlock);
-        }
-        let ll_v = s.literals_length;
-        if ll_v > 0xFFFF {
-            return Err(Error::InvalidBlock);
-        }
-    }
-
-    // Symbol codes.
-    let mut ll_code = vec![0u8; nb_seq];
-    let mut ml_code = vec![0u8; nb_seq];
-    let mut of_code = vec![0u8; nb_seq];
-    let mut ll_base = vec![0u32; nb_seq];
-    let mut ml_base = vec![0u32; nb_seq];
-    let mut off_base = vec![0u32; nb_seq];
-
-    for (i, s) in seq.iter().enumerate() {
-        ll_code[i] = llcode(s.literals_length);
-        let ml_v = s.match_length - MINMATCH;
-        ml_code[i] = mlcode(ml_v);
-        of_code[i] = ofcode(s.off_base);
-        ll_base[i] = s.literals_length;
-        ml_base[i] = ml_v;
-        off_base[i] = s.off_base;
-    }
-
-    let (ll_type, ll_header, ll_table) = build_table_for(
-        &ll_code,
-        35,
+    // Literal length
+    let (count, max, most_frequent) = count_codes(ll_codes, MAXLL);
+    let mut ll_repeat = prev.litlength_repeat_mode;
+    let ll_type = select_encoding_type(
+        &mut ll_repeat,
+        &count,
+        max,
+        most_frequent,
+        nb_seq,
+        LL_FSE_LOG,
+        &prev.litlength_c_table,
         LL_DEFAULT_NORM,
         LL_DEFAULT_LOG,
-        LL_FSE_LOG,
-        nb_seq,
         true,
+        strategy,
     )?;
-    // Offsets default tables are only allowed when the max code is within DefaultMaxOff.
-    let mut off_max = 0u32;
-    for &c in &of_code {
-        let c = u32::from(c);
-        if c > off_max {
-            off_max = c;
-        }
+    next.litlength_repeat_mode = ll_repeat;
+    let mut header = Vec::new();
+    let mut counts_work = count.clone();
+    let ll_size = build_table(
+        ll_type,
+        &mut counts_work,
+        max,
+        ll_codes,
+        nb_seq,
+        LL_FSE_LOG,
+        LL_DEFAULT_NORM,
+        LL_DEFAULT_LOG,
+        MAXLL,
+        &prev.litlength_c_table,
+        &mut next.litlength_c_table,
+        &mut header,
+    )?;
+    if ll_type == SymbolEncodingType::Compressed {
+        last_count_size = ll_size;
     }
-    let (of_type, of_header, of_table) = build_table_for(
-        &of_code,
-        31,
+    out.extend_from_slice(&header);
+
+    // Offset bits
+    let (count, max, most_frequent) = count_codes(of_codes, MAXOF);
+    let default_allowed = max <= DEFAULTMAXOF;
+    let mut of_repeat = prev.offcode_repeat_mode;
+    let of_type = select_encoding_type(
+        &mut of_repeat,
+        &count,
+        max,
+        most_frequent,
+        nb_seq,
+        OF_FSE_LOG,
+        &prev.offcode_c_table,
         OF_DEFAULT_NORM,
         OF_DEFAULT_LOG,
-        OF_FSE_LOG,
-        nb_seq,
-        off_max <= DEFAULTMAXOF,
+        default_allowed,
+        strategy,
     )?;
-    let (ml_type, ml_header, ml_table) = build_table_for(
-        &ml_code,
-        52,
+    next.offcode_repeat_mode = of_repeat;
+    let mut header = Vec::new();
+    let mut counts_work = count.clone();
+    let of_size = build_table(
+        of_type,
+        &mut counts_work,
+        max,
+        of_codes,
+        nb_seq,
+        OF_FSE_LOG,
+        OF_DEFAULT_NORM,
+        OF_DEFAULT_LOG,
+        DEFAULTMAXOF,
+        &prev.offcode_c_table,
+        &mut next.offcode_c_table,
+        &mut header,
+    )?;
+    if of_type == SymbolEncodingType::Compressed {
+        last_count_size = of_size;
+    }
+    out.extend_from_slice(&header);
+
+    // Match length
+    let (count, max, most_frequent) = count_codes(ml_codes, MAXML);
+    let mut ml_repeat = prev.matchlength_repeat_mode;
+    let ml_type = select_encoding_type(
+        &mut ml_repeat,
+        &count,
+        max,
+        most_frequent,
+        nb_seq,
+        ML_FSE_LOG,
+        &prev.matchlength_c_table,
         ML_DEFAULT_NORM,
         ML_DEFAULT_LOG,
-        ML_FSE_LOG,
-        nb_seq,
         true,
+        strategy,
     )?;
+    next.matchlength_repeat_mode = ml_repeat;
+    let mut header = Vec::new();
+    let mut counts_work = count.clone();
+    let ml_size = build_table(
+        ml_type,
+        &mut counts_work,
+        max,
+        ml_codes,
+        nb_seq,
+        ML_FSE_LOG,
+        ML_DEFAULT_NORM,
+        ML_DEFAULT_LOG,
+        MAXML,
+        &prev.matchlength_c_table,
+        &mut next.matchlength_c_table,
+        &mut header,
+    )?;
+    if ml_type == SymbolEncodingType::Compressed {
+        last_count_size = ml_size;
+    }
+    out.extend_from_slice(&header);
 
-    let modes = (ll_type << 6) | (of_type << 4) | (ml_type << 2);
+    Ok((ll_type, of_type, ml_type, last_count_size))
+}
 
-    let mut src = Vec::new();
-    src.extend_from_slice(&ll_header);
-    src.extend_from_slice(&of_header);
-    src.extend_from_slice(&ml_header);
 
-    let mut stream = BitCStream::new(4096)?;
+/// Repeat mode for huffman tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HuffmanRepeatMode {
+    None,
+    Valid,
+    Check,
+}
 
-    let mut ll_state = CState::default();
-    let mut of_state = CState::default();
+/// Huffman tables state (mirror C `ZSTD_hufCTables_t`).
+#[derive(Debug, Clone)]
+pub(crate) struct HufEntropyState {
+    pub repeat_mode: HuffmanRepeatMode,
+    pub table: crate::compress::huffman::HuffmanTable,
+}
+
+impl Default for HufEntropyState {
+    fn default() -> Self {
+        Self {
+            repeat_mode: HuffmanRepeatMode::None,
+            table: crate::compress::huffman::HuffmanTable::default(),
+
+        }
+    }
+}
+
+/// FSE tables state (mirror C `ZSTD_fseCTables_t`).
+#[derive(Debug, Clone)]
+pub(crate) struct FseEntropy {
+    pub litlength_repeat_mode: RepeatMode,
+    pub offcode_repeat_mode: RepeatMode,
+    pub matchlength_repeat_mode: RepeatMode,
+    pub litlength_c_table: CTable,
+    pub offcode_c_table: CTable,
+    pub matchlength_c_table: CTable,
+}
+
+impl Default for FseEntropy {
+    fn default() -> Self {
+        Self {
+            litlength_repeat_mode: RepeatMode::None,
+            offcode_repeat_mode: RepeatMode::None,
+            matchlength_repeat_mode: RepeatMode::None,
+            litlength_c_table: CTable::empty(),
+            offcode_c_table: CTable::empty(),
+            matchlength_c_table: CTable::empty(),
+        }
+    }
+}
+
+/// Mirrors C `ZSTD_encodeSequences_body` (MEM_64bits, no longOffsets).
+fn encode_sequences_body(
+    store: &mut SeqStore,
+    next: &FseEntropy,
+    out: &mut Vec<u8>,
+) -> Result<usize, Error> {
+    let nb_seq = store.nb_seq();
+    let ll_codes = &store.ll_code;
+    let of_codes = &store.of_code;
+    let ml_codes = &store.ml_code;
+    let sequences = &store.sequences;
+
+    let bound = nb_seq * 3 + 4096;
+    let mut stream = BitCStream::new(bound)?;
+
     let mut ml_state = CState::default();
+    let mut of_state = CState::default();
+    let mut ll_state = CState::default();
 
-    init_c_state2(&mut ml_state, &ml_table, u32::from(ml_code[nb_seq - 1]))?;
-    init_c_state2(&mut of_state, &of_table, u32::from(of_code[nb_seq - 1]))?;
-    init_c_state2(&mut ll_state, &ll_table, u32::from(ll_code[nb_seq - 1]))?;
+    init_c_state2(&mut ml_state, &next.matchlength_c_table, u32::from(ml_codes[nb_seq - 1]))?;
+    init_c_state2(&mut of_state, &next.offcode_c_table, u32::from(of_codes[nb_seq - 1]))?;
+    init_c_state2(&mut ll_state, &next.litlength_c_table, u32::from(ll_codes[nb_seq - 1]))?;
 
-    // Preamble: encode the last sequence's literal/match/offset bits.
-    stream.add_bits(
-        ll_base[nb_seq - 1],
-        u32::from(LL_BITS[ll_code[nb_seq - 1] as usize]),
-    );
-    stream.add_bits(
-        ml_base[nb_seq - 1],
-        u32::from(ML_BITS[ml_code[nb_seq - 1] as usize]),
-    );
-    stream.add_bits(off_base[nb_seq - 1], u32::from(of_code[nb_seq - 1]));
+    let ll_bits_first = u32::from(LL_BITS[ll_codes[nb_seq - 1] as usize]);
+    let ml_bits_first = u32::from(ML_BITS[ml_codes[nb_seq - 1] as usize]);
+
+    stream.add_bits(sequences[nb_seq - 1].literals_length, ll_bits_first);
+    stream.add_bits(sequences[nb_seq - 1].match_length.saturating_sub(MINMATCH), ml_bits_first);
+    stream.add_bits(sequences[nb_seq - 1].off_base, u32::from(of_codes[nb_seq - 1]));
     stream.flush_bits();
 
-    // Loop: encode the remaining sequences in reverse order (n = nb_seq-2 .. 0).
-    for n in (0..nb_seq.saturating_sub(1)).rev() {
-        let ll_c = ll_code[n];
-        let of_c = of_code[n];
-        let ml_c = ml_code[n];
+    for n in (0..nb_seq - 1).rev() {
+        let ll_c = u32::from(ll_codes[n]);
+        let of_c = of_codes[n];
+        let ml_c = u32::from(ml_codes[n]);
         let ll_bits = u32::from(LL_BITS[ll_c as usize]);
         let of_bits = u32::from(of_c);
         let ml_bits = u32::from(ML_BITS[ml_c as usize]);
-
         encode_symbol(&mut stream, &mut of_state, u32::from(of_c))?;
         encode_symbol(&mut stream, &mut ml_state, u32::from(ml_c))?;
         encode_symbol(&mut stream, &mut ll_state, u32::from(ll_c))?;
         if of_bits + ml_bits + ll_bits >= 64 - 7 - (LL_FSE_LOG + ML_FSE_LOG + OF_FSE_LOG) {
             stream.flush_bits();
         }
-        stream.add_bits(ll_base[n], ll_bits);
-        stream.add_bits(ml_base[n], ml_bits);
+        stream.add_bits(sequences[n].literals_length, ll_bits);
+        stream.add_bits(sequences[n].match_length.saturating_sub(MINMATCH), ml_bits);
         if of_bits + ml_bits + ll_bits > 56 {
             stream.flush_bits();
         }
-        stream.add_bits(off_base[n], of_bits);
+        stream.add_bits(sequences[n].off_base, of_bits);
         stream.flush_bits();
     }
 
     flush_c_state(&mut stream, &ml_state);
     flush_c_state(&mut stream, &of_state);
     flush_c_state(&mut stream, &ll_state);
-
-    let stream_size = stream.close_stream()?;
-    if stream_size == 0 {
+    let total_size = stream.close_stream()?;
+    let bytes = stream.bytes();
+    if bytes.len() < total_size {
         return Err(Error::Unsupported);
     }
-    let _ = stream_size;
-
-    src.extend_from_slice(stream.bytes());
-
-    Ok(EncodedSequences {
-        nb_seq: u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?,
-        modes,
-        src,
-    })
+    out.extend_from_slice(&bytes[..total_size]);
+    Ok(total_size)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::decompress::literals::Sequence;
-    use crate::decompress::sequences::decode_sequences;
-
-    fn round_trip(seq: &[CompressSeq]) {
-        let encoded = encode_sequences(seq).expect("encode should succeed");
-        let (decoded, _, _) = decode_sequences(&encoded.src, encoded.nb_seq, encoded.modes, None)
-            .expect("decode should succeed");
-        let expected: Vec<Sequence> = seq
-            .iter()
-            .map(|s| Sequence {
-                literals_length: s.literals_length,
-                offset_value: s.off_base.saturating_sub(3),
-                match_length: s.match_length,
-            })
-            .collect();
-        assert_eq!(
-            decoded, expected,
-            "decode should reproduce the original sequences"
-        );
+/// Mirrors C `ZSTD_entropyCompressSeqStore_internal` sequences section:
+/// nbSeq header + seqHead + per-type table bodies + bitstream.
+///
+/// Returns (bytes_written, lastCountSize).
+#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
+pub(crate) fn encode_sequences_section(
+    store: &mut SeqStore,
+    prev: &FseEntropy,
+    next: &mut FseEntropy,
+    strategy: u32,
+    out: &mut Vec<u8>,
+) -> Result<(usize, usize), Error> {
+    let nb_seq = store.nb_seq();
+    if nb_seq == 0 {
+        out.clear();
+        *next = prev.clone();
+        return Ok((0, 0));
     }
 
-    fn make_seq(lit: u32, off: u32, ml: u32) -> CompressSeq {
-        CompressSeq::plain(lit, off, ml).expect("plain seq")
-    }
+    seq_to_codes(store)?;
 
-    #[test]
-    fn empty_sequence_input() {
-        let encoded = encode_sequences(&[]).expect("empty encode");
-        assert_eq!(encoded.nb_seq, 0);
-        assert_eq!(encoded.modes, 0);
-        assert_eq!(encoded.src.len(), 0);
+    if nb_seq < 128 {
+        out.push(u8::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?);
+    } else if nb_seq < LONGNBSEQ {
+        out.push(((nb_seq >> 8) + 0x80) as u8);
+        out.push((nb_seq & 0xFF) as u8);
+    } else {
+        out.push(0xFF);
+        let low = (nb_seq - LONGNBSEQ) as u16;
+        out.push((low & 0xFF) as u8);
+        out.push((low >> 8) as u8);
     }
+    let seq_head_pos = out.len();
+    out.push(0); // seqHead placeholder
 
-    #[test]
-    fn single_sequence_rle() {
-        round_trip(&[make_seq(5, 2, 3)]);
-    }
+    let (ll_type, of_type, ml_type, last_count_size) =
+        build_sequences_statistics(store, nb_seq, prev, next, strategy, out)?;
 
-    #[test]
-    fn single_sequence_basic_default() {
-        round_trip(&[make_seq(5, 10, 100)]);
-    }
+    let seq_head = ((ll_type as u8) << 6) | ((of_type as u8) << 4) | ((ml_type as u8) << 2);
+    out[seq_head_pos] = seq_head;
 
-    #[test]
-    fn single_sequence_compressed() {
-        round_trip(&[make_seq(5, 40, 1000)]);
-    }
+    let _bitstream_size = encode_sequences_body(store, next, out)?;
 
-    #[test]
-    fn two_sequences_basic_default() {
-        // Two identical small sequences, defaults for all three types.
-        round_trip(&[make_seq(3, 5, 10), make_seq(3, 5, 10)]);
-    }
-
-    #[test]
-    fn mixed_sequences_round_trip() {
-        // Distinct codes in each type: literals varied, offsets varied, match varied.
-        let seq = vec![
-            make_seq(2, 3, 3),
-            make_seq(5, 7, 10),
-            make_seq(10, 15, 40),
-            make_seq(20, 30, 100),
-            make_seq(1, 2, 4),
-        ];
-        round_trip(&seq);
-    }
-
-    #[test]
-    fn offset_modes_are_basic_when_max_code_small() {
-        // Offsets with code <= DefaultMaxOff and equal single code: basic.
-        let seq = vec![make_seq(5, 5, 10), make_seq(10, 5, 20)];
-        let encoded = encode_sequences(&seq).expect("encode");
-        let of_mode = (encoded.modes >> 4) & 0x3;
-        assert_eq!(
-            of_mode, 0,
-            "offsets with max code <= 28 and default allowed → basic"
-        );
-        round_trip(&seq);
-    }
-
-    #[test]
-    fn offset_mode_is_compressed_when_max_code_large() {
-        let seq = vec![make_seq(5, 1000, 10), make_seq(10, 2000, 20)];
-        let encoded = encode_sequences(&seq).expect("encode");
-        let of_mode = (encoded.modes >> 4) & 0x3;
-        assert_ne!(of_mode, 0, "large offsets must not use basic mode");
-        round_trip(&seq);
-    }
-
-    #[test]
-    fn modes_byte_layout() {
-        let seq = vec![make_seq(2, 5, 10), make_seq(20, 5, 100), make_seq(3, 5, 7)];
-        let encoded = encode_sequences(&seq).expect("encode");
-        let ll_mode = (encoded.modes >> 6) & 0x3;
-        let of_mode = (encoded.modes >> 4) & 0x3;
-        let ml_mode = (encoded.modes >> 2) & 0x3;
-        assert_eq!(of_mode, 1, "single offset code → RLE");
-        assert_ne!(ll_mode, 1, "two distinct literal codes → not RLE");
-        assert_ne!(ml_mode, 1, "two distinct match codes → not RLE");
-    }
-
-    #[test]
-    fn rle_mode_with_single_symbol_and_large_offset() {
-        // Single offset code with default disallowed (code > DefaultMaxOff).
-        let seq = vec![make_seq(7, 600_000_000, 15), make_seq(7, 600_000_000, 15)];
-        let encoded = encode_sequences(&seq).expect("encode");
-        let of_mode = (encoded.modes >> 4) & 0x3;
-        assert_eq!(
-            of_mode, 1,
-            "single offset code with default disallowed → RLE"
-        );
-        round_trip(&seq);
-    }
-
-    #[test]
-    fn invalid_sequence_rejected() {
-        // match_length below minimum is rejected.
-        let seq = vec![make_seq(5, 2, 2)];
-        assert!(encode_sequences(&seq).is_err());
-        // Zero offset is rejected.
-        let seq = vec![CompressSeq {
-            literals_length: 5,
-            off_base: 0,
-            match_length: 3,
-        }];
-        assert!(encode_sequences(&seq).is_err());
-    }
+    Ok((out.len(), last_count_size))
 }

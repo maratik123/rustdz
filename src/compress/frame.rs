@@ -14,7 +14,6 @@ use super::block::build_blocks;
 use super::params::params_for_level_with_window;
 
 /// Maximum regenerated size of a single block (C reference: 128 KiB).
-const MAX_BLOCK_SIZE: usize = 131_072;
 
 /// Encodes `data` as a zstd frame.
 ///
@@ -44,13 +43,15 @@ pub(crate) fn encode_frame_with_window(
     let params = params_for_level_with_window(level, data.len(), window_log)?;
     let blocks = build_blocks(data, params)?;
     let total = data.len() as u64;
-    let single_segment = total <= MAX_BLOCK_SIZE as u64;
+    // C reference: singleSegment = contentSizeFlag && (windowSize >= pledgedSrcSize)
+    let window_size = 1u64 << params.window_log;
+    let single_segment = window_size >= total;
     let checksum_flag = with_checksum && !data.is_empty();
     let header = FrameHeader {
         window_size: if single_segment {
             total
         } else {
-            1u64 << params.window_log
+            window_size
         },
         single_segment,
         checksum: checksum_flag,

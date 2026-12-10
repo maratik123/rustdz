@@ -496,10 +496,21 @@ pub(crate) fn write_ncount_body(
 /// An FSE encoder state (mirrors C `FSE_CState_t`).
 #[derive(Debug, Default)]
 pub(crate) struct CState {
-    value: u32,
-    state_table: Vec<u16>,
-    symbols: Vec<SymbolTransform>,
-    table_log: u8,
+    pub(crate) value: u32,
+    pub(crate) state_table: Vec<u16>,
+    pub(crate) symbols: Vec<SymbolTransform>,
+    pub(crate) table_log: u8,
+}
+
+impl CTable {
+    pub(crate) fn empty() -> Self {
+        Self {
+            table_log: 0,
+            max_symbol_value: 0,
+            state_table: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
 }
 
 /// Mirrors C `FSE_initCState`.
@@ -728,4 +739,19 @@ fn flush_stream(stream: &mut BitCStream, fast: bool) {
     } else {
         stream.flush_bits();
     }
+}
+
+/// Mirrors C `FSE_bitCost` (fixed-point cost of a symbol, in units of
+/// `1 << accuracyLog`).
+pub(crate) fn bit_cost(ct: &CTable, table_log: u32, symbol_value: u32, accuracy_log: u32) -> u32 {
+    let Some(tt) = ct.symbols.get(symbol_value as usize) else {
+        return 0;
+    };
+    let min_nb_bits = tt.delta_nb_bits >> 16;
+    let threshold = (min_nb_bits + 1) << 16;
+    let table_size = 1u32 << table_log;
+    let delta_from_threshold = threshold - (tt.delta_nb_bits + table_size);
+    let normalized_delta = (delta_from_threshold << accuracy_log) >> table_log;
+    let bit_multiplier = 1u32 << accuracy_log;
+    (min_nb_bits + 1) * bit_multiplier - normalized_delta
 }

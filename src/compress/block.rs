@@ -7,6 +7,7 @@
 use super::sequences::CompressSeq;
 use crate::error::Error;
 
+use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
 use super::hash_table::{HashTable, hash_ptr};
 use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4};
@@ -100,6 +101,9 @@ fn sequences_header_bytes(nb_seq: u32, modes: u8) -> Result<Vec<u8>, Error> {
 fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     if params.strategy == Strategy::Fast {
         return fast_sequences(data, &params);
+    }
+    if params.strategy == Strategy::DFast {
+        return double_fast_sequences(data, &params);
     }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);

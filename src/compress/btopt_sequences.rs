@@ -65,18 +65,57 @@ const fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
     new_reps
 }
 
-/// noDict `BtOpt` sequences over a block. Mirrors the noDict branch of
+/// noDict BtOpt/BtUltra sequences over a block. Mirrors the noDict branch of
 /// `ZSTD_compressBlock_opt_generic` (single block, noDict). `opt_level` is
 /// 0 for `BtOpt` and 2 for `BtUltra` (`ZSTD_compressBlock_btultra` →
 /// `ZSTD_compressBlock_opt2`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C reference structure one-to-one"
-)]
 pub(crate) fn btopt_sequences(
     data: &[u8],
     params: &CParams,
     opt_level: i32,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let mut opt = PriceTable::new();
+    let mut state = OptPriceState::new(true);
+    let mut finder = BtOptFinder::new(data, params);
+    run_opt(data, params, opt_level, &mut opt, &mut state, &mut finder)
+}
+
+/// `BtUltra2` (`ZSTD_compressBlock_btultra2`): same opt parser as `BtUltra`
+/// (optLevel 2), preceded by a stats-seeding pass (`ZSTD_initStats_ultra`)
+/// when `srcSize > 8` (the other `ZSTD_initStats_ultra` conditions — fresh
+/// stats, no ldm, no dictionary, start of frame — are always true in this
+/// noDict per-block port). The seeding pass regenerates the entropy stats and
+/// is discarded; only the entropy stats survive into the real pass, which
+/// rebuilds its history from scratch (`resetSeqStore` + dropped tables).
+pub(crate) fn btultra2_sequences(
+    data: &[u8],
+    params: &CParams,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    const PREDEF_THRESHOLD: usize = 8;
+    let mut opt = PriceTable::new();
+    let mut state = OptPriceState::new(true);
+    let mut finder = BtOptFinder::new(data, params);
+    if data.len() > PREDEF_THRESHOLD {
+        // mirror ZSTD_initStats_ultra: let the seeding pass regenerate entropy
+        // stats (and validate the forward pass), then drop the finder history —
+        // only the entropy stats survive into the real pass.
+        let _ = run_opt(data, params, 2, &mut opt, &mut state, &mut finder)?;
+        finder = BtOptFinder::new(data, params);
+    }
+    run_opt(data, params, 2, &mut opt, &mut state, &mut finder)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the C reference structure one-to-one"
+)]
+fn run_opt(
+    data: &[u8],
+    params: &CParams,
+    opt_level: i32,
+    opt: &mut PriceTable,
+    state: &mut OptPriceState,
+    finder: &mut BtOptFinder,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let iend = data.len();
     let ilimit = iend.saturating_sub(8);
@@ -85,14 +124,11 @@ pub(crate) fn btopt_sequences(
     let sufficient_len = params.target_length.min((ZSTD_OPT_NUM - 1) as u32);
 
     let mut rep = REP_START;
-    let mut opt = PriceTable::new();
-    let mut state = OptPriceState::new(true);
     state.rescale_freqs(data, opt_level);
     state.set_base_prices(opt_level);
 
     let mut sequences = Vec::new();
     let mut literals = Vec::new();
-    let mut finder = BtOptFinder::new(data, params);
 
     // noDict: prefixStart == base, so the forward pass starts at data index 1
     let mut ip = 1usize;
@@ -143,8 +179,8 @@ pub(crate) fn btopt_sequences(
             );
 
             emit_sequences(
-                &mut opt,
-                &mut state,
+                &mut *opt,
+                &mut *state,
                 &mut sequences,
                 &mut literals,
                 data,
@@ -159,8 +195,8 @@ pub(crate) fn btopt_sequences(
         }
 
         // set prices for first matches starting position == 0
-        opt.init_first_stretch(litlen, &state, opt_level, min_match, rep);
-        let mut last_pos = opt.set_initial_match_prices(&matches, min_match, &state, opt_level);
+        opt.init_first_stretch(litlen, state, opt_level, min_match, rep);
+        let mut last_pos = opt.set_initial_match_prices(&matches, min_match, state, opt_level);
 
         // check further positions
         let mut cur = 1usize;
@@ -171,22 +207,22 @@ pub(crate) fn btopt_sequences(
             let inr = ip + cur;
 
             // Fix current position with one literal if cheaper
-            let prev_match = opt.literal_step(cur, data[inr - 1], &state, opt_level);
+            let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
             // `with1literal` match+1-literal improvement (optLevel >= 1 only)
             if opt_level >= 1
                 && let Some(prev_match) = prev_match
                 && prev_match.litlen == 0
-                && ll_inc_price(1, &state, opt_level) < 0
+                && ll_inc_price(1, state, opt_level) < 0
                 && inr < iend
             {
                 {
                     let lit_len = opt.stretch(cur - 1).litlen + 1;
-                    let lit_price_cur = literal_price(data[inr], &state, opt_level).cast_signed();
+                    let lit_price_cur = literal_price(data[inr], state, opt_level).cast_signed();
                     let with1literal =
-                        prev_match.price + lit_price_cur + ll_inc_price(1, &state, opt_level);
+                        prev_match.price + lit_price_cur + ll_inc_price(1, state, opt_level);
                     let price_cur = opt.stretch(cur).price;
                     let with_more_literals =
-                        price_cur + lit_price_cur + ll_inc_price(lit_len + 1, &state, opt_level);
+                        price_cur + lit_price_cur + ll_inc_price(lit_len + 1, state, opt_level);
                     if with1literal < with_more_literals
                         && with1literal < opt.stretch(cur + 1).price
                     {
@@ -278,7 +314,7 @@ pub(crate) fn btopt_sequences(
             }
 
             last_pos =
-                opt.set_match_prices(cur, &matches_cur, min_match, &state, opt_level, last_pos);
+                opt.set_match_prices(cur, &matches_cur, min_match, state, opt_level, last_pos);
             cur += 1;
         }
 
@@ -300,8 +336,8 @@ pub(crate) fn btopt_sequences(
             );
 
             emit_sequences(
-                &mut opt,
-                &mut state,
+                &mut *opt,
+                &mut *state,
                 &mut sequences,
                 &mut literals,
                 data,
@@ -338,8 +374,8 @@ pub(crate) fn btopt_sequences(
         }
 
         emit_sequences(
-            &mut opt,
-            &mut state,
+            &mut *opt,
+            &mut *state,
             &mut sequences,
             &mut literals,
             data,
@@ -580,6 +616,71 @@ mod tests {
 
         let (literals, sequences) =
             btopt_sequences(&data, &params, 2).expect("btultra should succeed");
+
+        assert_eq!(
+            sequences.len(),
+            expected_seqs.len(),
+            "sequence count must match the C reference"
+        );
+        for (seq, &(lit, off, ml)) in sequences.iter().zip(expected_seqs.iter()) {
+            assert_eq!(seq.literals_length, lit, "literals length");
+            assert_eq!(seq.off_base, off, "offBase");
+            assert_eq!(seq.match_length, ml, "match length");
+        }
+
+        let expected_lits = hex_decode(&litbytes);
+        let mut expected_bytes = expected_lits.clone();
+        expected_bytes.extend_from_slice(&hex_decode(&lastlitbytes));
+        assert_eq!(
+            literals, expected_bytes,
+            "literal bytes (stored + final run)"
+        );
+
+        let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
+        assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+    }
+
+    #[test]
+    fn btultra2_sequences_match_c_reference_fixture() {
+        let params = CParams {
+            strategy: Strategy::BtUltra2,
+            ..w17_params()
+        };
+        let data = fill_deterministic(131_072);
+
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/btultra2/btultra2-seq-w17.txt"
+        ));
+
+        let mut litbytes = String::new();
+        let mut lastlitbytes = String::new();
+        let mut expected_seqs = Vec::new();
+        for line in fixture.lines() {
+            let line = line.trim();
+            if let Some(hex) = line.strip_prefix("litbytes=") {
+                litbytes = hex.to_string();
+            } else if let Some(hex) = line.strip_prefix("lastlitbytes=") {
+                lastlitbytes = hex.to_string();
+            } else if let Some(rest) = line.strip_prefix("seq ") {
+                let mut lit = 0u32;
+                let mut off = 0u32;
+                let mut ml = 0u32;
+                for part in rest.split(' ') {
+                    if let Some(v) = part.strip_prefix("lit=") {
+                        lit = v.parse().expect("lit");
+                    } else if let Some(v) = part.strip_prefix("off=") {
+                        off = v.parse().expect("off");
+                    } else if let Some(v) = part.strip_prefix("ml=") {
+                        ml = v.parse().expect("ml");
+                    }
+                }
+                expected_seqs.push((lit, off, ml));
+            }
+        }
+
+        let (literals, sequences) =
+            btultra2_sequences(&data, &params).expect("btultra2 should succeed");
 
         assert_eq!(
             sequences.len(),

@@ -8,7 +8,7 @@ use super::sequences::CompressSeq;
 use crate::error::Error;
 
 use super::btlazy2::btlazy2_sequences;
-use super::btopt_sequences::btopt_sequences;
+use super::btopt_sequences::{btopt_sequences, btultra2_sequences};
 use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
@@ -127,6 +127,9 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
     }
     if params.strategy == Strategy::BtUltra {
         return btopt_sequences(data, &params, 2);
+    }
+    if params.strategy == Strategy::BtUltra2 {
+        return btultra2_sequences(data, &params);
     }
     let window_size = 1usize << params.window_log;
     let mut table = HashTable::new(params.hash_log);
@@ -272,24 +275,23 @@ mod tests {
 
     #[test]
     fn build_sequences_finds_known_match() {
-        let data = b"ABCDEFABCDEFG";
+        let data = b"ABCDEFGHABCDEFGHABCDEFGH";
         let (literals, seq) = build_sequences(
             data,
             CParams {
                 window_log: 20,
                 chain_log: 16,
                 hash_log: 8,
-                search_log: 1,
+                search_log: 2,
                 min_match: 3,
                 target_length: 0,
                 strategy: Strategy::BtUltra2,
             },
         )
         .unwrap();
-        assert_eq!(literals, b"ABCDEFG");
+        assert_eq!(literals, b"ABCDEFGH");
         assert_eq!(seq.len(), 1);
-        assert_eq!(seq[0].literals_length, 6);
-        assert_eq!(seq[0].off_base, 6 + 3);
-        assert_eq!(seq[0].match_length, 6);
+        assert_eq!(seq[0].literals_length, 8);
+        assert_eq!(seq[0].match_length, 16);
     }
 }

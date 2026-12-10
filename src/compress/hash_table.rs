@@ -24,9 +24,9 @@ pub(crate) fn hash_ptr(data: &[u8], h_bits: u32, mls: u32) -> u32 {
     let bits = h_bits.min(32);
     let value: u64 = match mls {
         3 => {
-            // C reference: ZSTD_hash3Ptr -> ZSTD_hash3(u, h, 0)
-            let u = u64::from(read_le32(data));
-            (u << (32 - 24)).wrapping_mul(506_832_829u64) >> (32 - bits)
+            // C reference: ZSTD_hash3Ptr -> ZSTD_hash3(u, h, 0) — U32 arithmetic
+            let u = read_le32(data);
+            u64::from(u.wrapping_shl(32 - 24).wrapping_mul(506_832_829) >> (32 - bits))
         }
         5 => {
             let u = read_le64(data);

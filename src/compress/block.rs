@@ -12,7 +12,8 @@ use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
 use super::huffman::{
-    HuffmanTable, build_table, encode_stream, encode_stream_4, optimal_huff_log, write_header,
+    HuffmanTable, build_table, encode_stream, encode_stream_4, estimate_compressed_size,
+    optimal_huff_log, validate_c_table, write_header,
 };
 use super::lazy::lazy_sequences;
 use super::lazy2::lazy2_sequences;
@@ -117,10 +118,11 @@ fn literals_header_bytes(
     regenerated: u32,
     compressed: u32,
     single_stream: bool,
+    h_type: u8,
 ) -> Result<Vec<u8>, Error> {
     // lhSize follows the C reference (ZSTD_compressLiterals): size_format is
     // derived from regenerated size only; the stream flag (bit 2) encodes the
-    // 4-stream count for 10-bit headers.
+    // 4-stream count for 10-bit headers. Bits 0-1 carry hType (2 = fresh, 3 = repeat).
     let (size_format, r_bits, c_bits) = if regenerated < 1024 {
         (u32::from(!single_stream), 10u32, 10u32)
     } else if regenerated < 16_384 {
@@ -132,7 +134,7 @@ fn literals_header_bytes(
     };
     let total_bits = 4 + r_bits + c_bits;
     let n_bytes = (total_bits as usize).div_ceil(8);
-    let wide = 2u64
+    let wide = u64::from(h_type)
         | (u64::from(size_format) << 2)
         | (u64::from(regenerated) << 4)
         | (u64::from(compressed) << (4 + r_bits));
@@ -145,12 +147,45 @@ fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
     write_header(table, 131_072)
 }
 
+/// Repeat mode of a stored Huffman table (C `HUF_repeat`): none / check / valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepeatMode {
+    None,
+    Check,
+    Valid,
+}
+
+/// Previous-block Huffman table retained across blocks of a frame. Mirrors the
+/// C reference's `nextHuf`/`prevHuf` pair: checked tables (fresh table built in
+/// an earlier block) are re-validated against the current histogram before reuse
+/// (`Check`), and tables known-valid are reused directly (`Valid`).
+#[derive(Debug, Clone)]
+pub(crate) struct PrevHufTable {
+    table: HuffmanTable,
+    repeat_mode: RepeatMode,
+}
+
+
+
+/// Outcome of a literals-only section encoding: the section header is appended
+/// to `out` together with the content (tree header + stream, raw bytes, or an
+/// RLE marker) and the sequences section.
+#[derive(Debug)]
+pub(crate) struct EncodedLiteralSection {
+    /// Bytes appended to `out` (header + content + sequences).
+    pub(crate) size: usize,
+    /// Fresh Huffman table to retain for the next block (`Check` mode), if one
+    /// was built. Reused tables (`hType=3`) and RLE/raw sections carry none.
+    pub(crate) fresh_table: Option<HuffmanTable>,
+}
+
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,
 /// which persists across blocks of a frame so matches may point back into a
 /// previous block within the window.
 pub(crate) struct FrameShared {
     dfast: Option<DoubleFastShared>,
     fallback_table: Option<HashTable>,
+    prev_huf: Option<PrevHufTable>,
 }
 
 impl FrameShared {
@@ -158,6 +193,7 @@ impl FrameShared {
         Self {
             dfast: None,
             fallback_table: None,
+            prev_huf: None,
         }
     }
 }
@@ -260,13 +296,53 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
 /// which the caller falls back to raw.
 /// C reference: single-symbol literals emit the `set_rle` literals section
 /// (`ZSTD_compressRleLiteralsBlock`) instead of a Huffman table.
+fn encode_sequences_tail(
+    sequences: Vec<CompressSeq>,
+    params: CParams,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let mut store = SeqStore {
+        sequences,
+        ll_code: Vec::new(),
+        of_code: Vec::new(),
+        ml_code: Vec::new(),
+        long_length_type: LongLengthType::None,
+        long_length_pos: 0,
+    };
+    let prev = FseEntropy::default();
+    let mut next = FseEntropy::default();
+    encode_sequences_section(
+        &mut store,
+        &prev,
+        &mut next,
+        u32::from(strategy_order(params.strategy)),
+        out,
+    )?;
+    Ok(())
+}
+
+fn raw_literals_section(
+    literals: &[u8],
+    sequences: Vec<CompressSeq>,
+    params: CParams,
+    out: &mut Vec<u8>,
+) -> Result<EncodedLiteralSection, Error> {
+    let start = out.len();
+    out.extend_from_slice(&raw_literals_bytes(literals)?);
+    encode_sequences_tail(sequences, params, out)?;
+    Ok(EncodedLiteralSection {
+        size: out.len() - start,
+        fresh_table: None,
+    })
+}
+
 fn encode_rle_literals_section(
     out: &mut Vec<u8>,
     literals: &[u8],
     sequences: Vec<CompressSeq>,
     params: CParams,
     src_size_u32: u32,
-) -> Result<usize, Error> {
+) -> Result<EncodedLiteralSection, Error> {
     let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
     let mut lit_header = Vec::new();
     match fl_size {
@@ -284,26 +360,148 @@ fn encode_rle_literals_section(
         }
     }
     lit_header.push(literals[0]);
-    let mut store = SeqStore {
-        sequences,
-        ll_code: Vec::new(),
-        of_code: Vec::new(),
-        ml_code: Vec::new(),
-        long_length_type: LongLengthType::None,
-        long_length_pos: 0,
-    };
-    let prev = FseEntropy::default();
-    let mut next = FseEntropy::default();
-    let seq_section_start = out.len();
+    let start = out.len();
     out.extend_from_slice(&lit_header);
-    encode_sequences_section(
-        &mut store,
-        &prev,
-        &mut next,
-        u32::from(strategy_order(params.strategy)),
-        out,
-    )?;
-    Ok(out.len() - seq_section_start)
+    encode_sequences_tail(sequences, params, out)?;
+    Ok(EncodedLiteralSection {
+        size: out.len() - start,
+        fresh_table: None,
+    })
+}
+
+fn encode_stream_with(
+    single_stream: bool,
+    table: &HuffmanTable,
+    symbols: &[u8],
+) -> Result<Vec<u8>, Error> {
+    if single_stream {
+        encode_stream(table, symbols)
+    } else {
+        encode_stream_4(table, symbols)
+    }
+}
+
+/// Heuristic outcome of the literals compression pass (mirrors
+/// `HUF_compress_internal`): stream bytes for the compressed/repeat path, or
+/// a raw/RLE decision.
+enum HufOutcome {
+    /// Raw literals section (no stream).
+    Raw,
+    /// Single-symbol literals: RLE section.
+    Rle,
+    /// Reused previous table (hType=3); `stream` = content bytes.
+    Repeat { stream: Vec<u8>, single_stream: bool },
+    /// Fresh table (hType=2); `stream` = content bytes, `table` retained for next block.
+    Fresh { stream: Vec<u8>, table: HuffmanTable, tree_header: Vec<u8>, single_stream: bool },
+}
+
+fn huf_compress(
+    literals: &[u8],
+    sequences: &[CompressSeq],
+    params: CParams,
+    prev_huf: Option<&PrevHufTable>,
+) -> Result<HufOutcome, Error> {
+    let src_size = literals.len();
+    let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
+    let order = usize::from(strategy_order(params.strategy));
+    let lh_size = 3 + usize::from(src_size >= 1024) + usize::from(src_size >= 16_384);
+
+    let mut repeat = prev_huf.map(|p| p.repeat_mode).unwrap_or(RepeatMode::None);
+    let prev_table = prev_huf.map(|p| &p.table);
+
+    let prefer_repeat = order < 4 && src_size <= 1024;
+    let optimal_depth = order >= 8;
+    let suspect_uncompressible = sequences.len() == 0 || src_size / sequences.len() >= 20;
+    let num_sym = |count: &[u32; 256]| count.iter().copied().max().unwrap_or(0);
+
+    let mut single_stream = src_size < 256;
+    if repeat == RepeatMode::Valid && lh_size == 3 {
+        single_stream = true;
+    }
+
+    // PreferRepeat && repeat == valid: early return reusing the table.
+    if prefer_repeat && repeat == RepeatMode::Valid {
+        let table = prev_table.ok_or(Error::InvalidBlock)?;
+        let stream = encode_stream_with(single_stream, table, literals)?;
+        return Ok(HufOutcome::Repeat { stream, single_stream });
+    }
+
+    // suspectUncompressible: sample first/last 4096 bytes; if likely
+    // incompressible, bail out raw (C `HUF_compress_internal`).
+    if suspect_uncompressible && src_size >= 40960 {
+        let mut first = [0u32; 256];
+        let mut last = [0u32; 256];
+        for &b in &literals[..4096] {
+            first[usize::from(b)] += 1;
+        }
+        for &b in &literals[src_size - 4096..] {
+            last[usize::from(b)] += 1;
+        }
+        let largest_begin = num_sym(&first);
+        let largest_end = num_sym(&last);
+        if largest_begin + largest_end <= ((2 * 4096) >> 7) + 4 {
+            return Ok(HufOutcome::Raw);
+        }
+    }
+
+    // Histogram.
+    let counts = histogram(literals);
+    let max_symbol_value = counts
+        .iter()
+        .rposition(|&c| c > 0)
+        .ok_or(Error::InvalidBlock)?;
+    let largest = num_sym(&counts);
+
+    if largest == src_size_u32 {
+        // Only one literal symbol: RLE section.
+        return Ok(HufOutcome::Rle);
+    }
+    if largest <= u32::try_from(src_size >> 7).map_err(|_| Error::InvalidBlock)? + 4 {
+        // Likely not compressible enough.
+        return Ok(HufOutcome::Raw);
+    }
+
+    // Validate the previous table.
+    if repeat == RepeatMode::Check {
+        let ok = prev_table
+            .map(|t| validate_c_table(t, &counts, max_symbol_value))
+            .unwrap_or(false);
+        if !ok {
+            repeat = RepeatMode::None;
+        }
+    }
+
+    // PreferRepeat && repeat != none: reuse the table.
+    if prefer_repeat && repeat != RepeatMode::None {
+        let table = prev_table.ok_or(Error::InvalidBlock)?;
+        let stream = encode_stream_with(single_stream, table, literals)?;
+        return Ok(HufOutcome::Repeat { stream, single_stream });
+    }
+
+    // Build the fresh table.
+    let huff_log = optimal_huff_log(&counts, max_symbol_value, src_size, 11, optimal_depth);
+    let table = build_table(&counts, huff_log)?;
+    let tree_header = encode_huffman_tree_header(&table)?;
+    let h_size = tree_header.len();
+    let new_size = estimate_compressed_size(&table, &counts, max_symbol_value);
+
+    if repeat != RepeatMode::None {
+        let old_size = prev_table
+            .map(|t| estimate_compressed_size(t, &counts, max_symbol_value))
+            .unwrap_or(usize::MAX);
+        if old_size <= h_size + new_size || h_size + 12 >= src_size {
+            let table = prev_table.ok_or(Error::InvalidBlock)?;
+            let stream = encode_stream_with(single_stream, table, literals)?;
+            return Ok(HufOutcome::Repeat { stream, single_stream });
+        }
+    }
+
+    // Fresh table: write header into the stream buffer, then encode.
+    if h_size + 12 >= src_size {
+        return Ok(HufOutcome::Raw);
+    }
+    let stream = encode_stream_with(single_stream, &table, literals)?;
+    Ok(HufOutcome::Fresh { stream, table, tree_header, single_stream })
 }
 
 pub(crate) fn encode_compressed_body(
@@ -312,111 +510,91 @@ pub(crate) fn encode_compressed_body(
     sequences: Vec<CompressSeq>,
     params: CParams,
     out: &mut Vec<u8>,
-) -> Result<usize, Error> {
+    prev_huf: Option<&PrevHufTable>,
+) -> Result<EncodedLiteralSection, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
     let src_size = literals.len();
+    let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
+    let order = usize::from(strategy_order(params.strategy));
 
-    // Raw literals only (C `ZSTD_noCompressLiterals`) + sequences section.
-    let raw_fallback = |out: &mut Vec<u8>, sequences: Vec<CompressSeq>| -> Result<usize, Error> {
-        out.extend_from_slice(&raw_literals_bytes(literals)?);
-        let mut store = SeqStore {
-            sequences,
-            ll_code: Vec::new(),
-            of_code: Vec::new(),
-            ml_code: Vec::new(),
-            long_length_type: LongLengthType::None,
-            long_length_pos: 0,
-        };
-        let prev = FseEntropy::default();
-        let mut next = FseEntropy::default();
-        encode_sequences_section(
-            &mut store,
-            &prev,
-            &mut next,
-            u32::from(strategy_order(params.strategy)),
-            out,
-        )?;
-        Ok(out.len())
-    };
-
-    // C reference: ZSTD_minLiteralsToCompress() — 64 bytes for level 3 (dfast).
-    let shift = (9usize - usize::from(strategy_order(params.strategy))).min(3);
-    let mintc = 8usize << shift;
+    // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).
+    let shift = (9usize.saturating_sub(order)).min(3);
+    let repeat = prev_huf.map(|p| p.repeat_mode).unwrap_or(RepeatMode::None);
+    let mintc = if repeat == RepeatMode::Valid { 6 } else { 8usize << shift };
     if src_size < mintc {
-        let size = raw_fallback(out, sequences)?;
-        if size > max_block_size(&params) {
-            return Err(Error::InvalidBlock);
-        }
-        return Ok(size);
+        return raw_literals_section(literals, sequences, params, out);
     }
 
-    let counts = histogram(literals);
-    let max_symbol_value = counts
-        .iter()
-        .rposition(|&c| c > 0)
-        .ok_or(Error::InvalidBlock)?;
-    let max_count = counts.iter().copied().max().unwrap_or(0);
-    // C reference: single-symbol literals are emitted as an RLE literals
-    // section (set_rle), not a Huffman table (ZSTD_compressRleLiteralsBlock).
-    let src_size_u32 = u32::try_from(literals.len()).map_err(|_| Error::InvalidBlock)?;
-    if max_count == src_size_u32 {
-        return encode_rle_literals_section(out, literals, sequences, params, src_size_u32);
-    }
-    let opt_depth = params.strategy.order() >= Strategy::BtUltra.order();
-    let huff_log = optimal_huff_log(&counts, max_symbol_value, literals.len(), 11, opt_depth);
-    let table = build_table(&counts, huff_log)?;
-    let tree_header = encode_huffman_tree_header(&table)?;
-    let single_stream = literals.len() < 256;
-    let stream = if single_stream {
-        encode_stream(&table, literals)?
-    } else {
-        encode_stream_4(&table, literals)?
-    };
-    // C reference: fall back to raw when the stream is empty or no better
-    // than the raw section (ZSTD_minGain).
-    let stream_len = stream.len();
-    if stream_len == 0 || stream_len >= src_size - min_gain(src_size, params.strategy) {
-        let size = raw_fallback(out, sequences)?;
-        if size > max_block_size(&params) {
-            return Err(Error::InvalidBlock);
+    let outcome = huf_compress(literals, &sequences, params, prev_huf)?;
+    let c_lit_size: u32 = match &outcome {
+        HufOutcome::Raw => 0,
+        HufOutcome::Rle => 1,
+        HufOutcome::Repeat { stream, .. } => {
+            u32::try_from(stream.len()).map_err(|_| Error::InvalidBlock)?
         }
-        return Ok(size);
-    }
-    let compressed_len = tree_header.len() + stream.len();
-    let lit_header = literals_header_bytes(
-        u32::try_from(literals.len()).map_err(|_| Error::InvalidBlock)?,
-        u32::try_from(compressed_len).map_err(|_| Error::InvalidBlock)?,
-        single_stream,
-    )?;
-
-    let mut store = SeqStore {
-        sequences,
-        ll_code: Vec::new(),
-        of_code: Vec::new(),
-        ml_code: Vec::new(),
-        long_length_type: LongLengthType::None,
-        long_length_pos: 0,
+        HufOutcome::Fresh { stream, tree_header, .. } => {
+            u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?
+        }
     };
-    let prev = FseEntropy::default();
-    let mut next = FseEntropy::default();
-    let seq_section_start = out.len();
-    out.extend_from_slice(&lit_header);
-    out.extend_from_slice(&tree_header);
-    out.extend_from_slice(&stream);
-    encode_sequences_section(
-        &mut store,
-        &prev,
-        &mut next,
-        u32::from(strategy_order(params.strategy)),
-        out,
-    )?;
-    let size = out.len() - seq_section_start;
+
+    // minGain check (C `ZSTD_compressLiterals`): emit raw when the section
+    // does not beat the raw literals section.
+    let min_gain_c = min_gain(src_size, params.strategy);
+    if c_lit_size == 0 || c_lit_size as usize >= src_size.saturating_sub(min_gain_c) {
+        return raw_literals_section(literals, sequences, params, out);
+    }
+
+    // Single-symbol literals: RLE section (C `ZSTD_compressRleLiteralsBlock`).
+    if c_lit_size == 1 {
+        let all_identical = literals.iter().all(|&b| b == literals[0]);
+        if src_size >= 8 || all_identical {
+            return encode_rle_literals_section(out, literals, sequences, params, src_size_u32);
+        }
+    }
+
+    let start = out.len();
+    let mut fresh_table = None;
+    match outcome {
+        HufOutcome::Raw => unreachable!(
+            "minGain already rejects a raw literals section (cLitSize == 0)"
+        ),
+        HufOutcome::Rle => unreachable!(
+            "single-symbol literals already emitted the RLE section"
+        ),
+        HufOutcome::Repeat { stream, single_stream } => {
+            let lit_header = literals_header_bytes(
+                src_size_u32,
+                u32::try_from(stream.len()).map_err(|_| Error::InvalidBlock)?,
+                single_stream,
+                3,
+            )?;
+            out.extend_from_slice(&lit_header);
+            out.extend_from_slice(&stream);
+        }
+        HufOutcome::Fresh { stream, table, tree_header, single_stream } => {
+            let lit_header = literals_header_bytes(
+                src_size_u32,
+                u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?,
+                single_stream,
+                2,
+            )?;
+            out.extend_from_slice(&lit_header);
+            out.extend_from_slice(&tree_header);
+            out.extend_from_slice(&stream);
+            fresh_table = Some(table);
+        }
+    }
+    encode_sequences_tail(sequences, params, out)?;
+    let size = out.len() - start;
     if size > max_block_size(&params) {
         return Err(Error::InvalidBlock);
     }
-    Ok(size)
+    Ok(EncodedLiteralSection {
+        size,
+        fresh_table,
+    })
 }
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
@@ -440,9 +618,25 @@ pub(crate) fn encode_block(
     }
     let (literals, sequences) = build_sequences(frame, block_start, block_end, params, shared)?;
     let mut body = Vec::new();
-    let compressed = encode_compressed_body(data, &literals, sequences, params, &mut body);
+    let compressed = encode_compressed_body(
+        data,
+        &literals,
+        sequences,
+        params,
+        &mut body,
+        shared.prev_huf.as_ref(),
+    );
     match compressed {
-        Ok(c_size) => {
+        Ok(section) => {
+            // Fresh table produced by this block is retained for the next block
+            // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
+            if let Some(table) = section.fresh_table {
+                shared.prev_huf = Some(PrevHufTable {
+                    table,
+                    repeat_mode: RepeatMode::Check,
+                });
+            }
+            let c_size = section.size;
             let all_identical = data.iter().all(|&b| b == data[0]);
             // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`
             // and not the first block).
@@ -511,10 +705,10 @@ mod tests {
             strategy: Strategy::DFast,
         };
         let mut body = Vec::new();
-        let size = encode_compressed_body(&data, &literals, sequences, params, &mut body)
+        let section = encode_compressed_body(&data, &literals, sequences, params, &mut body, None)
             .expect("single-symbol literals must encode, not error");
         // flSize=2 for 32..4095 literals; header starts with set_rle (bits 0-1).
-        assert!(size > 0);
+        assert!(section.size > 0);
         // First byte of the literals section is the set_rle marker (hType=1).
         assert_eq!(body[0] & 3, 1);
     }

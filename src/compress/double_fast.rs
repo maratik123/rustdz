@@ -384,6 +384,7 @@ pub(crate) fn double_fast_sequences(
         sequences.clone(),
         *params,
         &mut probe_body,
+        None,
     )
     .is_ok();
     if compressed {
@@ -578,8 +579,9 @@ mod tests {
                 sequences.clone(),
                 params,
                 &mut body,
+                None,
             ) {
-                Ok(c_size) => (block_size.cast_signed() - (c_size.cast_signed() + 3), true),
+                Ok(section) => (block_size.cast_signed() - (section.size.cast_signed() + 3), true),
                 Err(_) => (-3isize, false),
             };
             savings += savings_delta;
@@ -672,8 +674,9 @@ mod tests {
                 sequences.clone(),
                 params,
                 &mut body,
+                None,
             ) {
-                Ok(c_size) => (block_size.cast_signed() - (c_size.cast_signed() + 3), true),
+                Ok(section) => (block_size.cast_signed() - (section.size.cast_signed() + 3), true),
                 Err(_) => (-3isize, false),
             };
             savings += savings_delta;
@@ -752,6 +755,7 @@ mod tests {
                 sequences,
                 params,
                 &mut body,
+                None,
             )
             .is_ok();
             assert_eq!(

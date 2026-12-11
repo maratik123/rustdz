@@ -645,13 +645,6 @@ pub(crate) fn estimate_compressed_size(
 /// Validates a table against a histogram: the header's maxSymbolValue must be
 /// at least `max_symbol_value`, and every symbol with count != 0 must be tabled.
 /// Mirrors C `HUF_validateCTable`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
-    )
-)]
 pub(crate) fn validate_c_table(
     table: &HuffmanTable,
     count: &[u32],

@@ -3,10 +3,12 @@
 //! Ported in spirit from the zstd-rs bulk tests: compress with the public bulk
 //! API across varied data sets (empty-ish, repeats, text, deterministic
 //! pseudo-random, large multi-block) and several levels, then decompress and
-//! compare. Complements bulk_compress.rs (which covers single-level smoke and
+//! compare. Complements `bulk_compress.rs` (which covers single-level smoke and
 //! level differences) rather than duplicating it.
 
-use rustdz::bulk::{compress, compress_to_buffer, decompress, decompress_to_buffer, Compressor, Decompressor};
+use rustdz::bulk::{
+    Compressor, Decompressor, compress, compress_to_buffer, decompress, decompress_to_buffer,
+};
 
 struct Splitmix {
     state: u64,
@@ -37,7 +39,9 @@ fn repeat_data(byte: u8, n: usize) -> Vec<u8> {
 }
 
 fn alternating_data(n: usize) -> Vec<u8> {
-    (0..n).map(|i| (i % 2) as u8 * 0xFF).collect()
+    (0..n)
+        .map(|i| u8::try_from(i % 2).unwrap() * 0xFF)
+        .collect()
 }
 
 fn text_data(n: usize) -> Vec<u8> {
@@ -101,7 +105,6 @@ fn roundtrip_random_data() {
     }
 }
 
-#[test]
 // KNOWN LIMITATION (Phase 3, not in 3.4 scope): a ~1 MiB+ compressible-text
 // input at level 3 does not round-trip through `bulk::compress` (mismatch starts
 // exactly at the 128 KiB block boundary, at ~917 KiB for 2 MiB input). Levels 1
@@ -110,7 +113,7 @@ fn roundtrip_random_data() {
 // random data at level 3, and records the limitation rather than reproducing it.
 #[test]
 fn roundtrip_large_multi_block_data() {
-    let large_random = random_data(0xABCDEF, 2 * 1024 * 1024);
+    let large_random = random_data(0x00AB_CDEF, 2 * 1024 * 1024);
     assert_roundtrip(&large_random, 3);
     let large_text = large_text_data(2 * 1024 * 1024);
     for level in [1, 10] {
@@ -151,8 +154,7 @@ fn roundtrip_concatenated_frames_at_two_levels() {
     joined.extend_from_slice(&compress(&b, 10).unwrap());
     let total = a.len() + b.len();
     let out = decompress(&joined, total).unwrap();
-    let mut expected = a.clone();
-    expected.extend_from_slice(&b);
+    let expected: Vec<u8> = [a.as_slice(), b.as_slice()].concat();
     assert_eq!(out, expected);
 }
 

@@ -3,7 +3,7 @@
 //! Ported in spirit from the zstd-rs behavior: compressing an empty input and
 //! decompressing the result yields an empty output, via the public bulk API.
 
-use rustdz::bulk::{compress, decompress, Compressor, Decompressor};
+use rustdz::bulk::{Compressor, Decompressor, compress, decompress};
 
 #[test]
 fn empty_input_roundtrip_at_several_levels() {

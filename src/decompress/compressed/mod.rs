@@ -82,7 +82,9 @@ fn read_bits(src: &[u8], pos: &mut usize, n: u32) -> Result<u32, Error> {
 ///
 /// # Errors
 /// Returns `InvalidBlock` if the header is truncated or malformed.
-pub fn parse_literals_header(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, &[u8]), Error> {
+pub fn parse_literals_header(
+    src: &[u8],
+) -> Result<(LiteralBlockKind, u32, u32, u32, &[u8]), Error> {
     let mut pos = 0usize;
     let kind_bits = read_bits(src, &mut pos, 2)?;
     let kind = match kind_bits {
@@ -124,11 +126,10 @@ pub fn parse_literals_header(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, 
         },
     };
     let consumed = pos / 8;
-    Ok((kind, regenerated, compressed, &src[consumed..]))
+    Ok((kind, size_format, regenerated, compressed, &src[consumed..]))
 }
 
-/// Decodes Huffman-coded literals (1-stream for `regenerated_size <= 128`,
-/// 4-stream otherwise).
+/// Decodes Huffman-coded literals (1-stream when lhlCode == 0, 4-stream otherwise).
 ///
 /// # Errors
 /// Returns `InvalidHuffmanTable` for a bad tree, `UnexpectedEof`/`InvalidHuffmanCode`
@@ -142,6 +143,7 @@ pub fn decode_compressed_literals(
     src: &[u8],
     regenerated_size: u32,
     compressed_size: u32,
+    size_format: u32,
 ) -> Result<(Vec<u8>, &[u8], Vec<u8>), Error> {
     let (_log, weights, rest) = parse_huffman_tree(src)?;
     let tree_size = src.len() - rest.len();
@@ -151,10 +153,12 @@ pub fn decode_compressed_literals(
     }
     let stream = &src[tree_size..compressed_size];
     let decoder = HuffmanDecoder::new(&weights)?;
-    let literals = if regenerated_size > 128 {
-        decode_stream_4(&decoder, stream, regenerated_size as usize)?
-    } else {
+    // C (ZSTD_decodeLiteralsBlock) keys the stream choice on lhlCode: single
+    // stream only when lhlCode == 0; lhlCode 1/2/3 all use 4 streams.
+    let literals = if size_format == 0 {
         decode_stream(&decoder, stream, regenerated_size as usize)?
+    } else {
+        decode_stream_4(&decoder, stream, regenerated_size as usize)?
     };
     Ok((literals, &src[compressed_size..], weights))
 }
@@ -237,7 +241,7 @@ mod tests {
     fn raw_header_5bit() {
         let mut src = header_raw_5bit(3);
         src.extend_from_slice(&[1, 2, 3, 9, 9]);
-        let (kind, regenerated, compressed, rest) = parse_literals_header(&src).unwrap();
+        let (kind, _, regenerated, compressed, rest) = parse_literals_header(&src).unwrap();
         assert_eq!(kind, LiteralBlockKind::Raw);
         assert_eq!(regenerated, 3);
         assert_eq!(compressed, 0);
@@ -250,7 +254,7 @@ mod tests {
     fn raw_header_9bit() {
         let mut src = header_raw_9bit(300);
         src.extend_from_slice(&vec![7u8; 300]);
-        let (kind, regenerated, _, rest) = parse_literals_header(&src).unwrap();
+        let (kind, _, regenerated, _, rest) = parse_literals_header(&src).unwrap();
         assert_eq!(kind, LiteralBlockKind::Raw);
         assert_eq!(regenerated, 300);
         let (literals, _) = decode_raw_literals(rest, regenerated).unwrap();
@@ -262,7 +266,7 @@ mod tests {
         let mut src = header_rle_5bit(4);
         src.push(0xAA);
         src.extend_from_slice(&[0xFF]);
-        let (kind, regenerated, _, rest) = parse_literals_header(&src).unwrap();
+        let (kind, _, regenerated, _, rest) = parse_literals_header(&src).unwrap();
         assert_eq!(kind, LiteralBlockKind::Rle);
         assert_eq!(regenerated, 4);
         let (literals, rest2) = decode_rle_literals(rest, regenerated).unwrap();
@@ -274,7 +278,7 @@ mod tests {
     fn rle_header_9bit() {
         let mut src = header_rle_9bit(300);
         src.push(0xFF);
-        let (kind, regenerated, _, rest) = parse_literals_header(&src).unwrap();
+        let (kind, _, regenerated, _, rest) = parse_literals_header(&src).unwrap();
         assert_eq!(kind, LiteralBlockKind::Rle);
         assert_eq!(regenerated, 300);
         let (literals, _) = decode_rle_literals(rest, regenerated).unwrap();
@@ -287,7 +291,7 @@ mod tests {
         // 2 bits type + 2 bits size_format + 10 bits regenerated + 10 bits compressed = 24 bits
         let v = 2u32 | (100u32 << 4);
         let src = v.to_le_bytes()[..3].to_vec();
-        let (kind, regenerated, compressed, _) = parse_literals_header(&src).unwrap();
+        let (kind, _, regenerated, compressed, _) = parse_literals_header(&src).unwrap();
         assert_eq!(kind, LiteralBlockKind::Compressed);
         assert_eq!(regenerated, 100);
         assert_eq!(compressed, 0);
@@ -305,7 +309,7 @@ mod tests {
     fn raw_truncated_data_rejected() {
         let mut src = header_raw_5bit(3);
         src.extend_from_slice(&[1, 2]);
-        let (_, regenerated, _, rest) = parse_literals_header(&src).unwrap();
+        let (_, _, regenerated, _, rest) = parse_literals_header(&src).unwrap();
         assert_matches!(
             decode_raw_literals(rest, regenerated),
             Err(Error::InvalidBlock)
@@ -316,7 +320,7 @@ mod tests {
     fn rle_truncated_data_rejected() {
         let src = header_rle_5bit(4);
         // no byte
-        let (_, regenerated, _, rest) = parse_literals_header(&src).unwrap();
+        let (_, _, regenerated, _, rest) = parse_literals_header(&src).unwrap();
         assert_matches!(
             decode_rle_literals(rest, regenerated),
             Err(Error::InvalidBlock)
@@ -602,7 +606,7 @@ mod tests {
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
         let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 4, compressed_size).unwrap();
+            decode_compressed_literals(&src, 4, compressed_size, 0).unwrap();
         assert_eq!(literals, vec![0, 1, 0, 1]);
         assert_eq!(rest, []);
     }
@@ -617,7 +621,7 @@ mod tests {
         let compressed_size = u32::try_from(src.len()).unwrap();
         src.extend_from_slice(&[0xAA, 0xBB]); // sequences section
         let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 2, compressed_size).unwrap();
+            decode_compressed_literals(&src, 2, compressed_size, 0).unwrap();
         assert_eq!(literals, vec![0, 1]);
         assert_eq!(rest, &[0xAA, 0xBB]);
     }
@@ -654,7 +658,7 @@ mod tests {
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
         let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 129, compressed_size).unwrap();
+            decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
         assert_eq!(literals.len(), 129);
         assert_eq!(rest, []);
     }
@@ -673,7 +677,7 @@ mod tests {
         let compressed_size = u32::try_from(src.len()).unwrap();
         src.extend_from_slice(&[0xAA, 0xBB]);
         let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 129, compressed_size).unwrap();
+            decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
         assert_eq!(literals.len(), 129);
         assert_eq!(rest, &[0xAA, 0xBB]);
     }
@@ -692,7 +696,7 @@ mod tests {
         src.extend_from_slice(truncated);
         let compressed_size = u32::try_from(src.len()).unwrap();
         assert_matches!(
-            decode_compressed_literals(&src, 129, compressed_size),
+            decode_compressed_literals(&src, 129, compressed_size, 1),
             Err(Error::UnexpectedEof | Error::InvalidHuffmanCode)
         );
     }
@@ -708,7 +712,7 @@ mod tests {
         src.extend_from_slice(&[0u8; 4]);
         let compressed_size = u32::try_from(src.len()).unwrap();
         assert_matches!(
-            decode_compressed_literals(&src, 129, compressed_size),
+            decode_compressed_literals(&src, 129, compressed_size, 1),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -762,7 +766,7 @@ mod tests {
         src.extend_from_slice(truncated);
         let compressed_size = u32::try_from(src.len()).unwrap();
         assert_matches!(
-            decode_compressed_literals(&src, 4, compressed_size),
+            decode_compressed_literals(&src, 4, compressed_size, 0),
             Err(Error::InvalidHuffmanCode)
         );
     }

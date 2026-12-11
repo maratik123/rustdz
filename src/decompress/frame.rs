@@ -19,18 +19,17 @@ use crate::format::magic::check_magic;
 ///
 /// Delegates to [`parse_literals_header`] but keeps the C-compat flavor: treeless
 /// blocks are allowed, and a compressed/treeless block header requires at least 4 bytes.
-fn parse_literals_header_c(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, &[u8]), Error> {
-    let (kind, lit_size, lit_csize, rest) =
+fn parse_literals_header_c(src: &[u8]) -> Result<(LiteralBlockKind, u32, u32, u32, &[u8]), Error> {
+    let (kind, size_format, lit_size, lit_csize, rest) =
         parse_literals_header(src).map_err(|_| Error::InvalidBlock)?;
-    match kind {
-        LiteralBlockKind::Raw | LiteralBlockKind::Rle => Ok((kind, lit_size, lit_csize, rest)),
-        LiteralBlockKind::Compressed | LiteralBlockKind::Treeless => {
-            if src.len() < 4 {
-                return Err(Error::InvalidBlock);
-            }
-            Ok((kind, lit_size, lit_csize, rest))
-        }
+    if matches!(
+        kind,
+        LiteralBlockKind::Compressed | LiteralBlockKind::Treeless
+    ) && src.len() < 4
+    {
+        return Err(Error::InvalidBlock);
     }
+    Ok((kind, size_format, lit_size, lit_csize, rest))
 }
 
 /// Skippable frame magic range (RFC 8878 §3.1.2): `0x184D_2A50`–`0x184D_2A5F`.
@@ -116,7 +115,7 @@ fn regenerated_size_sum(
         let regenerated = match block.kind {
             BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
             BlockKind::Compressed => {
-                let (_, regenerated, _, _) =
+                let (_, _, regenerated, _, _) =
                     parse_literals_header_c(r).map_err(|_| Error::InvalidBlock)?;
                 u64::from(regenerated)
             }
@@ -162,18 +161,17 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
             BlockKind::Compressed => {
                 let block_src = &rest[..consumed];
                 rest = &rest[consumed..];
-                let (lit_kind, regenerated, compressed, lit_rest) =
+                let (lit_kind, size_format, regenerated, compressed, lit_rest) =
                     parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
                 let (literals, seq_rest) = match lit_kind {
                     LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
                     LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
                     LiteralBlockKind::Compressed => {
-                        decode_compressed_literals(lit_rest, regenerated, compressed).map(
-                            |(literals, rest, weights)| {
+                        decode_compressed_literals(lit_rest, regenerated, compressed, size_format)
+                            .map(|(literals, rest, weights)| {
                                 prev_weights = Some(weights);
                                 (literals, rest)
-                            },
-                        )
+                            })
                     }
                     LiteralBlockKind::Treeless => {
                         // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
@@ -325,7 +323,7 @@ pub(crate) fn upper_bound(data: &[u8]) -> Option<usize> {
             let regenerated = match block.kind {
                 BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
                 BlockKind::Compressed => {
-                    let (_, regenerated, _, _) = parse_literals_header_c(r).ok()?;
+                    let (_, _, regenerated, _, _) = parse_literals_header_c(r).ok()?;
                     u64::from(regenerated)
                 }
             };

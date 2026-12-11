@@ -205,4 +205,32 @@ mod tests {
             failures.join("\n")
         );
     }
+
+    #[test]
+    fn fixture_decompress_parity() {
+        // Same shared RNG recipe as the encode test: regenerate the input
+        // bytes per fixture and decompress the golden frame; the output
+        // must match byte-for-byte.
+        let mut rng = Splitmix::new();
+        let mut failures = Vec::new();
+        for f in FIXTURES {
+            let expected = data_for(f.kind, &mut rng);
+            let golden = std::fs::read(fixture_path().join(f.name)).unwrap();
+            match crate::bulk::decompress(&golden, expected.len()) {
+                Ok(bytes) if bytes == expected => {}
+                Ok(bytes) => failures.push(format!(
+                    "{}: length mismatch (got {} expected {})",
+                    f.name,
+                    bytes.len(),
+                    expected.len()
+                )),
+                Err(e) => failures.push(format!("{}: decompress failed: {e}", f.name)),
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "parity decompress failures:\n{}",
+            failures.join("\n")
+        );
+    }
 }

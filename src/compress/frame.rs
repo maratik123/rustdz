@@ -37,12 +37,15 @@ const THRESHOLD_PENALTY: u32 = 3;
 
 struct Fingerprint {
     events: [u32; HASHTABLESIZE],
-    nb_events: u32,
+    nb_events: u64,
 }
 
 impl Default for Fingerprint {
     fn default() -> Self {
-        Self { events: [0u32; HASHTABLESIZE], nb_events: 0 }
+        Self {
+            events: [0u32; HASHTABLESIZE],
+            nb_events: 0,
+        }
     }
 }
 
@@ -57,13 +60,13 @@ fn hash2(p: &[u8], hash_log: u32) -> u32 {
 /// C reference: `recordFingerprint_generic`.
 fn record_fingerprint(src: &[u8], sampling_rate: usize, hash_log: u32) -> Fingerprint {
     let mut fp = Fingerprint::default();
-    let limit = src.len() - HASHLENGTH;
+    let limit = src.len() - HASHLENGTH + 1;
     let mut n = 0usize;
     while n < limit {
         fp.events[hash2(&src[n..], hash_log) as usize] += 1;
         n += sampling_rate;
     }
-    fp.nb_events += (limit / sampling_rate) as u32;
+    fp.nb_events += (limit / sampling_rate) as u64;
     fp
 }
 
@@ -73,15 +76,15 @@ fn add_events(src: &[u8]) -> Fingerprint {
     for &b in src {
         fp.events[usize::from(b)] += 1;
     }
-    fp.nb_events = src.len() as u32;
+    fp.nb_events = src.len() as u64;
     fp
 }
 
 fn fp_distance(fp1: &Fingerprint, fp2: &Fingerprint, hash_log: u32) -> u64 {
     let mut distance = 0u64;
-    for n in 0..(1u64 << hash_log) {
-        let a = u64::from(fp1.events[n as usize]) * u64::from(fp2.nb_events);
-        let b = u64::from(fp2.events[n as usize]) * u64::from(fp1.nb_events);
+    for n in 0..(1usize << hash_log) {
+        let a = u64::from(fp1.events[n]) * fp2.nb_events;
+        let b = u64::from(fp2.events[n]) * fp1.nb_events;
         distance += a.abs_diff(b);
     }
     distance
@@ -94,7 +97,7 @@ fn compare_fingerprints(
     penalty: u32,
     hash_log: u32,
 ) -> bool {
-    let p50 = u64::from(ref_fp.nb_events) * u64::from(new_fp.nb_events);
+    let p50 = ref_fp.nb_events * new_fp.nb_events;
     let deviation = fp_distance(ref_fp, new_fp, hash_log);
     let threshold = p50 * (THRESHOLD_BASE + u64::from(penalty)) / THRESHOLD_PENALTY_RATE;
     deviation >= threshold
@@ -146,9 +149,7 @@ fn split_block_by_chunks(block_start: &[u8], block_size: usize, level: usize) ->
             return pos;
         }
         merge_events(&mut past, &new);
-        if penalty > 0 {
-            penalty -= 1;
-        }
+        penalty = penalty.saturating_sub(1);
         pos += CHUNKSIZE;
     }
     block_size
@@ -184,13 +185,7 @@ fn optimal_block_size(
     if savings < MIN_SAVINGS_FOR_SPLIT {
         return MAX_FULL_BLOCK;
     }
-    let mut split_level = SPLIT_LEVELS[usize::from(strategy_order)];
-    if split_level == 1 {
-        return MAX_FULL_BLOCK;
-    }
-    if split_level > 1 {
-        split_level -= 2;
-    }
+    let split_level = SPLIT_LEVELS[usize::from(strategy_order)];
     split_block(&src[..MAX_FULL_BLOCK], MAX_FULL_BLOCK, split_level as usize)
 }
 

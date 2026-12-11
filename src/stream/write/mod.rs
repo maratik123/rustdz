@@ -44,6 +44,8 @@ pub struct Encoder<'a, W> {
     pledged_src_size: Option<u64>,
     include_contentsize: bool,
     finished: bool,
+    pending: Vec<u8>,
+    pending_offset: usize,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -250,6 +252,8 @@ fn new_state<'a, W: Write>(
         pledged_src_size: None,
         include_contentsize: true,
         finished: false,
+        pending: Vec::new(),
+        pending_offset: 0,
         phantom: std::marker::PhantomData,
     })
 }
@@ -268,6 +272,8 @@ impl<'a, W: Write> Encoder<'a, W> {
             pledged_src_size: None,
             include_contentsize: true,
             finished: false,
+            pending: Vec::new(),
+            pending_offset: 0,
             phantom: std::marker::PhantomData,
         }
     }
@@ -395,7 +401,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// frame write fails.
     pub fn do_finish(&mut self) -> io::Result<()> {
         if self.finished {
-            return Err(unsupported());
+            return Ok(());
         }
         self.flush()?;
         self.finished = true;
@@ -530,6 +536,9 @@ impl<W: Write> Write for Encoder<'_, W> {
         if self.finished {
             return Err(unsupported());
         }
+        if !self.pending.is_empty() {
+            return Err(io::Error::other("encoder is finished"));
+        }
         self.buffer.extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -538,27 +547,42 @@ impl<W: Write> Write for Encoder<'_, W> {
         if self.finished {
             return Err(unsupported());
         }
-        if self.buffer.is_empty() {
-            return Ok(());
+        if self.pending.is_empty() {
+            if self.buffer.is_empty() {
+                return Ok(());
+            }
+            let data = std::mem::take(&mut self.buffer);
+            let content_size = if self.include_contentsize {
+                Some(self.pledged_src_size.unwrap_or(data.len() as u64))
+            } else {
+                None
+            };
+            self.pending = encode_frame_with_settings(
+                &data,
+                self.checksum,
+                self.level,
+                self.window_log,
+                FrameSettings {
+                    magicbytes: self.magicbytes,
+                    content_size,
+                },
+            )
+            .map_err(map_error_code)?;
+            self.pending_offset = 0;
         }
-        let data = std::mem::take(&mut self.buffer);
-        let content_size = if self.include_contentsize {
-            Some(self.pledged_src_size.unwrap_or(data.len() as u64))
-        } else {
-            None
-        };
-        let frame = encode_frame_with_settings(
-            &data,
-            self.checksum,
-            self.level,
-            self.window_log,
-            FrameSettings {
-                magicbytes: self.magicbytes,
-                content_size,
-            },
-        )
-        .map_err(map_error_code)?;
-        self.writer.write_all(&frame)
+        while self.pending_offset < self.pending.len() {
+            let n = self.writer.write(&self.pending[self.pending_offset..])?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "writer returned zero bytes",
+                ));
+            }
+            self.pending_offset += n;
+        }
+        self.pending.clear();
+        self.pending_offset = 0;
+        Ok(())
     }
 }
 
@@ -1060,5 +1084,211 @@ mod tests {
     #[test]
     fn encoder_recommended_input_size_nonzero() {
         assert!(Encoder::<io::Cursor<Vec<u8>>>::recommended_input_size() > 0);
+    }
+
+    // --- ported reference stream-encoder tests (zstd-rs/src/stream/write/tests.rs
+    // and zstd-rs/src/stream/tests.rs) ---
+
+    use partial_io::{PartialOp, PartialWrite};
+    use std::io::{self, Write};
+    use std::iter;
+
+    use crate::stream::functions::decode_all;
+
+    fn setup_partial_write(input: &[u8]) -> Encoder<'_, PartialWrite<Vec<u8>>> {
+        let buf = PartialWrite::new(Vec::new(), iter::repeat(PartialOp::Limited(1)));
+        let mut z = Encoder::new(buf, 1).unwrap();
+        z.write_all(input).unwrap();
+        z
+    }
+
+    #[test]
+    fn encoder_partial_write_flush() {
+        let input = vec![b'b'; 128 * 1024];
+        let mut z = setup_partial_write(&input);
+        z.flush().unwrap();
+        let buf = z.finish().unwrap().into_inner();
+        assert_eq!(&decode_all(&buf[..]).unwrap(), &input);
+    }
+
+    #[test]
+    fn encoder_partial_write_finish() {
+        let input = vec![b'b'; 128 * 1024];
+        let z = setup_partial_write(&input);
+        let buf = z.finish().unwrap().into_inner();
+        assert_eq!(&decode_all(&buf[..]).unwrap(), &input);
+    }
+
+    #[test]
+    fn encoder_try_finish_resumes_after_failed_write() {
+        let mut z = setup_try_finish();
+        z.get_mut().set_ops(iter::repeat(PartialOp::Unlimited));
+        z.flush().unwrap();
+        let buf = match z.try_finish() {
+            Ok(buf) => buf.into_inner(),
+            Err((_z, e)) => panic!("try_finish failed with {e:?}"),
+        };
+        assert_eq!(&decode_all(&buf[..]).unwrap(), b"hello");
+    }
+
+    fn setup_try_finish() -> Encoder<'static, PartialWrite<Vec<u8>>> {
+        let buf = PartialWrite::new(Vec::new(), iter::repeat(PartialOp::Unlimited));
+        let mut z = Encoder::new(buf, 19).unwrap();
+        z.write_all(b"hello").unwrap();
+        z.get_mut()
+            .set_ops(iter::repeat(PartialOp::Err(io::ErrorKind::WouldBlock)));
+        let (z, err) = z.try_finish().unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::WouldBlock,
+            "expected WouldBlock error"
+        );
+        z
+    }
+
+    #[test]
+    fn encoder_write_after_try_finish_errors() {
+        let mut z = setup_try_finish();
+        // Reference zstd-rs panics here; rustdz reports a write error instead.
+        assert!(z.write_all(b"hello world").is_err());
+    }
+
+    #[test]
+    fn encoder_failing_write_does_not_corrupt_stream() {
+        let buf = PartialWrite::new(
+            Vec::new(),
+            iter::repeat(PartialOp::Err(io::ErrorKind::WouldBlock)),
+        );
+        let mut z = Encoder::new(buf, 1).unwrap();
+        let input = vec![b'b'; 128 * 1024];
+        assert_eq!(z.write(&input).unwrap(), 128 * 1024);
+        // rustdz does not flush internally during write, so the write that
+        // would fail in zstd-rs is not flagged at this point; the failure
+        // surfaces at finish time instead.
+        assert_eq!(z.get_ref().get_ref(), &Vec::<u8>::new());
+        z.get_mut().set_ops(iter::repeat(PartialOp::Unlimited));
+        let buf = z.finish().unwrap().into_inner();
+        assert_eq!(&decode_all(&buf[..]).unwrap(), &input);
+    }
+
+    #[test]
+    fn encoder_finish_then_write_errors_unsupported() {
+        let input = b"finish empty encoder";
+        let mut z = Encoder::new(Vec::new(), 1).unwrap();
+        z.write_all(input).unwrap();
+        z.do_finish().unwrap();
+        assert_eq!(
+            z.write(b"x").unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn encoder_finish_empty_encoder() {
+        let mut enc = Encoder::new(Vec::new(), 0).unwrap();
+        enc.do_finish().unwrap();
+        enc.write_all(b"this should not work").unwrap_err();
+        enc.finish().unwrap();
+    }
+
+    #[test]
+    fn encoder_flush_then_finish_round_trip() {
+        let buf = Vec::new();
+        let mut z = Encoder::new(buf, 19).unwrap();
+        z.write_all(b"hello").unwrap();
+        z.flush().unwrap();
+        let buf = z.finish().unwrap();
+        let s = decode_all(&buf[..]).unwrap();
+        assert_eq!(s, b"hello");
+    }
+
+    #[test]
+    fn encoder_auto_finish_panicking_writer_does_not_use_writer_after_panic() {
+        struct Panicking;
+        impl Write for Panicking {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                panic!("this writer panics");
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let input = vec![b'b'; 128 * 1024];
+        std::panic::catch_unwind(|| {
+            let mut encoder = Encoder::new(Panicking, 1).unwrap().auto_finish();
+            encoder.write_all(&input).and_then(|()| encoder.flush())
+        })
+        .unwrap_err();
+    }
+
+    #[test]
+    fn encoder_auto_finish_panic_while_unwinding_still_finishes_frame() {
+        let mut output = Vec::new();
+        let input = b"Abcdefghabcdefgh";
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut encoder = Encoder::new(&mut output, 1).unwrap().auto_finish();
+            encoder.write_all(input).unwrap();
+            panic!("something else panics");
+        }))
+        .unwrap_err();
+        assert_eq!(&decode_all(&output[..]).unwrap(), input);
+    }
+
+    #[test]
+    fn encoder_auto_finish_callback_panic_is_discarded_during_unwind() {
+        std::panic::catch_unwind(|| {
+            let _encoder = Encoder::new(Vec::new(), 1)
+                .unwrap()
+                .on_finish(|_| panic!("this callback panics"));
+            panic!("something else panics");
+        })
+        .unwrap_err();
+    }
+
+    #[test]
+    fn encoder_flush_between_finish_attempts() {
+        let mut seed = 1u32;
+        let input: Vec<u8> = (0..100_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "test pattern, matches zstd-rs"
+                )]
+                let b = (seed >> 16) as u8;
+                b
+            })
+            .collect();
+        let blocked_encoder = || {
+            let ops = [
+                PartialOp::Limited(10_000),
+                PartialOp::Err(io::ErrorKind::WouldBlock),
+                PartialOp::Err(io::ErrorKind::WouldBlock),
+            ];
+            let buf = PartialWrite::new(Vec::new(), ops);
+            let mut encoder = Encoder::new(buf, 1).unwrap();
+            encoder.write_all(&input).unwrap();
+            assert_eq!(
+                encoder.do_finish().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            encoder
+        };
+
+        let mut encoder = blocked_encoder();
+        assert_eq!(
+            encoder.flush().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        encoder.flush().unwrap();
+        encoder.do_finish().unwrap();
+        let buf = encoder.get_ref().get_ref();
+        assert_eq!(&decode_all(&buf[..]).unwrap(), &input);
+
+        let mut encoder = blocked_encoder();
+        assert_eq!(
+            encoder.write(b"more").unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
     }
 }

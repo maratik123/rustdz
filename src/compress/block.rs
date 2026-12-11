@@ -258,6 +258,54 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
 ///
 /// Errors when the literals histogram cannot be tabled (e.g. a single symbol),
 /// which the caller falls back to raw.
+/// C reference: single-symbol literals emit the `set_rle` literals section
+/// (`ZSTD_compressRleLiteralsBlock`) instead of a Huffman table.
+fn encode_rle_literals_section(
+    out: &mut Vec<u8>,
+    literals: &[u8],
+    sequences: Vec<CompressSeq>,
+    params: CParams,
+    src_size_u32: u32,
+) -> Result<usize, Error> {
+    let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
+    let mut lit_header = Vec::new();
+    match fl_size {
+        1 => {
+            lit_header
+                .push(1u8 + (u8::try_from(src_size_u32).map_err(|_| Error::InvalidBlock)? << 3));
+        }
+        2 => {
+            let v = 1u32 + (1u32 << 2) + (src_size_u32 << 4);
+            lit_header.extend_from_slice(&v.to_le_bytes()[..2]);
+        }
+        _ => {
+            let v = 1u32 + (3u32 << 2) + (src_size_u32 << 4);
+            lit_header.extend_from_slice(&v.to_le_bytes()[..3]);
+        }
+    }
+    lit_header.push(literals[0]);
+    let mut store = SeqStore {
+        sequences,
+        ll_code: Vec::new(),
+        of_code: Vec::new(),
+        ml_code: Vec::new(),
+        long_length_type: LongLengthType::None,
+        long_length_pos: 0,
+    };
+    let prev = FseEntropy::default();
+    let mut next = FseEntropy::default();
+    let seq_section_start = out.len();
+    out.extend_from_slice(&lit_header);
+    encode_sequences_section(
+        &mut store,
+        &prev,
+        &mut next,
+        u32::from(strategy_order(params.strategy)),
+        out,
+    )?;
+    Ok(out.len() - seq_section_start)
+}
+
 pub(crate) fn encode_compressed_body(
     data: &[u8],
     literals: &[u8],
@@ -314,42 +362,7 @@ pub(crate) fn encode_compressed_body(
     // section (set_rle), not a Huffman table (ZSTD_compressRleLiteralsBlock).
     let src_size_u32 = u32::try_from(literals.len()).map_err(|_| Error::InvalidBlock)?;
     if max_count == src_size_u32 {
-        let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
-        let mut lit_header = Vec::new();
-        match fl_size {
-            1 => {
-                lit_header.push(1u8 + (u8::try_from(src_size_u32).map_err(|_| Error::InvalidBlock)? << 3));
-            }
-            2 => {
-                let v = 1u32 + (1u32 << 2) + (src_size_u32 << 4);
-                lit_header.extend_from_slice(&v.to_le_bytes()[..2]);
-            }
-            _ => {
-                let v = 1u32 + (3u32 << 2) + (src_size_u32 << 4);
-                lit_header.extend_from_slice(&v.to_le_bytes()[..3]);
-            }
-        }
-        lit_header.push(literals[0]);
-        let mut store = SeqStore {
-            sequences,
-            ll_code: Vec::new(),
-            of_code: Vec::new(),
-            ml_code: Vec::new(),
-            long_length_type: LongLengthType::None,
-            long_length_pos: 0,
-        };
-        let prev = FseEntropy::default();
-        let mut next = FseEntropy::default();
-        let seq_section_start = out.len();
-        out.extend_from_slice(&lit_header);
-        encode_sequences_section(
-            &mut store,
-            &prev,
-            &mut next,
-            u32::from(strategy_order(params.strategy)),
-            out,
-        )?;
-        return Ok(out.len() - seq_section_start);
+        return encode_rle_literals_section(out, literals, sequences, params, src_size_u32);
     }
     let opt_depth = params.strategy.order() >= Strategy::BtUltra.order();
     let huff_log = optimal_huff_log(&counts, max_symbol_value, literals.len(), 11, opt_depth);

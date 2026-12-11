@@ -551,7 +551,9 @@ mod tests {
     /// Returns `None` when no block in the scenario falls back to raw. Since the
     /// RLE-literals fix, the 2 MiB/level-3 fixture no longer reaches a
     /// raw-fallback block (blocks 6/10/12 now compress normally).
-    fn first_raw_fallback_block() -> Option<(usize, Vec<CompressSeq>, (u32, u32), (u32, u32))> {
+    type RawFallbackBlock = (usize, Vec<CompressSeq>, (u32, u32), (u32, u32));
+
+    fn first_raw_fallback_block() -> Option<RawFallbackBlock> {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();

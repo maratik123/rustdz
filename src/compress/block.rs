@@ -11,7 +11,9 @@ use super::double_fast::double_fast_sequences;
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
-use super::huffman::{HuffmanTable, build_table, encode_stream, encode_stream_4, write_header};
+use super::huffman::{
+    HuffmanTable, build_table, encode_stream, encode_stream_4, optimal_huff_log, write_header,
+};
 use super::lazy::lazy_sequences;
 use super::lazy2::lazy2_sequences;
 use super::match_finding::longest_match;
@@ -209,7 +211,13 @@ fn encode_compressed_body(
         return Err(Error::InvalidBlock);
     }
     let counts = histogram(literals);
-    let table = build_table(&counts, 11)?;
+    let max_symbol_value = counts
+        .iter()
+        .rposition(|&c| c > 0)
+        .ok_or(Error::InvalidBlock)?;
+    let opt_depth = params.strategy.order() >= Strategy::BtUltra.order();
+    let huff_log = optimal_huff_log(&counts, max_symbol_value, literals.len(), 11, opt_depth);
+    let table = build_table(&counts, huff_log)?;
     let tree_header = encode_huffman_tree_header(&table)?;
     let single_stream = literals.len() < 256;
     let stream = if single_stream {

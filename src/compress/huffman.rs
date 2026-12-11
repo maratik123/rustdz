@@ -606,13 +606,6 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
 
 /// Number of distinct symbols present (all entries with count != 0).
 /// Mirrors C `HUF_cardinality`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
-    )
-)]
 pub(crate) fn cardinality(count: &[u32], max_symbol_value: usize) -> u32 {
     let mut cardinality = 0u32;
     for &c in count.iter().take(max_symbol_value + 1) {
@@ -625,26 +618,12 @@ pub(crate) fn cardinality(count: &[u32], max_symbol_value: usize) -> u32 {
 
 /// Minimum Huffman table log for a symbol cardinality (`highbit32 + 1`).
 /// Mirrors C `HUF_minTableLog`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
-    )
-)]
 pub(crate) const fn min_table_log(symbol_cardinality: u32) -> u32 {
     highbit32(symbol_cardinality) + 1
 }
 
 /// Estimated compressed size in bytes for a table over `count`
 /// (`sum(nbBits * count) >> 3`). Mirrors C `HUF_estimateCompressedSize`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "docs/3.1.8.10c-a-sequences-huffman.md — consumer lands in 3.1.8.10c-a-iii/iv"
-    )
-)]
 pub(crate) fn estimate_compressed_size(
     table: &HuffmanTable,
     count: &[u32],
@@ -832,6 +811,67 @@ pub(crate) fn build_table(counts: &[u32; 256], max_table_log: u8) -> Result<Huff
         codes,
     })
 }
+/// Chooses the Huffman table log (C: `HUF_optimalTableLog`). For strategies at
+/// or above `BtUltra` (`HUF_flags_optimalDepth`), probes each candidate log and
+/// keeps the one minimising the estimated total size (compressed size estimate
+/// plus header). Otherwise uses the FSE heuristic `FSE_optimalTableLog_internal`.
+pub(crate) fn optimal_huff_log(
+    counts: &[u32; 256],
+    max_symbol_value: usize,
+    src_size: usize,
+    max_table_log: u8,
+    optimal_depth: bool,
+) -> u8 {
+    let max_table_log_u32 = u32::from(max_table_log);
+    if !optimal_depth {
+        // FSE_optimalTableLog_internal(maxTableLog, srcSize, maxSymbolValue, 1)
+        let src_size_u32 = u32::try_from(src_size).unwrap_or(u32::MAX);
+        let max_bits_src = highbit32(src_size_u32.saturating_sub(1)).saturating_sub(1);
+        let min_bits_src = highbit32(src_size_u32) + 1;
+        let min_bits_symbols = highbit32(u32::try_from(max_symbol_value).unwrap_or(u32::MAX)) + 2;
+        let min_bits = min_bits_src.min(min_bits_symbols);
+        let mut table_log = max_table_log_u32;
+        if table_log == 0 {
+            table_log = 11; // FSE_DEFAULT_TABLELOG
+        }
+        if max_bits_src < table_log {
+            table_log = max_bits_src;
+        }
+        if min_bits > table_log {
+            table_log = min_bits;
+        }
+        table_log = table_log.clamp(5, 12);
+        return u8::try_from(table_log).unwrap_or(u8::MAX);
+    }
+
+    let symb_cardinality = cardinality(counts, max_symbol_value);
+    let min_table_log = min_table_log(symb_cardinality);
+    let mut opt_size = usize::MAX - 1;
+    let mut opt_log = max_table_log_u32;
+    for guess in min_table_log..=max_table_log_u32 {
+        let Ok(table) = build_table(counts, u8::try_from(guess).unwrap_or(u8::MAX)) else {
+            continue;
+        };
+        let max_bits = u32::from(table.max_bits);
+        if max_bits < guess && guess > min_table_log {
+            break;
+        }
+        let Ok(header) = write_header(&table, 131_072) else {
+            continue;
+        };
+        let h_size = header.len();
+        let new_size = estimate_compressed_size(&table, counts, max_symbol_value) + h_size;
+        if new_size > opt_size + 1 {
+            break;
+        }
+        if new_size < opt_size {
+            opt_size = new_size;
+            opt_log = guess;
+        }
+    }
+    u8::try_from(opt_log).unwrap_or(u8::MAX)
+}
+
 pub(crate) fn encode_stream(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     let mut container: u64 = 0;

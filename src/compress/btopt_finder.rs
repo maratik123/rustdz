@@ -12,7 +12,8 @@
 //! the C position `i + 2`. Internally callers pass `i` (data index); all tree
 //! comparisons happen in C referential.
 //!
-//! Scope: noDict only, HC3 path skipped (mls >= 4). `mls` = clamp(minMatch, 3, 6).
+//! Scope: noDict only (no dictionary). HC3 match finder enabled for mls == 3.
+//! `mls` = clamp(minMatch, 3, 6).
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -65,13 +66,27 @@ pub(crate) struct BtOptFinder<'a> {
     target_length: u32,
     hash_table: Vec<u32>,
     chain_table: Vec<u32>,
-    next_to_update: usize, // C referential: data index + WINDOW_START_INDEX
+    hash_log3: u32,
+    hash_table3: Vec<u32>,
+    next_to_update: usize,  // C referential: data index + WINDOW_START_INDEX
+    next_to_update3: usize, // C referential, HC3 table fill cursor
 }
 
 impl<'a> BtOptFinder<'a> {
     pub(crate) fn new(data: &'a [u8], params: &CParams) -> Self {
         let hash_table = vec![0u32; 1usize << params.hash_log];
         let chain_table = vec![0u32; 1usize << params.chain_log];
+        // C reference: hashLog3 = min(17, windowLog) when minMatch == 3 (CCtx path)
+        let hash_log3 = if params.min_match == 3 {
+            params.window_log.min(17)
+        } else {
+            0
+        };
+        let hash_table3 = if hash_log3 > 0 {
+            vec![0u32; 1usize << hash_log3]
+        } else {
+            Vec::new()
+        };
         Self {
             data,
             hash_log: params.hash_log,
@@ -81,7 +96,10 @@ impl<'a> BtOptFinder<'a> {
             target_length: params.target_length,
             hash_table,
             chain_table,
+            hash_log3,
+            hash_table3,
             next_to_update: WINDOW_START_INDEX,
+            next_to_update3: WINDOW_START_INDEX,
         }
     }
 
@@ -281,7 +299,36 @@ impl<'a> BtOptFinder<'a> {
             }
         }
 
-        // HC3 path skipped (mls != 3)
+        // HC3 match finder (mls == 3)
+        if mls == 3 && best_length < 3 {
+            let mut idx = self.next_to_update3;
+            while idx < curr {
+                let h3 = hash_ptr(&data[idx - WINDOW_START_INDEX..], self.hash_log3, 3) as usize;
+                self.hash_table3[h3] = idx as u32;
+                idx += 1;
+            }
+            self.next_to_update3 = curr;
+            let h3 = hash_ptr(&data[ip_idx..], self.hash_log3, 3) as usize;
+            let match_index3 = self.hash_table3[h3] as usize;
+            if match_index3 >= match_low && curr - match_index3 < (1 << 18) {
+                let match_idx = match_index3 - WINDOW_START_INDEX;
+                let mlen = count_match(data, ip_idx, match_idx, i_limit);
+                if mlen >= 3 {
+                    best_length = mlen;
+                    matches.push(FoundMatch {
+                        off: offset_to_offbase((curr - match_index3) as u32),
+                        len: mlen as u32,
+                    });
+                    mnum = 1;
+                    if mlen > sufficient_len || ip_idx + mlen == i_limit {
+                        // skip insertion
+                        self.next_to_update = curr + 1;
+                        return (matches, mnum);
+                    }
+                }
+            }
+        }
+
         // hashTable[h] = curr (Update Hash Table)
         self.hash_table[h] = curr as u32;
 

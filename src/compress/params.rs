@@ -21,7 +21,7 @@ pub(crate) enum Strategy {
 
 impl Strategy {
     /// Sort key for strategy comparisons (higher = stronger).
-    const fn order(self) -> u8 {
+    pub(crate) const fn order(self) -> u8 {
         match self {
             Self::Fast => 1,
             Self::DFast => 2,

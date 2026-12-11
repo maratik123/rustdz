@@ -389,7 +389,10 @@ pub(crate) fn double_fast_sequences(
     if compressed {
         shared.offset_1 = d_rep[0];
         shared.offset_2 = d_rep[1];
-        shared.offset_3 = d_rep[2];
+        // rep[2] is never carried forward: C's single-block path never calls
+        // `resolveOffCodes` and `_cleanup` never writes rep[2] (rep[0..1] only),
+        // so the inherited rep[2] (repStartValue[2] = 8) is carried unchanged.
+        // (L2)
     }
     // _cleanup (C zstd_double_fast.c:241-251): rotate saved offsets. The
     // rotation moves offsetSaved1 into offsetSaved2 when offset_1 became
@@ -704,6 +707,55 @@ mod tests {
             mismatches.is_empty(),
             "cross-block rep history diverged from decode simulation: {detail}\n{fallback_detail}"
         );
+    }
+
+    /// L2 regression test: the double-fast matcher never writes rep[2] (C
+    /// `zstd_double_fast.c` `_cleanup`: `rep[0]`/`rep[1]` only), and the
+    /// single-block path (`ZSTD_compressSeqStore_singleBlock`, no splits) never
+    /// calls `resolveOffCodes`, so the inherited rep[2] (repStartValue[2] = 8)
+    /// is carried unchanged into every subsequent block. Today rustdz decode-simulates
+    /// rep[2] (`d_rep[2]`) and carries it forward — a latent divergence from C.
+    #[test]
+    fn rep2_remains_inherited_across_blocks() {
+        let n = 2 * 1024 * 1024usize;
+        let data = text_data(n);
+        let params = params_for_level_with_window(3, n, 0).unwrap();
+        let block_size_max = max_block_size(&params);
+        let strategy_order = params.strategy.order();
+
+        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut savings = 0isize;
+        let mut block_index = 0usize;
+        let mut base = 0usize;
+        while base < n {
+            let rest = &data[base..];
+            let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
+            let block_end = base + block_size;
+            let (literals, sequences) =
+                super::double_fast_sequences(&data, base, block_end, &params, &mut shared).unwrap();
+            let mut body = Vec::new();
+            let compressed = encode_compressed_body(
+                &data[base..block_end],
+                &literals,
+                sequences,
+                params,
+                &mut body,
+            )
+            .is_ok();
+            assert_eq!(
+                shared.offset_3, 8,
+                "block {block_index} (compressed={compressed}): rep[2] must stay the inherited 8, got {}",
+                shared.offset_3
+            );
+            let savings_delta = if compressed {
+                block_size.cast_signed() - (body.len().cast_signed() + 3)
+            } else {
+                -3isize
+            };
+            savings += savings_delta;
+            base = block_end;
+            block_index += 1;
+        }
     }
 }
 

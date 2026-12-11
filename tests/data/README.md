@@ -100,6 +100,21 @@ the quick brown fox jumps over the lazy dog\n`, truncated to 2 MiB).
   known issue recorded for the orchestrator; see PR 3.4 P1.5).
 - Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).
 
+## L2 final-rep bookkeeping fixture (`parity/text-l3-2mb.zst`)
+
+Re-used by the L2 task (3.4.7.2): the 2 MiB compressible-text input at level 3
+(DFast) exercises exactly the rep[2]/final-rep bookkeeping path — a multi-block
+frame containing raw-fallback blocks whose matcher history must NOT leak into
+the next block. The fixture is produced by the C reference implementation
+(`scripts/generate-goldens.sh`; see the 2 MiB text golden section above).
+
+- Test: `tests/golden_l2_final_rep.rs` (`golden_l2_2mb_text_roundtrips_via_bulk`,
+  `golden_l2_2mb_text_roundtrips_via_stream`,
+  `golden_l2_2mb_text_upper_bound_decodes`).
+- Roundtrip only, not byte-exact: rustdz does not byte-match the C-reference
+  frame (known issue L3, out of scope for 3.4.7.2).
+- Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).
+
 ## Stream empty-buffer golden (`parity/empty-l3-w17.zst`)
 
 Byte-exact golden for the stream empty-buffer fix (Phase 3.4 subtask 3.4 P2.5,

@@ -548,9 +548,6 @@ impl<W: Write> Write for Encoder<'_, W> {
             return Err(unsupported());
         }
         if self.pending.is_empty() {
-            if self.buffer.is_empty() {
-                return Ok(());
-            }
             let data = std::mem::take(&mut self.buffer);
             let content_size = if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(data.len() as u64))
@@ -1181,6 +1178,41 @@ mod tests {
             z.write(b"x").unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
+    }
+
+    #[test]
+    fn encoder_empty_do_finish_produces_empty_frame() {
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.do_finish().unwrap();
+        let buf = enc.get_ref();
+        assert!(!buf.is_empty(), "empty finish must emit a frame");
+        assert_eq!(decode_all(&buf[..]).unwrap(), b"");
+    }
+
+    #[test]
+    fn encoder_empty_finish_produces_empty_frame() {
+        let enc = Encoder::new(Vec::new(), 3).unwrap();
+        let buf = enc.finish().unwrap();
+        assert!(!buf.is_empty(), "empty finish must emit a frame");
+        assert_eq!(decode_all(&buf[..]).unwrap(), b"");
+    }
+
+    #[test]
+    fn encoder_empty_try_finish_produces_empty_frame() {
+        let enc = Encoder::new(Vec::new(), 3).unwrap();
+        let buf = enc.try_finish().map_err(|_| ()).unwrap();
+        assert!(!buf.is_empty(), "empty try_finish must emit a frame");
+        assert_eq!(decode_all(&buf[..]).unwrap(), b"");
+    }
+
+    #[test]
+    fn encoder_empty_auto_finish_produces_empty_frame() {
+        let mut output = Vec::new();
+        {
+            let _enc = Encoder::new(&mut output, 3).unwrap().auto_finish();
+        }
+        assert!(!output.is_empty(), "empty auto-finish must emit a frame");
+        assert_eq!(decode_all(&output[..]).unwrap(), b"");
     }
 
     #[test]

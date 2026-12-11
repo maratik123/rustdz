@@ -206,6 +206,15 @@ pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<
     encode_frame_with_window(data, with_checksum, level, 0)
 }
 
+/// Additional frame-level options beyond level/checksum/window.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FrameSettings {
+    /// Emit the 4-byte magic bytes at the start of the frame.
+    pub magicbytes: bool,
+    /// Store the content size in the header (None = unknown).
+    pub content_size: Option<u64>,
+}
+
 /// Encodes `data` as a zstd frame with an explicit window-log override
 /// (as set via `ZSTD_c_windowLog` in the C reference; 0 = C default).
 pub(crate) fn encode_frame_with_window(
@@ -213,6 +222,26 @@ pub(crate) fn encode_frame_with_window(
     with_checksum: bool,
     level: i32,
     window_log: u32,
+) -> Result<Vec<u8>, Error> {
+    encode_frame_with_settings(
+        data,
+        with_checksum,
+        level,
+        window_log,
+        FrameSettings {
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+        },
+    )
+}
+
+/// Encodes `data` as a zstd frame with explicit extra settings.
+pub(crate) fn encode_frame_with_settings(
+    data: &[u8],
+    with_checksum: bool,
+    level: i32,
+    window_log: u32,
+    settings: FrameSettings,
 ) -> Result<Vec<u8>, Error> {
     let params = params_for_level_with_window(level, data.len(), window_log)?;
     let total = data.len();
@@ -254,6 +283,13 @@ pub(crate) fn encode_frame_with_window(
     }
 
     let single_segment = window_size >= total as u64;
+    // Single-segment frames always encode the content size (it doubles as the
+    // window size); other frames honor the caller-provided `content_size`.
+    let content_size = if single_segment {
+        Some(total as u64)
+    } else {
+        settings.content_size
+    };
     let header = FrameHeader {
         window_size: if single_segment {
             total as u64
@@ -262,12 +298,14 @@ pub(crate) fn encode_frame_with_window(
         },
         single_segment,
         checksum: with_checksum,
-        content_size: Some(total as u64),
+        content_size,
         dict_id: None,
     };
 
     let mut out = Vec::new();
-    write_magic(&mut out);
+    if settings.magicbytes {
+        write_magic(&mut out);
+    }
     write_header(&header, &mut out)?;
     for block in &blocks {
         out.extend_from_slice(block);

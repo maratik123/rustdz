@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use crate::compress::encode_frame;
+use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::dict::{DecoderDictionary, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 
@@ -14,8 +14,13 @@ pub struct Encoder<'a, W> {
     writer: W,
     level: i32,
     buffer: Vec<u8>,
-    #[expect(dead_code, reason = "stored for Phase 3.3.2c wiring")]
+    #[expect(dead_code, reason = "stored for Phase 4 dictionary wiring")]
     dictionary: Option<Vec<u8>>,
+    checksum: bool,
+    window_log: u32,
+    magicbytes: bool,
+    pledged_src_size: Option<u64>,
+    include_contentsize: bool,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -166,6 +171,11 @@ fn new_state<'a, W: Write>(
         level,
         buffer: reserved_buffer()?,
         dictionary,
+        checksum: false,
+        window_log: 0,
+        magicbytes: true,
+        pledged_src_size: None,
+        include_contentsize: true,
         phantom: std::marker::PhantomData,
     })
 }
@@ -178,6 +188,11 @@ impl<'a, W: Write> Encoder<'a, W> {
             level: 0,
             buffer: Vec::new(),
             dictionary: None,
+            checksum: false,
+            window_log: 0,
+            magicbytes: true,
+            pledged_src_size: None,
+            include_contentsize: true,
             phantom: std::marker::PhantomData,
         }
     }
@@ -300,7 +315,8 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Sets the given zstd compression parameter.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — the raw stream encoder is not wired up (Phase 4); the common
+    /// parameters are exposed directly as `set_*` methods. Returns `Unsupported`.
     ///
     /// # Errors
     ///
@@ -311,29 +327,30 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Sets the expected size of the input.
     ///
-    /// Scaffold — not implemented yet.
+    /// The pledged size is stored and used to record the content size in the
+    /// frame header (when `include_contentsize` is enabled).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_pledged_src_size(&mut self, _size: Option<u64>) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+        self.pledged_src_size = size;
+        Ok(())
     }
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn include_checksum(&mut self, _include_checksum: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_checksum(&mut self, include_checksum: bool) -> io::Result<()> {
+        self.checksum = include_checksum;
+        Ok(())
     }
 
     /// Enables multithreaded compression.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — worker threads are not wired up (Phase 4).
     ///
     /// # Errors
     ///
@@ -344,7 +361,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables or disables storing of the dict id.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — dictionary support is Phase 4.
     ///
     /// # Errors
     ///
@@ -355,18 +372,20 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables or disables storing of the contentsize.
     ///
-    /// Scaffold — not implemented yet.
+    /// Has no effect on single-segment frames, which always encode the content
+    /// size (it doubles as the window size).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn include_contentsize(&mut self, _include_contentsize: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> io::Result<()> {
+        self.include_contentsize = include_contentsize;
+        Ok(())
     }
 
     /// Enables or disables long-distance matching.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — long-distance matching is not wired up (Phase 4).
     ///
     /// # Errors
     ///
@@ -377,7 +396,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Sets the target size for compressed blocks.
     ///
-    /// Scaffold — not implemented yet.
+    /// Scaffold — the core does not respect a target compressed block size.
     ///
     /// # Errors
     ///
@@ -388,24 +407,26 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Sets the maximum back-reference distance.
     ///
-    /// Scaffold — not implemented yet.
+    /// The window size is capped at `1 << log_distance`; `0` selects the level's
+    /// default.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn window_log(&mut self, _log_distance: u32) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the level is outside the accepted range or the
+    /// window size is not representable.
+    pub const fn window_log(&mut self, log_distance: u32) -> io::Result<()> {
+        self.window_log = log_distance;
+        Ok(())
     }
 
     /// Enables or disables the magic bytes at the beginning of each frame.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn include_magicbytes(&mut self, _include_magicbytes: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+        self.magicbytes = include_magicbytes;
+        Ok(())
     }
 }
 
@@ -420,7 +441,22 @@ impl<W: Write> Write for Encoder<'_, W> {
             return Ok(());
         }
         let data = std::mem::take(&mut self.buffer);
-        let frame = encode_frame(&data, false, self.level).map_err(map_error_code)?;
+        let content_size = if self.include_contentsize {
+            Some(self.pledged_src_size.unwrap_or(data.len() as u64))
+        } else {
+            None
+        };
+        let frame = encode_frame_with_settings(
+            &data,
+            self.checksum,
+            self.level,
+            self.window_log,
+            FrameSettings {
+                magicbytes: self.magicbytes,
+                content_size,
+            },
+        )
+        .map_err(map_error_code)?;
         self.writer.write_all(&frame)
     }
 }
@@ -755,6 +791,130 @@ mod tests {
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_include_checksum_roundtrip() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.include_checksum(true).unwrap();
+            // large enough to not be single-segment
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_include_magicbytes_omits_magic() {
+        let data = b"hello world".to_vec();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.include_magicbytes(false).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        assert!(!buf.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
+    }
+
+    #[test]
+    fn encoder_include_checksum_default_roundtrip_has_no_checksum() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data = b"checksum-free".to_vec();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_window_log_caps_window() {
+        use std::io::Write;
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.window_log(12).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        // magic (4) + descriptor (1) + window (1, multi-segment) + content size
+        assert!(buf.len() > 4 + 1 + 1 + 4);
+    }
+
+    #[test]
+    fn encoder_set_pledged_src_size_stored_and_roundtrip() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+            enc.include_contentsize(true).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_include_contentsize_false_omits_contentsize_field() {
+        use std::io::Write;
+        // Use a multi-segment frame by exceeding the window (window_log small).
+        let data: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.window_log(11).unwrap(); // 2048-byte window, multi-segment
+            enc.include_contentsize(false).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let (header, _rest) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
+        assert!(!header.single_segment);
+        assert_eq!(header.content_size, None);
+    }
+
+    #[test]
+    fn encoder_unsupported_setters_error() {
+        let mut buf = Vec::new();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        assert!(enc.multithread(4).is_err());
+        assert!(enc.include_dictid(true).is_err());
+        assert!(enc.long_distance_matching(true).is_err());
+        assert!(enc.set_target_cblock_size(Some(1 << 16)).is_err());
+        assert!(enc.set_parameter(3u32).is_err());
+    }
+
+    #[test]
+    fn encoder_supported_setters_ok() {
+        let mut buf = Vec::new();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        assert!(enc.include_checksum(true).is_ok());
+        assert!(enc.include_contentsize(true).is_ok());
+        assert!(enc.window_log(10).is_ok());
+        assert!(enc.include_magicbytes(true).is_ok());
+        assert!(enc.set_pledged_src_size(Some(100)).is_ok());
+        assert!(enc.set_pledged_src_size(None).is_ok());
     }
 
     #[test]

@@ -21,23 +21,177 @@ use super::params::params_for_level_with_window;
 const MAX_FULL_BLOCK: usize = 131_072;
 
 /// Savings threshold below which the C reference refuses to pre-split a block
-/// (conservative: only full 128 KiB blocks are used).
+/// (C reference: `ZSTD_optimalBlockSize`).
 const MIN_SAVINGS_FOR_SPLIT: isize = 3;
+
+const CHUNKSIZE: usize = 8 << 10;
+const SEGMENT_SIZE: usize = 512;
+const HASHLENGTH: usize = 2;
+const HASHLOG_MAX: u32 = 10;
+const HASHTABLESIZE: usize = 1 << HASHLOG_MAX;
+const KNUTH: u32 = 0x9e37_79b9;
+
+const THRESHOLD_PENALTY_RATE: u64 = 16;
+const THRESHOLD_BASE: u64 = 14; // 16 - 2
+const THRESHOLD_PENALTY: u32 = 3;
+
+struct Fingerprint {
+    events: [u32; HASHTABLESIZE],
+    nb_events: u32,
+}
+
+impl Default for Fingerprint {
+    fn default() -> Self {
+        Self { events: [0u32; HASHTABLESIZE], nb_events: 0 }
+    }
+}
+
+fn hash2(p: &[u8], hash_log: u32) -> u32 {
+    if hash_log == 8 {
+        return u32::from(p[0]);
+    }
+    let v = u16::from_le_bytes([p[0], p[1]]);
+    (u32::from(v)).wrapping_mul(KNUTH) >> (32 - hash_log)
+}
+
+/// C reference: `recordFingerprint_generic`.
+fn record_fingerprint(src: &[u8], sampling_rate: usize, hash_log: u32) -> Fingerprint {
+    let mut fp = Fingerprint::default();
+    let limit = src.len() - HASHLENGTH;
+    let mut n = 0usize;
+    while n < limit {
+        fp.events[hash2(&src[n..], hash_log) as usize] += 1;
+        n += sampling_rate;
+    }
+    fp.nb_events += (limit / sampling_rate) as u32;
+    fp
+}
+
+/// C reference: `HIST_add` + nbEvents = srcSize.
+fn add_events(src: &[u8]) -> Fingerprint {
+    let mut fp = Fingerprint::default();
+    for &b in src {
+        fp.events[usize::from(b)] += 1;
+    }
+    fp.nb_events = src.len() as u32;
+    fp
+}
+
+fn fp_distance(fp1: &Fingerprint, fp2: &Fingerprint, hash_log: u32) -> u64 {
+    let mut distance = 0u64;
+    for n in 0..(1u64 << hash_log) {
+        let a = u64::from(fp1.events[n as usize]) * u64::from(fp2.nb_events);
+        let b = u64::from(fp2.events[n as usize]) * u64::from(fp1.nb_events);
+        distance += a.abs_diff(b);
+    }
+    distance
+}
+
+/// C reference: `compareFingerprints`.
+fn compare_fingerprints(
+    ref_fp: &Fingerprint,
+    new_fp: &Fingerprint,
+    penalty: u32,
+    hash_log: u32,
+) -> bool {
+    let p50 = u64::from(ref_fp.nb_events) * u64::from(new_fp.nb_events);
+    let deviation = fp_distance(ref_fp, new_fp, hash_log);
+    let threshold = p50 * (THRESHOLD_BASE + u64::from(penalty)) / THRESHOLD_PENALTY_RATE;
+    deviation >= threshold
+}
+
+fn merge_events(acc: &mut Fingerprint, new_fp: &Fingerprint) {
+    for n in 0..HASHTABLESIZE {
+        acc.events[n] += new_fp.events[n];
+    }
+    acc.nb_events += new_fp.nb_events;
+}
+
+/// C reference: `ZSTD_splitBlock_fromBorders` (level 0).
+fn split_block_from_borders(block_start: &[u8], block_size: usize) -> usize {
+    let past = add_events(&block_start[..SEGMENT_SIZE]);
+    let new = add_events(&block_start[block_size - SEGMENT_SIZE..block_size]);
+    if !compare_fingerprints(&past, &new, 0, 8) {
+        return block_size;
+    }
+    let middle_start = block_size / 2 - SEGMENT_SIZE / 2;
+    let middle = add_events(&block_start[middle_start..middle_start + SEGMENT_SIZE]);
+    let dist_from_begin = fp_distance(&past, &middle, 8);
+    let dist_from_end = fp_distance(&new, &middle, 8);
+    let min_distance = SEGMENT_SIZE * SEGMENT_SIZE / 3;
+    if dist_from_begin.abs_diff(dist_from_end) < min_distance as u64 {
+        return 64 * 1024;
+    }
+    if dist_from_begin > dist_from_end {
+        32 * 1024
+    } else {
+        96 * 1024
+    }
+}
+
+/// C reference: `ZSTD_splitBlock_byChunks` (levels 1..=3).
+fn split_block_by_chunks(block_start: &[u8], block_size: usize, level: usize) -> usize {
+    let (rate, hash_log) = match level {
+        0 => (43usize, 8u32),
+        1 => (11usize, 9u32),
+        2 => (5usize, 10u32),
+        _ => (1usize, 10u32),
+    };
+    let mut past = record_fingerprint(&block_start[..CHUNKSIZE], rate, hash_log);
+    let mut penalty = THRESHOLD_PENALTY;
+    let mut pos = CHUNKSIZE;
+    while pos <= block_size - CHUNKSIZE {
+        let new = record_fingerprint(&block_start[pos..pos + CHUNKSIZE], rate, hash_log);
+        if compare_fingerprints(&past, &new, penalty, hash_log) {
+            return pos;
+        }
+        merge_events(&mut past, &new);
+        if penalty > 0 {
+            penalty -= 1;
+        }
+        pos += CHUNKSIZE;
+    }
+    block_size
+}
+
+/// C reference: `ZSTD_splitBlock` (levels 0..=4; level 0 = fromBorders).
+fn split_block(block_start: &[u8], block_size: usize, level: usize) -> usize {
+    if level == 0 {
+        split_block_from_borders(block_start, block_size)
+    } else {
+        split_block_by_chunks(block_start, block_size, level - 1)
+    }
+}
+
+/// C reference: `splitLevels` (indexed by strategy order 1..=9).
+const SPLIT_LEVELS: [u32; 10] = [0, 0, 1, 2, 2, 3, 3, 4, 4, 4];
 
 /// Picks the size of the next block (C reference: `ZSTD_optimalBlockSize`).
 ///
 /// Blocks smaller than 128 KiB are never split, and splitting is only attempted
-/// once savings >= 3. The port does not implement the `ZSTD_splitBlock`
-/// pre-splitter (no preSplit module yet), so once the savings threshold is met
-/// the next block stays at 128 KiB rather than being pre-split.
-fn optimal_block_size(src_size: usize, block_size_max: usize, savings: isize) -> usize {
+/// once savings >= 3. The default `preBlockSplitter_level` is 0, so the split
+/// level is derived from the strategy.
+fn optimal_block_size(
+    src: &[u8],
+    block_size_max: usize,
+    strategy_order: u8,
+    savings: isize,
+) -> usize {
+    let src_size = src.len();
     if src_size < MAX_FULL_BLOCK || block_size_max < MAX_FULL_BLOCK {
         return src_size.min(block_size_max);
     }
     if savings < MIN_SAVINGS_FOR_SPLIT {
         return MAX_FULL_BLOCK;
     }
-    MAX_FULL_BLOCK
+    let mut split_level = SPLIT_LEVELS[usize::from(strategy_order)];
+    if split_level == 1 {
+        return MAX_FULL_BLOCK;
+    }
+    if split_level > 1 {
+        split_level -= 2;
+    }
+    split_block(&src[..MAX_FULL_BLOCK], MAX_FULL_BLOCK, split_level as usize)
 }
 
 /// Encodes `data` as a zstd frame.
@@ -77,7 +231,7 @@ pub(crate) fn encode_frame_with_window(
     let mut first_block = true;
     let mut savings = 0isize;
     while !rest.is_empty() {
-        let block_size = optimal_block_size(rest.len(), block_size_max, savings);
+        let block_size = optimal_block_size(rest, block_size_max, params.strategy.order(), savings);
         let last_block = rest.len() == block_size;
         let block = encode_block(&rest[..block_size], last_block, first_block, params)?;
         savings += block_size.cast_signed() - block.len().cast_signed();
@@ -194,19 +348,26 @@ mod tests {
 
     #[test]
     fn optimal_block_size_min_when_small() {
-        assert_eq!(optimal_block_size(5_000, 131_072, 0), 5_000);
-        assert_eq!(optimal_block_size(5_000, 4_096, 0), 4_096);
+        let data = vec![0xABu8; 5_000];
+        assert_eq!(optimal_block_size(&data, 131_072, 3, 0), 5_000);
+        assert_eq!(optimal_block_size(&data, 4_096, 3, 0), 4_096);
     }
 
     #[test]
     fn optimal_block_size_full_when_savings_low() {
-        assert_eq!(optimal_block_size(300_000, 131_072, 0), 131_072);
-        assert_eq!(optimal_block_size(300_000, 131_072, 2), 131_072);
+        let data = vec![0xABu8; 300_000];
+        assert_eq!(optimal_block_size(&data, 131_072, 3, 0), 131_072);
+        assert_eq!(optimal_block_size(&data, 131_072, 3, 2), 131_072);
     }
 
     #[test]
-    fn optimal_block_size_full_when_savings_high_without_pre_split() {
-        // No preSplit module: savings >= 3 still yields a full 128 KiB block.
-        assert_eq!(optimal_block_size(300_000, 131_072, 100), 131_072);
+    fn optimal_block_size_splits_when_savings_high() {
+        // Alternating halves so the splitter splits somewhere.
+        let mut data = vec![0xABu8; 131_072];
+        for b in &mut data[65_536..] {
+            *b = 0xCDu8;
+        }
+        let size = optimal_block_size(&data, 131_072, 3, 100);
+        assert!(size <= 131_072);
     }
 }

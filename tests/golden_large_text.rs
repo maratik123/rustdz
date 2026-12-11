@@ -28,7 +28,6 @@ const GOLDEN: &[u8] = include_bytes!(concat!(
 ));
 
 #[test]
-#[ignore = "rustdz does not byte-match C-reference frame — see PR 3.4 P1.5 / L3"]
 fn golden_text_l3_2mb_byte_exact() {
     let input = text_data(2 * 1024 * 1024);
     let bytes = compress(&input, 3).unwrap();

@@ -99,3 +99,16 @@ the quick brown fox jumps over the lazy dog\n`, truncated to 2 MiB).
   rustdz does not byte-match this C-reference frame (L3 byte-exact parity, out of scope;
   known issue recorded for the orchestrator; see PR 3.4 P1.5).
 - Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).
+
+## Stream empty-buffer golden (`parity/empty-l3-w17.zst`)
+
+Byte-exact golden for the stream empty-buffer fix (Phase 3.4 subtask 3.4 P2.5,
+commit 18f6261): the C-reference empty frame (empty input, level 3, window log 17),
+9 bytes, sha256 `6fb8543883dafcc2ed0934866b8b3f775231f5b0933add08bf502e9e84944cbd`.
+
+- Test: `tests/golden_empty_stream.rs` (`golden_empty_stream_frame_byte_exact`,
+  `golden_empty_stream_frame_decodes_via_stream`, `golden_empty_stream_frame_decodes_via_bulk`).
+  The byte-exact test asserts byte-for-byte equality of the stream encoder's
+  frame on an empty input (level 3, window_log 17) with this fixture, plus
+  stream/bulk decoding to empty output.
+- Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).

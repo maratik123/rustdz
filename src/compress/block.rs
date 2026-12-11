@@ -543,4 +543,42 @@ mod tests {
         assert_eq!(seq[0].literals_length, 8);
         assert_eq!(seq[0].match_length, 16);
     }
+
+    fn text_data(n: usize) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut counter = 0usize;
+        while buf.len() < n {
+            buf.extend_from_slice(
+                format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n")
+                    .as_bytes(),
+            );
+            counter += 1;
+        }
+        buf.truncate(n);
+        buf
+    }
+
+    // Failing test reproducing the L3 divergence (docs/3.4.7.4-l3-huf-repeat.md):
+    // block 1 must reuse block 0's Huffman table (set_repeat, hType=3), with
+    // block 0 emitting a fresh table (hType=2). Before the fix, every block
+    // emits hType=2, so block 1's literals header always carries hType=2.
+    #[test]
+    fn second_block_emits_set_repeat_with_valid_previous_table() {
+        let data = text_data(2 * 5000);
+        let params = crate::compress::params::params_for_level_with_window(
+            3, data.len(), 13,
+        )
+        .unwrap();
+        let mut shared = FrameShared::new();
+        let block0 = encode_block(&data, 0, 5000, false, true, params, &mut shared).unwrap();
+        let block1 = encode_block(&data, 5000, data.len(), false, false, params, &mut shared).unwrap();
+        // Block header: 3 bytes; then literals header (2 bits hType + size bits).
+        let h_type = |block: &[u8]| block[3] & 0x3;
+        assert_eq!(h_type(&block0), 2, "block 0 must emit a fresh table (hType=2)");
+        assert_eq!(
+            h_type(&block1),
+            3,
+            "block 1 must reuse block 0's Huffman table (hType=3, set_repeat)"
+        );
+    }
 }

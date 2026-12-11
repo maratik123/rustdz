@@ -309,6 +309,48 @@ pub(crate) fn encode_compressed_body(
         .iter()
         .rposition(|&c| c > 0)
         .ok_or(Error::InvalidBlock)?;
+    let max_count = counts.iter().copied().max().unwrap_or(0);
+    // C reference: single-symbol literals are emitted as an RLE literals
+    // section (set_rle), not a Huffman table (ZSTD_compressRleLiteralsBlock).
+    let src_size_u32 = u32::try_from(literals.len()).map_err(|_| Error::InvalidBlock)?;
+    if max_count == src_size_u32 {
+        let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
+        let mut lit_header = Vec::new();
+        match fl_size {
+            1 => {
+                lit_header.push(1u8 + (u8::try_from(src_size_u32).map_err(|_| Error::InvalidBlock)? << 3));
+            }
+            2 => {
+                let v = 1u32 + (1u32 << 2) + (src_size_u32 << 4);
+                lit_header.extend_from_slice(&v.to_le_bytes()[..2]);
+            }
+            _ => {
+                let v = 1u32 + (3u32 << 2) + (src_size_u32 << 4);
+                lit_header.extend_from_slice(&v.to_le_bytes()[..3]);
+            }
+        }
+        lit_header.push(literals[0]);
+        let mut store = SeqStore {
+            sequences,
+            ll_code: Vec::new(),
+            of_code: Vec::new(),
+            ml_code: Vec::new(),
+            long_length_type: LongLengthType::None,
+            long_length_pos: 0,
+        };
+        let prev = FseEntropy::default();
+        let mut next = FseEntropy::default();
+        let seq_section_start = out.len();
+        out.extend_from_slice(&lit_header);
+        encode_sequences_section(
+            &mut store,
+            &prev,
+            &mut next,
+            u32::from(strategy_order(params.strategy)),
+            out,
+        )?;
+        return Ok(out.len() - seq_section_start);
+    }
     let opt_depth = params.strategy.order() >= Strategy::BtUltra.order();
     let huff_log = optimal_huff_log(&counts, max_symbol_value, literals.len(), 11, opt_depth);
     let table = build_table(&counts, huff_log)?;
@@ -436,6 +478,32 @@ mod tests {
         let block = encode_rle_block(0xAA, 5, true);
         assert_eq!(block.len(), 4);
         assert_eq!(block[3], 0xAA);
+    }
+
+    #[test]
+    fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
+        // Regression: single-symbol literals used to fail `build_table`
+        // (`InvalidHuffmanTable`) and fall back to a raw block, diverging byte-exactly
+        // from the C reference (set_rle literals section).
+        let data = vec![b'x'; 100];
+        let literals = vec![b'x'; 100];
+        let sequences = Vec::new();
+        let params = CParams {
+            window_log: 20,
+            chain_log: 16,
+            hash_log: 8,
+            search_log: 2,
+            min_match: 3,
+            target_length: 0,
+            strategy: Strategy::DFast,
+        };
+        let mut body = Vec::new();
+        let size = encode_compressed_body(&data, &literals, sequences, params, &mut body)
+            .expect("single-symbol literals must encode, not error");
+        // flSize=2 for 32..4095 literals; header starts with set_rle (bits 0-1).
+        assert!(size > 0);
+        // First byte of the literals section is the set_rle marker (hType=1).
+        assert_eq!(body[0] & 3, 1);
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::error::Error;
 
 /// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`):
 /// `MIN(maxBlockSize, 1 << windowLog)` where the default cap is 128 KiB.
-const fn max_block_size(params: &CParams) -> usize {
+pub(crate) const fn max_block_size(params: &CParams) -> usize {
     let mut cap = 131_072usize;
     let window_cap = 1usize << params.window_log;
     if window_cap < cap {
@@ -251,7 +251,7 @@ fn encode_compressed_body(
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
 /// C reference, which suppresses RLE emission for the first frame block.
-fn encode_block(
+pub(crate) fn encode_block(
     data: &[u8],
     last_block: bool,
     first_block: bool,
@@ -298,27 +298,6 @@ fn encode_block(
         }
         Err(_) => Ok(encode_raw_block(data, last_block)),
     }
-}
-
-/// Splits `data` into <= `max_block_size` blocks and encodes each one. The last
-/// block is marked. Returns the blocks in order.
-pub(crate) fn build_blocks(data: &[u8], params: CParams) -> Result<Vec<Vec<u8>>, Error> {
-    let mut blocks = Vec::new();
-    let mut rest = data;
-    let max_block = max_block_size(&params);
-    let mut first_block = true;
-    while rest.len() > max_block {
-        blocks.push(encode_block(
-            &rest[..max_block],
-            false,
-            first_block,
-            params,
-        )?);
-        first_block = false;
-        rest = &rest[max_block..];
-    }
-    blocks.push(encode_block(rest, true, first_block, params)?);
-    Ok(blocks)
 }
 
 #[cfg(test)]

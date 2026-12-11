@@ -1,8 +1,12 @@
-//! Frame assembly: header, content size, checksum, last-block flag (Phase 3, subtask 3.1.4).
+//! Frame assembly: magic, header, block-level framing, checksum.
 //!
-//! Builds a single-segment frame for data that fits one block, otherwise a
-//! multi-segment frame with 128 KiB blocks. Checksum is only written when the
-//! content is non-empty (matching the C reference).
+//! Builds a single-segment frame when the content fits within the window
+//! (C reference: `singleSegment = contentSizeFlag && windowSize >= pledgedSrcSize`)
+//! and a multi-segment frame otherwise. The frame mirrors the C reference
+//! `ZSTD_writeFrameHeader` / `ZSTD_compress_frameChunk` flow: the frame header
+//! is written first (content size always known, no dictionary), blocks are
+//! encoded in a loop that tracks savings, and a checksum is written at the end
+//! of the frame when enabled.
 
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
@@ -10,10 +14,31 @@ use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
 
-use super::block::build_blocks;
+use super::block::{encode_block, encode_raw_block, max_block_size};
 use super::params::params_for_level_with_window;
 
-/// Maximum regenerated size of a single block (C reference: 128 KiB).
+/// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`).
+const MAX_FULL_BLOCK: usize = 131_072;
+
+/// Savings threshold below which the C reference refuses to pre-split a block
+/// (conservative: only full 128 KiB blocks are used).
+const MIN_SAVINGS_FOR_SPLIT: isize = 3;
+
+/// Picks the size of the next block (C reference: `ZSTD_optimalBlockSize`).
+///
+/// Blocks smaller than 128 KiB are never split, and splitting is only attempted
+/// once savings >= 3. The port does not implement the `ZSTD_splitBlock`
+/// pre-splitter (no preSplit module yet), so once the savings threshold is met
+/// the next block stays at 128 KiB rather than being pre-split.
+fn optimal_block_size(src_size: usize, block_size_max: usize, savings: isize) -> usize {
+    if src_size < MAX_FULL_BLOCK || block_size_max < MAX_FULL_BLOCK {
+        return src_size.min(block_size_max);
+    }
+    if savings < MIN_SAVINGS_FOR_SPLIT {
+        return MAX_FULL_BLOCK;
+    }
+    MAX_FULL_BLOCK
+}
 
 /// Encodes `data` as a zstd frame.
 ///
@@ -41,23 +66,44 @@ pub(crate) fn encode_frame_with_window(
     window_log: u32,
 ) -> Result<Vec<u8>, Error> {
     let params = params_for_level_with_window(level, data.len(), window_log)?;
-    let blocks = build_blocks(data, params)?;
-    let total = data.len() as u64;
-    // C reference: singleSegment = contentSizeFlag && (windowSize >= pledgedSrcSize)
+    let total = data.len();
+    let block_size_max = max_block_size(&params);
     let window_size = 1u64 << params.window_log;
-    let single_segment = window_size >= total;
-    let checksum_flag = with_checksum && !data.is_empty();
+
+    // Frame loop (C reference: ZSTD_compress_frameChunk): serial blocks of
+    // at most `optimal_block_size`, accumulating savings to gate pre-splitting.
+    let mut blocks = Vec::new();
+    let mut rest = data;
+    let mut first_block = true;
+    let mut savings = 0isize;
+    while !rest.is_empty() {
+        let block_size = optimal_block_size(rest.len(), block_size_max, savings);
+        let last_block = rest.len() == block_size;
+        let block = encode_block(&rest[..block_size], last_block, first_block, params)?;
+        savings += block_size.cast_signed() - block.len().cast_signed();
+        first_block = false;
+        blocks.push(block);
+        rest = &rest[block_size..];
+    }
+    // C reference: an empty frame emits a single last empty raw block
+    // (ZSTD_writeEpilogue).
+    if blocks.is_empty() {
+        blocks.push(encode_raw_block(&[], true));
+    }
+
+    let single_segment = window_size >= total as u64;
     let header = FrameHeader {
         window_size: if single_segment {
-            total
+            total as u64
         } else {
             window_size
         },
         single_segment,
-        checksum: checksum_flag,
-        content_size: Some(total),
+        checksum: with_checksum,
+        content_size: Some(total as u64),
         dict_id: None,
     };
+
     let mut out = Vec::new();
     write_magic(&mut out);
     write_header(&header, &mut out)?;
@@ -90,6 +136,14 @@ mod tests {
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, data);
+    }
+
+    #[test]
+    fn single_segment_empty_frame_with_checksum() {
+        let frame = encode_frame(&[], true, 3).unwrap();
+        let mut out = Vec::new();
+        decompress_frame(&frame, &mut out).unwrap();
+        assert_eq!(out, []);
     }
 
     #[test]
@@ -136,5 +190,23 @@ mod tests {
         let (block, _) =
             crate::decompress::block::parse_block_header(rest, header.window_size).unwrap();
         assert!(block.last_block);
+    }
+
+    #[test]
+    fn optimal_block_size_min_when_small() {
+        assert_eq!(optimal_block_size(5_000, 131_072, 0), 5_000);
+        assert_eq!(optimal_block_size(5_000, 4_096, 0), 4_096);
+    }
+
+    #[test]
+    fn optimal_block_size_full_when_savings_low() {
+        assert_eq!(optimal_block_size(300_000, 131_072, 0), 131_072);
+        assert_eq!(optimal_block_size(300_000, 131_072, 2), 131_072);
+    }
+
+    #[test]
+    fn optimal_block_size_full_when_savings_high_without_pre_split() {
+        // No preSplit module: savings >= 3 still yields a full 128 KiB block.
+        assert_eq!(optimal_block_size(300_000, 131_072, 100), 131_072);
     }
 }

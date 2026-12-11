@@ -2,8 +2,9 @@
 
 use std::io::{self, Write};
 
+use crate::compress::encode_frame;
 use crate::dict::{DecoderDictionary, EncoderDictionary};
-use crate::io_map::{unsupported, vec_with_capacity};
+use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
@@ -11,11 +12,9 @@ const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
 /// A writer-side encoder.
 pub struct Encoder<'a, W> {
     writer: W,
-    #[expect(dead_code, reason = "scaffold fields used once Phase 3.3.2b lands")]
     level: i32,
-    #[expect(dead_code, reason = "scaffold fields used once Phase 3.3.2b lands")]
     buffer: Vec<u8>,
-    #[expect(dead_code, reason = "scaffold fields used once Phase 3.3.2b lands")]
+    #[expect(dead_code, reason = "stored for Phase 3.3.2c wiring")]
     dictionary: Option<Vec<u8>>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -296,7 +295,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Return a recommendation for the size of data to write at once.
     #[must_use]
     pub const fn recommended_input_size() -> usize {
-        0
+        128 * 1024
     }
 
     /// Sets the given zstd compression parameter.
@@ -411,12 +410,18 @@ impl<'a, W: Write> Encoder<'a, W> {
 }
 
 impl<W: Write> Write for Encoder<'_, W> {
-    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        Err(unsupported())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(unsupported())
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        let data = std::mem::take(&mut self.buffer);
+        let frame = encode_frame(&data, false, self.level).map_err(map_error_code)?;
+        self.writer.write_all(&frame)
     }
 }
 
@@ -733,5 +738,27 @@ mod tests {
         let wrapper = dec.on_flush(move |_| *called2.lock().unwrap() = true);
         drop(wrapper);
         assert!(!*called.lock().unwrap());
+    }
+
+    #[test]
+    fn encoder_write_flush_round_trip() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_recommended_input_size_nonzero() {
+        assert!(Encoder::<io::Cursor<Vec<u8>>>::recommended_input_size() > 0);
     }
 }

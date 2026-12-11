@@ -88,6 +88,31 @@ const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
 /// Literal section header: 2 bits kind (2 = compressed), 2 bits `size_format`
 /// (0 = 1-stream, 1 = 4-stream, 2 = 14-bit, 3 = 18-bit), then regenerated and
 /// compressed sizes in LSB-first order (matching the parser).
+///
+/// Raw literals section (C `ZSTD_noCompressLiterals`): kind=0, `size_format`
+/// encodes the field width (1 byte: kind 2 bits + size 5 bits; 2 bytes: 12-bit;
+/// 4 bytes: 20-bit), then the literals are stored verbatim.
+fn raw_literals_bytes(literals: &[u8]) -> Result<Vec<u8>, Error> {
+    let src = literals.len();
+    let fl_size = 1 + u8::from(src > 31) + u8::from(src > 4095);
+    let mut out = Vec::new();
+    match fl_size {
+        1 => out.push(u8::try_from(src << 3).map_err(|_| Error::InvalidBlock)?),
+        2 => {
+            let v = (1u32 << 2) | (u32::try_from(src).map_err(|_| Error::InvalidBlock)? << 4);
+            out.extend_from_slice(&v.to_le_bytes()[..2]);
+        }
+        _ => {
+            // The C reference writes a full LE32 (4 bytes) but then overwrites
+            // the padding byte with the first literal, so effectively the
+            // header is 3 bytes (2-2-20 bits).
+            let v = (3u32 << 2) | (u32::try_from(src).map_err(|_| Error::InvalidBlock)? << 4);
+            out.extend_from_slice(&v.to_le_bytes()[..3]);
+        }
+    }
+    out.extend_from_slice(literals);
+    Ok(out)
+}
 fn literals_header_bytes(
     regenerated: u32,
     compressed: u32,
@@ -210,6 +235,42 @@ fn encode_compressed_body(
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
+    let src_size = literals.len();
+
+    // Raw literals only (C `ZSTD_noCompressLiterals`) + sequences section.
+    let raw_fallback = |out: &mut Vec<u8>, sequences: Vec<CompressSeq>| -> Result<usize, Error> {
+        out.extend_from_slice(&raw_literals_bytes(literals)?);
+        let mut store = SeqStore {
+            sequences,
+            ll_code: Vec::new(),
+            of_code: Vec::new(),
+            ml_code: Vec::new(),
+            long_length_type: LongLengthType::None,
+            long_length_pos: 0,
+        };
+        let prev = FseEntropy::default();
+        let mut next = FseEntropy::default();
+        encode_sequences_section(
+            &mut store,
+            &prev,
+            &mut next,
+            u32::from(strategy_order(params.strategy)),
+            out,
+        )?;
+        Ok(out.len())
+    };
+
+    // C reference: ZSTD_minLiteralsToCompress() — 64 bytes for level 3 (dfast).
+    let shift = (9usize - usize::from(strategy_order(params.strategy))).min(3);
+    let mintc = 8usize << shift;
+    if src_size < mintc {
+        let size = raw_fallback(out, sequences)?;
+        if size > max_block_size(&params) {
+            return Err(Error::InvalidBlock);
+        }
+        return Ok(size);
+    }
+
     let counts = histogram(literals);
     let max_symbol_value = counts
         .iter()
@@ -225,6 +286,16 @@ fn encode_compressed_body(
     } else {
         encode_stream_4(&table, literals)?
     };
+    // C reference: fall back to raw when the stream is empty or no better
+    // than the raw section (ZSTD_minGain).
+    let stream_len = stream.len();
+    if stream_len == 0 || stream_len >= src_size - min_gain(src_size, params.strategy) {
+        let size = raw_fallback(out, sequences)?;
+        if size > max_block_size(&params) {
+            return Err(Error::InvalidBlock);
+        }
+        return Ok(size);
+    }
     let compressed_len = tree_header.len() + stream.len();
     let lit_header = literals_header_bytes(
         u32::try_from(literals.len()).map_err(|_| Error::InvalidBlock)?,
@@ -246,7 +317,7 @@ fn encode_compressed_body(
     out.extend_from_slice(&lit_header);
     out.extend_from_slice(&tree_header);
     out.extend_from_slice(&stream);
-    let _seq_section_len = encode_sequences_section(
+    encode_sequences_section(
         &mut store,
         &prev,
         &mut next,

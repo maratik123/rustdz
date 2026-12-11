@@ -26,7 +26,13 @@ impl Splitmix {
 }
 
 pub(crate) fn fill_deterministic(n: usize) -> Vec<u8> {
-    let mut rng = Splitmix::new();
+    fill_deterministic_with(&mut Splitmix::new(), n)
+}
+
+/// Mirrors the generator's shared-RNG behavior: each deterministic fixture
+/// advances the PRNG by one 4 KiB block of 512 u64s, starting from however
+/// many deterministic fixtures ran before it.
+fn fill_deterministic_with(rng: &mut Splitmix, n: usize) -> Vec<u8> {
     let mut block = [0u8; 4096];
     for i in (0..4096).step_by(8) {
         let v = rng.next_u64();
@@ -156,13 +162,13 @@ fn fixture_path() -> std::path::PathBuf {
 mod tests {
     use super::*;
 
-    fn data_for(kind: u8) -> Vec<u8> {
+    fn data_for(kind: u8, rng: &mut Splitmix) -> Vec<u8> {
         match kind {
             0 => Vec::new(),
             1 => fill_text(8192),
-            2 => fill_deterministic(100 * 1024),
-            3 => fill_deterministic(300 * 1024),
-            4 => fill_deterministic(1024 * 1024),
+            2 => fill_deterministic_with(rng, 100 * 1024),
+            3 => fill_deterministic_with(rng, 300 * 1024),
+            4 => fill_deterministic_with(rng, 1024 * 1024),
             _ => {
                 // FIXTURES is a static table with known kinds.
                 Vec::new()
@@ -172,9 +178,15 @@ mod tests {
 
     #[test]
     fn fixture_parity() {
+        // Mirrors scripts/generate-goldens.sh: a single shared splitmix64
+        // state advances across fixtures in FIXTURES order (deterministic
+        // fixtures consume one 4 KiB block of 512 u64s each; text/empty
+        // fixtures consume nothing). That is what produced the golden frames.
+        let mut rng = Splitmix::new();
         let mut failures = Vec::new();
         for f in FIXTURES {
-            let ours = encode_frame_with_window(&data_for(f.kind), false, f.level, f.window_log);
+            let ours =
+                encode_frame_with_window(&data_for(f.kind, &mut rng), false, f.level, f.window_log);
             let golden = std::fs::read(fixture_path().join(f.name)).unwrap();
             match ours {
                 Ok(bytes) if bytes == golden => {}

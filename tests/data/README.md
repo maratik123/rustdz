@@ -94,7 +94,8 @@ the quick brown fox jumps over the lazy dog\n`, truncated to 2 MiB).
 - Golden: `tests/data/parity/text-l3-2mb.zst` (27,955 bytes, sha256
   `2dee036e91ec6098b91b7eba96cf8265c71b058ff7f7f991a8b0f19e79b1f58d`).
 - Test: `tests/golden_large_text.rs` (`golden_text_l3_2mb_byte_exact` and
-  `golden_text_l3_2mb_roundtrips`) — currently `#[ignore]`d: rustdz neither byte-matches
-  nor can decompress this C-reference frame (`decompress` -> InvalidBlock). Known issue
-  recorded for the orchestrator; see PR 3.4 P1.5.
+  `golden_text_l3_2mb_roundtrips`). The roundtrip test passes (multi-block treeless
+  dispatch fix, PR 3.4 P1.5a.4). `golden_text_l3_2mb_byte_exact` remains `#[ignore]`d:
+  rustdz does not byte-match this C-reference frame (L3 byte-exact parity, out of scope;
+  known issue recorded for the orchestrator; see PR 3.4 P1.5).
 - Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).

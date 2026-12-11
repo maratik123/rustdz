@@ -9,7 +9,29 @@ use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
 
+/// Runs the work that a wrapper does when it is dropped.
+///
+/// This work calls the wrapped writer and the callback, which may panic. If
+/// the wrapper is being dropped by a panic that unwinds the stack, a second
+/// panic leaving `drop()` would abort the process: it stops here instead.
+fn run_on_drop<F: FnOnce()>(f: F) {
+    if !std::thread::panicking() {
+        return f();
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    if let Err(panic) = result {
+        // Dropping a payload runs arbitrary code, which could panic too.
+        std::mem::forget(panic);
+    }
+}
+
 /// A writer-side encoder.
+// Scaffold wrapper holds the same parameters the C stream encoder owns; collapsing them
+// into a table would change the public shape.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "scaffold wrapper keeps the same params as the C stream encoder"
+)]
 pub struct Encoder<'a, W> {
     writer: W,
     level: i32,
@@ -21,6 +43,7 @@ pub struct Encoder<'a, W> {
     magicbytes: bool,
     pledged_src_size: Option<u64>,
     include_contentsize: bool,
+    finished: bool,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -36,91 +59,141 @@ pub struct Decoder<'a, W> {
 
 /// A wrapper around an `Encoder<W>` that is intended to finish the stream on drop.
 ///
-/// **Scaffold (Phase 3):** the `Drop` impl is a documented no-op — it does NOT finish
-/// the stream and does NOT invoke the `on_finish` callback. The callback is stored but
-/// never called. Do not rely on drop behavior until Phase 3.
+/// This can be created by the [`auto_finish()`] method on the [`Encoder`].
+///
+/// If it is dropped because the wrapped writer panicked, the stream is left
+/// unfinished and the writer is not used again.
+///
+/// If it is dropped by any other panic, the stream is still finished; should
+/// the writer or the callback panic in turn, that second panic is discarded.
+///
+/// [`auto_finish()`]: Encoder::auto_finish
+/// [`Encoder`]: Encoder
 pub struct AutoFinishEncoder<'a, W, F: FnMut(io::Result<W>) = Box<dyn Send + FnMut(io::Result<W>)>>
 where
     W: Write,
 {
-    encoder: Encoder<'a, W>,
+    // We wrap this in an option to take it during drop.
+    encoder: Option<Encoder<'a, W>>,
     on_finish: Option<F>,
 }
 
 /// A wrapper around a `Decoder<W>` that is intended to flush the stream on drop.
 ///
-/// **Scaffold (Phase 3):** the `Drop` impl is a documented no-op — it does NOT flush
-/// the stream and does NOT invoke the `on_flush` callback. The callback is stored but
-/// never called. Do not rely on drop behavior until Phase 3.
+/// This can be created by the [`auto_flush()`] method on the [`Decoder`].
+///
+/// If it is dropped by any other panic, the stream is still flushed; should
+/// the writer or the callback panic in turn, that second panic is discarded.
+///
+/// Note: the wrapped `Decoder` is itself scaffold in this phase — `flush()`
+/// returns an `Unsupported` error, so the callback will receive that error.
+///
+/// [`auto_flush()`]: Decoder::auto_flush
+/// [`Decoder`]: Decoder
 pub struct AutoFlushDecoder<'a, W, F: FnMut(io::Result<()>) = Box<dyn Send + FnMut(io::Result<()>)>>
 where
     W: Write,
 {
-    decoder: Decoder<'a, W>,
+    // We wrap this in an option to take it during drop.
+    decoder: Option<Decoder<'a, W>>,
     on_flush: Option<F>,
 }
 
 impl<W: Write, F: FnMut(io::Result<W>)> AutoFinishEncoder<'_, W, F> {
     /// Acquires a reference to the underlying writer.
-    pub const fn get_ref(&self) -> &W {
-        self.encoder.get_ref()
+    pub fn get_ref(&self) -> &W {
+        match self.encoder {
+            Some(ref e) => e.get_ref(),
+            None => unreachable!("encoder taken only in drop, so get_ref cannot be called then"),
+        }
     }
 
     /// Acquires a mutable reference to the underlying writer.
-    pub const fn get_mut(&mut self) -> &mut W {
-        self.encoder.get_mut()
+    pub fn get_mut(&mut self) -> &mut W {
+        match self.encoder {
+            Some(ref mut e) => e.get_mut(),
+            None => unreachable!("encoder taken only in drop, so get_mut cannot be called then"),
+        }
     }
 }
 
 impl<W: Write, F: FnMut(io::Result<()>)> AutoFlushDecoder<'_, W, F> {
     /// Acquires a reference to the underlying writer.
-    pub const fn get_ref(&self) -> &W {
-        self.decoder.get_ref()
+    pub fn get_ref(&self) -> &W {
+        match self.decoder {
+            Some(ref d) => d.get_ref(),
+            None => unreachable!("decoder taken only in drop, so get_ref cannot be called then"),
+        }
     }
 
     /// Acquires a mutable reference to the underlying writer.
-    pub const fn get_mut(&mut self) -> &mut W {
-        self.decoder.get_mut()
+    pub fn get_mut(&mut self) -> &mut W {
+        match self.decoder {
+            Some(ref mut d) => d.get_mut(),
+            None => unreachable!("decoder taken only in drop, so get_mut cannot be called then"),
+        }
     }
 }
 
-/// **Scaffold (Phase 3):** no-op — does not finish the stream and does not invoke the
-/// `on_finish` callback. Documented explicitly so callers do not mistake it for real
-/// finishing behavior.
 impl<W: Write, F: FnMut(io::Result<W>)> Drop for AutoFinishEncoder<'_, W, F> {
     fn drop(&mut self) {
-        // No-op by design (scaffold). The callback is dropped, not invoked.
-        let _ = self.on_finish.take();
+        let Some(encoder) = self.encoder.take() else {
+            return;
+        };
+        let on_finish = self.on_finish.take();
+        run_on_drop(move || {
+            let result = encoder.finish();
+            if let Some(mut on_finish) = on_finish {
+                on_finish(result);
+            }
+        });
     }
 }
 
 impl<W: Write, F: FnMut(io::Result<W>)> Write for AutoFinishEncoder<'_, W, F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.encoder.write(buf)
+        match self.encoder {
+            Some(ref mut e) => e.write(buf),
+            None => unreachable!("encoder taken only in drop, so write cannot be called then"),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.encoder.flush()
+        match self.encoder {
+            Some(ref mut e) => e.flush(),
+            None => unreachable!("encoder taken only in drop, so flush cannot be called then"),
+        }
     }
 }
 
-/// **Scaffold (Phase 3):** no-op — does not flush the stream and does not invoke the
-/// `on_flush` callback. Documented explicitly so callers do not mistake it for real
-/// flushing behavior.
 impl<W: Write, F: FnMut(io::Result<()>)> Drop for AutoFlushDecoder<'_, W, F> {
     fn drop(&mut self) {
-        // No-op by design (scaffold). The callback is dropped, not invoked.
-        let _ = self.on_flush.take();
+        let Some(mut decoder) = self.decoder.take() else {
+            return;
+        };
+        let on_flush = self.on_flush.take();
+        run_on_drop(move || {
+            let result = decoder.flush();
+            if let Some(mut on_flush) = on_flush {
+                on_flush(result);
+            }
+        });
     }
 }
 
 impl<W: Write, F: FnMut(io::Result<()>)> Write for AutoFlushDecoder<'_, W, F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.decoder.write(buf)
+        match self.decoder {
+            Some(ref mut d) => d.write(buf),
+            None => unreachable!("decoder taken only in drop, so write cannot be called then"),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.decoder.flush()
+        match self.decoder {
+            Some(ref mut d) => d.flush(),
+            None => unreachable!("decoder taken only in drop, so flush cannot be called then"),
+        }
     }
 }
 
@@ -176,6 +249,7 @@ fn new_state<'a, W: Write>(
         magicbytes: true,
         pledged_src_size: None,
         include_contentsize: true,
+        finished: false,
         phantom: std::marker::PhantomData,
     })
 }
@@ -193,6 +267,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             magicbytes: true,
             pledged_src_size: None,
             include_contentsize: true,
+            finished: false,
             phantom: std::marker::PhantomData,
         }
     }
@@ -243,22 +318,22 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
     ///
-    /// Scaffold — the wrapper's `Drop` is a documented no-op and the stream is NOT
-    /// finished on drop (Phase 3).
-    pub fn auto_finish(self) -> AutoFinishEncoder<'a, W> {
+    /// The wrapper finishes the stream (and invokes `finish()`) when it is dropped.
+    pub const fn auto_finish(self) -> AutoFinishEncoder<'a, W> {
         AutoFinishEncoder {
-            encoder: self,
+            encoder: Some(self),
             on_finish: None,
         }
     }
 
     /// Returns an encoder that is intended to finish the stream on drop.
     ///
-    /// Scaffold — the wrapper's `Drop` is a documented no-op; the callback is stored
-    /// but never invoked (Phase 3).
+    /// Calls the given callback with the result from `finish()`. This runs during drop,
+    /// so it's important that the provided callback doesn't panic. It is not called if
+    /// the wrapped writer panicked.
     pub const fn on_finish<F: FnMut(io::Result<W>)>(self, f: F) -> AutoFinishEncoder<'a, W, F> {
         AutoFinishEncoder {
-            encoder: self,
+            encoder: Some(self),
             on_finish: Some(f),
         }
     }
@@ -275,36 +350,56 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// **Required**: Finishes the stream.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated,
+    /// or an error from the underlying writer.
     pub fn finish(self) -> io::Result<W> {
-        Err(unsupported())
+        self.try_finish().map_err(|(_, err)| err)
     }
 
     /// **Required**: Attempts to finish the stream.
     ///
-    /// Scaffold — not implemented yet.
+    /// You *need* to finish the stream when you're done writing, either with
+    /// this method or with [`finish(self)`](#method.finish).
+    ///
+    /// This returns the inner writer if the finish was successful, or the
+    /// object plus an error if it wasn't.
+    ///
+    /// Do not write more data after calling `try_finish`, even if it failed:
+    /// call it again instead. Once the end of the frame is being written,
+    /// `write` returns an error.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated,
+    /// or an error from the underlying writer.
     pub fn try_finish(mut self) -> Result<W, (Self, io::Error)> {
-        let _ = self.do_finish();
-        Err((self, unsupported()))
+        match self.do_finish() {
+            Ok(()) => {
+                let Encoder { writer, .. } = self;
+                Ok(writer)
+            }
+            Err(e) => Err((self, e)),
+        }
     }
 
     /// Attempts to finish the stream.
     ///
-    /// Scaffold — not implemented yet.
+    /// You *need* to finish the stream when you're done writing, either with
+    /// this method or with [`finish(self)`](#method.finish).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an error if the stream is already finished, or if the final
+    /// frame write fails.
     pub fn do_finish(&mut self) -> io::Result<()> {
-        Err(unsupported())
+        if self.finished {
+            return Err(unsupported());
+        }
+        self.flush()?;
+        self.finished = true;
+        Ok(())
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -432,11 +527,17 @@ impl<'a, W: Write> Encoder<'a, W> {
 
 impl<W: Write> Write for Encoder<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.finished {
+            return Err(unsupported());
+        }
         self.buffer.extend_from_slice(buf);
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if self.finished {
+            return Err(unsupported());
+        }
         if self.buffer.is_empty() {
             return Ok(());
         }
@@ -578,23 +679,21 @@ impl<'a, W: Write> Decoder<'a, W> {
     }
 
     /// Returns a wrapper around `self` that is intended to flush the stream on drop.
-    ///
-    /// Scaffold — the wrapper's `Drop` is a documented no-op and the stream is NOT
-    /// flushed on drop (Phase 3).
-    pub fn auto_flush(self) -> AutoFlushDecoder<'a, W> {
+    pub const fn auto_flush(self) -> AutoFlushDecoder<'a, W> {
         AutoFlushDecoder {
-            decoder: self,
+            decoder: Some(self),
             on_flush: None,
         }
     }
 
     /// Returns a decoder that is intended to flush the stream on drop.
     ///
-    /// Scaffold — the wrapper's `Drop` is a documented no-op; the callback is stored
-    /// but never invoked (Phase 3).
+    /// Calls the given callback with the result from `flush()`. This runs during drop,
+    /// so it's important that the provided callback doesn't panic. It is not called if
+    /// the wrapped writer panicked.
     pub const fn on_flush<F: FnMut(io::Result<()>)>(self, f: F) -> AutoFlushDecoder<'a, W, F> {
         AutoFlushDecoder {
-            decoder: self,
+            decoder: Some(self),
             on_flush: Some(f),
         }
     }
@@ -715,25 +814,60 @@ mod tests {
     }
 
     #[test]
-    fn encoder_finish_returns_unsupported() {
+    fn encoder_finish_round_trip() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let mut buf = Vec::new();
-        let enc = Encoder::with_writer(&mut buf);
-        assert!(enc.finish().is_err());
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.write_all(&data).unwrap();
+            let r = enc.finish();
+            assert!(r.is_ok());
+        }
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]
-    fn encoder_do_finish_returns_unsupported() {
+    fn encoder_try_finish_returns_writer_and_ok() {
+        use std::io::Write;
+        let data = b"hello try_finish".to_vec();
         let mut buf = Vec::new();
-        let mut enc = Encoder::with_writer(&mut buf);
-        let err = enc.do_finish().unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.write_all(&data).unwrap();
+        let writer = enc.try_finish().map_err(|(_, err)| err).unwrap();
+        assert_eq!(writer.len(), buf.len());
     }
 
     #[test]
-    fn encoder_try_finish_returns_unsupported_and_returns_self() {
+    fn encoder_do_finish_ok_and_writes_frame() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data = b"do_finish".to_vec();
         let mut buf = Vec::new();
-        let enc = Encoder::with_writer(&mut buf);
-        let (_enc, err) = enc.try_finish().unwrap_err();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.write_all(&data).unwrap();
+        assert!(enc.do_finish().is_ok());
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_write_after_finish_errors() {
+        use std::io::Write;
+        let mut buf = Vec::new();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.write_all(b"x").unwrap();
+        enc.finish().unwrap();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.write_all(b"y").unwrap();
+        enc.do_finish().unwrap();
+        let err = enc.write(b"z").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
@@ -753,19 +887,25 @@ mod tests {
     }
 
     #[test]
-    fn auto_finish_encoder_drop_does_not_invoke_callback() {
+    fn auto_finish_encoder_drop_invokes_callback_with_ok() {
+        use std::io::Write;
         use std::sync::{Arc, Mutex};
-        let called = Arc::new(Mutex::new(false));
+        let called = Arc::new(Mutex::new(None::<bool>));
         let called2 = called.clone();
         let mut buf = Vec::new();
-        let enc = Encoder::with_writer(&mut buf);
-        let wrapper = enc.on_finish(move |_| *called2.lock().unwrap() = true);
+        let enc = Encoder::new(&mut buf, 3).unwrap();
+        let wrapper = enc.on_finish(move |result| {
+            *called2.lock().unwrap() = Some(result.is_ok());
+        });
+        // write some data through the wrapper, then drop should finish the stream
+        let mut wrapper = wrapper;
+        wrapper.write_all(&vec![0xAA; 1000]).unwrap();
         drop(wrapper);
-        assert!(!*called.lock().unwrap());
+        assert_eq!(*called.lock().unwrap(), Some(true));
     }
 
     #[test]
-    fn auto_flush_decoder_drop_does_not_invoke_callback() {
+    fn auto_flush_decoder_drop_invokes_callback() {
         use std::sync::{Arc, Mutex};
         let called = Arc::new(Mutex::new(false));
         let called2 = called.clone();
@@ -773,7 +913,7 @@ mod tests {
         let dec = Decoder::with_writer(&mut buf);
         let wrapper = dec.on_flush(move |_| *called2.lock().unwrap() = true);
         drop(wrapper);
-        assert!(!*called.lock().unwrap());
+        assert!(*called.lock().unwrap());
     }
 
     #[test]

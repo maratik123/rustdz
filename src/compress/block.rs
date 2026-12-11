@@ -7,7 +7,7 @@
 
 use super::btlazy2::btlazy2_sequences;
 use super::btopt_sequences::{btopt_sequences, btultra2_sequences};
-use super::double_fast::double_fast_sequences;
+use super::double_fast::{DoubleFastShared, double_fast_sequences};
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
@@ -145,47 +145,78 @@ fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
     write_header(table, 131_072)
 }
 
-/// Builds the matching-finding sequences and literals for `data`.
-fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+/// Frame-level match-finding state. Mirrors the C reference's `matchState`,
+/// which persists across blocks of a frame so matches may point back into a
+/// previous block within the window.
+pub(crate) struct FrameShared {
+    dfast: Option<DoubleFastShared>,
+    fallback_table: Option<HashTable>,
+}
+
+impl FrameShared {
+    pub(crate) const fn new() -> Self {
+        Self {
+            dfast: None,
+            fallback_table: None,
+        }
+    }
+}
+
+/// Builds the matching-finding sequences and literals for the block
+/// `frame[block_start..block_end]`. Matches may point back into earlier blocks
+/// of the same frame (absolute positions).
+fn build_sequences(
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: CParams,
+    shared: &mut FrameShared,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let block = &frame[block_start..block_end];
     if params.strategy == Strategy::Fast {
-        return fast_sequences(data, &params);
+        return fast_sequences(block, &params);
     }
     if params.strategy == Strategy::DFast {
-        return double_fast_sequences(data, &params);
+        let shared_dfast = shared
+            .dfast
+            .get_or_insert_with(|| DoubleFastShared::new(params.hash_log, params.chain_log));
+        return double_fast_sequences(frame, block_start, block_end, &params, shared_dfast);
     }
     if params.strategy == Strategy::Greedy {
-        return greedy_sequences(data, &params);
+        return greedy_sequences(block, &params);
     }
     if params.strategy == Strategy::Lazy {
-        return lazy_sequences(data, &params);
+        return lazy_sequences(block, &params);
     }
     if params.strategy == Strategy::Lazy2 {
-        return lazy2_sequences(data, &params);
+        return lazy2_sequences(block, &params);
     }
     if params.strategy == Strategy::BtLazy2 {
-        return btlazy2_sequences(data, &params);
+        return btlazy2_sequences(block, &params);
     }
     if params.strategy == Strategy::BtOpt {
-        return btopt_sequences(data, &params, 0);
+        return btopt_sequences(block, &params, 0);
     }
     if params.strategy == Strategy::BtUltra {
-        return btopt_sequences(data, &params, 2);
+        return btopt_sequences(block, &params, 2);
     }
     if params.strategy == Strategy::BtUltra2 {
-        return btultra2_sequences(data, &params);
+        return btultra2_sequences(block, &params);
     }
     let window_size = 1usize << params.window_log;
-    let mut table = HashTable::new(params.hash_log);
+    let table = shared
+        .fallback_table
+        .get_or_insert_with(|| HashTable::new(params.hash_log));
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
-    let mut pending_start = 0usize;
-    let mut pos = 0usize;
-    while pos < data.len() {
-        let hash = hash_ptr(&data[pos..], params.hash_log, params.min_match);
+    let mut pending_start = block_start;
+    let mut pos = block_start;
+    while pos < block_end {
+        let hash = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
         let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
         let match_found = longest_match(
-            data,
-            &table,
+            frame,
+            table,
             pos,
             window_size,
             min_match,
@@ -194,20 +225,22 @@ fn build_sequences(data: &[u8], params: CParams) -> Result<(Vec<u8>, Vec<Compres
         );
         table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
         if let Some(m) = match_found {
-            literals.extend_from_slice(&data[pending_start..pos]);
+            // Cap the match at the block end (the block boundary ends the sequence).
+            let length = (m.length as usize).min(block_end - pos);
+            literals.extend_from_slice(&frame[pending_start..pos]);
             sequences.push(CompressSeq::plain(
                 u32::try_from(pos - pending_start).map_err(|_| Error::InvalidBlock)?,
                 m.offset,
-                m.length,
+                u32::try_from(length).map_err(|_| Error::InvalidBlock)?,
             )?);
-            pos += m.length as usize;
+            pos += length;
             pending_start = pos;
         } else {
             pos += 1;
         }
     }
-    if pending_start < data.len() {
-        literals.extend_from_slice(&data[pending_start..]);
+    if pending_start < block_end {
+        literals.extend_from_slice(&frame[pending_start..block_end]);
     }
     Ok((literals, sequences))
 }
@@ -334,11 +367,15 @@ fn encode_compressed_body(
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
 /// C reference, which suppresses RLE emission for the first frame block.
 pub(crate) fn encode_block(
-    data: &[u8],
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
     last_block: bool,
     first_block: bool,
     params: CParams,
+    shared: &mut FrameShared,
 ) -> Result<Vec<u8>, Error> {
+    let data = &frame[block_start..block_end];
     if data.is_empty() {
         return Ok(encode_raw_block(data, last_block));
     }
@@ -346,7 +383,7 @@ pub(crate) fn encode_block(
     if data.len() < MIN_PRESKIP_SIZE {
         return Ok(encode_raw_block(data, last_block));
     }
-    let (literals, sequences) = build_sequences(data, params)?;
+    let (literals, sequences) = build_sequences(frame, block_start, block_end, params, shared)?;
     let mut body = Vec::new();
     let compressed = encode_compressed_body(data, &literals, sequences, params, &mut body);
     match compressed {
@@ -406,6 +443,8 @@ mod tests {
         let data = b"ABCDEFGHABCDEFGHABCDEFGH";
         let (literals, seq) = build_sequences(
             data,
+            0,
+            data.len(),
             CParams {
                 window_log: 20,
                 chain_log: 16,
@@ -415,6 +454,7 @@ mod tests {
                 target_length: 0,
                 strategy: Strategy::BtUltra2,
             },
+            &mut FrameShared::new(),
         )
         .unwrap();
         assert_eq!(literals, b"ABCDEFGH");

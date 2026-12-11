@@ -14,7 +14,7 @@ use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
 
-use super::block::{encode_block, encode_raw_block, max_block_size};
+use super::block::{FrameShared, encode_block, encode_raw_block, max_block_size};
 use super::params::params_for_level_with_window;
 
 /// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`).
@@ -223,16 +223,29 @@ pub(crate) fn encode_frame_with_window(
     // at most `optimal_block_size`, accumulating savings to gate pre-splitting.
     let mut blocks = Vec::new();
     let mut rest = data;
+    let mut base = 0usize;
     let mut first_block = true;
     let mut savings = 0isize;
+    // Match-finding state (tables, repcodes) persists across the blocks of a
+    // frame, as in the C reference's frame-level match state.
+    let mut shared = FrameShared::new();
     while !rest.is_empty() {
         let block_size = optimal_block_size(rest, block_size_max, params.strategy.order(), savings);
         let last_block = rest.len() == block_size;
-        let block = encode_block(&rest[..block_size], last_block, first_block, params)?;
+        let block = encode_block(
+            data,
+            base,
+            base + block_size,
+            last_block,
+            first_block,
+            params,
+            &mut shared,
+        )?;
         savings += block_size.cast_signed() - block.len().cast_signed();
         first_block = false;
         blocks.push(block);
         rest = &rest[block_size..];
+        base += block_size;
     }
     // C reference: an empty frame emits a single last empty raw block
     // (ZSTD_writeEpilogue).

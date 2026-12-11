@@ -46,10 +46,35 @@ fn hash_small(data: &[u8], index: usize, hlog: u32, mls: u32) -> usize {
     usize::try_from(hash_ptr(&data[index..], hlog, mls)).unwrap_or(0)
 }
 
-struct DoubleFastState<'a> {
-    data: &'a [u8],
+/// Shared, frame-level double-fast state. The C reference keeps the hash
+/// tables and repcodes in the match state across blocks within a frame, so a
+/// match may point back into a previous block of the same frame.
+pub(crate) struct DoubleFastShared {
     hash_long: Vec<u32>,
     hash_small: Vec<u32>,
+    offset_1: u32,
+    offset_2: u32,
+    offset_saved1: u32,
+    offset_saved2: u32,
+}
+
+impl DoubleFastShared {
+    pub(crate) fn new(hlog_long: u32, hlog_small: u32) -> Self {
+        Self {
+            hash_long: vec![0u32; 1usize << hlog_long],
+            hash_small: vec![0u32; 1usize << hlog_small],
+            offset_1: 1, // repStartValue[0]
+            offset_2: 4, // repStartValue[1]
+            offset_saved1: 0,
+            offset_saved2: 0,
+        }
+    }
+}
+
+struct DoubleFastState<'a> {
+    data: &'a [u8],
+    hash_long: &'a mut Vec<u32>,
+    hash_small: &'a mut Vec<u32>,
     anchor: usize,
     offset_1: u32,
     offset_2: u32,
@@ -143,31 +168,33 @@ impl DoubleFastState<'_> {
 )]
 pub(crate) fn double_fast_sequences(
     data: &[u8],
+    block_start: usize,
+    block_end: usize,
     params: &CParams,
+    shared: &mut DoubleFastShared,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    if data.is_empty() {
+    if block_end <= block_start {
         return Ok((Vec::new(), Vec::new()));
     }
 
-    let src_size = data.len();
     let hlog_long = params.hash_log;
     let hlog_small = params.chain_log;
     let mls = params.min_match;
     let window_size = 1usize << params.window_log;
 
-    let iend = src_size;
+    let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
     let prefix_start = iend.saturating_sub(window_size);
 
     let mut state = DoubleFastState {
         data,
-        hash_long: vec![0u32; 1usize << hlog_long],
-        hash_small: vec![0u32; 1usize << hlog_small],
-        anchor: 0,
-        offset_1: 1, // repStartValue[0]
-        offset_2: 4, // repStartValue[1]
-        offset_saved1: 0,
-        offset_saved2: 0,
+        hash_long: &mut shared.hash_long,
+        hash_small: &mut shared.hash_small,
+        anchor: block_start,
+        offset_1: shared.offset_1,
+        offset_2: shared.offset_2,
+        offset_saved1: shared.offset_saved1,
+        offset_saved2: shared.offset_saved2,
         hlog_long,
         hlog_small,
         mls,
@@ -178,7 +205,7 @@ pub(crate) fn double_fast_sequences(
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
 
-    let mut ip = 0usize;
+    let mut ip = block_start;
     if ip == prefix_start {
         ip += 1;
     }
@@ -329,6 +356,10 @@ pub(crate) fn double_fast_sequences(
     if state.anchor < iend {
         literals.extend_from_slice(&data[state.anchor..iend]);
     }
+    shared.offset_1 = state.offset_1;
+    shared.offset_2 = state.offset_2;
+    shared.offset_saved1 = state.offset_saved1;
+    shared.offset_saved2 = state.offset_saved2;
     Ok((literals, sequences))
 }
 
@@ -367,7 +398,9 @@ mod tests {
             done += want;
         }
         let params = params_for_level_with_window(3, n, 17).unwrap();
-        let (lit, seq) = super::double_fast_sequences(&buf, &params).unwrap();
+        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let (lit, seq) =
+            super::double_fast_sequences(&buf, 0, buf.len(), &params, &mut shared).unwrap();
         assert_eq!(params.strategy, Strategy::DFast);
         // Mirrors C `ZSTD_compressBlock_doubleFast_noDict_generic` output on
         // the identical splitmix64-derived block (see zstd_double_fast.c).

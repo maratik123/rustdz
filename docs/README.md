@@ -8,7 +8,7 @@
 
 - Phase 1 (Foundation): done.
 - Phase 2 (Decompression): done for 2.1–2.4 (code-review fixes closed). Round-trip tests deferred to Phase 3.
-- Phase 3 (Compression): partial — 3.1 compress core done for 3.1.1–3.1.8 (10/10 byte-exact fixtures); 3.1.9 (parity decompress) and 3.1.10 (byte-exact ported tests) pending; 3.2 done; 3.3/3.4 pending.
+- Phase 3 (Compression): partial — 3.1 compress core done for 3.1.1–3.1.10 (10/10 byte-exact fixtures via internal core; 8/10 via public bulk::compress with w14/w17 windowLog-override fixtures recorded as skipped because bulk::compress exposes no windowLog override; 10/10 decompress); 3.2 done; 3.3/3.4 pending.
 - Public API notes (see `plan.md`): `decompress`/`format` are adopted public
   modules; `compress_bound` and `compression_level_range()` are documented
   scaffolds (Phase 3); RFC 9659's 8 MB HTTP window cap is documented but not

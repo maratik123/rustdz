@@ -581,7 +581,10 @@ mod tests {
                 &mut body,
                 None,
             ) {
-                Ok(section) => (block_size.cast_signed() - (section.size.cast_signed() + 3), true),
+                Ok(section) => (
+                    block_size.cast_signed() - (section.size.cast_signed() + 3),
+                    true,
+                ),
                 Err(_) => (-3isize, false),
             };
             savings += savings_delta;
@@ -676,7 +679,10 @@ mod tests {
                 &mut body,
                 None,
             ) {
-                Ok(section) => (block_size.cast_signed() - (section.size.cast_signed() + 3), true),
+                Ok(section) => (
+                    block_size.cast_signed() - (section.size.cast_signed() + 3),
+                    true,
+                ),
                 Err(_) => (-3isize, false),
             };
             savings += savings_delta;

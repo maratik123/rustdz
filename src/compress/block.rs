@@ -165,8 +165,6 @@ pub(crate) struct PrevHufTable {
     repeat_mode: RepeatMode,
 }
 
-
-
 /// Outcome of a literals-only section encoding: the section header is appended
 /// to `out` together with the content (tree header + stream, raw bytes, or an
 /// RLE marker) and the sequences section.
@@ -390,9 +388,17 @@ enum HufOutcome {
     /// Single-symbol literals: RLE section.
     Rle,
     /// Reused previous table (hType=3); `stream` = content bytes.
-    Repeat { stream: Vec<u8>, single_stream: bool },
+    Repeat {
+        stream: Vec<u8>,
+        single_stream: bool,
+    },
     /// Fresh table (hType=2); `stream` = content bytes, `table` retained for next block.
-    Fresh { stream: Vec<u8>, table: HuffmanTable, tree_header: Vec<u8>, single_stream: bool },
+    Fresh {
+        stream: Vec<u8>,
+        table: Box<HuffmanTable>,
+        tree_header: Vec<u8>,
+        single_stream: bool,
+    },
 }
 
 fn huf_compress(
@@ -406,24 +412,28 @@ fn huf_compress(
     let order = usize::from(strategy_order(params.strategy));
     let lh_size = 3 + usize::from(src_size >= 1024) + usize::from(src_size >= 16_384);
 
-    let mut repeat = prev_huf.map(|p| p.repeat_mode).unwrap_or(RepeatMode::None);
+    let mut repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
     let prev_table = prev_huf.map(|p| &p.table);
 
     let prefer_repeat = order < 4 && src_size <= 1024;
     let optimal_depth = order >= 8;
-    let suspect_uncompressible = sequences.len() == 0 || src_size / sequences.len() >= 20;
+    let suspect_uncompressible = sequences.is_empty() || src_size / sequences.len() >= 20;
     let num_sym = |count: &[u32; 256]| count.iter().copied().max().unwrap_or(0);
 
-    let mut single_stream = src_size < 256;
-    if repeat == RepeatMode::Valid && lh_size == 3 {
-        single_stream = true;
-    }
+    let single_stream = if repeat == RepeatMode::Valid && lh_size == 3 {
+        true
+    } else {
+        src_size < 256
+    };
 
     // PreferRepeat && repeat == valid: early return reusing the table.
     if prefer_repeat && repeat == RepeatMode::Valid {
         let table = prev_table.ok_or(Error::InvalidBlock)?;
         let stream = encode_stream_with(single_stream, table, literals)?;
-        return Ok(HufOutcome::Repeat { stream, single_stream });
+        return Ok(HufOutcome::Repeat {
+            stream,
+            single_stream,
+        });
     }
 
     // suspectUncompressible: sample first/last 4096 bytes; if likely
@@ -463,9 +473,7 @@ fn huf_compress(
 
     // Validate the previous table.
     if repeat == RepeatMode::Check {
-        let ok = prev_table
-            .map(|t| validate_c_table(t, &counts, max_symbol_value))
-            .unwrap_or(false);
+        let ok = prev_table.is_some_and(|t| validate_c_table(t, &counts, max_symbol_value));
         if !ok {
             repeat = RepeatMode::None;
         }
@@ -475,7 +483,10 @@ fn huf_compress(
     if prefer_repeat && repeat != RepeatMode::None {
         let table = prev_table.ok_or(Error::InvalidBlock)?;
         let stream = encode_stream_with(single_stream, table, literals)?;
-        return Ok(HufOutcome::Repeat { stream, single_stream });
+        return Ok(HufOutcome::Repeat {
+            stream,
+            single_stream,
+        });
     }
 
     // Build the fresh table.
@@ -486,13 +497,16 @@ fn huf_compress(
     let new_size = estimate_compressed_size(&table, &counts, max_symbol_value);
 
     if repeat != RepeatMode::None {
-        let old_size = prev_table
-            .map(|t| estimate_compressed_size(t, &counts, max_symbol_value))
-            .unwrap_or(usize::MAX);
+        let old_size = prev_table.map_or(usize::MAX, |t| {
+            estimate_compressed_size(t, &counts, max_symbol_value)
+        });
         if old_size <= h_size + new_size || h_size + 12 >= src_size {
             let table = prev_table.ok_or(Error::InvalidBlock)?;
             let stream = encode_stream_with(single_stream, table, literals)?;
-            return Ok(HufOutcome::Repeat { stream, single_stream });
+            return Ok(HufOutcome::Repeat {
+                stream,
+                single_stream,
+            });
         }
     }
 
@@ -501,7 +515,12 @@ fn huf_compress(
         return Ok(HufOutcome::Raw);
     }
     let stream = encode_stream_with(single_stream, &table, literals)?;
-    Ok(HufOutcome::Fresh { stream, table, tree_header, single_stream })
+    Ok(HufOutcome::Fresh {
+        stream,
+        table: Box::new(table),
+        tree_header,
+        single_stream,
+    })
 }
 
 pub(crate) fn encode_compressed_body(
@@ -521,8 +540,12 @@ pub(crate) fn encode_compressed_body(
 
     // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).
     let shift = (9usize.saturating_sub(order)).min(3);
-    let repeat = prev_huf.map(|p| p.repeat_mode).unwrap_or(RepeatMode::None);
-    let mintc = if repeat == RepeatMode::Valid { 6 } else { 8usize << shift };
+    let repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
+    let mintc = if repeat == RepeatMode::Valid {
+        6
+    } else {
+        8usize << shift
+    };
     if src_size < mintc {
         return raw_literals_section(literals, sequences, params, out);
     }
@@ -534,9 +557,11 @@ pub(crate) fn encode_compressed_body(
         HufOutcome::Repeat { stream, .. } => {
             u32::try_from(stream.len()).map_err(|_| Error::InvalidBlock)?
         }
-        HufOutcome::Fresh { stream, tree_header, .. } => {
-            u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?
-        }
+        HufOutcome::Fresh {
+            stream,
+            tree_header,
+            ..
+        } => u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?,
     };
 
     // minGain check (C `ZSTD_compressLiterals`): emit raw when the section
@@ -557,13 +582,14 @@ pub(crate) fn encode_compressed_body(
     let start = out.len();
     let mut fresh_table = None;
     match outcome {
-        HufOutcome::Raw => unreachable!(
-            "minGain already rejects a raw literals section (cLitSize == 0)"
-        ),
-        HufOutcome::Rle => unreachable!(
-            "single-symbol literals already emitted the RLE section"
-        ),
-        HufOutcome::Repeat { stream, single_stream } => {
+        HufOutcome::Raw => {
+            unreachable!("minGain already rejects a raw literals section (cLitSize == 0)")
+        }
+        HufOutcome::Rle => unreachable!("single-symbol literals already emitted the RLE section"),
+        HufOutcome::Repeat {
+            stream,
+            single_stream,
+        } => {
             let lit_header = literals_header_bytes(
                 src_size_u32,
                 u32::try_from(stream.len()).map_err(|_| Error::InvalidBlock)?,
@@ -573,7 +599,12 @@ pub(crate) fn encode_compressed_body(
             out.extend_from_slice(&lit_header);
             out.extend_from_slice(&stream);
         }
-        HufOutcome::Fresh { stream, table, tree_header, single_stream } => {
+        HufOutcome::Fresh {
+            stream,
+            table,
+            tree_header,
+            single_stream,
+        } => {
             let lit_header = literals_header_bytes(
                 src_size_u32,
                 u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?,
@@ -583,7 +614,7 @@ pub(crate) fn encode_compressed_body(
             out.extend_from_slice(&lit_header);
             out.extend_from_slice(&tree_header);
             out.extend_from_slice(&stream);
-            fresh_table = Some(table);
+            fresh_table = Some(*table);
         }
     }
     encode_sequences_tail(sequences, params, out)?;
@@ -591,10 +622,7 @@ pub(crate) fn encode_compressed_body(
     if size > max_block_size(&params) {
         return Err(Error::InvalidBlock);
     }
-    Ok(EncodedLiteralSection {
-        size,
-        fresh_table,
-    })
+    Ok(EncodedLiteralSection { size, fresh_table })
 }
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
@@ -759,16 +787,19 @@ mod tests {
     #[test]
     fn second_block_emits_set_repeat_with_valid_previous_table() {
         let data = text_data(2 * 5000);
-        let params = crate::compress::params::params_for_level_with_window(
-            3, data.len(), 13,
-        )
-        .unwrap();
+        let params =
+            crate::compress::params::params_for_level_with_window(3, data.len(), 13).unwrap();
         let mut shared = FrameShared::new();
         let block0 = encode_block(&data, 0, 5000, false, true, params, &mut shared).unwrap();
-        let block1 = encode_block(&data, 5000, data.len(), false, false, params, &mut shared).unwrap();
+        let block1 =
+            encode_block(&data, 5000, data.len(), false, false, params, &mut shared).unwrap();
         // Block header: 3 bytes; then literals header (2 bits hType + size bits).
         let h_type = |block: &[u8]| block[3] & 0x3;
-        assert_eq!(h_type(&block0), 2, "block 0 must emit a fresh table (hType=2)");
+        assert_eq!(
+            h_type(&block0),
+            2,
+            "block 0 must emit a fresh table (hType=2)"
+        );
         assert_eq!(
             h_type(&block1),
             3,

@@ -540,9 +540,7 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
         let mut largest_count = 0u32;
         for &w in weights.iter().take(max_symbol_value) {
             let w = usize::from(w);
-            if w > 0 {
-                count[w] += 1;
-            }
+            count[w] += 1;
         }
         let largest_present = count
             .iter()

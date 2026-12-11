@@ -10,9 +10,10 @@
 
 use crate::error::Error;
 
+use super::block::encode_compressed_body;
 use super::hash_table::hash_ptr;
 use super::params::CParams;
-use super::sequences::CompressSeq;
+use super::sequences::{CompressSeq, resolve_off_codes};
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
@@ -54,8 +55,17 @@ pub(crate) struct DoubleFastShared {
     hash_small: Vec<u32>,
     offset_1: u32,
     offset_2: u32,
+    offset_3: u32,
     offset_saved1: u32,
     offset_saved2: u32,
+}
+
+impl DoubleFastShared {
+    /// The rep history handed to the next block (raw offsets as stored by the matcher).
+    #[cfg(test)]
+    pub(crate) const fn rep_history(&self) -> (u32, u32) {
+        (self.offset_1, self.offset_2)
+    }
 }
 
 impl DoubleFastShared {
@@ -65,6 +75,7 @@ impl DoubleFastShared {
             hash_small: vec![0u32; 1usize << hlog_small],
             offset_1: 1, // repStartValue[0]
             offset_2: 4, // repStartValue[1]
+            offset_3: 8, // repStartValue[2]
             offset_saved1: 0,
             offset_saved2: 0,
         }
@@ -356,8 +367,30 @@ pub(crate) fn double_fast_sequences(
     if state.anchor < iend {
         literals.extend_from_slice(&data[state.anchor..iend]);
     }
-    shared.offset_1 = state.offset_1;
-    shared.offset_2 = state.offset_2;
+    // Decode simulation + repcode repair pass (C `ZSTD_seqStore_resolveOffCodes`):
+    // replaces invalid repcodes in the seqStore with the compression-resolved
+    // plain offsets, and yields the decode-simulated rep history (dRep) the
+    // decoder would reconstruct from the emitted seqs.
+    let initial_rep = [shared.offset_1, shared.offset_2, shared.offset_3];
+    let d_rep = resolve_off_codes(&mut sequences, initial_rep);
+    // Only a compressed block mutates the retained history (C:
+    // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
+    // emission). The matcher doesn't know whether the caller will compress this
+    // block, so it replays the exact same decision deterministically.
+    let mut probe_body = Vec::new();
+    let compressed = encode_compressed_body(
+        &data[block_start..block_end],
+        &literals,
+        sequences.clone(),
+        *params,
+        &mut probe_body,
+    )
+    .is_ok();
+    if compressed {
+        shared.offset_1 = d_rep[0];
+        shared.offset_2 = d_rep[1];
+        shared.offset_3 = d_rep[2];
+    }
     shared.offset_saved1 = state.offset_saved1;
     shared.offset_saved2 = state.offset_saved2;
     Ok((literals, sequences))
@@ -365,6 +398,233 @@ pub(crate) fn double_fast_sequences(
 
 #[cfg(test)]
 mod tests {
+    use crate::compress::block::{encode_compressed_body, max_block_size};
+    use crate::compress::frame::optimal_block_size;
+    use crate::compress::params::params_for_level_with_window;
+    use crate::compress::sequences::CompressSeq;
+
+    fn text_data(n: usize) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut counter = 0usize;
+        while buf.len() < n {
+            buf.extend_from_slice(
+                format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n")
+                    .as_bytes(),
+            );
+            counter += 1;
+        }
+        buf.truncate(n);
+        buf
+    }
+
+    /// Replays the sequences emitted for one block with the C reference's
+    /// `ZSTD_updateRep` rule (`zstd_compress_internal.h`), producing the
+    /// decode-simulated rep history the decoder would reconstruct at the end
+    /// of the block. This is what `ZSTD_seqStore_resolveOffCodes` does
+    /// before handing the history to the next block.
+    fn simulate_decode_history(
+        sequences: &[CompressSeq],
+        p0: u32,
+        p1: u32,
+        p2: u32,
+    ) -> (u32, u32, u32) {
+        let (mut r0, mut r1, mut r2) = (p0, p1, p2);
+        for seq in sequences {
+            let ll0 = u32::from(seq.literals_length == 0);
+            let off_base = seq.off_base;
+            if off_base >= 4 {
+                r2 = r1;
+                r1 = r0;
+                r0 = off_base - 3;
+            } else {
+                let rep_code = off_base - 1 + ll0;
+                if rep_code == 0 {
+                    continue; // nothing to do
+                }
+                let current_offset = if rep_code == 3 {
+                    r0.wrapping_sub(1)
+                } else if rep_code == 1 {
+                    r1
+                } else {
+                    r2 // rep_code == 2
+                };
+                r2 = if rep_code >= 2 { r1 } else { r2 };
+                r1 = r0;
+                r0 = current_offset;
+            }
+        }
+        (r0, r1, r2)
+    }
+
+    /// Replays the 2 MiB/level-3 scenario and returns the first raw-fallback
+    /// block's index, the matcher's emitted sequences for that block, the raw
+    /// shared history after the block, and the decode-simulated history
+    /// retained from the last compressed block.
+    fn first_raw_fallback_block() -> (usize, Vec<CompressSeq>, (u32, u32), (u32, u32)) {
+        let n = 2 * 1024 * 1024usize;
+        let data = text_data(n);
+        let params = params_for_level_with_window(3, n, 0).unwrap();
+        let block_size_max = max_block_size(&params);
+        let strategy_order = params.strategy.order();
+
+        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut rep_dec = (1u32, 4u32, 8u32);
+        let mut savings = 0isize;
+        let mut block_index = 0usize;
+        let mut base = 0usize;
+        while base < n {
+            let rest = &data[base..];
+            let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
+            let block_end = base + block_size;
+            let (literals, sequences) =
+                super::double_fast_sequences(&data, base, block_end, &params, &mut shared).unwrap();
+            let mut body = Vec::new();
+            let (savings_delta, compressed) = match encode_compressed_body(
+                &data[base..block_end],
+                &literals,
+                sequences.clone(),
+                params,
+                &mut body,
+            ) {
+                Ok(c_size) => (block_size.cast_signed() - (c_size.cast_signed() + 3), true),
+                Err(_) => (-3isize, false),
+            };
+            savings += savings_delta;
+            if compressed {
+                let (sim_p0, sim_p1, sim_p2) =
+                    simulate_decode_history(&sequences, rep_dec.0, rep_dec.1, rep_dec.2);
+                rep_dec = (sim_p0, sim_p1, sim_p2);
+            } else {
+                let (shared_p0, shared_p1) = shared.rep_history();
+                return (
+                    block_index,
+                    sequences,
+                    (shared_p0, shared_p1),
+                    (rep_dec.0, rep_dec.1),
+                );
+            }
+            base = block_end;
+            block_index += 1;
+        }
+        unreachable!("2 MiB/level-3 scenario must reach a raw-fallback block")
+    }
+
+    /// Component of the bug: the first raw-fallback block carries REPCODE1
+    /// sequences that the decoder never decodes. The shared history (raw matcher
+    /// intent) handed to block N+1 must equal the decode-simulated history retained
+    /// from the last compressed block. Today it does not — the matcher keeps the
+    /// stale raw history.
+    #[test]
+    fn repcode_resolution_diverges_from_matcher_intent_after_raw_fallback_block() {
+        let (block_index, sequences, shared, decode_sim) = first_raw_fallback_block();
+        let repcodes = sequences.iter().filter(|s| s.off_base < 4).count();
+        assert!(
+            repcodes > 0,
+            "fallback block {block_index} must contain REPCODE1 sequences (fixture invalid)"
+        );
+        assert_eq!(
+            (shared.0, shared.1),
+            (decode_sim.0, decode_sim.1),
+            "block {block_index}: raw matcher intent=(offset_1={}, offset_2={}) vs decode-sim=({},{})",
+            shared.0,
+            shared.1,
+            decode_sim.0,
+            decode_sim.1
+        );
+    }
+
+    /// Bug 3.4.1 root cause: the cross-block rep history passed to block N+1
+    /// (`shared.offset_1`/`offset_2`) is NOT the decode-simulated history the
+    /// decoder would reconstruct from block N's sequences. After each block it
+    /// must equal the history the decoder reconstructs from scratch.
+    ///
+    /// Reproduces the exact scenario: 2 MiB compressible text at level 3.
+    /// Both tests here fail today: the raw-fallback block emits REPCODE1 sequences
+    /// the decoder never decodes, so the stale raw history is carried forward.
+    #[test]
+    fn cross_block_rep_history_matches_decode_simulation() {
+        let n = 2 * 1024 * 1024usize;
+        let data = text_data(n);
+        let params = params_for_level_with_window(3, n, 0).unwrap();
+        let block_size_max = max_block_size(&params);
+        let strategy_order = params.strategy.order();
+
+        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut rep_dec = (1u32, 4u32, 8u32);
+        let mut savings = 0isize;
+        let mut mismatches = Vec::new();
+        let mut block_index = 0usize;
+        let mut base = 0usize;
+        let mut raw_fallback_repcodes: Vec<(usize, usize, usize)> = Vec::new();
+        while base < n {
+            let rest = &data[base..];
+            let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
+            let block_end = base + block_size;
+            let (literals, sequences) =
+                super::double_fast_sequences(&data, base, block_end, &params, &mut shared).unwrap();
+            let mut body = Vec::new();
+            // Mirrors the real frame flow: on an encoding failure the real encoder
+            // falls back to a raw block, which carries the literal bytes unchanged and
+            // updates no rep history (the decoder never decodes a raw block, so the
+            // decode-simulated history is unchanged). Savings then is -3.
+            let (savings_delta, compressed) = match encode_compressed_body(
+                &data[base..block_end],
+                &literals,
+                sequences.clone(),
+                params,
+                &mut body,
+            ) {
+                Ok(c_size) => (block_size.cast_signed() - (c_size.cast_signed() + 3), true),
+                Err(_) => (-3isize, false),
+            };
+            savings += savings_delta;
+            let repcode_count = sequences.iter().filter(|s| s.off_base < 4).count();
+            let plain_count = sequences.len() - repcode_count;
+            if compressed {
+                let (sim_p0, sim_p1, sim_p2) =
+                    simulate_decode_history(&sequences, rep_dec.0, rep_dec.1, rep_dec.2);
+                let (shared_p0, shared_p1) = shared.rep_history();
+                if shared_p0 != sim_p0 || shared_p1 != sim_p1 {
+                    mismatches.push((block_index, shared_p0, shared_p1, sim_p0, sim_p1));
+                }
+                rep_dec = (sim_p0, sim_p1, sim_p2);
+            } else {
+                // Raw fallback: the decoder never decodes this block, so the
+                // decode-simulated history is unchanged — while the matcher still
+                // advanced the shared history with this block's sequences (a
+                // REPCODE1 emission included).
+                let (shared_p0, shared_p1) = shared.rep_history();
+                if shared_p0 != rep_dec.0 || shared_p1 != rep_dec.1 {
+                    mismatches.push((block_index, shared_p0, shared_p1, rep_dec.0, rep_dec.1));
+                }
+                if repcode_count > 0 {
+                    raw_fallback_repcodes.push((block_index, repcode_count, plain_count));
+                }
+            }
+            base = block_end;
+            block_index += 1;
+        }
+        let detail = mismatches
+            .iter()
+            .map(|(i, s0, s1, d0, d1)| {
+                format!("block {i}: raw shared=({s0},{s1}) vs decode-sim=({d0},{d1})")
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let fallback_detail = raw_fallback_repcodes
+            .iter()
+            .map(|(i, r, p)| format!("block {i} raw fallback ({r} REPCODE1 + {p} plain sequences by matcher, never decoded)"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(
+            mismatches.is_empty(),
+            "cross-block rep history diverged from decode simulation: {detail}\n{fallback_detail}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_orig {
     use crate::compress::params::{Strategy, params_for_level_with_window};
 
     #[test]

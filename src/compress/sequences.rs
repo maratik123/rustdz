@@ -754,3 +754,72 @@ pub(crate) fn encode_sequences_section(
 
     Ok((out.len(), last_count_size))
 }
+
+// ---------------------------------------------------------------------------
+// Decode simulation + repcode repair (Phase 3.4.5).
+//
+// Mirrors C `ZSTD_seqStore_resolveOffCodes` + `ZSTD_updateRep` +
+// `ZSTD_resolveRepcodeToRawOffset` (`zstd_compress.c`).
+// ---------------------------------------------------------------------------
+
+/// Repcode history (mirrors C `Repcodes_t`). Initialized from the previous block's history.
+pub(crate) type RepHistory = [u32; 3];
+
+/// Mirrors C `ZSTD_updateRep`.
+const fn update_rep(rep: &mut RepHistory, off_base: u32, ll0: u32) {
+    if off_base > ZSTD_REP_NUM {
+        // plain offset (OFFBASE_IS_OFFSET)
+        rep[2] = rep[1];
+        rep[1] = rep[0];
+        rep[0] = off_base - ZSTD_REP_NUM;
+        return;
+    }
+    let rep_code = off_base - 1 + ll0;
+    if rep_code == 0 {
+        return; // nothing to do
+    }
+    let current_offset = if rep_code == ZSTD_REP_NUM {
+        rep[0].wrapping_sub(1)
+    } else {
+        rep[rep_code as usize]
+    };
+    rep[2] = if rep_code >= 2 { rep[1] } else { rep[2] };
+    rep[1] = rep[0];
+    rep[0] = current_offset;
+}
+
+/// Mirrors C `ZSTD_resolveRepcodeToRawOffset`.
+const fn resolve_repcode_to_raw_offset(rep: &RepHistory, off_base: u32, ll0: u32) -> u32 {
+    let adjusted_rep_code = off_base - 1 + ll0;
+    if adjusted_rep_code == ZSTD_REP_NUM {
+        // rep[0] - 1 (only valid when ll0)
+        rep[0].wrapping_sub(1)
+    } else {
+        rep[adjusted_rep_code as usize]
+    }
+}
+
+/// Mirrors C `ZSTD_seqStore_resolveOffCodes`. Mutates `sequences` in place:
+/// for each repcode whose decode-simulated raw offset diverges from the
+/// compression-simulated raw offset, replaces `off_base` with
+/// `OFFSET_TO_OFFBASE(cRawOffset)`. Updates the two simulated histories as in C
+/// (decode history uses the replacement value, compression history the original).
+/// Returns the decode-simulated history (dRep) after the block.
+pub(crate) fn resolve_off_codes(sequences: &mut [CompressSeq], initial: RepHistory) -> RepHistory {
+    let mut d_rep = initial;
+    let mut c_rep = initial;
+    for seq in sequences.iter_mut() {
+        let ll0 = u32::from(seq.literals_length == 0);
+        let off_base = seq.off_base;
+        if off_base < ZSTD_REP_NUM + 1 {
+            let d_raw = resolve_repcode_to_raw_offset(&d_rep, off_base, ll0);
+            let c_raw = resolve_repcode_to_raw_offset(&c_rep, off_base, ll0);
+            if d_raw != c_raw {
+                seq.off_base = c_raw.saturating_add(ZSTD_REP_NUM);
+            }
+        }
+        update_rep(&mut d_rep, seq.off_base, ll0);
+        update_rep(&mut c_rep, off_base, ll0);
+    }
+    d_rep
+}

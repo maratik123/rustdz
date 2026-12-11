@@ -165,7 +165,7 @@ impl FrameShared {
 /// Builds the matching-finding sequences and literals for the block
 /// `frame[block_start..block_end]`. Matches may point back into earlier blocks
 /// of the same frame (absolute positions).
-fn build_sequences(
+pub(crate) fn build_sequences(
     frame: &[u8],
     block_start: usize,
     block_end: usize,
@@ -258,7 +258,7 @@ fn histogram(symbols: &[u8]) -> [u32; 256] {
 ///
 /// Errors when the literals histogram cannot be tabled (e.g. a single symbol),
 /// which the caller falls back to raw.
-fn encode_compressed_body(
+pub(crate) fn encode_compressed_body(
     data: &[u8],
     literals: &[u8],
     sequences: Vec<CompressSeq>,

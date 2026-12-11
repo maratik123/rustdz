@@ -72,12 +72,28 @@ static void fill_text(unsigned char *buf, size_t n) {
     }
 }
 
+static void fill_text2(unsigned char *buf, size_t n) {
+    /* Matches tests/bulk_roundtrip.rs text_data(): whole lines, then truncate */
+    size_t pos = 0;
+    size_t counter = 0;
+    while (pos < n) {
+        char line[256];
+        int w = snprintf(line, sizeof(line),
+            "line %06zu: the quick brown fox jumps over the lazy dog\n", counter++);
+        if (w <= 0) break;
+        size_t rem = n - pos;
+        if ((size_t)w > rem) { memcpy(buf + pos, line, rem); pos = n; break; }
+        memcpy(buf + pos, line, (size_t)w);
+        pos += (size_t)w;
+    }
+}
+
 static int make_frame(const char *path, const unsigned char *in, size_t in_size,
                       int level, int window_log) {
     ZSTD_CCtx *ctx = ZSTD_createCCtx();
     if (!ctx) return 1;
     ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level);
-    ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log);
+    if (window_log >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log);
     ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, 1); /* single-threaded */
 
     size_t bound = ZSTD_compressBound(in_size);
@@ -101,6 +117,7 @@ static int gen_one(const char *outdir, const char *name, size_t input_kind,
     static const size_t SINGLE_SIZE = 100 * 1024;
     static const size_t MULTI_SIZE = 300 * 1024;
     static const size_t LARGE_SIZE = 1024 * 1024;
+    static const size_t TEXT2_SIZE = 2 * 1024 * 1024;
 
     size_t n = 0;
     switch (input_kind) {
@@ -108,6 +125,7 @@ static int gen_one(const char *outdir, const char *name, size_t input_kind,
     case 2: n = SINGLE_SIZE; break;
     case 3: n = MULTI_SIZE; break;
     case 4: n = LARGE_SIZE; break;
+    case 5: n = TEXT2_SIZE; break;
     default: n = 0; break;
     }
 
@@ -115,6 +133,7 @@ static int gen_one(const char *outdir, const char *name, size_t input_kind,
     if (!in) return 1;
     memset(in, 0, n);
     if (input_kind == 1) fill_text(in, n);
+    else if (input_kind == 5) fill_text2(in, n);
     else if (input_kind > 1) fill_deterministic(in, n, 4096);
 
     char path[1024];
@@ -139,6 +158,7 @@ int main(int argc, char **argv) {
     if (gen_one(outdir, "single-block-l3-w17.zst", 2, 3, 17)) return 1;
     if (gen_one(outdir, "large-l3-w23.zst",  4, 3, 23)) return 1;
     if (gen_one(outdir, "empty-l3-w17.zst",  0, 3, 17)) return 1;
+    if (gen_one(outdir, "text-l3-2mb.zst",    5, 3, -1)) return 1;
     return 0;
 }
 EOF

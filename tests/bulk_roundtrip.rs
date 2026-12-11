@@ -105,18 +105,13 @@ fn roundtrip_random_data() {
     }
 }
 
-// KNOWN LIMITATION (Phase 3, not in 3.4 scope): a ~1 MiB+ compressible-text
-// input at level 3 does not round-trip through `bulk::compress` (mismatch starts
-// exactly at the 128 KiB block boundary, at ~917 KiB for 2 MiB input). Levels 1
-// and 10 round-trip 2 MiB text fine; incompressible large data round-trips at
-// level 3. This test therefore covers large text at levels 1/10 and large
-// random data at level 3, and records the limitation rather than reproducing it.
+// A 2 MiB compressible-text input at level 3 round-trips (fix ac64c85).
 #[test]
 fn roundtrip_large_multi_block_data() {
     let large_random = random_data(0x00AB_CDEF, 2 * 1024 * 1024);
     assert_roundtrip(&large_random, 3);
     let large_text = large_text_data(2 * 1024 * 1024);
-    for level in [1, 10] {
+    for level in [1, 3, 10] {
         assert_roundtrip(&large_text, level);
     }
 }

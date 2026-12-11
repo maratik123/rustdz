@@ -47,7 +47,8 @@ Matrix (per docs/3.1.7-parity-fixtures.md):
 
 - Levels 0/1/10/22 (default 3) at `W17` (128 KB); multi-block input at `L3`
   with `W14`/`W17`/`W23`; `L3 × W23` on ~1 MiB large input; `L3 × W17` on
-  empty and single-block input; text payload at `L0/L1/L10/L22`.
+  empty and single-block input; text payload at `L0/L1/L10/L22`; `L3` (default
+  window log) on ~2 MiB text input.
 
 Input generation (all deterministic, seeded splitmix64, seed `0x5EED`):
 
@@ -81,3 +82,19 @@ Fixture format:
   times), `nextToUpdate_before=`, `nextToUpdate_after=` (data-relative).
 - Expected RNG seed/block data is the shared `fill_deterministic` (splitmix64,
   seed `0x5EED`) pattern from `src/compress/parity_fixtures.rs`.
+
+## 2 MiB text golden (`parity/text-l3-2mb.zst`)
+
+Golden `.zst` produced by the C reference implementation (default window log,
+`ZSTD_c_nbWorkers=1`, level 3) for a 2 MiB compressible-text input using the same
+`text_data` recipe as `tests/bulk_roundtrip.rs` (repeating line `line {counter:06}:
+the quick brown fox jumps over the lazy dog\n`, truncated to 2 MiB).
+
+- Input: regenerated deterministically in the test (`text_data(2 MiB)`), not stored.
+- Golden: `tests/data/parity/text-l3-2mb.zst` (27,955 bytes, sha256
+  `2dee036e91ec6098b91b7eba96cf8265c71b058ff7f7f991a8b0f19e79b1f58d`).
+- Test: `tests/golden_large_text.rs` (`golden_text_l3_2mb_byte_exact` and
+  `golden_text_l3_2mb_roundtrips`) — currently `#[ignore]`d: rustdz neither byte-matches
+  nor can decompress this C-reference frame (`decompress` -> InvalidBlock). Known issue
+  recorded for the orchestrator; see PR 3.4 P1.5.
+- Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).

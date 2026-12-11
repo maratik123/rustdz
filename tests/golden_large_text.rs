@@ -2,11 +2,10 @@
 //! reference implementation (tests/data/parity/text-l3-2mb.zst, sha256
 //! 2dee036e91ec6098b91b7eba96cf8265c71b058ff7f7f991a8b0f19e79b1f58d).
 //!
-//! KNOWN ISSUE (Phase 3.4, not fixed in this subtask): rustdz neither byte-matches
-//! nor can decompress this C-reference frame (`decompress` returns `InvalidBlock`).
-//! Both tests below are `#[ignore]`d until that is fixed. The roundtrip
-//! (rustdz compress -> rustdz decompress) for this input is covered by
-//! `roundtrip_large_multi_block_data` in `bulk_roundtrip.rs` and passes.
+//! KNOWN ISSUE (Phase 3.4, not fixed in this subtask): rustdz does not byte-match
+//! this C-reference frame (`compress` output differs from the golden bytes).
+//! The byte-exact test is `#[ignore]`d until that is fixed (see L3). The
+//! roundtrip test now passes since the multi-block treeless dispatch fix.
 
 use rustdz::bulk::{compress, decompress};
 
@@ -29,7 +28,7 @@ const GOLDEN: &[u8] = include_bytes!(concat!(
 ));
 
 #[test]
-#[ignore = "rustdz cannot decode C-reference frame (InvalidBlock); byte-exact mismatch — see PR 3.4 P1.5"]
+#[ignore = "rustdz does not byte-match C-reference frame — see PR 3.4 P1.5 / L3"]
 fn golden_text_l3_2mb_byte_exact() {
     let input = text_data(2 * 1024 * 1024);
     let bytes = compress(&input, 3).unwrap();
@@ -37,7 +36,6 @@ fn golden_text_l3_2mb_byte_exact() {
 }
 
 #[test]
-#[ignore = "rustdz cannot decode C-reference frame (InvalidBlock) — see PR 3.4 P1.5"]
 fn golden_text_l3_2mb_roundtrips() {
     let input = text_data(2 * 1024 * 1024);
     let out = decompress(GOLDEN, input.len()).unwrap();

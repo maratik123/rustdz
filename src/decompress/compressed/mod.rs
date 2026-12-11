@@ -173,6 +173,7 @@ pub fn decode_treeless_literals<'a>(
     regenerated_size: u32,
     compressed_size: u32,
     weights: &[u8],
+    size_format: u32,
 ) -> Result<(Vec<u8>, &'a [u8]), Error> {
     let compressed_size = compressed_size as usize;
     if src.len() < compressed_size {
@@ -180,7 +181,11 @@ pub fn decode_treeless_literals<'a>(
     }
     let decoder = HuffmanDecoder::new(weights)?;
     let stream = &src[..compressed_size];
-    let literals = decode_stream(&decoder, stream, regenerated_size as usize)?;
+    let literals = if size_format == 0 {
+        decode_stream(&decoder, stream, regenerated_size as usize)?
+    } else {
+        decode_stream_4(&decoder, stream, regenerated_size as usize)?
+    };
     Ok((literals, &src[compressed_size..]))
 }
 
@@ -724,7 +729,7 @@ mod tests {
         let stream = encode_stream(&weights, &symbols);
         let compressed_size = u32::try_from(stream.len()).unwrap();
         let (literals, rest) =
-            decode_treeless_literals(&stream, 6, compressed_size, &[1u8; 256]).unwrap();
+            decode_treeless_literals(&stream, 6, compressed_size, &[1u8; 256], 0).unwrap();
         assert_eq!(literals, symbols);
         assert_eq!(rest, []);
     }
@@ -738,7 +743,7 @@ mod tests {
         let mut src = stream;
         src.extend_from_slice(&[0xAA, 0xBB]);
         let (literals, rest) =
-            decode_treeless_literals(&src, 2, compressed_size, &[1u8; 256]).unwrap();
+            decode_treeless_literals(&src, 2, compressed_size, &[1u8; 256], 0).unwrap();
         assert_eq!(literals, symbols);
         assert_eq!(rest, &[0xAA, 0xBB]);
     }
@@ -751,7 +756,7 @@ mod tests {
         let truncated = &stream[..stream.len() - 1];
         let compressed_size = u32::try_from(truncated.len()).unwrap();
         assert_matches!(
-            decode_treeless_literals(truncated, 4, compressed_size, &[1u8; 256]),
+            decode_treeless_literals(truncated, 4, compressed_size, &[1u8; 256], 0),
             Err(Error::UnexpectedEof | Error::InvalidHuffmanCode)
         );
     }

@@ -177,7 +177,13 @@ pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, 
                         // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
                         // from the previous block, which is not present here.
                         let weights = prev_weights.as_ref().ok_or(Error::InvalidBlock)?;
-                        decode_treeless_literals(lit_rest, regenerated, compressed, weights)
+                        decode_treeless_literals(
+                            lit_rest,
+                            regenerated,
+                            compressed,
+                            weights,
+                            size_format,
+                        )
                     }
                 }
                 .map_err(|_| Error::InvalidBlock)?;
@@ -511,5 +517,56 @@ mod tests {
         let len = decompress_frame(&synthetic_slack_frame(&[]), &mut out).unwrap();
         assert_eq!(out, [0xAA, 0xBB, 0xCC, 0xDD]);
         assert_eq!(len, synthetic_slack_frame(&[]).len());
+    }
+    /// Phase 3.4 P1.5a.2: a treeless block with `size_format=2` (14-bit sizes,
+    /// lhlCode=2) must decode via 4-stream `decode_stream_4`.
+    const GOLDEN: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/parity/text-l3-2mb.zst"
+    ));
+
+    fn build_four_stream_section(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
+        let n = symbols.len();
+        let segment_size = n.div_ceil(4);
+        let mut segments: Vec<Vec<u8>> = Vec::new();
+        let mut offset = 0usize;
+        while offset < n {
+            let end = (offset + segment_size).min(n);
+            segments.push(encode_stream(weights, &symbols[offset..end]));
+            offset = end;
+        }
+        let mut body = Vec::new();
+        for seg in &segments[..3] {
+            body.extend_from_slice(&u16::try_from(seg.len()).unwrap().to_le_bytes());
+        }
+        for seg in &segments {
+            body.extend_from_slice(seg);
+        }
+        body
+    }
+
+    #[test]
+    fn treeless_size_format_2_four_stream_decodes() {
+        let weights = [1u8, 1u8, 2u8];
+        let symbols: Vec<u8> = (0..16).map(|i| i % 3).collect();
+        let section = build_four_stream_section(&weights, &symbols);
+        let decoded = decode_treeless_literals(
+            &section,
+            u32::try_from(symbols.len()).unwrap(),
+            u32::try_from(section.len()).unwrap(),
+            &weights,
+            2,
+        );
+        assert!(
+            decoded.is_ok(),
+            "4-stream treeless block must decode; got {decoded:?}"
+        );
+    }
+
+    #[test]
+    fn treeless_size_format_2_frame_decodes() {
+        let mut out = Vec::new();
+        decompress_frame(GOLDEN, &mut out)
+            .expect("frame with treeless size_format=2 block must decode");
     }
 }

@@ -3,12 +3,25 @@
 use std::io::{self, Write};
 
 use crate::dict::{DecoderDictionary, EncoderDictionary};
-use crate::io_map::unsupported;
+use crate::io_map::{unsupported, vec_with_capacity};
 
-/// A writer-side encoder. Scaffold — not implemented yet.
+/// Reserved output buffer size (same as zstd-rs's `try_writer`).
+const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
+
+/// A writer-side encoder.
 pub struct Encoder<'a, W> {
     writer: W,
+    #[expect(dead_code, reason = "scaffold fields used once Phase 3.3.2b lands")]
+    level: i32,
+    #[expect(dead_code, reason = "scaffold fields used once Phase 3.3.2b lands")]
+    buffer: Vec<u8>,
+    #[expect(dead_code, reason = "scaffold fields used once Phase 3.3.2b lands")]
+    dictionary: Option<Vec<u8>>,
     phantom: std::marker::PhantomData<&'a ()>,
+}
+
+fn reserved_buffer() -> io::Result<Vec<u8>> {
+    vec_with_capacity(RESERVED_BUFFER_SIZE)
 }
 
 /// A writer-side decoder. Scaffold — not implemented yet.
@@ -110,80 +123,88 @@ impl<W: Write, F: FnMut(io::Result<()>)> Write for AutoFlushDecoder<'_, W, F> {
 impl<W: Write> Encoder<'static, W> {
     /// Creates a new encoder.
     ///
-    /// Scaffold — not implemented yet.
+    /// `level`: compression level (1-22). A level of `0` uses zstd's default (currently `3`).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn new(_writer: W, _level: i32) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    pub fn new(writer: W, level: i32) -> io::Result<Self> {
+        Self::with_dictionary(writer, level, &[])
     }
 
     /// Creates a new encoder, using an existing dictionary.
     ///
-    /// Scaffold — not implemented yet.
+    /// A level of `0` uses zstd's default (currently `3`).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_dictionary(_writer: W, _level: i32, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> io::Result<Self> {
+        new_state(writer, level, Some(dictionary.to_vec()))
     }
 
     /// Creates a new encoder with a prefix it owns, as single-use dictionary.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_prefix<P>(_writer: W, _level: i32, _prefix: P) -> io::Result<Self>
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    pub fn with_prefix<P>(writer: W, level: i32, prefix: P) -> io::Result<Self>
     where
         P: std::ops::Deref + Send + Sync + 'static,
         P::Target: AsRef<[u8]>,
     {
-        Err(unsupported())
+        new_state(writer, level, Some(prefix.as_ref().to_vec()))
     }
+}
+
+fn new_state<'a, W: Write>(
+    writer: W,
+    level: i32,
+    dictionary: Option<Vec<u8>>,
+) -> io::Result<Encoder<'a, W>> {
+    Ok(Encoder {
+        writer,
+        level,
+        buffer: reserved_buffer()?,
+        dictionary,
+        phantom: std::marker::PhantomData,
+    })
 }
 
 impl<'a, W: Write> Encoder<'a, W> {
     /// Creates a new encoder from a prepared writer.
-    ///
-    /// Scaffold — not implemented yet.
     pub const fn with_writer(writer: W) -> Self {
         Self {
             writer,
+            level: 0,
+            buffer: Vec::new(),
+            dictionary: None,
             phantom: std::marker::PhantomData,
         }
     }
 
     /// Creates a new encoder from the given `Write` and raw encoder.
     ///
-    /// Scaffold — not implemented yet.
+    /// `encoder` is not used yet — the raw stream encoder is not wired up until
+    /// Phase 3.3.2b.
     pub const fn with_encoder(writer: W, _encoder: ()) -> Self {
-        Self {
-            writer,
-            phantom: std::marker::PhantomData,
-        }
+        Self::with_writer(writer)
     }
 
     /// Creates an encoder that uses the provided context to compress a stream.
     ///
-    /// Scaffold — not implemented yet.
+    /// `context` is not used yet — the raw stream context is not wired up until
+    /// Phase 3.3.2b.
     pub const fn with_context(writer: W, _context: &mut ()) -> Self {
-        Self {
-            writer,
-            phantom: std::marker::PhantomData,
-        }
+        Self::with_writer(writer)
     }
 
     /// Creates a new encoder, using an existing prepared `EncoderDictionary`.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns `unsupported()` — the raw stream encoder (and prepared dictionary
+    /// core) is not wired up until Phase 4.
     pub fn with_prepared_dictionary<'b>(
         _writer: W,
         _dictionary: &EncoderDictionary<'b>,
@@ -196,16 +217,14 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Creates a new encoder, using a ref prefix.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_ref_prefix<'b>(_writer: W, _level: i32, _ref_prefix: &'b [u8]) -> io::Result<Self>
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    pub fn with_ref_prefix<'b>(writer: W, level: i32, ref_prefix: &'b [u8]) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        new_state(writer, level, Some(ref_prefix.to_vec()))
     }
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
@@ -597,6 +616,62 @@ impl<W: Write> Write for Decoder<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_new_ok() {
+        let enc = Encoder::new(Vec::new(), 3).unwrap();
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_with_dictionary_ok() {
+        let enc = Encoder::with_dictionary(Vec::new(), 3, b"dict").unwrap();
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_with_prefix_ok() {
+        let enc = Encoder::with_prefix(Vec::new(), 3, Vec::new()).unwrap();
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_with_ref_prefix_ok() {
+        let prefix = b"prefix".to_vec();
+        let enc = Encoder::with_ref_prefix(Vec::new(), 3, &prefix).unwrap();
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_with_writer_ok() {
+        let mut buf = Vec::new();
+        let enc = Encoder::with_writer(&mut buf);
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_with_encoder_ok() {
+        let mut buf = Vec::new();
+        let enc = Encoder::with_encoder(&mut buf, ());
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_with_context_ok() {
+        let mut buf = Vec::new();
+        let ctx = &mut ();
+        let enc = Encoder::with_context(&mut buf, ctx);
+        let _ = enc.get_ref();
+    }
+
+    #[test]
+    fn encoder_get_mut_returns_underlying_writer() {
+        let mut buf = Vec::new();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.get_mut().push(0x01);
+        drop(enc);
+        assert_eq!(buf, vec![0x01]);
+    }
 
     #[test]
     fn encoder_finish_returns_unsupported() {

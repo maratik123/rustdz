@@ -91,11 +91,14 @@ fn literals_header_bytes(
     compressed: u32,
     single_stream: bool,
 ) -> Result<Vec<u8>, Error> {
-    let (size_format, r_bits, c_bits) = if regenerated < 1024 && compressed < 1024 {
+    // lhSize follows the C reference (ZSTD_compressLiterals): size_format is
+    // derived from regenerated size only; the stream flag (bit 2) encodes the
+    // 4-stream count for 10-bit headers.
+    let (size_format, r_bits, c_bits) = if regenerated < 1024 {
         (u32::from(!single_stream), 10u32, 10u32)
-    } else if regenerated < 16_384 && compressed < 16_384 {
+    } else if regenerated < 16_384 {
         (2, 14, 14)
-    } else if regenerated < 262_144 && compressed < 262_144 {
+    } else if regenerated < 262_144 {
         (3, 18, 18)
     } else {
         return Err(Error::InvalidBlock);
@@ -208,7 +211,7 @@ fn encode_compressed_body(
     let counts = histogram(literals);
     let table = build_table(&counts, 11)?;
     let tree_header = encode_huffman_tree_header(&table)?;
-    let single_stream = literals.len() <= 128;
+    let single_stream = literals.len() < 256;
     let stream = if single_stream {
         encode_stream(&table, literals)?
     } else {

@@ -234,3 +234,26 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod l1_saved_offset_fixture {
+    use super::*;
+
+    #[test]
+    fn l1_saved_offset_fixture_byte_exact() {
+        // Fresh PRNG (same as scripts/generate-goldens.sh per-fixture recipe):
+        // the fixture was generated with a fresh 0x5EED RNG, 300 KiB, level 3,
+        // window_log 13 — see tests/data/README.md ("L1 saved-offset fixture").
+        let data = fill_deterministic(300 * 1024);
+        let golden = std::fs::read(fixture_path().join("multi-block-l3-w13.zst")).unwrap();
+        let ours = encode_frame_with_window(&data, false, 3, 13).expect("rustdz encode failed");
+        assert_eq!(
+            ours.len(),
+            golden.len(),
+            "byte-exact mismatch: {} vs {}",
+            ours.len(),
+            golden.len()
+        );
+        assert_eq!(ours, golden);
+    }
+}

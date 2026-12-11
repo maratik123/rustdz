@@ -204,8 +204,8 @@ pub(crate) fn double_fast_sequences(
         anchor: block_start,
         offset_1: shared.offset_1,
         offset_2: shared.offset_2,
-        offset_saved1: shared.offset_saved1,
-        offset_saved2: shared.offset_saved2,
+        offset_saved1: 0,
+        offset_saved2: 0,
         hlog_long,
         hlog_small,
         mls,
@@ -391,6 +391,17 @@ pub(crate) fn double_fast_sequences(
         shared.offset_2 = d_rep[1];
         shared.offset_3 = d_rep[2];
     }
+    // _cleanup (C zstd_double_fast.c:241-251): rotate saved offsets. The
+    // rotation moves offsetSaved1 into offsetSaved2 when offset_1 became
+    // valid during this block. The next block is still handed the decode-sim
+    // history above (deliberately replacing the matcher's raw cleanup rep,
+    // see the 3.4.5 decode-history design); offsetSaved1/2 are block-local and
+    // never leaked into the next block, matching C's fresh per-block init.
+    state.offset_saved2 = if state.offset_saved1 != 0 && state.offset_1 != 0 {
+        state.offset_saved1
+    } else {
+        state.offset_saved2
+    };
     shared.offset_saved1 = state.offset_saved1;
     shared.offset_saved2 = state.offset_saved2;
     Ok((literals, sequences))
@@ -402,6 +413,79 @@ mod tests {
     use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
     use crate::compress::sequences::CompressSeq;
+
+    /// Repeats a short plain-text signature so the matcher finds a plain
+    /// match during the block.
+    fn repeat_data(n: usize) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(n);
+        let pattern = b"the quick brown fox jumps over the lazy dog\n";
+        while buf.len() < n {
+            buf.extend_from_slice(pattern);
+        }
+        buf.truncate(n);
+        buf
+    }
+
+    /// Init state with offsets far beyond the window, forcing the init clamp.
+    /// Block: single block starting at 0.
+    fn clamped_shared(
+        params: &crate::compress::params::CParams,
+        offset1: u32,
+        offset2: u32,
+    ) -> super::DoubleFastShared {
+        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        shared.offset_1 = offset1;
+        shared.offset_2 = offset2;
+        shared
+    }
+
+    /// Block clamped at init with a plain match found: `_cleanup` rotation must
+    /// move the saved `offset_1` into `offsetSaved2` (C zstd_double_fast.c:241-251).
+    #[test]
+    fn rotation_of_saved_offsets_after_clamped_init_match() {
+        let n = 8192usize;
+        let data = repeat_data(n);
+        let params = params_for_level_with_window(3, n, 13).unwrap();
+        let mut shared = clamped_shared(&params, 5000, 3000);
+        let _ = super::double_fast_sequences(&data, 0, data.len(), &params, &mut shared).unwrap();
+        // After _cleanup rotation: saved1 (5000) must have been rotated into
+        // saved2, replacing the clamped offset_2 (3000).
+        assert_eq!(shared.offset_saved1, 5000, "saved offset_1 must survive");
+        assert_eq!(
+            shared.offset_saved2, 5000,
+            "offsetSaved2 must be rotated from offsetSaved1 when offset_1 became valid (C _cleanup)"
+        );
+    }
+
+    /// Saved offsets are block-local (C init seeds them with 0). A previous
+    /// block's clamped saved offset must NOT leak into the next block's rotation.
+    #[test]
+    fn saved_offsets_do_not_leak_across_blocks() {
+        let n = 8192usize;
+        let data = repeat_data(n);
+        let params = params_for_level_with_window(3, n, 13).unwrap();
+        // Block 1: clamped offset_1, no sequences emitted (no matches at pos 0
+        // because the block starts at 0 and max_rep is 1).
+        let mut shared = clamped_shared(&params, 5000, 3000);
+        // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
+        // finds a match (this block is raw-fallback-safe: we don't care about compression).
+        let _ = super::double_fast_sequences(&data, 0, 4096, &params, &mut shared).unwrap();
+        assert!(
+            shared.offset_saved1 > 0,
+            "block 1 must have saved its clamped offset_1 (test scenario invalid)"
+        );
+        // Block 2: genuine continuation (block_start=4096) with offsets 0 at init —
+        // no clamp, no matches from the next 4096 bytes.
+        shared.offset_1 = 0;
+        shared.offset_2 = 0;
+        let mut block2_shared = shared;
+        let _ =
+            super::double_fast_sequences(&data, 4096, 8192, &params, &mut block2_shared).unwrap();
+        assert_eq!(
+            block2_shared.offset_saved1, 0,
+            "previous block\'s saved offset must not leak into block 2's init"
+        );
+    }
 
     fn text_data(n: usize) -> Vec<u8> {
         let mut buf = Vec::new();

@@ -112,3 +112,20 @@ commit 18f6261): the C-reference empty frame (empty input, level 3, window log 1
   frame on an empty input (level 3, window_log 17) with this fixture, plus
   stream/bulk decoding to empty output.
 - Regenerate: `./scripts/generate-goldens.sh` (rewrites all parity fixtures; deterministic).
+
+## L1 saved-offset fallback fixture (`parity/multi-block-l3-w13.zst`)
+
+Golden `.zst` produced by the C reference implementation
+(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded, `ZSTD_c_nbWorkers=1`)
+for a small-window multi-block input on which cross-block repcodes clamp
+against the next block's maxRep — the L1 saved-offset fallback/rotation
+path (task 3.4.7.1).
+
+- Input: 300 KiB deterministic (`fill_deterministic`, block 4096, splitmix64 seed `0x5EED`), level 3, `window_log` 13.
+- Frame: `tests/data/parity/multi-block-l3-w13.zst` (4860 bytes).
+- Regenerate: build the generator as described in `scripts/generate-goldens.sh`
+  (copies the C source into `target/ref-build/`, amalgamates, `gcc -O2`) and
+  run with the same `fill_deterministic` recipe, level 3, window_log 13.
+  Deterministic: same C source + same compiler/flags => byte-identical frame.
+- Test: `tests/golden_l1_saved_offset.rs` (roundtrip + upper-bound decode via public API) and `src/compress/parity_fixtures.rs` (`l1_saved_offset_fixture_byte_exact`, lib unit test: byte-exact re-encode).
+- Note: the L1 scenario is latent — this fixture verifies no byte-exact regression, not a crash-free probe of the fallback path (that is covered by the unit tests).

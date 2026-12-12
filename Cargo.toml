@@ -68,3 +68,4 @@ xxhash-rust = { version = "0.8", features = ["xxh64"] }
 [dev-dependencies]
 partial-io = "0.5"
 sha2 = "0.11"
+tempfile = "3"

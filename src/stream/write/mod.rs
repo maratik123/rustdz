@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
+use crate::parameters::{CParameter, DParameter, FrameFormat};
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
@@ -62,6 +63,7 @@ pub struct Decoder<'a, W> {
     dictionary: Option<DictState<'a>>,
     input: Vec<u8>,
     finished: bool,
+    window_log_max: u32,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -448,14 +450,36 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Sets the given zstd compression parameter.
     ///
-    /// Scaffold — the raw stream encoder is not wired up (Phase 4); the common
-    /// parameters are exposed directly as `set_*` methods. Returns `Unsupported`.
+    /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
+    /// `ContentSizeFlag` and `Format`. Other variants return `Unsupported`
+    /// (Phase 4+).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_parameter<P>(&mut self, _parameter: P) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the parameter is out of range or not implemented.
+    pub fn set_parameter(&mut self, parameter: CParameter) -> io::Result<()> {
+        match parameter {
+            CParameter::CompressionLevel(level) => {
+                validate_level(level)?;
+                self.level = level;
+            }
+            CParameter::WindowLog(log) => {
+                if log > 31 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid window log: {log}"),
+                    ));
+                }
+                self.window_log = log;
+            }
+            CParameter::ChecksumFlag(enabled) => self.checksum = enabled,
+            CParameter::ContentSizeFlag(enabled) => self.include_contentsize = enabled,
+            CParameter::Format(format) => {
+                self.magicbytes = matches!(format, FrameFormat::One);
+            }
+            _ => return Err(unsupported()),
+        }
+        Ok(())
     }
 
     /// Sets the expected size of the input.
@@ -630,6 +654,7 @@ impl<W: Write> Decoder<'static, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
+            window_log_max: 0,
             phantom: std::marker::PhantomData,
         })
     }
@@ -646,6 +671,7 @@ impl<W: Write> Decoder<'static, W> {
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
             input: Vec::new(),
             finished: false,
+            window_log_max: 0,
             phantom: std::marker::PhantomData,
         })
     }
@@ -659,6 +685,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
+            window_log_max: 0,
             phantom: std::marker::PhantomData,
         }
     }
@@ -672,6 +699,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
+            window_log_max: 0,
             phantom: std::marker::PhantomData,
         }
     }
@@ -686,6 +714,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
+            window_log_max: 0,
             phantom: std::marker::PhantomData,
         }
     }
@@ -707,6 +736,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             input: Vec::new(),
             finished: false,
+            window_log_max: 0,
             phantom: std::marker::PhantomData,
         })
     }
@@ -780,13 +810,27 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Sets the given zstd decompression parameter.
     ///
-    /// Scaffold — not implemented yet.
+    /// Applied parameters: `WindowLogMax` (stored; decompression is eager and
+    /// does not enforce it yet). Other variants return `Unsupported`
+    /// (Phase 4+).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_parameter<P>(&mut self, _parameter: P) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the parameter is out of range or not implemented.
+    pub fn set_parameter(&mut self, parameter: DParameter) -> io::Result<()> {
+        match parameter {
+            DParameter::WindowLogMax(log) => {
+                if log > 31 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid window log max: {log}"),
+                    ));
+                }
+                self.window_log_max = log;
+            }
+            _ => return Err(unsupported()),
+        }
+        Ok(())
     }
 
     /// Sets the expected size of the input.
@@ -800,13 +844,13 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Sets the maximum back-reference distance.
     ///
-    /// Scaffold — not implemented yet.
+    /// Stored; eager decompression does not enforce it yet.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn window_log_max(&mut self, _log_distance: u32) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the log distance is out of range.
+    pub fn window_log_max(&mut self, log_distance: u32) -> io::Result<()> {
+        self.set_parameter(DParameter::WindowLogMax(log_distance))
     }
 
     /// Enables or disables expecting the 4-byte magic header.
@@ -850,6 +894,149 @@ impl<W: Write> Write for Decoder<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parameters::{CParameter, DParameter, FrameFormat};
+
+    #[test]
+    fn encoder_set_parameter_checksum_flag_roundtrip() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read, Write};
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.set_parameter(CParameter::ChecksumFlag(true)).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_set_parameter_compression_level_and_window_log() {
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.set_parameter(CParameter::CompressionLevel(5)).unwrap();
+        enc.set_parameter(CParameter::WindowLog(12)).unwrap();
+    }
+
+    #[test]
+    fn encoder_set_parameter_compression_level_rejects_invalid() {
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        let err = enc
+            .set_parameter(CParameter::CompressionLevel(100))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn encoder_set_parameter_window_log_rejects_too_large() {
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        let err = enc.set_parameter(CParameter::WindowLog(32)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn encoder_set_parameter_content_size_flag() {
+        let data = b"hello world".to_vec();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.set_parameter(CParameter::ContentSizeFlag(false))
+                .unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = crate::stream::read::Decoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        io::Read::read_to_end(&mut dec, &mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_set_parameter_format_magicless_omits_magic() {
+        let data = b"hello world".to_vec();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.set_parameter(CParameter::Format(FrameFormat::Magicless))
+                .unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        assert_ne!(&buf[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
+    }
+
+    #[test]
+    fn encoder_set_parameter_format_one_keeps_magic() {
+        let data = b"hello world".to_vec();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.set_parameter(CParameter::Format(FrameFormat::One))
+                .unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        assert_eq!(&buf[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
+    }
+
+    #[test]
+    fn encoder_set_parameter_unsupported_variants_error() {
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        let err = enc
+            .set_parameter(CParameter::TargetCBlockSize(128))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = enc.set_parameter(CParameter::DictIdFlag(true)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn decoder_set_parameter_window_log_max_ok() {
+        let mut dec = Decoder::with_writer(Vec::new());
+        dec.set_parameter(DParameter::WindowLogMax(12)).unwrap();
+        dec.set_parameter(DParameter::WindowLogMax(0)).unwrap();
+    }
+
+    #[test]
+    fn decoder_set_parameter_window_log_max_rejects_too_large() {
+        let mut dec = Decoder::with_writer(Vec::new());
+        let err = dec.set_parameter(DParameter::WindowLogMax(32)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn decoder_set_parameter_format_unsupported() {
+        let mut dec = Decoder::with_writer(Vec::new());
+        let err = dec
+            .set_parameter(DParameter::Format(FrameFormat::One))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn decoder_set_parameter_round_trip_with_window_log_max() {
+        use std::io::Write;
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut out = Vec::new();
+        {
+            let mut dec = Decoder::with_writer(&mut out);
+            dec.set_parameter(DParameter::WindowLogMax(12)).unwrap();
+            dec.write_all(&buf).unwrap();
+            dec.flush().unwrap();
+        }
+        assert_eq!(out, data);
+    }
 
     #[test]
     fn encoder_new_ok() {

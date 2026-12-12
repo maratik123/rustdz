@@ -19,6 +19,7 @@
 //! * `error` — the public error type.
 //! * `format` — Zstandard format parsing/writing (magic, header, content size,
 //!   checksum); exposed as an adopted public API for API parity.
+//! * `parameters` — parameter types for the stream `Encoder`/`Decoder` (`CParameter`/`DParameter`).
 //! * `stream` — streaming decoder (`stream::read::Decoder`); writer-side
 //!   scaffolds are Phase 3.
 //!
@@ -46,6 +47,7 @@ pub mod decompress;
 
 pub mod dict;
 pub mod format;
+pub mod parameters;
 pub mod stream;
 
 /// Default compression level (`ZSTD_CLEVEL_DEFAULT` == 3).

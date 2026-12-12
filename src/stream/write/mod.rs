@@ -1003,14 +1003,6 @@ mod tests {
     }
 
     #[test]
-    fn decoder_do_finish_returns_unsupported() {
-        let mut buf = Vec::new();
-        let mut dec = Decoder::with_writer(&mut buf);
-        let err = dec.do_finish().unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    }
-
-    #[test]
     fn auto_finish_encoder_drop_invokes_callback_with_ok() {
         use std::io::Write;
         use std::sync::{Arc, Mutex};

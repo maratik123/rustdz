@@ -184,6 +184,7 @@ pub(crate) struct FrameShared {
     dfast: Option<DoubleFastShared>,
     fallback_table: Option<HashTable>,
     prev_huf: Option<PrevHufTable>,
+    pub(crate) prefix_len: usize,
 }
 
 impl FrameShared {
@@ -192,8 +193,70 @@ impl FrameShared {
             dfast: None,
             fallback_table: None,
             prev_huf: None,
+            prefix_len: 0,
         }
     }
+}
+
+/// Window-aware scaffold match-finder used when a dictionary prefix is present
+/// (`shared.prefix_len > 0`). Prefix positions are seeded into the shared table once, so
+/// matches can point into the dictionary content.
+fn dict_window_sequences(
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: CParams,
+    shared: &mut FrameShared,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let window_size = 1usize << params.window_log;
+    let table = shared.fallback_table.get_or_insert_with(|| {
+        let mut t = HashTable::new(params.hash_log);
+        let begin = block_start.saturating_sub(window_size);
+        let min_match = usize::try_from(params.min_match).unwrap_or(4);
+        for pos in begin..block_start {
+            if pos + min_match > frame.len() {
+                break;
+            }
+            let h = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
+            t.insert(h, u32::try_from(pos).unwrap_or(u32::MAX));
+        }
+        t
+    });
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    let mut pending_start = block_start;
+    let mut pos = block_start;
+    while pos < block_end {
+        let hash = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
+        let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
+        let match_found = longest_match(
+            frame,
+            table,
+            pos,
+            window_size,
+            min_match,
+            params.hash_log,
+            params.min_match,
+        );
+        table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
+        if let Some(m) = match_found {
+            let length = (m.length as usize).min(block_end - pos);
+            literals.extend_from_slice(&frame[pending_start..pos]);
+            sequences.push(CompressSeq::plain(
+                u32::try_from(pos - pending_start).map_err(|_| Error::InvalidBlock)?,
+                m.offset,
+                u32::try_from(length).map_err(|_| Error::InvalidBlock)?,
+            )?);
+            pos += length;
+            pending_start = pos;
+        } else {
+            pos += 1;
+        }
+    }
+    if pending_start < block_end {
+        literals.extend_from_slice(&frame[pending_start..block_end]);
+    }
+    Ok((literals, sequences))
 }
 
 /// Builds the matching-finding sequences and literals for the block
@@ -207,6 +270,12 @@ pub(crate) fn build_sequences(
     shared: &mut FrameShared,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let block = &frame[block_start..block_end];
+    // With a dictionary prefix, the strategy matchers in this core have no
+    // dict-window support, so use the window-aware scaffold matcher with prefix
+    // positions seeded into the table.
+    if shared.prefix_len > 0 {
+        return dict_window_sequences(frame, block_start, block_end, params, shared);
+    }
     if params.strategy == Strategy::Fast {
         return fast_sequences(block, &params);
     }

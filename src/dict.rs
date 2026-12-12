@@ -55,10 +55,6 @@ enum DictBytes<'a> {
 }
 
 impl DictBytes<'_> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "accessed in Phase 4.2.3/4.2.5 bulk/stream paths")
-    )]
     const fn bytes(&self) -> &[u8] {
         match self {
             Self::Owned(v) => v.as_slice(),
@@ -75,10 +71,6 @@ struct DictInner<'a> {
 }
 
 impl DictInner<'_> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "accessed in Phase 4.2.3/4.2.5 bulk/stream paths")
-    )]
     pub(crate) const fn bytes(&self) -> &[u8] {
         self.bytes.bytes()
     }
@@ -205,10 +197,6 @@ impl EncoderDictionary<'_> {
     pub(crate) const fn level(&self) -> i32 {
         self.level
     }
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "accessed in Phase 4.2.3/4.2.5 bulk/stream paths")
-    )]
     pub(crate) const fn bytes(&self) -> &[u8] {
         self.inner.bytes()
     }

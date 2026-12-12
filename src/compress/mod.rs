@@ -14,15 +14,15 @@ mod fast;
 mod frame;
 mod fse;
 mod greedy;
-mod hash_table;
+pub(crate) mod hash_table;
 mod huffman;
 mod lazy;
 mod lazy2;
-mod match_finding;
+pub(crate) mod match_finding;
 mod params;
 #[cfg(test)]
 mod parity_fixtures;
-mod sequences;
+pub(crate) mod sequences;
 
 pub use frame::encode_frame;
 

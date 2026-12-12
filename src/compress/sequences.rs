@@ -148,7 +148,7 @@ pub(crate) const fn mlcode(ml_base: u32) -> u8 {
     clippy::cast_possible_truncation,
     reason = "highbit32 output is at most 31"
 )]
-const fn ofcode(off_base: u32) -> u8 {
+pub(crate) const fn ofcode(off_base: u32) -> u8 {
     highbit32(off_base) as u8
 }
 

@@ -32,8 +32,7 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
         if dict.len() < 8 {
             return Err(invalid_dictionary());
         }
-        let dict_id =
-            u32::from_le_bytes([dict[4], dict[5], dict[6], dict[7]]);
+        let dict_id = u32::from_le_bytes([dict[4], dict[5], dict[6], dict[7]]);
         Ok(DictInfo {
             full_magic: true,
             dict_id,
@@ -312,5 +311,176 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+}
+// --- Training statistics (Phase 4.1.3.1) ---
+
+const MAX_LL: usize = 35;
+const MAX_ML: usize = 52;
+const MAX_OFFCODE: usize = 30;
+const MAX_REPOFFSET: usize = 1024;
+const REP_NUM: u32 = 3;
+const MIN_MATCH: usize = 3;
+const TRAIN_WINDOW_LOG: u32 = 21;
+
+use crate::compress::hash_table::{HashTable, hash_ptr};
+use crate::compress::match_finding::longest_match;
+use crate::compress::sequences::{llcode, mlcode, ofcode};
+
+/// Statistics gathered over a set of training samples, mirroring the C
+/// `ZDICT_countEStats` accumulators. Not public — consumed by 4.1.3.2.
+// offcodeMax is not known yet (no dictBufferSize), so counts are kept raw;
+// 4.1.3.2 will truncate to highbit32(dictBufferSize + 128KB).
+#[expect(dead_code, reason = "scaffold — consumed by 4.1.3.2 (entropy tables)")]
+#[derive(Debug, Clone)]
+struct TrainingStats {
+    count_lit: [u32; 256],
+    offcode_count: [u32; MAX_OFFCODE + 1],
+    match_length_count: [u32; MAX_ML + 1],
+    lit_length_count: [u32; MAX_LL + 1],
+    rep_offset: [u32; MAX_REPOFFSET],
+}
+
+#[expect(dead_code, reason = "scaffold — consumed by 4.1.3.2 (entropy tables)")]
+impl TrainingStats {
+    const fn new() -> Self {
+        let mut rep_offset = [0u32; MAX_REPOFFSET];
+        rep_offset[1] = 1;
+        rep_offset[4] = 1;
+        rep_offset[8] = 1;
+        Self {
+            count_lit: [1u32; 256],
+            offcode_count: [1u32; MAX_OFFCODE + 1],
+            match_length_count: [1u32; MAX_ML + 1],
+            lit_length_count: [1u32; MAX_LL + 1],
+            rep_offset,
+        }
+    }
+
+    fn collect_sample(&mut self, data: &[u8]) {
+        let window_size = 1usize << TRAIN_WINDOW_LOG;
+        let mut table = HashTable::new(TRAIN_WINDOW_LOG);
+        let mut pos = 0usize;
+        let mut sequences: Vec<(u32, u32, u32)> = Vec::new(); // (ll, offBase, mlBase)
+        let mut lit_start = 0usize;
+
+        while pos < data.len() {
+            let match_ = longest_match(
+                data,
+                &table,
+                pos,
+                window_size,
+                MIN_MATCH,
+                TRAIN_WINDOW_LOG,
+                4,
+            );
+            if let Some(m) = match_ {
+                let ll = u32::try_from(pos - lit_start).unwrap_or(u32::MAX);
+                let off_base = m.offset + REP_NUM;
+                sequences.push((ll, off_base, m.length));
+                for &b in &data[lit_start..pos] {
+                    self.count_lit[b as usize] += 1;
+                }
+                pos += m.length as usize;
+                lit_start = pos;
+            } else {
+                pos += 1;
+            }
+            let h = hash_ptr(&data[pos..], TRAIN_WINDOW_LOG, 4);
+            if let Ok(p) = u32::try_from(pos) {
+                table.insert(h, p);
+            }
+        }
+
+        // trailing literal run
+        if lit_start < data.len() {
+            for &b in &data[lit_start..] {
+                self.count_lit[b as usize] += 1;
+            }
+        }
+
+        for &(ll, off_base, ml) in &sequences {
+            let ll_c = usize::from(llcode(ll));
+            if ll_c <= MAX_LL {
+                self.lit_length_count[ll_c] += 1;
+            }
+            let ml_c = usize::from(mlcode(ml));
+            if ml_c <= MAX_ML {
+                self.match_length_count[ml_c] += 1;
+            }
+            let off_c = usize::from(ofcode(off_base));
+            if off_c <= MAX_OFFCODE {
+                self.offcode_count[off_c] += 1;
+            }
+        }
+
+        if sequences.len() >= 2 {
+            let max_rep = u32::try_from(MAX_REPOFFSET).unwrap_or(u32::MAX);
+            let offset1 = sequences[0].1.saturating_sub(REP_NUM);
+            let offset2 = sequences[1].1.saturating_sub(REP_NUM);
+            let offset1 = if offset1 >= max_rep { 0 } else { offset1 };
+            let offset2 = if offset2 >= max_rep { 0 } else { offset2 };
+            self.rep_offset[usize::try_from(offset1).unwrap_or(0)] += 3;
+            self.rep_offset[usize::try_from(offset2).unwrap_or(0)] += 1;
+        }
+    }
+
+    fn collect_samples<'a>(&mut self, samples: impl Iterator<Item = &'a [u8]>) {
+        for sample in samples {
+            self.collect_sample(sample);
+        }
+    }
+
+    fn total_count(&self) -> u64 {
+        self.count_lit.iter().map(|&c| u64::from(c)).sum::<u64>()
+            + self
+                .offcode_count
+                .iter()
+                .map(|&c| u64::from(c))
+                .sum::<u64>()
+    }
+
+    fn match_length_total(&self) -> u64 {
+        self.match_length_count.iter().map(|&c| u64::from(c)).sum()
+    }
+
+    fn lit_length_total(&self) -> u64 {
+        self.lit_length_count.iter().map(|&c| u64::from(c)).sum()
+    }
+}
+
+#[cfg(test)]
+mod training_stats_tests {
+    use super::*;
+
+    #[test]
+    fn stats_non_empty_on_repetitive_sample() {
+        let sample = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut stats = TrainingStats::new();
+        stats.collect_sample(sample);
+        assert!(stats.total_count() > 0);
+        assert!(stats.match_length_total() > 0);
+        assert!(stats.lit_length_total() > 0);
+    }
+
+    #[test]
+    fn stats_non_empty_on_patterned_sample() {
+        let mut sample = Vec::new();
+        for i in 0..512 {
+            sample.push((i % 7) as u8);
+        }
+        let mut stats = TrainingStats::new();
+        stats.collect_sample(&sample);
+        assert!(stats.total_count() > 0);
+        assert!(stats.match_length_total() > 0);
+    }
+
+    #[test]
+    fn stats_accumulate_over_samples() {
+        let mut stats = TrainingStats::new();
+        stats.collect_samples([b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+                              .into_iter().map(|s| &s[..]));
+        assert!(stats.total_count() > 0);
     }
 }

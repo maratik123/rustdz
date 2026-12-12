@@ -235,6 +235,14 @@ fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
                 bytes
             }
         }
+        Some(DictState::DecoderPrepared(d)) => {
+            let bytes = d.bytes();
+            if d.full_magic() && bytes.len() >= 8 {
+                &bytes[8..]
+            } else {
+                bytes
+            }
+        }
         None => &[],
     }
 }
@@ -244,6 +252,7 @@ fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
 const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<u32> {
     match &settings.dictionary {
         Some(DictState::Prepared(d)) if d.full_magic() => Some(d.dict_id()),
+        Some(DictState::DecoderPrepared(d)) if d.full_magic() => Some(d.dict_id()),
         _ => None,
     }
 }

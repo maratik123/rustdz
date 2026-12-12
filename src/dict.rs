@@ -82,17 +82,23 @@ impl DictInner<'_> {
     }
 }
 
-/// Crate-internal dictionary state for the bulk compressor: raw bytes
-/// (borrowed or owned) or a prepared `EncoderDictionary` reference.
+/// Crate-internal dictionary state: raw bytes (borrowed or owned) or a
+/// prepared `EncoderDictionary`/`DecoderDictionary` reference.
 #[derive(Debug, Clone)]
-#[expect(
-    dead_code,
-    reason = "raw dict bytes are inserted in the codec only in Phase 4.2.5/4.2.6; Phase 4.2.4 emits dictId for full dicts only"
-)]
 pub(crate) enum DictState<'a> {
     RawBorrowed(&'a [u8]),
     RawOwned(Vec<u8>),
     Prepared(&'a EncoderDictionary<'a>),
+    DecoderPrepared(&'a DecoderDictionary<'a>),
+}
+
+impl std::fmt::Debug for DecoderDictionary<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecoderDictionary")
+            .field("full_magic", &self.inner.full_magic)
+            .field("dict_id", &self.inner.dict_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for EncoderDictionary<'_> {
@@ -289,24 +295,12 @@ impl<'a> DecoderDictionary<'a> {
 }
 
 impl DecoderDictionary<'_> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "accessed in Phase 4.2.3 bulk decompressor paths")
-    )]
     pub(crate) const fn bytes(&self) -> &[u8] {
         self.inner.bytes()
     }
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "accessed in Phase 4.2.3 bulk decompressor paths")
-    )]
     pub(crate) const fn dict_id(&self) -> u32 {
         self.inner.dict_id()
     }
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "accessed in Phase 4.2.3 bulk decompressor paths")
-    )]
     pub(crate) const fn full_magic(&self) -> bool {
         self.inner.full_magic()
     }

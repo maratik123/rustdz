@@ -130,6 +130,14 @@ fn regenerated_size_sum(
     }
 }
 
+fn prepared_prefix(bytes: &[u8], full_magic: bool) -> &[u8] {
+    if full_magic && bytes.len() >= 8 {
+        &bytes[8..]
+    } else {
+        bytes
+    }
+}
+
 /// Reference-window prefix from the dictionary: raw bytes verbatim; prepared
 /// dict content after its 8-byte magic+dictID header (mirrors
 /// `compress::frame::dict_prefix`).
@@ -137,14 +145,8 @@ fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
     match dict {
         DictState::RawBorrowed(b) => b,
         DictState::RawOwned(v) => v.as_slice(),
-        DictState::Prepared(d) => {
-            let bytes = d.bytes();
-            if d.full_magic() && bytes.len() >= 8 {
-                &bytes[8..]
-            } else {
-                bytes
-            }
-        }
+        DictState::Prepared(d) => prepared_prefix(d.bytes(), d.full_magic()),
+        DictState::DecoderPrepared(d) => prepared_prefix(d.bytes(), d.full_magic()),
     }
 }
 
@@ -292,6 +294,7 @@ pub(crate) fn decompress_all_with_dict(
             Some(d) => {
                 let expected_dict_id = match d {
                     DictState::Prepared(p) if p.full_magic() => Some(p.dict_id()),
+                    DictState::DecoderPrepared(p) if p.full_magic() => Some(p.dict_id()),
                     _ => None,
                 };
                 decompress_frame_with_dict(rest, &mut out, expected_dict_id, Some(d))?

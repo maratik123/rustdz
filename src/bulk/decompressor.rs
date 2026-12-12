@@ -3,14 +3,23 @@
 use std::io;
 use std::marker::PhantomData;
 
-use crate::decompress::frame::{decompress_all, total_decompressed_size, upper_bound};
-use crate::dict::DecoderDictionary;
+use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
+use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 
 /// A bulk decompressor.
-#[derive(Default)]
 pub struct Decompressor<'a> {
-    _marker: PhantomData<&'a ()>,
+    dictionary: Option<DictState<'a>>,
+    _marker: PhantomData<&'a [u8]>,
+}
+
+impl Default for Decompressor<'static> {
+    fn default() -> Self {
+        Self {
+            dictionary: None,
+            _marker: PhantomData,
+        }
+    }
 }
 
 impl Decompressor<'static> {
@@ -25,57 +34,61 @@ impl Decompressor<'static> {
 
     /// Creates a new zstd decompressor, using the given dictionary.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_dictionary(_dictionary: &[u8]) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn with_dictionary(dictionary: &[u8]) -> io::Result<Self> {
+        validate_raw_dict(dictionary)?;
+        Ok(Self {
+            dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            _marker: PhantomData,
+        })
     }
 }
 
 impl<'a> Decompressor<'a> {
     /// Creates a new decompressor using an existing `DecoderDictionary`.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_prepared_dictionary<'b>(_dictionary: &'a DecoderDictionary<'b>) -> io::Result<Self>
+    /// Returns an error if zstd cannot use the prepared dictionary.
+    pub const fn with_prepared_dictionary<'b>(
+        dictionary: &'a DecoderDictionary<'b>,
+    ) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        Ok(Self {
+            dictionary: Some(DictState::DecoderPrepared(dictionary)),
+            _marker: PhantomData,
+        })
     }
 
     /// Changes the dictionary used by this decompressor.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_dictionary(&mut self, _dictionary: &[u8]) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn set_dictionary(&mut self, dictionary: &'a [u8]) -> io::Result<()> {
+        validate_raw_dict(dictionary)?;
+        self.dictionary = Some(DictState::RawOwned(dictionary.to_vec()));
+        Ok(())
     }
 
     /// Changes the dictionary used by this decompressor.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an error if zstd cannot use the prepared dictionary.
     pub fn set_prepared_dictionary<'b>(
         &mut self,
-        _dictionary: &'a DecoderDictionary<'b>,
+        dictionary: &'a DecoderDictionary<'b>,
     ) -> io::Result<()>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        self.dictionary = Some(DictState::DecoderPrepared(dictionary));
+        Ok(())
     }
 
     /// Decompresses a single block of data to the given destination buffer.
@@ -108,7 +121,8 @@ impl<'a> Decompressor<'a> {
                 ),
             ));
         }
-        let out = decompress_all(source, false).map_err(map_error_code)?;
+        let out = decompress_all_with_dict(source, false, self.dictionary.as_ref())
+            .map_err(map_error_code)?;
         if out.len() > destination.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -145,7 +159,8 @@ impl<'a> Decompressor<'a> {
             None => capacity,
         };
         let _out = vec_with_capacity(needed)?;
-        let out = decompress_all(data, false).map_err(map_error_code)?;
+        let out = decompress_all_with_dict(data, false, self.dictionary.as_ref())
+            .map_err(map_error_code)?;
         if out.len() > capacity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -193,6 +208,13 @@ impl<'a> Decompressor<'a> {
     pub fn window_log_max(&mut self, _log_distance: u32) -> io::Result<()> {
         Err(unsupported())
     }
+}
+
+fn validate_raw_dict(dictionary: &[u8]) -> io::Result<()> {
+    // Reuse the encoder-dict validation path: raw content is accepted, a
+    // corrupt full-dict header is rejected.
+    EncoderDictionary::try_new(dictionary, 0)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -566,14 +588,90 @@ mod tests {
     }
 
     #[test]
-    fn with_dictionary_returns_unsupported() {
-        let r = Decompressor::with_dictionary(b"dict");
-        assert!(r.is_err());
+    fn raw_dict_roundtrip_via_public_api() {
+        use crate::bulk::Compressor;
+        use crate::dict::EncoderDictionary;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let mut c = Compressor::with_dictionary(3, dict).unwrap();
+        let frame = c.compress(data).unwrap();
+        let mut d = Decompressor::with_dictionary(dict).unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+        assert!(EncoderDictionary::try_new(dict, 3).is_ok());
     }
 
     #[test]
-    fn set_dictionary_returns_unsupported() {
+    fn full_dict_roundtrip_via_public_api() {
+        use crate::bulk::Compressor;
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let enc = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let dec = DecoderDictionary::try_copy(&bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
+        let frame = c.compress(data).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&dec).unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn mismatching_full_dict_errors() {
+        use crate::bulk::Compressor;
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let enc = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut wrong_bytes = bytes.clone();
+        wrong_bytes[4..8].copy_from_slice(&0x0000_0001u32.to_le_bytes());
+        let wrong_enc = EncoderDictionary::try_copy(&wrong_bytes, 3).unwrap();
+        let wrong_dec = DecoderDictionary::try_copy(&wrong_bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
+        let frame = c.compress(data).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&wrong_dec).unwrap();
+        assert!(d.decompress(&frame, data.len()).is_err());
+        assert!(wrong_enc.level() >= 0);
+    }
+
+    #[test]
+    fn set_dictionary_and_decompress_roundtrip() {
+        use crate::bulk::Compressor;
+        let dict = b"raw dictionary prefix that appears in the data too";
+        let data = b"raw dictionary prefix that appears in the data too";
+        let mut c = Compressor::with_dictionary(3, dict).unwrap();
+        let frame = c.compress(data).unwrap();
         let mut d = Decompressor::new().unwrap();
-        assert!(d.set_dictionary(b"dict").is_err());
+        d.set_dictionary(dict).unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_prepared_dictionary_and_decompress_roundtrip() {
+        use crate::bulk::Compressor;
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let enc = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let dec = DecoderDictionary::try_copy(&bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
+        let frame = c.compress(data).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        d.set_prepared_dictionary(&dec).unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
     }
 }

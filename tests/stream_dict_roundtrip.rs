@@ -194,3 +194,27 @@ fn stream_auto_finish_with_raw_dict_roundtrips_via_on_finish() {
     d.read_to_end(&mut back).unwrap();
     assert_eq!(back, data);
 }
+
+#[test]
+fn try_with_prepared_dictionary_failure_path_is_unreachable_for_valid_dict() {
+    // A DecoderDictionary is fully validated at construction time, so
+    // `try_with_prepared_dictionary` cannot fail through the public API.
+    // zstd-rs's failure path is context-allocation failure of the C DCtx,
+    // which is not reproducible in rustdz (no allocation-failure injection).
+    let dict = train_dict(b'z', 1024);
+    let decoder_dict = DecoderDictionary::try_copy(&dict).unwrap();
+    let compressed = b"payload";
+    let result = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
+    let decoder = result.expect("valid prepared dict must be accepted");
+    assert_eq!(*decoder.get_ref(), compressed);
+}
+
+#[test]
+fn try_with_prepared_dictionary_preserves_reader_for_raw_prepared_dict() {
+    // Raw-content prepared dict: accepted, reader preserved.
+    let decoder_dict = DecoderDictionary::try_copy(b"raw prepared dict").unwrap();
+    let compressed = b"payload";
+    let result = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
+    let decoder = result.expect("raw prepared dict must be accepted");
+    assert_eq!(*decoder.get_ref(), compressed);
+}

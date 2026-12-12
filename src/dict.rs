@@ -331,7 +331,6 @@ use crate::compress::sequences::{llcode, mlcode, ofcode};
 /// `ZDICT_countEStats` accumulators. Not public — consumed by 4.1.3.2.
 // offcodeMax is not known yet (no dictBufferSize), so counts are kept raw;
 // 4.1.3.2 will truncate to highbit32(dictBufferSize + 128KB).
-#[expect(dead_code, reason = "scaffold — consumed by 4.1.3.2 (entropy tables)")]
 #[derive(Debug, Clone)]
 struct TrainingStats {
     count_lit: [u32; 256],
@@ -341,7 +340,10 @@ struct TrainingStats {
     rep_offset: [u32; MAX_REPOFFSET],
 }
 
-#[expect(dead_code, reason = "scaffold — consumed by 4.1.3.2 (entropy tables)")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "scaffold — consumed by 4.1.3.2 (entropy tables)")
+)]
 impl TrainingStats {
     const fn new() -> Self {
         let mut rep_offset = [0u32; MAX_REPOFFSET];
@@ -446,6 +448,201 @@ impl TrainingStats {
 
     fn lit_length_total(&self) -> u64 {
         self.lit_length_count.iter().map(|&c| u64::from(c)).sum()
+    }
+}
+
+// --- Entropy tables (Phase 4.1.3.2) ---
+
+use crate::compress::fse::{normalize_count, write_ncount_body};
+use crate::compress::huffman::{build_table, write_header};
+
+// C `zdict.c`: HBUFFSIZE — the bound for the header buffer (entropy tables + rep values).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+const HEADER_MAX_SIZE: usize = 256;
+// C `OffFSELog` / `MLFSELog` / `LLFSELog`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+const OFFLOG_INIT: u8 = 8;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+const MLLOG_INIT: u8 = 9;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+const LLLOG_INIT: u8 = 9;
+
+/// Writes the entropy tables (Huffman literals + FSE offcode/matchLength/litLength +
+/// 12-byte repStartValue) into `out`, mirroring C `ZDICT_analyzeEntropy`.
+///
+/// `offcode_max` is the truncated offcode range (highbit32(dictBufferSize + 128KB)).
+/// Returns the number of bytes written.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+fn write_entropy_tables(
+    stats: &TrainingStats,
+    offcode_max: u8,
+    out: &mut Vec<u8>,
+) -> io::Result<usize> {
+    if usize::from(offcode_max) > MAX_OFFCODE {
+        return Err(invalid_dictionary());
+    }
+
+    // --- Huffman literals (C: HUF_buildCTable_wksp + flatLit fallback) ---
+    let mut count_lit = stats.count_lit;
+    let mut table = build_table(&count_lit, 11)?;
+    if table.max_bits() == 8 {
+        // Not compressible — replace distribution with the fake mostly-flat one.
+        count_lit = zdict_flat_lit();
+        table = build_table(&count_lit, 11)?;
+    }
+
+    // --- FSE normalize ×3 (C: FSE_normalizeCount, useLowProbCount=1) ---
+    let offcode_max = usize::from(offcode_max);
+    let off_total: u32 = stats.offcode_count[..=offcode_max].iter().sum();
+    let off_norm = normalize_count(
+        &stats.offcode_count,
+        offcode_max,
+        off_total,
+        OFFLOG_INIT,
+        true,
+    )?;
+    let ml_total: u32 = stats.match_length_count.iter().sum();
+    let ml_norm = normalize_count(
+        &stats.match_length_count,
+        MAX_ML,
+        ml_total,
+        MLLOG_INIT,
+        true,
+    )?;
+    let ll_total: u32 = stats.lit_length_count.iter().sum();
+    let ll_norm = normalize_count(&stats.lit_length_count, MAX_LL, ll_total, LLLOG_INIT, true)?;
+
+    // --- Write (C: HUF_writeCTable_wksp + FSE_writeNCount ×3) ---
+    let mut bytes = Vec::new();
+    let huff_bytes = write_header(&table, HEADER_MAX_SIZE)?;
+    bytes.extend_from_slice(&huff_bytes);
+
+    // Entries beyond offcode_max are absent from the normalized table (writeNCount
+    // writes the full OFFCODE_MAX range, mirroring C's FSE_writeNCount).
+    let mut off_write = vec![0i16; MAX_OFFCODE + 1];
+    off_write[..=offcode_max].copy_from_slice(&off_norm);
+    let off_bytes = write_ncount_body(&off_write, MAX_OFFCODE, OFFLOG_INIT)?;
+    bytes.extend_from_slice(&off_bytes);
+
+    let ml_bytes = write_ncount_body(&ml_norm, MAX_ML, MLLOG_INIT)?;
+    bytes.extend_from_slice(&ml_bytes);
+
+    let ll_bytes = write_ncount_body(&ll_norm, MAX_LL, LLLOG_INIT)?;
+    bytes.extend_from_slice(&ll_bytes);
+
+    // --- Rep offsets: 12-byte repStartValue (C: repStartValue[0,1,2] = 1,4,8) ---
+    for v in REP_START_VALUE {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+
+    if bytes.len() > HEADER_MAX_SIZE {
+        return Err(invalid_dictionary());
+    }
+    out.clear();
+    out.extend_from_slice(&bytes);
+    Ok(bytes.len())
+}
+
+/// Fake CC table distribution per C `ZDICT_flatLit`: [4, 2...2], with 253/254 = 1.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+const fn zdict_flat_lit() -> [u32; 256] {
+    let mut count_lit = [2u32; 256];
+    count_lit[0] = 4;
+    count_lit[253] = 1;
+    count_lit[254] = 1;
+    count_lit
+}
+
+// C `repStartValue` — written to the dict regardless of bestRepOffset.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by 4.1.3.3 (header assembly)")
+)]
+const REP_START_VALUE: [u32; 3] = [1, 4, 8];
+
+#[cfg(test)]
+mod entropy_tables_tests {
+    use super::*;
+
+    fn synthetic_stats() -> TrainingStats {
+        let mut stats = TrainingStats::new();
+        stats.count_lit[b'a' as usize] = 40;
+        stats.count_lit[b'b' as usize] = 30;
+        stats.count_lit[b'c' as usize] = 20;
+        stats.count_lit[b'd' as usize] = 10;
+        stats.offcode_count[0] = 25;
+        stats.offcode_count[1] = 20;
+        stats.offcode_count[2] = 15;
+        stats.offcode_count[3] = 10;
+        stats.offcode_count[4] = 5;
+        stats.match_length_count[0] = 30;
+        stats.match_length_count[1] = 25;
+        stats.match_length_count[2] = 20;
+        stats.lit_length_count[0] = 35;
+        stats.lit_length_count[1] = 30;
+        stats.lit_length_count[2] = 25;
+        stats
+    }
+
+    #[test]
+    fn entropy_tables_written_for_synthetic_stats() {
+        let stats = synthetic_stats();
+        let mut out = Vec::new();
+        let len = write_entropy_tables(&stats, 4, &mut out).expect("tables should build");
+        assert!(len > 0);
+        assert_eq!(out.len(), len);
+        assert!(len <= HEADER_MAX_SIZE);
+        // Last 12 bytes are repStartValue (1, 4, 8).
+        let n = out.len();
+        assert_eq!(
+            u32::from_le_bytes([out[n - 12], out[n - 11], out[n - 10], out[n - 9]]),
+            1
+        );
+        assert_eq!(
+            u32::from_le_bytes([out[n - 8], out[n - 7], out[n - 6], out[n - 5]]),
+            4
+        );
+        assert_eq!(
+            u32::from_le_bytes([out[n - 4], out[n - 3], out[n - 2], out[n - 1]]),
+            8
+        );
+    }
+
+    #[test]
+    fn entropy_tables_error_on_empty_stats() {
+        let mut stats = TrainingStats::new();
+        // Zero out every count — no symbols present.
+        stats.count_lit.fill(0);
+        stats.offcode_count.fill(0);
+        stats.match_length_count.fill(0);
+        stats.lit_length_count.fill(0);
+        let mut out = Vec::new();
+        assert!(write_entropy_tables(&stats, 4, &mut out).is_err());
+    }
+
+    #[test]
+    fn entropy_tables_reject_offcode_max_too_large() {
+        let stats = synthetic_stats();
+        let mut out = Vec::new();
+        assert!(write_entropy_tables(&stats, 31, &mut out).is_err());
     }
 }
 

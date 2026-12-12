@@ -503,6 +503,15 @@ impl HuffmanTable {
         &self.weights
     }
 
+    /// Exact maximum nbBits of the tree after clamping (tableLog).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by 4.1.3.2 (entropy tables)")
+    )]
+    pub(crate) const fn max_bits(&self) -> u8 {
+        self.max_bits
+    }
+
     /// Max symbol index with a present weight (C: maxSymbolValue).
     pub(crate) fn max_symbol_value(&self) -> Option<usize> {
         self.weights.iter().rposition(|&w| w > 0)

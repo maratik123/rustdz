@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::io_map::{create_dict_context, unsupported};
+use crate::io_map::create_dict_context;
 
 const ZSTD_MAGIC_DICTIONARY: u32 = 0xEC30_A437;
 
@@ -45,25 +45,37 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
 }
 
 /// Internal dictionary bytes: either a copy or a borrow.
-#[expect(dead_code, reason = "scaffold types used once Phase 4.1.2 lands")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
+)]
 enum DictBytes<'a> {
     Owned(Vec<u8>),
     Borrowed(&'a [u8]),
 }
 
 /// Internal repr of a prepared dictionary. Not public.
-#[expect(dead_code, reason = "scaffold fields used once Phase 4.1.2 lands")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
+)]
 struct DictInner<'a> {
     bytes: DictBytes<'a>,
     full_magic: bool,
     dict_id: u32,
 }
 
-/// Prepared dictionary for compression. Scaffold — not implemented yet.
+/// Prepared dictionary for compression.
 pub struct EncoderDictionary<'a> {
-    #[expect(dead_code, reason = "scaffold fields used once Phase 4 lands")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
+    )]
     inner: DictInner<'a>,
-    #[expect(dead_code, reason = "scaffold fields used once Phase 4 lands")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
+    )]
     level: i32,
 }
 
@@ -74,14 +86,18 @@ impl EncoderDictionary<'static> {
     ///
     /// # Panics
     ///
-    /// Panics because the dictionary is not implemented yet.
+    /// If zstd cannot load the dictionary - for instance, it starts with the
+    /// dictionary magic number but its header is corrupt. Use
+    /// [`EncoderDictionary::try_copy`] for a dictionary you did not make
+    /// yourself.
     #[expect(
         clippy::expect_used,
         reason = "compatibility layer: panic-version of try_copy, mirrors zstd-rs"
     )]
     #[must_use]
     pub fn copy(dictionary: &[u8], level: i32) -> Self {
-        Self::try_copy(dictionary, level).expect("dictionary is not implemented yet")
+        Self::try_copy(dictionary, level)
+            .expect("zstd returned null pointer when creating dict")
     }
 
     /// Creates a prepared dictionary for compression, or an error if zstd
@@ -91,12 +107,17 @@ impl EncoderDictionary<'static> {
     ///
     /// # Errors
     ///
-    /// Returns an error if zstd cannot load the dictionary, or if the
-    /// dictionary is not implemented yet.
+    /// Returns an error if zstd cannot load the dictionary.
     pub fn try_copy(dictionary: &[u8], level: i32) -> io::Result<Self> {
-        let _ = validate(dictionary)?;
-        let _ = level;
-        Err(unsupported())
+        let info = validate(dictionary)?;
+        Ok(Self {
+            inner: DictInner {
+                bytes: DictBytes::Owned(dictionary.to_vec()),
+                full_magic: info.full_magic,
+                dict_id: info.dict_id,
+            },
+            level,
+        })
     }
 }
 
@@ -106,14 +127,17 @@ impl<'a> EncoderDictionary<'a> {
     ///
     /// # Panics
     ///
-    /// Panics because the dictionary is not implemented yet.
+    /// If zstd cannot load the dictionary - for instance, it starts with the
+    /// dictionary magic number but its header is corrupt. Use
+    /// [`EncoderDictionary::try_new`] for a dictionary you did not make
+    /// yourself.
     #[expect(
         clippy::expect_used,
         reason = "compatibility layer: panic-version of try_new, mirrors zstd-rs"
     )]
     #[must_use]
     pub fn new(dictionary: &'a [u8], level: i32) -> Self {
-        Self::try_new(dictionary, level).expect("dictionary is not implemented yet")
+        Self::try_new(dictionary, level).expect("zstd returned null pointer")
     }
 
     /// Creates a prepared dictionary for compression, referencing `dictionary`
@@ -121,18 +145,26 @@ impl<'a> EncoderDictionary<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error if zstd cannot load the dictionary, or if the
-    /// dictionary is not implemented yet.
+    /// Returns an error if zstd cannot load the dictionary.
     pub fn try_new(dictionary: &'a [u8], level: i32) -> io::Result<Self> {
-        let _ = validate(dictionary)?;
-        let _ = level;
-        Err(unsupported())
+        let info = validate(dictionary)?;
+        Ok(Self {
+            inner: DictInner {
+                bytes: DictBytes::Borrowed(dictionary),
+                full_magic: info.full_magic,
+                dict_id: info.dict_id,
+            },
+            level,
+        })
     }
 }
 
-/// Prepared dictionary for decompression. Scaffold — not implemented yet.
+/// Prepared dictionary for decompression.
 pub struct DecoderDictionary<'a> {
-    #[expect(dead_code, reason = "scaffold fields used once Phase 4 lands")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
+    )]
     inner: DictInner<'a>,
 }
 
@@ -143,14 +175,18 @@ impl DecoderDictionary<'static> {
     ///
     /// # Panics
     ///
-    /// Panics because the dictionary is not implemented yet.
+    /// If zstd cannot load the dictionary - for instance, it starts with the
+    /// dictionary magic number but its header is corrupt. Use
+    /// [`DecoderDictionary::try_copy`] for a dictionary you did not make
+    /// yourself.
     #[expect(
         clippy::expect_used,
         reason = "compatibility layer: panic-version of try_copy, mirrors zstd-rs"
     )]
     #[must_use]
     pub fn copy(dictionary: &[u8]) -> Self {
-        Self::try_copy(dictionary).expect("dictionary is not implemented yet")
+        Self::try_copy(dictionary)
+            .expect("zstd returned null pointer when creating dict")
     }
 
     /// Creates a prepared dictionary for decompression, or an error if zstd
@@ -160,11 +196,16 @@ impl DecoderDictionary<'static> {
     ///
     /// # Errors
     ///
-    /// Returns an error if zstd cannot load the dictionary, or if the
-    /// dictionary is not implemented yet.
+    /// Returns an error if zstd cannot load the dictionary.
     pub fn try_copy(dictionary: &[u8]) -> io::Result<Self> {
-        let _ = validate(dictionary)?;
-        Err(unsupported())
+        let info = validate(dictionary)?;
+        Ok(Self {
+            inner: DictInner {
+                bytes: DictBytes::Owned(dictionary.to_vec()),
+                full_magic: info.full_magic,
+                dict_id: info.dict_id,
+            },
+        })
     }
 }
 
@@ -174,14 +215,15 @@ impl<'a> DecoderDictionary<'a> {
     ///
     /// # Panics
     ///
-    /// Panics because the dictionary is not implemented yet.
+    /// If zstd cannot load the dictionary. Use [`DecoderDictionary::try_new`]
+    /// for a dictionary you did not make yourself.
     #[expect(
         clippy::expect_used,
         reason = "compatibility layer: panic-version of try_new, mirrors zstd-rs"
     )]
     #[must_use]
     pub fn new(dict: &'a [u8]) -> Self {
-        Self::try_new(dict).expect("dictionary is not implemented yet")
+        Self::try_new(dict).expect("zstd returned null pointer")
     }
 
     /// Creates a prepared dictionary for decompression, referencing `dict`
@@ -189,11 +231,16 @@ impl<'a> DecoderDictionary<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error if zstd cannot load the dictionary, or if the
-    /// dictionary is not implemented yet.
+    /// Returns an error if zstd cannot load the dictionary.
     pub fn try_new(dict: &'a [u8]) -> io::Result<Self> {
-        let _ = validate(dict)?;
-        Err(unsupported())
+        let info = validate(dict)?;
+        Ok(Self {
+            inner: DictInner {
+                bytes: DictBytes::Borrowed(dict),
+                full_magic: info.full_magic,
+                dict_id: info.dict_id,
+            },
+        })
     }
 }
 
@@ -524,6 +571,79 @@ mod tests {
         let info = validate(&dict).expect("non-magic content should parse as rawContent");
         assert!(!info.full_magic);
         assert_eq!(info.dict_id, 0);
+    }
+
+    #[test]
+    fn encoder_try_copy_accepts_raw_content() {
+        let dict = EncoderDictionary::try_copy(b"raw content", 3).expect("raw content should be valid");
+        assert!(!dict.inner.full_magic);
+        assert_eq!(dict.inner.dict_id, 0);
+        assert_eq!(dict.level, 3);
+        match &dict.inner.bytes {
+            DictBytes::Owned(b) => assert_eq!(b.as_slice(), b"raw content"),
+            _ => panic!("copy variant must own bytes"),
+        }
+    }
+
+    #[test]
+    fn decoder_try_copy_accepts_raw_content() {
+        let dict = DecoderDictionary::try_copy(b"raw content").expect("raw content should be valid");
+        assert!(!dict.inner.full_magic);
+        match &dict.inner.bytes {
+            DictBytes::Owned(b) => assert_eq!(b.as_slice(), b"raw content"),
+            _ => panic!("copy variant must own bytes"),
+        }
+    }
+
+    #[test]
+    fn encoder_try_new_borrows_bytes() {
+        let content = synthetic_full_dict(0x42);
+        let dict = EncoderDictionary::try_new(&content, 1).expect("full dict should be valid");
+        assert!(dict.inner.full_magic);
+        assert_eq!(dict.inner.dict_id, 0x42);
+        match &dict.inner.bytes {
+            DictBytes::Borrowed(b) => assert_eq!(*b, content.as_slice()),
+            _ => panic!("new variant must borrow bytes"),
+        }
+    }
+
+    #[test]
+    fn decoder_try_new_borrows_bytes() {
+        let content = synthetic_full_dict(0x42);
+        let dict = DecoderDictionary::try_new(&content).expect("full dict should be valid");
+        assert!(dict.inner.full_magic);
+        match &dict.inner.bytes {
+            DictBytes::Borrowed(b) => assert_eq!(*b, content.as_slice()),
+            _ => panic!("new variant must borrow bytes"),
+        }
+    }
+
+    #[test]
+    fn encoder_copy_is_owned_and_static() {
+        let content = synthetic_full_dict(0x42);
+        let dict: EncoderDictionary<'static> = EncoderDictionary::copy(&content, 3);
+        match &dict.inner.bytes {
+            DictBytes::Owned(b) => assert_eq!(b.as_slice(), content.as_slice()),
+            _ => panic!("copy variant must own bytes"),
+        }
+    }
+
+    #[test]
+    fn encoder_try_copy_rejects_corrupt_header() {
+        let dict = ZSTD_MAGIC_DICTIONARY.to_le_bytes().to_vec();
+        let Err(err) = EncoderDictionary::try_copy(&dict, 3) else {
+            panic!("corrupt header must error");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn decoder_try_new_rejects_corrupt_header() {
+        let dict = ZSTD_MAGIC_DICTIONARY.to_le_bytes().to_vec();
+        let Err(err) = DecoderDictionary::try_new(&dict) else {
+            panic!("corrupt header must error");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

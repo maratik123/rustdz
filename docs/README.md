@@ -3,6 +3,7 @@
 - `plan.md` — goals, structure, status.
 - `conventions.md` — lints, product-code rules, verification.
 - `roadmap.md` — phased plan (Phase 1–6).
+- `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
 
 ## Status
 

@@ -18,7 +18,7 @@
 
 ## Status
 
-Phase 1 (Foundation) done; Phase 2 (Decompression) done (2.1–2.4). Phase 3 (Compression) done. See `docs/conventions.md` for lints, product-code rules and verification.
+Phase 1 (Foundation) done; Phase 2 (Decompression) done (2.1–2.4). Phase 3 (Compression) done. Phase 4 (Dictionary API) planned — see `docs/4-dictionary.md`. See `docs/conventions.md` for lints, product-code rules and verification.
 
 ## Public API notes
 

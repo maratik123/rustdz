@@ -1,6 +1,6 @@
 # 4 — dictionary API
 
-Статус: planned
+Статус: done
 
 ## Цель
 
@@ -8,9 +8,9 @@
 
 ## Чеклист
 
-- [ ] 4.1 — dict implementation ([4.1-dict-api.md](4.1-dict-api.md))
-- [ ] 4.2 — integration with compress/decompress ([4.2-dict-integration.md](4.2-dict-integration.md))
-- [ ] 4.3 — port tests ([4.3-tests.md](4.3-tests.md))
+- [x] 4.1 — dict implementation ([4.1-dict-api.md](4.1-dict-api.md))
+- [x] 4.2 — integration with compress/decompress ([4.2-dict-integration.md](4.2-dict-integration.md))
+- [x] 4.3 — port tests ([4.3-tests.md](4.3-tests.md))
 
 ## DoD
 

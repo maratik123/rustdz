@@ -18,15 +18,15 @@
 
 ## Status
 
-Phase 1 (Foundation) done; Phase 2 (Decompression) done (2.1–2.4). Phase 3 (Compression) done. Phase 4 (Dictionary API) planned — see `docs/4-dictionary.md`. See `docs/conventions.md` for lints, product-code rules and verification.
+Phase 1 (Foundation) done; Phase 2 (Decompression) done (2.1–2.4). Phase 3 (Compression) done. Phase 4 (Dictionary API) done — see `docs/4-dictionary.md`. See `docs/conventions.md` for lints, product-code rules and verification.
 
 ## Public API notes
 
 - `decompress` and `format` are public modules (adopted API, not hidden);
   `bulk` and `stream` expose the supported high-level entry points
   (`bulk::decompress`, `bulk::Decompressor`, `stream::read::Decoder`).
-- `compress_bound` and `compression_level_range()` are documented scaffolds
-  (Phase 3) — public for API parity with `zstd`, not yet functional.
+- `compress_bound` and `compression_level_range()` are implemented (Phase 3) —
+  public for API parity with `zstd`.
 - RFC 9659 (HTTP "zstd" content coding) requires decoders to support Window_Size
   up to and including 8 MB; rustdz does not enforce this by default (Phase 5).
   Callers implementing HTTP zstd content coding should enforce the 8 MB ceiling.

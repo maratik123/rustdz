@@ -30,7 +30,7 @@ DoD: valid frames decode; round-trip with known vectors.
 
 ([Phase 3](3-compression.md))
 
-- [x] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md)) — done (3.1.1–3.1.10; 10/10 byte-exact fixtures via internal core, 10/10 decompress, 8/10 via public bulk::compress)
+- [x] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md)) — done (3.1.1–3.1.10; 10/10 byte-exact via internal core `encode_frame`, 10/10 decompress against golden fixtures, 8/10 via public `bulk::compress` — multi-block w14/w17 skipped, see 3.1.10)
 - [x] `compress bulk API` — `compress`, `Compressor`, `compress_bound`, `compression_level_range()`, `DEFAULT_COMPRESSION_LEVEL` ([3.2-compress-bulk.md](3.2-compress-bulk.md))
 - [x] `compress stream write side` — `Encoder`/`AutoFinishEncoder`/`AutoFlushDecoder`, перенос stub из read side ([3.3-compress-stream.md](3.3-compress-stream.md))
 - [x] Port tests for compression (compress → decompress round-trip; empty-frame round-trip) ([3.4-tests.md](3.4-tests.md)). Round-trip tests deferred from 2.2 (compression not yet implemented).
@@ -39,10 +39,10 @@ DoD: compress → decompress round-trip.
 
 ## Phase 4: Dictionary API
 
-- [ ] `dict` — dictionary compression/decompression ([4-dictionary.md](4-dictionary.md))
-  - [ ] 4.1 — dict implementation ([4.1-dict-api.md](4.1-dict-api.md))
+- [x] `dict` — dictionary compression/decompression ([4-dictionary.md](4-dictionary.md))
+  - [x] 4.1 — dict implementation ([4.1-dict-api.md](4.1-dict-api.md))
   - [x] 4.2 — integration with compress/decompress ([4.2-dict-integration.md](4.2-dict-integration.md))
-  - [ ] 4.3 — tests ([4.3-tests.md](4.3-tests.md))
+  - [x] 4.3 — tests ([4.3-tests.md](4.3-tests.md))
 
 DoD: compress/decompress with dictionary.
 

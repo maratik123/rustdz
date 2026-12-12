@@ -1,4 +1,11 @@
-//! Long distance matching (Phase 5) — port of `zstd_ldm.c` gear hash helpers.
+//! Long distance matching (Phase 5) — port of `zstd_ldm.c` gear hash helpers
+//! and of the `ZSTD_optLdm_*` helpers from `zstd_opt.c` (5.6.1.1 / 5.6.1.2).
+//! No enablement yet — see docs/5.6.1.3.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "seq store positions and lengths are window-relative and fit in u32"
+)]
 
 use xxhash_rust::xxh64::xxh64;
 
@@ -432,6 +439,166 @@ pub(crate) fn fill_hash_table(
     }
 }
 
+// Mirrors C `ZSTD_optLdm_t` / `ZSTD_optLdm_skipRawSeqStoreBytes` /
+// `ZSTD_opt_getNextMatchAndUpdateSeqStore` / `ZSTD_optLdm_maybeAddMatch` /
+// `ZSTD_optLdm_processMatchCandidate` (`zstd_opt.c`, noDict).
+
+#[derive(Clone)]
+pub(crate) struct RawSeq {
+    pub(crate) offset: u32,
+    pub(crate) lit_length: u32,
+    pub(crate) match_length: u32,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct RawSeqStore {
+    pub(crate) seq: Vec<RawSeq>,
+    pub(crate) pos: usize,
+    pub(crate) pos_in_sequence: usize,
+}
+
+pub(crate) struct OptLdm {
+    pub(crate) seq_store: RawSeqStore,
+    pub(crate) start_pos_in_block: u32,
+    pub(crate) end_pos_in_block: u32,
+    pub(crate) offset: u32,
+}
+
+impl OptLdm {
+    pub(crate) fn new() -> Self {
+        Self {
+            seq_store: RawSeqStore::default(),
+            start_pos_in_block: u32::MAX,
+            end_pos_in_block: u32::MAX,
+            offset: 0,
+        }
+    }
+}
+
+const fn offset_to_offbase(offset: u32) -> u32 {
+    offset + crate::compress::greedy::REP_NUM
+}
+
+/// Mirrors C `ZSTD_optLdm_skipRawSeqStoreBytes`.
+pub(crate) fn opt_ldm_skip_raw_seq_store_bytes(store: &mut RawSeqStore, nb_bytes: usize) {
+    let mut curr_pos = (store.pos_in_sequence + nb_bytes) as u32;
+    while curr_pos > 0 && store.pos < store.seq.len() {
+        let curr_seq = &store.seq[store.pos];
+        let total = curr_seq.lit_length + curr_seq.match_length;
+        if curr_pos >= total {
+            curr_pos -= total;
+            store.pos += 1;
+        } else {
+            store.pos_in_sequence = curr_pos as usize;
+            break;
+        }
+    }
+    if curr_pos == 0 || store.pos >= store.seq.len() {
+        store.pos_in_sequence = 0;
+    }
+}
+
+/// Mirrors C `ZSTD_opt_getNextMatchAndUpdateSeqStore`.
+pub(crate) fn opt_get_next_match_and_update_seq_store(
+    opt_ldm: &mut OptLdm,
+    curr_pos_in_block: u32,
+    block_bytes_remaining: u32,
+) {
+    let size = opt_ldm.seq_store.seq.len();
+    if size == 0 || opt_ldm.seq_store.pos >= size {
+        opt_ldm.start_pos_in_block = u32::MAX;
+        opt_ldm.end_pos_in_block = u32::MAX;
+        return;
+    }
+    let curr_seq = &opt_ldm.seq_store.seq[opt_ldm.seq_store.pos];
+    let curr_block_end_pos = curr_pos_in_block + block_bytes_remaining;
+    let literals_bytes_remaining = curr_seq
+        .lit_length
+        .saturating_sub(opt_ldm.seq_store.pos_in_sequence as u32);
+    let match_bytes_remaining = if literals_bytes_remaining == 0 {
+        curr_seq.match_length - (opt_ldm.seq_store.pos_in_sequence as u32 - curr_seq.lit_length)
+    } else {
+        curr_seq.match_length
+    };
+
+    if literals_bytes_remaining >= block_bytes_remaining {
+        opt_ldm.start_pos_in_block = u32::MAX;
+        opt_ldm.end_pos_in_block = u32::MAX;
+        opt_ldm_skip_raw_seq_store_bytes(&mut opt_ldm.seq_store, block_bytes_remaining as usize);
+        return;
+    }
+
+    opt_ldm.start_pos_in_block = curr_pos_in_block + literals_bytes_remaining;
+    opt_ldm.end_pos_in_block = opt_ldm.start_pos_in_block + match_bytes_remaining;
+    opt_ldm.offset = curr_seq.offset;
+
+    if opt_ldm.end_pos_in_block > curr_block_end_pos {
+        opt_ldm.end_pos_in_block = curr_block_end_pos;
+        opt_ldm_skip_raw_seq_store_bytes(
+            &mut opt_ldm.seq_store,
+            (curr_block_end_pos - curr_pos_in_block) as usize,
+        );
+    } else {
+        opt_ldm_skip_raw_seq_store_bytes(
+            &mut opt_ldm.seq_store,
+            (literals_bytes_remaining + match_bytes_remaining) as usize,
+        );
+    }
+}
+
+/// Mirrors C `ZSTD_optLdm_maybeAddMatch`.
+pub(crate) fn opt_ldm_maybe_add_match(
+    matches: &mut Vec<Match>,
+    opt_ldm: &OptLdm,
+    curr_pos_in_block: u32,
+    min_match: u32,
+) {
+    use super::btopt_price::ZSTD_OPT_NUM;
+    let pos_diff = curr_pos_in_block - opt_ldm.start_pos_in_block;
+    let candidate_match_length = opt_ldm.end_pos_in_block - opt_ldm.start_pos_in_block - pos_diff;
+
+    if curr_pos_in_block < opt_ldm.start_pos_in_block
+        || curr_pos_in_block >= opt_ldm.end_pos_in_block
+        || candidate_match_length < min_match
+    {
+        return;
+    }
+
+    if matches.is_empty()
+        || (candidate_match_length > matches[matches.len() - 1].len && matches.len() < ZSTD_OPT_NUM)
+    {
+        let candidate_off_base = offset_to_offbase(opt_ldm.offset);
+        matches.push(Match {
+            off: candidate_off_base,
+            len: candidate_match_length,
+        });
+    }
+}
+
+/// Mirrors C `ZSTD_optLdm_processMatchCandidate`.
+pub(crate) fn opt_ldm_process_match_candidate(
+    opt_ldm: &mut OptLdm,
+    matches: &mut Vec<Match>,
+    curr_pos_in_block: u32,
+    remaining_bytes: u32,
+    min_match: u32,
+) {
+    if opt_ldm.seq_store.seq.is_empty() || opt_ldm.seq_store.pos >= opt_ldm.seq_store.seq.len() {
+        return;
+    }
+
+    if curr_pos_in_block >= opt_ldm.end_pos_in_block {
+        if curr_pos_in_block > opt_ldm.end_pos_in_block {
+            let pos_overshoot = curr_pos_in_block - opt_ldm.end_pos_in_block;
+            opt_ldm_skip_raw_seq_store_bytes(&mut opt_ldm.seq_store, pos_overshoot as usize);
+        }
+        opt_get_next_match_and_update_seq_store(opt_ldm, curr_pos_in_block, remaining_bytes);
+    }
+    opt_ldm_maybe_add_match(matches, opt_ldm, curr_pos_in_block, min_match);
+}
+
+use super::btopt_price::Match;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,5 +739,187 @@ mod tests {
         assert_eq!(total, 1);
         let actual_hash = (xxh64(&data[115..179], 0) & ((1u64 << 4) - 1)) as usize;
         assert_eq!(state.bucket_offsets[actual_hash], 1);
+    }
+
+    // ---- optLdm helpers (5.6.1.2) ----
+
+    fn make_store(seqs: Vec<RawSeq>) -> RawSeqStore {
+        RawSeqStore {
+            seq: seqs,
+            pos: 0,
+            pos_in_sequence: 0,
+        }
+    }
+
+    #[test]
+    fn skip_raw_seq_store_bytes_advances_pos_and_pos_in_sequence() {
+        let mut store = make_store(vec![
+            RawSeq {
+                offset: 5,
+                lit_length: 2,
+                match_length: 3,
+            },
+            RawSeq {
+                offset: 7,
+                lit_length: 1,
+                match_length: 4,
+            },
+        ]);
+        // total of first seq = 5; skip 3 (within first seq)
+        opt_ldm_skip_raw_seq_store_bytes(&mut store, 3);
+        assert_eq!(store.pos, 0);
+        assert_eq!(store.pos_in_sequence, 3);
+        // skip 3 more -> total 6; first seq exhausted, pos advances to 1
+        opt_ldm_skip_raw_seq_store_bytes(&mut store, 3);
+        assert_eq!(store.pos, 1);
+        assert_eq!(store.pos_in_sequence, 1);
+        // skip 5 more -> total 6 in first seq done, second seq (total 5) exhausted
+        opt_ldm_skip_raw_seq_store_bytes(&mut store, 5);
+        assert_eq!(store.pos, 2);
+        assert_eq!(store.pos_in_sequence, 0);
+    }
+
+    #[test]
+    fn opt_get_next_match_sets_range_and_offset() {
+        let mut opt_ldm = OptLdm {
+            seq_store: make_store(vec![RawSeq {
+                offset: 5,
+                lit_length: 2,
+                match_length: 3,
+            }]),
+            ..OptLdm::new()
+        };
+        opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 100);
+        assert_eq!(opt_ldm.start_pos_in_block, 12); // 10 + 2 literals
+        assert_eq!(opt_ldm.end_pos_in_block, 15); // + 3 match
+        assert_eq!(opt_ldm.offset, 5);
+        // store advanced by 5
+        assert_eq!(opt_ldm.seq_store.pos, 1);
+        assert_eq!(opt_ldm.seq_store.pos_in_sequence, 0);
+    }
+
+    #[test]
+    fn opt_get_next_match_clamps_end_at_block_end() {
+        let mut opt_ldm = OptLdm {
+            seq_store: make_store(vec![RawSeq {
+                offset: 5,
+                lit_length: 2,
+                match_length: 3,
+            }]),
+            ..OptLdm::new()
+        };
+        // block ends at 13; literals 2 -> start 12, match 3 -> end 15, clamped to 13
+        opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 3);
+        assert_eq!(opt_ldm.start_pos_in_block, 12);
+        assert_eq!(opt_ldm.end_pos_in_block, 13);
+        assert_eq!(opt_ldm.offset, 5);
+    }
+
+    #[test]
+    fn opt_get_next_match_returns_max_when_literals_exceed_remaining() {
+        let mut opt_ldm = OptLdm {
+            seq_store: make_store(vec![RawSeq {
+                offset: 5,
+                lit_length: 2,
+                match_length: 3,
+            }]),
+            ..OptLdm::new()
+        };
+        // only 1 byte remaining; literals needed = 2 -> no ldm
+        opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 1);
+        assert_eq!(opt_ldm.start_pos_in_block, u32::MAX);
+        assert_eq!(opt_ldm.end_pos_in_block, u32::MAX);
+    }
+
+    #[test]
+    fn opt_get_next_match_empty_store_sets_max() {
+        let mut opt_ldm = OptLdm::new();
+        opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 100);
+        assert_eq!(opt_ldm.start_pos_in_block, u32::MAX);
+        assert_eq!(opt_ldm.end_pos_in_block, u32::MAX);
+    }
+
+    #[test]
+    fn maybe_add_match_adds_valid_candidate() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 20,
+            offset: 7,
+        };
+        let mut matches = Vec::new();
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].off, 7 + 3); // OFFSET_TO_OFFBASE
+        assert_eq!(matches[0].len, 20 - 10 - (11 - 10)); // end - start - posDiff = 10 - 1 = 9
+    }
+
+    #[test]
+    fn maybe_add_match_rejects_too_short_candidate() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 14,
+            offset: 7,
+        };
+        let mut matches = Vec::new();
+        // currPosInBlock = 10, posDiff = 0, candidate = 4 < minMatch 5 -> reject
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 10, 5);
+        assert_eq!(matches.len(), 0);
+    }
+
+    #[test]
+    fn process_match_candidate_no_op_on_empty_store() {
+        let mut opt_ldm = OptLdm::new();
+        let mut matches = Vec::new();
+        opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 10, 100, 4);
+        assert_eq!(matches.len(), 0);
+    }
+
+    #[test]
+    fn process_match_candidate_adds_match_from_store() {
+        let mut opt_ldm = OptLdm {
+            seq_store: RawSeqStore {
+                seq: vec![RawSeq {
+                    offset: 5,
+                    lit_length: 0,
+                    match_length: 10,
+                }],
+                pos: 0,
+                pos_in_sequence: 0,
+            },
+            start_pos_in_block: 10,
+            end_pos_in_block: 20,
+            offset: 5,
+        };
+        let mut matches = Vec::new();
+        opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 10, 100, 4);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].off, 8); // OFFSET_TO_OFFBASE(5)
+        assert_eq!(matches[0].len, 10);
+    }
+
+    #[test]
+    fn process_match_candidate_skips_overshoot_and_adds_next() {
+        // Store (from a prior getNext): match at block pos 12..20, offBase offset 5.
+        // currPosInBlock = 14 < endPosInBlock -> direct maybeAdd.
+        let mut opt_ldm = OptLdm {
+            seq_store: RawSeqStore {
+                seq: vec![RawSeq {
+                    offset: 5,
+                    lit_length: 0,
+                    match_length: 10,
+                }],
+                pos: 0,
+                pos_in_sequence: 2, // pretend 2 bytes consumed
+            },
+            start_pos_in_block: 12,
+            end_pos_in_block: 20,
+            offset: 5,
+        };
+        let mut matches = Vec::new();
+        opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 14, 100, 4);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].len, 20 - 12 - (14 - 12)); // end - start - posDiff = 8 - 2 = 6
     }
 }

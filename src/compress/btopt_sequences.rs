@@ -26,6 +26,9 @@ use super::btopt_price::{
     Match, OptPriceState, PriceTable, REP_START, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
 };
 use super::greedy::REP_NUM;
+use super::ldm::{
+    OptLdm, opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
+};
 use super::params::CParams;
 use super::sequences::CompressSeq;
 use crate::error::Error;
@@ -127,6 +130,10 @@ fn run_opt(
     state.rescale_freqs(data, opt_level);
     state.set_base_prices(opt_level);
 
+    // seqStore path starts empty (noDict); the optLdm helper consumes it.
+    let mut opt_ldm = OptLdm::new();
+    opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, iend as u32);
+
     let mut sequences = Vec::new();
     let mut literals = Vec::new();
 
@@ -139,17 +146,24 @@ fn run_opt(
         let litlen = (ip - anchor) as u32;
         let ll0 = u32::from(litlen == 0);
         let matches_found = finder.get_all_matches(ip, iend, rep, ll0, min_match, mls);
-        if matches_found.is_empty() {
-            ip += 1;
-            continue;
-        }
-        let matches: Vec<Match> = matches_found
+        let mut matches: Vec<Match> = matches_found
             .into_iter()
             .map(|m| Match {
                 off: m.off,
                 len: m.len,
             })
             .collect();
+        opt_ldm_process_match_candidate(
+            &mut opt_ldm,
+            &mut matches,
+            ip as u32,
+            (iend - ip) as u32,
+            min_match,
+        );
+        if matches.is_empty() {
+            ip += 1;
+            continue;
+        }
 
         // initialize opt[0] (stretch: match with litlen literals before it)
         opt.stretch_mut(0).mlen = 0;
@@ -284,17 +298,24 @@ fn run_opt(
 
             let matches_cur =
                 finder.get_all_matches(inr, iend, opt.stretch(cur).rep, ll0_cur, min_match, mls);
-            if matches_cur.is_empty() {
-                cur += 1;
-                continue;
-            }
-            let matches_cur: Vec<Match> = matches_cur
+            let mut matches_cur: Vec<Match> = matches_cur
                 .into_iter()
                 .map(|m| Match {
                     off: m.off,
                     len: m.len,
                 })
                 .collect();
+            opt_ldm_process_match_candidate(
+                &mut opt_ldm,
+                &mut matches_cur,
+                inr as u32,
+                (iend - inr) as u32,
+                min_match,
+            );
+            if matches_cur.is_empty() {
+                cur += 1;
+                continue;
+            }
 
             let longest_ml = matches_cur[matches_cur.len() - 1].len;
             if longest_ml > sufficient_len

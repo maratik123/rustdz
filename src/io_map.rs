@@ -36,10 +36,6 @@ pub(crate) fn create_stream_context() -> io::Result<()> {
     Err(unsupported())
 }
 
-/// Scaffold — dictionary context creation lands in Phase 4.
-pub(crate) fn create_dict_context() -> io::Result<()> {
-    Err(unsupported())
-}
 
 #[cfg(test)]
 mod tests {

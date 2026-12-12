@@ -2,8 +2,6 @@
 
 use std::io;
 
-use crate::io_map::create_dict_context;
-
 const ZSTD_MAGIC_DICTIONARY: u32 = 0xEC30_A437;
 
 /// Error mirroring zstd-rs `invalid_dictionary()`.
@@ -485,45 +483,105 @@ fn assemble_dict(stats: &TrainingStats, samples: &[&[u8]], max_size: usize) -> i
     Ok(out)
 }
 
-/// Trains a dictionary from multiple samples.
+/// Train a dictionary from multiple samples.
 ///
-/// Scaffold — not implemented yet.
+/// The samples will internally be copied to a single continuous buffer,
+/// so make sure you have enough memory available.
+///
+/// If you need to stretch your system's limits,
+/// [`from_continuous`] directly uses the given slice.
+///
+/// * `samples` is a list of individual samples to train on.
+/// * `max_size` is the maximum size of the dictionary to generate. A buffer of
+///   that size is allocated up front, for zstd to write the dictionary into.
+///
+/// The result is the dictionary data.
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn from_samples<S: AsRef<[u8]>>(_samples: &[S], _max_size: usize) -> io::Result<Vec<u8>> {
-    create_dict_context().map(|()| Vec::new())
+/// Returns an error if the samples are too large to copy together, the
+/// allocation fails, or [`from_continuous`] fails.
+pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> io::Result<Vec<u8>> {
+    // Pre-allocate the entire required size. The samples may overlap (the
+    // same slice given several times), so their total can exceed memory.
+    let total_length = samples
+        .iter()
+        .try_fold(0usize, |total, sample| {
+            total.checked_add(sample.as_ref().len())
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the samples are too large to copy together",
+            )
+        })?;
+
+    let mut data = vec_with_capacity(total_length)?;
+
+    // Copy every sample to a big chunk of memory
+    data.extend(samples.iter().map(AsRef::as_ref).flat_map(|s| s.iter().copied()));
+
+    let sizes: Vec<_> = samples.iter().map(|s| s.as_ref().len()).collect();
+
+    from_continuous(&data, &sizes, max_size)
 }
 
-/// Trains a dictionary from an iterator of samples.
+/// Train a dictionary from an iterator of samples.
 ///
-/// Scaffold — not implemented yet.
+/// Unlike [`from_samples`], this does not require having a list of all samples.
+/// It also allows running into an error when iterating through the samples.
+///
+/// They will still be copied to a continuous array and fed to [`from_continuous`].
+///
+/// * `samples` is an iterator of individual samples to train on.
+/// * `max_size` is the maximum size of the dictionary to generate.
+///
+/// The result is the dictionary data.
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn from_sample_iterator<I, R>(_samples: I, _max_size: usize) -> io::Result<Vec<u8>>
+/// Returns an error if iterating through the samples fails, reading a sample
+/// fails, or [`from_continuous`] fails.
+pub fn from_sample_iterator<I, R>(samples: I, max_size: usize) -> io::Result<Vec<u8>>
 where
     I: IntoIterator<Item = io::Result<R>>,
     R: io::Read,
 {
-    create_dict_context().map(|()| Vec::new())
+    let mut data = Vec::new();
+    let mut sizes = Vec::new();
+
+    for sample in samples {
+        let mut sample = sample?;
+        let len = sample.read_to_end(&mut data)?;
+        sizes.push(len);
+    }
+
+    from_continuous(&data, &sizes, max_size)
 }
 
-/// Trains a dictionary from a list of files.
+/// Train a dictionary from a list of files.
 ///
-/// Scaffold — not implemented yet.
+/// * `filenames` is an iterator of files to load. Each file will be treated as an individual
+///   sample.
+/// * `max_size` is the maximum size of the dictionary to generate.
+///
+/// The result is the dictionary data.
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn from_files<I, P>(_filenames: I, _max_size: usize) -> io::Result<Vec<u8>>
+/// Returns an error if opening a file fails, reading it fails, or
+/// [`from_continuous`] fails.
+pub fn from_files<I, P>(filenames: I, max_size: usize) -> io::Result<Vec<u8>>
 where
     P: AsRef<std::path::Path>,
     I: IntoIterator<Item = P>,
 {
-    create_dict_context().map(|()| Vec::new())
+    from_sample_iterator(
+        filenames
+            .into_iter()
+            .map(|filename| std::fs::File::open(filename)),
+        max_size,
+    )
 }
 
 #[cfg(test)]
@@ -719,6 +777,67 @@ mod tests {
             panic!("huge max_size must error");
         };
         assert_eq!(err.kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    fn from_samples_two_samples_ok() {
+        let sample = b"hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world";
+        let dict = from_samples(&[&sample[..], &sample[..], &sample[..], &sample[..]], 512).expect("four samples should train");
+        let info = validate(&dict).expect("dict should pass validation");
+        assert!(info.full_magic);
+    }
+
+    #[test]
+    fn from_samples_small_samples_errors() {
+        let small = b"ab";
+        let Err(err) = from_samples(&[&small[..]], 256) else {
+            panic!("tiny samples must error");
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn from_sample_iterator_two_reads_ok() {
+        let sample = b"hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world";
+        let items = vec![
+            Ok(io::Cursor::new(sample.to_vec())),
+            Ok(io::Cursor::new(sample.to_vec())),
+            Ok(io::Cursor::new(sample.to_vec())),
+            Ok(io::Cursor::new(sample.to_vec())),
+        ];
+        let dict = from_sample_iterator(items.into_iter(), 512).expect("iterator should train");
+        assert!(validate(&dict).expect("dict should validate").full_magic);
+    }
+
+    #[test]
+    fn from_sample_iterator_error_item_propagates() {
+        let items: Vec<io::Result<io::Cursor<Vec<u8>>>> = vec![
+            Err(io::Error::new(io::ErrorKind::Other, "open failed")),
+        ];
+        let Err(err) = from_sample_iterator(items.into_iter(), 512) else {
+            panic!("error item must propagate");
+        };
+        assert_eq!(err.to_string(), "open failed");
+    }
+
+    #[test]
+    fn from_files_temp_files_ok() {
+        let sample = b"hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world";
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let paths: Vec<std::path::PathBuf> = (0..4)
+            .map(|i| {
+                let path = dir.join(format!("rustdz-4.1.4-{pid}-{i}.bin"));
+                std::fs::write(&path, sample).expect("write temp sample");
+                path
+            })
+            .collect();
+        let result = from_files(paths.iter(), 512);
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+        let dict = result.expect("files should train");
+        assert!(validate(&dict).expect("dict should validate").full_magic);
     }
 }
 // --- Training statistics (Phase 4.1.3.1) ---

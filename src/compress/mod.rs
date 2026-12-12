@@ -18,6 +18,11 @@ pub(crate) mod hash_table;
 pub(crate) mod huffman;
 mod lazy;
 mod lazy2;
+#[expect(
+    dead_code,
+    reason = "gear hash infrastructure is scaffold; no enablement until 5.6.1.3 — see docs/5.6.1.1-gear-hash.md"
+)]
+pub(crate) mod ldm;
 pub(crate) mod match_finding;
 pub(crate) mod params;
 #[cfg(test)]

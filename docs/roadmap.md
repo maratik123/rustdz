@@ -41,7 +41,7 @@ DoD: compress → decompress round-trip.
 
 - [ ] `dict` — dictionary compression/decompression ([4-dictionary.md](4-dictionary.md))
   - [ ] 4.1 — dict implementation ([4.1-dict-api.md](4.1-dict-api.md))
-  - [ ] 4.2 — integration with compress/decompress ([4.2-dict-integration.md](4.2-dict-integration.md))
+  - [x] 4.2 — integration with compress/decompress ([4.2-dict-integration.md](4.2-dict-integration.md))
   - [ ] 4.3 — tests ([4.3-tests.md](4.3-tests.md))
 
 DoD: compress/decompress with dictionary.

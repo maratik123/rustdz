@@ -27,4 +27,5 @@ pub(crate) mod sequences;
 pub use frame::encode_frame;
 
 pub(crate) use frame::FrameSettings;
+pub(crate) use frame::encode_frame_into_slice;
 pub(crate) use frame::encode_frame_with_settings;

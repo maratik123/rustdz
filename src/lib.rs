@@ -38,6 +38,7 @@
 
 pub mod error;
 mod io_map;
+mod write_buf;
 
 pub mod bulk;
 pub mod compress;

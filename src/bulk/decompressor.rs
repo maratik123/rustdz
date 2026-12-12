@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
+use crate::write_buf::{Sink, WriteBuf};
 
 /// A bulk decompressor.
 pub struct Decompressor<'a> {
@@ -123,14 +124,9 @@ impl<'a> Decompressor<'a> {
         }
         let out = decompress_all_with_dict(source, false, self.dictionary.as_ref())
             .map_err(map_error_code)?;
-        if out.len() > destination.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "destination buffer is too small",
-            ));
-        }
-        destination[..out.len()].copy_from_slice(&out);
-        Ok(out.len())
+        let mut sink = WriteBuf::new(destination);
+        Sink::write_bytes(&mut sink, &out).map_err(map_error_code)?;
+        Ok(sink.written())
     }
 
     /// Decompresses a block of data and returns the decompressed result.

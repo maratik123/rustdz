@@ -42,6 +42,9 @@ pub enum Error {
     /// Compression level is outside the accepted range.
     #[error("invalid compression level: {0}")]
     InvalidLevel(i32),
+    /// Destination buffer is too small.
+    #[error("destination buffer is too small")]
+    DestinationTooSmall,
     /// Operation is not supported.
     #[error("not implemented")]
     Unsupported,

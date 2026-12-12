@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 
-use crate::compress::{FrameSettings, encode_frame_with_settings};
+use crate::compress::{FrameSettings, encode_frame_into_slice, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary};
 use crate::io_map::map_error_code;
 
@@ -166,7 +166,7 @@ impl<'a> Compressor<'a> {
         source: &[u8],
         destination: &mut [u8],
     ) -> io::Result<usize> {
-        let frame = encode_frame_with_settings(
+        encode_frame_into_slice(
             source,
             false,
             self.level,
@@ -176,20 +176,9 @@ impl<'a> Compressor<'a> {
                 content_size: Some(source.len() as u64),
                 dictionary: self.dictionary.clone(),
             },
+            destination,
         )
-        .map_err(map_error_code)?;
-        if frame.len() > destination.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "destination buffer is too small: {} bytes needed, {} given",
-                    frame.len(),
-                    destination.len()
-                ),
-            ));
-        }
-        destination[..frame.len()].copy_from_slice(&frame);
-        Ok(frame.len())
+        .map_err(map_error_code)
     }
 }
 

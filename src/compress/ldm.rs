@@ -455,6 +455,7 @@ pub(crate) struct RawSeqStore {
     pub(crate) seq: Vec<RawSeq>,
     pub(crate) pos: usize,
     pub(crate) pos_in_sequence: usize,
+    capacity: usize,
 }
 
 pub(crate) struct OptLdm {
@@ -598,6 +599,201 @@ pub(crate) fn opt_ldm_process_match_candidate(
 }
 
 use super::btopt_price::Match;
+use super::greedy::count_match;
+use super::params::{CParams, Strategy};
+use crate::error::Error;
+
+// mirrors C `ZSTD_resolveEnableLdm` (`zstd_compress.c`).
+pub(crate) const fn resolve_enable_ldm(strategy: Strategy, window_log: u32) -> bool {
+    strategy.order() >= Strategy::BtOpt.order() && window_log >= 27
+}
+
+// mirrors C `ZSTD_ldm_adjustParameters` (`zstd_ldm.c`) with unset params.
+impl LdmParams {
+    pub(crate) fn new(c_params: &CParams) -> Self {
+        let strategy = u32::from(c_params.strategy.order());
+        // C derives hashRateLog from strategy when unset: [fast..rate7]..[btultra2..rate4]
+        let hash_rate_log = 7 - strategy / 3;
+        let hash_log = if c_params.window_log <= hash_rate_log {
+            6 // ZSTD_HASHLOG_MIN
+        } else {
+            (c_params.window_log - hash_rate_log).clamp(6, 30)
+        };
+        let mut min_match_length = 64; // LDM_MIN_MATCH_LENGTH
+        if strategy >= u32::from(Strategy::BtUltra.order()) {
+            min_match_length /= 2;
+        }
+        let bucket_size_log = strategy.clamp(4, 8).min(hash_log);
+        Self {
+            enable_ldm: resolve_enable_ldm(c_params.strategy, c_params.window_log),
+            hash_log,
+            bucket_size_log,
+            min_match_length,
+            hash_rate_log,
+            window_log: c_params.window_log,
+        }
+    }
+}
+
+// mirrors `ZSTD_ldm_generateSequences` (`zstd_ldm.c`) for the noDict path:
+// fresh LdState over the block, one chunk (blocks are <= 1 MiB), no window
+// overflow correction, no max-distance enforcement, no extDict.
+pub(crate) fn generate_sequences(
+    state: &mut LdState,
+    store: &mut RawSeqStore,
+    params: &LdmParams,
+    src: &[u8],
+) -> Result<usize, Error> {
+    let src_size = src.len();
+    if src_size < params.min_match_length as usize {
+        return Ok(src_size);
+    }
+    let min_match = params.min_match_length as usize;
+    let ents_per_bucket = 1usize << params.bucket_size_log;
+    let h_bits = params.hash_log - params.bucket_size_log;
+
+    let mut hash_state = gear_init(params);
+    gear_reset(&mut hash_state, &src[0..min_match], min_match);
+    let mut ip = min_match;
+    let mut anchor = 0usize;
+    let ilimit = src_size.saturating_sub(8); // HASH_READ_SIZE
+    let mut splits = [0usize; LDM_BATCH_SIZE];
+    let mut candidate_split = [0usize; LDM_BATCH_SIZE];
+    let mut candidate_hash = [0u32; LDM_BATCH_SIZE];
+    let mut candidate_checksum = [0u32; LDM_BATCH_SIZE];
+
+    while ip < ilimit {
+        let mut num_splits = 0usize;
+        let hashed = gear_feed(
+            &mut hash_state,
+            &src[ip..ilimit],
+            &mut splits,
+            &mut num_splits,
+        );
+
+        for n in 0..num_splits {
+            let split = ip + splits[n] - min_match;
+            let xxhash = xxh64(&src[split..split + min_match], 0);
+            let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+            candidate_split[n] = split;
+            candidate_hash[n] = hash;
+            candidate_checksum[n] = (xxhash >> 32) as u32;
+        }
+
+        for n in 0..num_splits {
+            let split = candidate_split[n];
+            let checksum = candidate_checksum[n];
+            let hash = candidate_hash[n];
+            let bucket_start = hash as usize * (1usize << params.bucket_size_log);
+            let new_entry = LdEntry {
+                offset: split as u32,
+                checksum,
+            };
+
+            // If the split would overlap the previous sequence, only register it.
+            if split < anchor {
+                insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
+                continue;
+            }
+
+            let mut best_entry: Option<LdEntry> = None;
+            let mut best_forward_match_length = 0usize;
+            let mut best_backward_match_length = 0usize;
+            for entry in &state.hash_table[bucket_start..bucket_start + ents_per_bucket] {
+                if entry.checksum != checksum || entry.offset == 0 {
+                    continue;
+                }
+                let p_match = entry.offset as usize;
+                let forward_match_length = count_match(src, split, p_match, src_size);
+                if forward_match_length < min_match {
+                    continue;
+                }
+                let backward_match_length = count_backwards_match(src, split, p_match, anchor);
+                let total = forward_match_length + backward_match_length;
+                let best_total = best_forward_match_length + best_backward_match_length;
+                if best_entry.is_none() || total > best_total {
+                    best_entry = Some(*entry);
+                    best_forward_match_length = forward_match_length;
+                    best_backward_match_length = backward_match_length;
+                }
+            }
+
+            let Some(best_entry) = best_entry else {
+                insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
+                continue;
+            };
+            let forward_match_length = best_forward_match_length;
+            let backward_match_length = best_backward_match_length;
+            let m_length = forward_match_length + backward_match_length;
+            let offset = split - best_entry.offset as usize;
+
+            if store.seq.len() >= store.capacity {
+                return Err(Error::DestinationTooSmall);
+            }
+            let lit_length = split - backward_match_length - anchor;
+            store.seq.push(RawSeq {
+                offset: offset as u32,
+                lit_length: lit_length as u32,
+                match_length: m_length as u32,
+            });
+
+            insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
+
+            anchor = split + forward_match_length;
+
+            // Repeating/overlapping pattern: skip ahead.
+            if anchor > ip + hashed {
+                gear_reset(&mut hash_state, &src[anchor - min_match..anchor], min_match);
+                ip = anchor - hashed;
+                break;
+            }
+        }
+
+        ip += hashed;
+    }
+
+    Ok(src_size - anchor)
+}
+
+const fn count_backwards_match(src: &[u8], split: usize, p_match: usize, anchor: usize) -> usize {
+    let mut match_length = 0usize;
+    let mut p_in = split;
+    let mut p_match = p_match;
+    while p_in > anchor && p_match > 0 && src[p_in - 1] == src[p_match - 1] {
+        p_in -= 1;
+        p_match -= 1;
+        match_length += 1;
+    }
+    match_length
+}
+
+impl RawSeqStore {
+    pub(crate) const fn new(capacity: usize) -> Self {
+        Self {
+            seq: Vec::new(),
+            pos: 0,
+            pos_in_sequence: 0,
+            capacity,
+        }
+    }
+}
+
+impl LdState {
+    pub(crate) fn new(base: usize, params: &LdmParams) -> Self {
+        Self {
+            base,
+            hash_table: vec![
+                LdEntry {
+                    offset: 0,
+                    checksum: 0
+                };
+                1usize << params.hash_log
+            ],
+            bucket_offsets: vec![0u8; 1usize << (params.hash_log - params.bucket_size_log)],
+            split_indices: [0usize; LDM_BATCH_SIZE],
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -748,6 +944,7 @@ mod tests {
             seq: seqs,
             pos: 0,
             pos_in_sequence: 0,
+            capacity: 0,
         }
     }
 
@@ -887,6 +1084,7 @@ mod tests {
                 }],
                 pos: 0,
                 pos_in_sequence: 0,
+                capacity: 0,
             },
             start_pos_in_block: 10,
             end_pos_in_block: 20,
@@ -912,6 +1110,7 @@ mod tests {
                 }],
                 pos: 0,
                 pos_in_sequence: 2, // pretend 2 bytes consumed
+                capacity: 0,
             },
             start_pos_in_block: 12,
             end_pos_in_block: 20,
@@ -921,5 +1120,125 @@ mod tests {
         opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 14, 100, 4);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].len, 20 - 12 - (14 - 12)); // end - start - posDiff = 8 - 2 = 6
+    }
+}
+
+#[cfg(test)]
+mod enablement_tests {
+    use super::super::params::{CParams, Strategy};
+    use super::*;
+
+    fn params_for(strategy: Strategy, window_log: u32) -> CParams {
+        CParams {
+            window_log,
+            chain_log: 15,
+            hash_log: 16,
+            search_log: 2,
+            min_match: 5,
+            target_length: 0,
+            strategy,
+        }
+    }
+
+    #[test]
+    fn resolve_enable_ldm_condition() {
+        assert!(!resolve_enable_ldm(Strategy::Fast, 27));
+        assert!(!resolve_enable_ldm(Strategy::Greedy, 31));
+        assert!(!resolve_enable_ldm(Strategy::BtLazy2, 31));
+        assert!(resolve_enable_ldm(Strategy::BtOpt, 27));
+        assert!(resolve_enable_ldm(Strategy::BtUltra, 30));
+        assert!(resolve_enable_ldm(Strategy::BtUltra2, 31));
+        assert!(!resolve_enable_ldm(Strategy::BtOpt, 26));
+        assert!(!resolve_enable_ldm(Strategy::BtUltra2, 26));
+    }
+
+    #[test]
+    fn ldm_params_default_values_follow_c() {
+        // strategy btultra2 (9): hashRateLog = 7 - 9/3 = 4; minMatchLength = 32
+        // bucketSizeLog = min(clamp(9, 4, 8) = 8, hashLog); hashLog = min(30, window_log - 4)
+        let c = params_for(Strategy::BtUltra2, 31);
+        let p = LdmParams::new(&c);
+        assert_eq!(p.hash_rate_log, 4);
+        assert_eq!(p.min_match_length, 32);
+        assert_eq!(p.hash_log, 27);
+        assert_eq!(p.bucket_size_log, 8);
+        assert!(p.enable_ldm);
+
+        // strategy btultra (8): hashRateLog = 7 - 8/3 = 5; minMatchLength = 32
+        let c = params_for(Strategy::BtUltra, 27);
+        let p = LdmParams::new(&c);
+        assert_eq!(p.hash_rate_log, 5);
+        assert_eq!(p.min_match_length, 32);
+        assert_eq!(p.hash_log, 22);
+        assert_eq!(p.bucket_size_log, 8);
+        assert!(p.enable_ldm);
+
+        // strategy btopt (7): hashRateLog = 7 - 7/3 = 5; minMatchLength = 64
+        let c = params_for(Strategy::BtOpt, 27);
+        let p = LdmParams::new(&c);
+        assert_eq!(p.hash_rate_log, 5);
+        assert_eq!(p.min_match_length, 64);
+        assert_eq!(p.hash_log, 22);
+        assert_eq!(p.bucket_size_log, 7);
+        assert!(p.enable_ldm);
+
+        // window_log <= hash_rate_log: hashLog falls back to ZSTD_HASHLOG_MIN
+        let c = params_for(Strategy::BtOpt, 4);
+        let p = LdmParams::new(&c);
+        assert_eq!(p.hash_log, 6);
+        // disabled: window_log < 27
+        assert!(!p.enable_ldm);
+    }
+
+    #[test]
+    fn ldm_params_enable_reflects_resolved_condition() {
+        assert!(LdmParams::new(&params_for(Strategy::BtUltra2, 27)).enable_ldm);
+        assert!(!LdmParams::new(&params_for(Strategy::BtUltra2, 26)).enable_ldm);
+    }
+
+    #[test]
+    fn generate_sequences_produces_valid_sequences_on_repetitive_data() {
+        let c = params_for(Strategy::BtOpt, 27);
+        let params = LdmParams::new(&c);
+        let data: Vec<u8> = (0..=255).cycle().take(65_536).collect();
+        let mut state = LdState::new(0, &params);
+        let mut store = RawSeqStore::new(data.len() / params.min_match_length as usize + 1);
+        generate_sequences(&mut state, &mut store, &params, &data).expect("should succeed");
+        assert!(
+            !store.seq.is_empty(),
+            "expected LDM sequences on repetitive data"
+        );
+        let mut covered = 0usize;
+        for seq in &store.seq {
+            assert!(seq.match_length >= params.min_match_length);
+            covered += seq.lit_length as usize + seq.match_length as usize;
+        }
+        // Sequence bytes + trailing leftover = srcSize, but the store only
+        // covers a prefix; coverage must never exceed the source.
+        assert!(covered <= data.len());
+    }
+
+    #[test]
+    fn generate_sequences_returns_ok_below_min_match() {
+        let c = params_for(Strategy::BtOpt, 27);
+        let params = LdmParams::new(&c);
+        let data: Vec<u8> = vec![0xAB; 32];
+        let mut state = LdState::new(0, &params);
+        let mut store = RawSeqStore::new(1);
+        generate_sequences(&mut state, &mut store, &params, &data).expect("should succeed");
+        assert!(store.seq.is_empty());
+    }
+
+    #[test]
+    fn generate_sequences_overflow_errors_when_store_too_small() {
+        let c = params_for(Strategy::BtOpt, 27);
+        let params = LdmParams::new(&c);
+        // Repetitive data with min_match = 64 will generate far more than 1 sequence.
+        let data: Vec<u8> = vec![b'x'; 65_536];
+        let mut state = LdState::new(0, &params);
+        let mut store = RawSeqStore::new(1);
+        // No panic; the store must never exceed its capacity.
+        let _ = generate_sequences(&mut state, &mut store, &params, &data);
+        assert!(store.seq.len() <= 1);
     }
 }

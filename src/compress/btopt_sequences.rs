@@ -27,7 +27,8 @@ use super::btopt_price::{
 };
 use super::greedy::REP_NUM;
 use super::ldm::{
-    OptLdm, opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
+    LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
+    opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate, resolve_enable_ldm,
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
@@ -80,7 +81,16 @@ pub(crate) fn btopt_sequences(
     let mut opt = PriceTable::new();
     let mut state = OptPriceState::new(true);
     let mut finder = BtOptFinder::new(data, params);
-    run_opt(data, params, opt_level, &mut opt, &mut state, &mut finder)
+    let ldm_store = ldm_store_for(data, params)?;
+    run_opt(
+        data,
+        params,
+        opt_level,
+        &mut opt,
+        &mut state,
+        &mut finder,
+        ldm_store,
+    )
 }
 
 /// `BtUltra2` (`ZSTD_compressBlock_btultra2`): same opt parser as `BtUltra`
@@ -98,14 +108,47 @@ pub(crate) fn btultra2_sequences(
     let mut opt = PriceTable::new();
     let mut state = OptPriceState::new(true);
     let mut finder = BtOptFinder::new(data, params);
+    let ldm_store = ldm_store_for(data, params)?;
     if data.len() > PREDEF_THRESHOLD {
         // mirror ZSTD_initStats_ultra: let the seeding pass regenerate entropy
         // stats (and validate the forward pass), then drop the finder history —
         // only the entropy stats survive into the real pass.
-        let _ = run_opt(data, params, 2, &mut opt, &mut state, &mut finder)?;
+        let _ = run_opt(
+            data,
+            params,
+            2,
+            &mut opt,
+            &mut state,
+            &mut finder,
+            ldm_store.clone(),
+        )?;
         finder = BtOptFinder::new(data, params);
     }
-    run_opt(data, params, 2, &mut opt, &mut state, &mut finder)
+    run_opt(
+        data,
+        params,
+        2,
+        &mut opt,
+        &mut state,
+        &mut finder,
+        ldm_store,
+    )
+}
+
+/// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
+/// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise None.
+/// Returns None and leaves the store empty otherwise — the noDict path stays byte-exact.
+fn ldm_store_for(data: &[u8], params: &CParams) -> Result<Option<RawSeqStore>, Error> {
+    if !resolve_enable_ldm(params.strategy, params.window_log) {
+        return Ok(None);
+    }
+    let ldm_params = LdmParams::new(params);
+    let mut ldm_state = LdState::new(0, &ldm_params);
+    // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
+    let capacity = data.len() / ldm_params.min_match_length as usize;
+    let mut store = RawSeqStore::new(capacity);
+    generate_sequences(&mut ldm_state, &mut store, &ldm_params, data)?;
+    Ok(Some(store))
 }
 
 #[expect(
@@ -119,6 +162,7 @@ fn run_opt(
     opt: &mut PriceTable,
     state: &mut OptPriceState,
     finder: &mut BtOptFinder,
+    ldm_store: Option<RawSeqStore>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let iend = data.len();
     let ilimit = iend.saturating_sub(8);
@@ -130,8 +174,10 @@ fn run_opt(
     state.rescale_freqs(data, opt_level);
     state.set_base_prices(opt_level);
 
-    // seqStore path starts empty (noDict); the optLdm helper consumes it.
     let mut opt_ldm = OptLdm::new();
+    if let Some(store) = ldm_store {
+        opt_ldm.seq_store = store;
+    }
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, iend as u32);
 
     let mut sequences = Vec::new();
@@ -594,6 +640,29 @@ mod tests {
 
         let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
         assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+    }
+
+    #[test]
+    fn btopt_sequences_with_ldm_enabled_smoke() {
+        // window_log >= 27 with BtOpt enables LDM (ZSTD_resolveEnableLdm).
+        let params = CParams {
+            window_log: 27,
+            ..w17_params()
+        };
+        let data: Vec<u8> = (0..131_072usize).map(|i| (i / 64) as u8).collect();
+
+        let (literals, sequences) =
+            btopt_sequences(&data, &params, 0).expect("btopt with LDM should succeed");
+        // literals + matches must cover the whole block
+        let lit_sum: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
+        let match_sum: usize = sequences.iter().map(|s| s.match_length as usize).sum();
+        let consumed = lit_sum + match_sum;
+        let final_literals = literals.len() - lit_sum;
+        assert_eq!(consumed + final_literals, data.len());
+        assert!(
+            !sequences.is_empty(),
+            "LDM-enabled btopt should emit sequences"
+        );
     }
 
     #[test]

@@ -28,8 +28,11 @@ Phase 1 (Foundation) done; Phase 2 (Decompression) done (2.1–2.4). Phase 3 (Co
 - `compress_bound` and `compression_level_range()` are implemented (Phase 3) —
   public for API parity with `zstd`.
 - RFC 9659 (HTTP "zstd" content coding) requires decoders to support Window_Size
-  up to and including 8 MB; rustdz does not enforce this by default (Phase 5).
-  Callers implementing HTTP zstd content coding should enforce the 8 MB ceiling.
+  up to and including 8 MB; rustdz does not enforce this cap — it is the
+  responsibility of consumers of the library. The existing 8 MB-window test
+  fixtures (large-l3-w23, multi-block-l3-w23) confirm the library supports an
+  8 MB window; callers implementing HTTP zstd content coding must enforce the
+  8 MB ceiling themselves.
 
 ## Roadmap
 

@@ -52,6 +52,9 @@ DoD: compress/decompress with dictionary.
 - [ ] `set_parameter` generic ([5.2](5.2-set-parameter.md))
 - [ ] dict-типы: `as_cdict`/`as_ddict`/`from_cdict` ([5.3](5.3-dict-types.md))
 - [ ] Полный parity-аудит public API ([5.4](5.4-parity-audit.md))
+- [ ] `windowLog` override в bulk ([5.5](5.5-windowlog-override.md))
+- [ ] LDM port ([5.6](5.6-ldm-port.md))
+- [ ] RFC 9659 8 MB window cap — consumer responsibility ([5.7](5.7-rfc9659-window-cap.md))
 
 DoD: все заглушки 1.3 реализованы (или осознанно отложены); public API rustdz совпадает с zstd-rs.
 

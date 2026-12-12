@@ -12,6 +12,9 @@ Feature parity с zstd-rs: реализовать то, что было отло
 - [ ] 5.2 — `set_parameter` generic ([5.2-set-parameter.md](5.2-set-parameter.md))
 - [ ] 5.3 — dict-типы: `as_cdict`/`as_ddict`/`from_cdict` ([5.3-dict-types.md](5.3-dict-types.md))
 - [ ] 5.4 — полный parity-аудит public API ([5.4-parity-audit.md](5.4-parity-audit.md))
+- [ ] 5.5 — public bulk `windowLog` override + w14/w17 golden tests ([5.5-windowlog-override.md](5.5-windowlog-override.md))
+- [ ] 5.6 — port LDM ([5.6-ldm-port.md](5.6-ldm-port.md))
+- [ ] 5.7 — RFC 9659 8 MB window cap ([5.7-rfc9659-window-cap.md](5.7-rfc9659-window-cap.md))
 
 ## DoD
 

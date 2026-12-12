@@ -80,3 +80,46 @@ fn from_samples_huge_max_size_errors() {
     let err = rustdz::dict::from_samples(&[&sample[..]], usize::MAX).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::OutOfMemory);
 }
+
+#[test]
+fn from_sample_iterator_from_files_returns_valid_dict() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    for i in 0..3u8 {
+        let path = dir.path().join(format!("sample{i}.txt"));
+        std::fs::write(&path, training_sample(i, 512)).unwrap();
+        files.push(std::io::Result::<std::fs::File>::Ok(
+            std::fs::File::open(&path).unwrap(),
+        ));
+    }
+    let dict = rustdz::dict::from_sample_iterator(files, 1024).unwrap();
+    assert_valid_full_dict(&dict, 1024);
+}
+
+#[test]
+fn from_sample_iterator_named_tempfile_returns_valid_dict() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut files = Vec::new();
+    for i in 0..2u8 {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&training_sample(i, 512)).unwrap();
+        f.flush().unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        files.push(Ok::<_, std::io::Error>(f));
+    }
+    let dict = rustdz::dict::from_sample_iterator(files, 1024).unwrap();
+    assert_valid_full_dict(&dict, 1024);
+}
+
+#[test]
+fn from_files_returns_valid_dict() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for i in 0..3u8 {
+        let path = dir.path().join(format!("sample{i}.txt"));
+        std::fs::write(&path, training_sample(i, 512)).unwrap();
+        paths.push(path);
+    }
+    let dict = rustdz::dict::from_files(paths.iter(), 1024).unwrap();
+    assert_valid_full_dict(&dict, 1024);
+}

@@ -209,14 +209,22 @@ pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<
 
 /// Additional frame-level options beyond level/checksum/window.
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "dictionary threaded through for Phase 4.2.4")]
 pub(crate) struct FrameSettings<'a> {
     /// Emit the 4-byte magic bytes at the start of the frame.
     pub magicbytes: bool,
     /// Store the content size in the header (None = unknown).
     pub content_size: Option<u64>,
-    /// Dictionary state for this frame (deferred dictId emission: Phase 4.2.4).
+    /// Dictionary state for this frame.
     pub dictionary: Option<DictState<'a>>,
+}
+
+/// dictId for the frame header: only full dictionaries (magic-carrying) emit
+/// one. Raw dictionaries carry no dictId (C raw-dictionary framing).
+const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<u32> {
+    match &settings.dictionary {
+        Some(DictState::Prepared(d)) if d.full_magic() => Some(d.dict_id()),
+        _ => None,
+    }
 }
 
 /// Encodes `data` as a zstd frame with an explicit window-log override
@@ -295,8 +303,6 @@ pub(crate) fn encode_frame_with_settings(
     } else {
         settings.content_size
     };
-    // Dictionary-related header emission (dictId) is deferred to Phase 4.2.4;
-    // the dictionary is only threaded through settings for now.
     let header = FrameHeader {
         window_size: if single_segment {
             total as u64
@@ -306,7 +312,7 @@ pub(crate) fn encode_frame_with_settings(
         single_segment,
         checksum: with_checksum,
         content_size,
-        dict_id: None,
+        dict_id: dict_id_for(settings),
     };
 
     let mut out = Vec::new();
@@ -327,6 +333,8 @@ pub(crate) fn encode_frame_with_settings(
 mod tests {
     use super::*;
     use crate::decompress::frame::decompress_frame;
+    use crate::format::header::parse::parse_header;
+    use std::assert_matches;
 
     #[test]
     fn single_segment_empty_frame_roundtrip() {
@@ -351,6 +359,49 @@ mod tests {
         let mut out = Vec::new();
         decompress_frame(&frame, &mut out).unwrap();
         assert_eq!(out, []);
+    }
+
+    #[test]
+    fn prepared_full_dict_frame_emits_dict_id_and_roundtrips() {
+        use crate::decompress::frame::decompress_frame_with_dict;
+        use crate::dict::{DictState, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut settings = FrameSettings {
+            magicbytes: true,
+            content_size: Some(11),
+            dictionary: Some(DictState::Prepared(&dict)),
+        };
+        let data = b"hello world";
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert_eq!(header.dict_id, Some(0x1234_5678));
+        let mut out = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678)).unwrap();
+        assert_eq!(out, data);
+
+        let mut out2 = Vec::new();
+        assert_matches!(
+            decompress_frame_with_dict(&frame, &mut out2, Some(0x0000_0001)),
+            Err(Error::InvalidHeader)
+        );
+
+        let mut out3 = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out3, None).unwrap();
+        assert_eq!(out3, data);
+
+        settings.dictionary = Some(DictState::RawBorrowed(b"raw"));
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
+        let mut out4 = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out4, None).unwrap();
+        assert_eq!(out4, data);
     }
 
     #[test]
@@ -392,7 +443,7 @@ mod tests {
         let data = vec![0xAA; 100];
         let frame = encode_frame(&data, false, 3).unwrap();
         let r = &frame[4..];
-        let (header, rest) = crate::format::header::parse::parse_header(r).unwrap();
+        let (header, rest) = parse_header(r).unwrap();
         assert!(header.single_segment);
         let (block, _) =
             crate::decompress::block::parse_block_header(rest, header.window_size).unwrap();

@@ -130,7 +130,22 @@ fn regenerated_size_sum(
 }
 
 pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
+    decompress_frame_with_dict(data, out, None)
+}
+
+/// Decompresses `data`, verifying the frame header's dictId (if present)
+/// against `expected_dict_id`. A raw dictionary carries no dictId check.
+pub(crate) fn decompress_frame_with_dict(
+    data: &[u8],
+    out: &mut Vec<u8>,
+    expected_dict_id: Option<u32>,
+) -> Result<usize, Error> {
     let (header, mut rest) = parse_frame_start(data)?;
+    if let Some(id) = header.dict_id
+        && expected_dict_id.is_some_and(|e| e != id)
+    {
+        return Err(Error::InvalidHeader);
+    }
     let start = out.len();
     if let Some(size) = header.content_size {
         // Cheap fail-fast: the declared content size can never be smaller than the
@@ -509,6 +524,69 @@ mod tests {
         data.extend_from_slice(&body);
         let mut out = Vec::new();
         assert_matches!(decompress_frame(&data, &mut out), Err(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn frame_with_dict_id_matches_and_mismatches() {
+        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::dict::{DictState, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let data = b"hello world";
+        let frame = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            0,
+            &FrameSettings {
+                magicbytes: true,
+                content_size: Some(data.len() as u64),
+                dictionary: Some(DictState::Prepared(&dict)),
+            },
+        )
+        .unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert_eq!(header.dict_id, Some(0xCAFE_BABE));
+
+        let mut out = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out, Some(0xCAFE_BABE)).unwrap();
+        assert_eq!(out, data);
+
+        let mut out2 = Vec::new();
+        assert_matches!(
+            decompress_frame_with_dict(&frame, &mut out2, Some(0x1234_5678)),
+            Err(Error::InvalidHeader)
+        );
+    }
+
+    #[test]
+    fn raw_dict_frame_has_no_dict_id_check() {
+        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::dict::DictState;
+        let data = b"hello world";
+        let frame = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            0,
+            &FrameSettings {
+                magicbytes: true,
+                content_size: Some(data.len() as u64),
+                dictionary: Some(DictState::RawBorrowed(b"raw")),
+            },
+        )
+        .unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
+
+        let mut out = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678)).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]

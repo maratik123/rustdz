@@ -54,11 +54,11 @@ enum DictBytes<'a> {
     Borrowed(&'a [u8]),
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
-)]
 impl DictBytes<'_> {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "accessed in Phase 4.2.3/4.2.5 bulk/stream paths")
+    )]
     const fn bytes(&self) -> &[u8] {
         match self {
             Self::Owned(v) => v.as_slice(),
@@ -74,11 +74,11 @@ struct DictInner<'a> {
     dict_id: u32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
-)]
 impl DictInner<'_> {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "accessed in Phase 4.2.3/4.2.5 bulk/stream paths")
+    )]
     pub(crate) const fn bytes(&self) -> &[u8] {
         self.bytes.bytes()
     }
@@ -95,7 +95,7 @@ impl DictInner<'_> {
 #[derive(Debug, Clone)]
 #[expect(
     dead_code,
-    reason = "threaded through encode_frame; consumed in Phase 4.2.4"
+    reason = "raw dict bytes are inserted in the codec only in Phase 4.2.5/4.2.6; Phase 4.2.4 emits dictId for full dicts only"
 )]
 pub(crate) enum DictState<'a> {
     RawBorrowed(&'a [u8]),
@@ -201,14 +201,14 @@ impl<'a> EncoderDictionary<'a> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
-)]
 impl EncoderDictionary<'_> {
     pub(crate) const fn level(&self) -> i32 {
         self.level
     }
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "accessed in Phase 4.2.3/4.2.5 bulk/stream paths")
+    )]
     pub(crate) const fn bytes(&self) -> &[u8] {
         self.inner.bytes()
     }
@@ -300,17 +300,25 @@ impl<'a> DecoderDictionary<'a> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
-)]
 impl DecoderDictionary<'_> {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "accessed in Phase 4.2.3 bulk decompressor paths")
+    )]
     pub(crate) const fn bytes(&self) -> &[u8] {
         self.inner.bytes()
     }
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "accessed in Phase 4.2.3 bulk decompressor paths")
+    )]
     pub(crate) const fn dict_id(&self) -> u32 {
         self.inner.dict_id()
     }
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "accessed in Phase 4.2.3 bulk decompressor paths")
+    )]
     pub(crate) const fn full_magic(&self) -> bool {
         self.inner.full_magic()
     }

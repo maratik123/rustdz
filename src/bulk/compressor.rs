@@ -226,9 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_dict_frame_has_no_dict_id_yet() {
-        // Full-dict header emission (dictId) is Phase 4.2.4; today the frame
-        // is emitted without a dictId.
+    fn prepared_dict_frame_has_dict_id() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
         bytes.extend_from_slice(&0x1234_5678u32.to_le_bytes());
@@ -239,7 +237,7 @@ mod tests {
         let frame = c.compress(data).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
-        assert!(header.dict_id.is_none());
+        assert_eq!(header.dict_id, Some(0x1234_5678));
     }
 
     #[test]

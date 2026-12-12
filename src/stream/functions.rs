@@ -5,7 +5,7 @@ use std::io;
 use crate::decompress::frame::decompress_all as decompress_all_data;
 use crate::format::header::parse::parse_header;
 use crate::format::magic::check_magic;
-use crate::io_map::{map_error_code, unsupported};
+use crate::io_map::map_error_code;
 
 /// Decompresses a frame and returns the decompressed size, if recorded.
 #[must_use]
@@ -50,85 +50,98 @@ where
 
 /// Compresses all data from the given source and returns the result.
 ///
-/// Scaffold — not implemented yet.
+/// A level of `0` uses zstd's default (currently `3`).
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn encode_all<R: io::Read>(_source: R, _level: i32) -> io::Result<Vec<u8>> {
-    Err(unsupported())
+/// Returns an error if the data cannot be read or compressed.
+pub fn encode_all<R: io::Read>(source: R, level: i32) -> io::Result<Vec<u8>> {
+    let mut result = Vec::new();
+    copy_encode(source, &mut result, level)?;
+    Ok(result)
 }
 
 /// Copies compressed data from source to destination.
 ///
-/// Scaffold — not implemented yet.
+/// A level of `0` uses zstd's default (currently `3`).
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn copy_encode<R, W>(_source: R, _destination: W, _level: i32) -> io::Result<()>
+/// Returns an error if the data cannot be read or compressed or if writing fails.
+pub fn copy_encode<R, W>(source: R, destination: W, level: i32) -> io::Result<()>
 where
     R: io::Read,
     W: io::Write,
 {
-    Err(unsupported())
+    let mut encoder = crate::stream::write::Encoder::new(destination, level)?;
+    let mut source = source;
+    io::copy(&mut source, &mut encoder)?;
+    encoder.finish()?;
+    Ok(())
 }
 
 /// Compresses a source of known size and returns the result.
 ///
-/// Scaffold — not implemented yet.
+/// The size is recorded in the frame header.
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn compress_sized<R: io::Read>(_source: R, _level: i32, _size: u64) -> io::Result<Vec<u8>> {
-    Err(unsupported())
+/// Returns an error if the data cannot be read or compressed.
+pub fn compress_sized<R: io::Read>(source: R, level: i32, size: u64) -> io::Result<Vec<u8>> {
+    let mut result = Vec::new();
+    compress_sized_into(source, &mut result, level, size)?;
+    Ok(result)
 }
 
 /// Compresses a source of known size into a destination.
 ///
-/// Scaffold — not implemented yet.
+/// The size is recorded in the frame header.
 ///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
+/// Returns an error if the data cannot be read or compressed or if writing fails.
 pub fn compress_sized_into<R, W>(
-    _source: R,
-    _destination: W,
-    _level: i32,
-    _size: u64,
+    mut source: R,
+    destination: W,
+    level: i32,
+    size: u64,
 ) -> io::Result<()>
 where
     R: io::Read,
     W: io::Write,
 {
-    Err(unsupported())
+    let mut encoder = crate::stream::write::Encoder::new(destination, level)?;
+    encoder.set_pledged_src_size(Some(size))?;
+    io::copy(&mut source, &mut encoder)?;
+    encoder.finish()?;
+    Ok(())
 }
 
 /// Compresses a file and returns the result.
 ///
-/// Scaffold — not implemented yet.
-///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn compress_file<P: AsRef<std::path::Path>>(_path: P, _level: i32) -> io::Result<Vec<u8>> {
-    Err(unsupported())
+/// Returns an error if the file cannot be opened or read or the data cannot be compressed.
+pub fn compress_file<P: AsRef<std::path::Path>>(path: P, level: i32) -> io::Result<Vec<u8>> {
+    let mut result = Vec::new();
+    compress_file_into(path, &mut result, level)?;
+    Ok(result)
 }
 
 /// Compresses a file into a destination.
 ///
-/// Scaffold — not implemented yet.
-///
 /// # Errors
 ///
-/// Always returns an error (not implemented).
-pub fn compress_file_into<P, W>(_path: P, _destination: W, _level: i32) -> io::Result<()>
+/// Returns an error if the file cannot be opened or read or the data cannot be compressed or if writing fails.
+pub fn compress_file_into<P, W>(path: P, destination: W, level: i32) -> io::Result<()>
 where
     P: AsRef<std::path::Path>,
     W: io::Write,
 {
-    Err(unsupported())
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let source = io::BufReader::with_capacity(128 * 1024, file);
+    compress_sized_into(source, destination, level, size)
 }
 
 #[cfg(test)]
@@ -162,5 +175,64 @@ mod tests {
         let frame = raw_frame(b"checksum me", true);
         let out = decode_all(io::Cursor::new(frame)).unwrap();
         assert_eq!(out, b"checksum me");
+    }
+
+    #[test]
+    fn encode_all_round_trip() {
+        let data: Vec<u8> = (0..30_000u32).map(|i| (i % 251) as u8).collect();
+        let frame = encode_all(data.as_slice(), 3).unwrap();
+        let got = decode_all(io::Cursor::new(frame)).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn copy_encode_round_trip() {
+        let data = b"copy encode me".to_vec();
+        let mut frame = Vec::new();
+        copy_encode(data.as_slice(), &mut frame, 3).unwrap();
+        let got = decode_all(io::Cursor::new(frame)).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn compress_sized_round_trip() {
+        let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        let frame = compress_sized(data.as_slice(), 3, data.len() as u64).unwrap();
+        let got = decode_all(io::Cursor::new(frame)).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn compress_sized_into_round_trip() {
+        let data = b"compress sized into me".to_vec();
+        let mut frame = Vec::new();
+        compress_sized_into(data.as_slice(), &mut frame, 3, data.len() as u64).unwrap();
+        let got = decode_all(io::Cursor::new(frame)).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn compress_file_round_trip() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("rustdz_compress_file_test.bin");
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        let frame = compress_file(&path, 3).unwrap();
+        let got = decode_all(io::Cursor::new(frame)).unwrap();
+        assert_eq!(got, data);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn compress_file_into_round_trip() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("rustdz_compress_file_into_test.bin");
+        let data = b"compress file into".to_vec();
+        std::fs::write(&path, &data).unwrap();
+        let mut frame = Vec::new();
+        compress_file_into(&path, &mut frame, 3).unwrap();
+        let got = decode_all(io::Cursor::new(frame)).unwrap();
+        assert_eq!(got, data);
+        std::fs::remove_file(&path).ok();
     }
 }

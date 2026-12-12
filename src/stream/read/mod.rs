@@ -3,6 +3,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
+use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::compression_level_range;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
@@ -340,9 +341,16 @@ impl<R: BufRead> Read for Decoder<'_, R> {
 
 /// An encoder that compresses input data from another `Read`.
 ///
-/// Scaffold — not implemented yet.
+/// Eager read-all: the whole input is read into memory and compressed on the
+/// first `flush` call, then served from the compressed buffer. True streaming
+/// lands in Phase 5.
 pub struct Encoder<'a, R> {
     reader: R,
+    level: i32,
+    dictionary: Option<DictState<'a>>,
+    pending: Vec<u8>,
+    pending_offset: usize,
+    encoded: bool,
     phantom: PhantomData<&'a ()>,
 }
 
@@ -378,6 +386,15 @@ impl<R: BufRead> Encoder<'static, R> {
         validate_raw_dictionary(dictionary)?;
         Ok(Self {
             reader,
+            level,
+            dictionary: if dictionary.is_empty() {
+                None
+            } else {
+                Some(DictState::RawOwned(dictionary.to_vec()))
+            },
+            pending: Vec::new(),
+            pending_offset: 0,
+            encoded: false,
             phantom: PhantomData,
         })
     }
@@ -392,6 +409,11 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     pub const fn with_context(reader: R, _context: &mut ()) -> Self {
         Self {
             reader,
+            level: 0,
+            dictionary: None,
+            pending: Vec::new(),
+            pending_offset: 0,
+            encoded: false,
             phantom: PhantomData,
         }
     }
@@ -413,6 +435,11 @@ impl<'a, R: BufRead> Encoder<'a, R> {
         validate_level(dictionary.level())?;
         Ok(Self {
             reader,
+            level: dictionary.level(),
+            dictionary: Some(DictState::Prepared(dictionary)),
+            pending: Vec::new(),
+            pending_offset: 0,
+            encoded: false,
             phantom: PhantomData,
         })
     }
@@ -420,7 +447,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// Recommendation for the size of the output buffer.
     #[must_use]
     pub const fn recommended_output_size() -> usize {
-        0
+        OUTPUT_BUFFER_SIZE
     }
 
     /// Acquire a reference to the underlying reader.
@@ -435,13 +462,38 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     /// Flush any internal buffer.
     ///
-    /// Scaffold — not implemented yet.
+    /// On the first call the whole remaining input is read and compressed into
+    /// memory, then output is served slice by slice. After the output is
+    /// fully served, subsequent flushes return 0.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn flush(&mut self, _out: &mut [u8]) -> io::Result<usize> {
-        Err(crate::io_map::unsupported())
+    /// Returns an error if the input cannot be read or the frame cannot be emitted.
+    pub fn flush(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if !self.encoded {
+            // Eager read-all: read the whole input and encode it once.
+            let mut input = Vec::new();
+            self.reader.read_to_end(&mut input)?;
+            self.pending = encode_frame_with_settings(
+                &input,
+                false,
+                self.level,
+                0,
+                &FrameSettings {
+                    magicbytes: true,
+                    content_size: Some(input.len() as u64),
+                    dictionary: self.dictionary.clone(),
+                },
+            )
+            .map_err(map_error_code)?;
+            self.pending_offset = 0;
+            self.encoded = true;
+        }
+        let remaining = self.pending.len() - self.pending_offset;
+        let n = remaining.min(out.len());
+        out[..n].copy_from_slice(&self.pending[self.pending_offset..self.pending_offset + n]);
+        self.pending_offset += n;
+        Ok(n)
     }
 
     /// Return the inner `Read`.
@@ -798,5 +850,52 @@ mod tests {
     #[test]
     fn read_side_encoder_rejects_invalid_level() {
         assert!(Encoder::with_dictionary(io::Cursor::new(Vec::new()), 99, b"dict").is_err());
+    }
+
+    #[test]
+    fn read_encoder_flush_round_trip() {
+        let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        assert!(n > 0);
+        let frame = &out[..n];
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut got = Vec::new();
+        d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn read_encoder_flush_serving_across_calls() {
+        let data = b"hello world, hello again".to_vec();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        let mut out = vec![0u8; 1];
+        let n = enc.flush(&mut out).unwrap();
+        assert_eq!(n, 1);
+        let mut more = Vec::new();
+        let mut out2 = vec![0u8; 64 * 1024];
+        loop {
+            let n = enc.flush(&mut out2).unwrap();
+            if n == 0 {
+                break;
+            }
+            more.extend_from_slice(&out2[..n]);
+        }
+        // the first byte plus everything after
+        let mut frame = vec![out[0]];
+        frame.extend_from_slice(&more);
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut got = Vec::new();
+        d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn read_encoder_finish_returns_reader() {
+        let data = b"some bytes".to_vec();
+        let enc = Encoder::new(data.as_slice(), 3).unwrap();
+        let reader = enc.finish();
+        let _ = reader;
     }
 }

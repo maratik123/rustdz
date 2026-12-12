@@ -52,14 +52,16 @@ fn reserved_buffer() -> io::Result<Vec<u8>> {
     vec_with_capacity(RESERVED_BUFFER_SIZE)
 }
 
-/// A writer-side decoder. Scaffold — not implemented yet.
+/// A writer-side decoder.
+///
+/// Eager read-all: compressed bytes are buffered while written, and on
+/// `flush`/`finish` the whole buffered input is decompressed and written to
+/// the underlying writer. True incremental streaming lands in Phase 5.
 pub struct Decoder<'a, W> {
     writer: W,
-    #[expect(
-        dead_code,
-        reason = "stored for Phase 4 dictionary wiring; the write-side flush/finish are not implemented yet"
-    )]
     dictionary: Option<DictState<'a>>,
+    input: Vec<u8>,
+    finished: bool,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -617,24 +619,33 @@ impl<W: Write> Write for Encoder<'_, W> {
 impl<W: Write> Decoder<'static, W> {
     /// Creates a new decoder.
     ///
-    /// Scaffold — not implemented yet.
+    /// Creates a new decoder.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn new(_writer: W) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an error if the underlying writer setup fails.
+    pub const fn new(writer: W) -> io::Result<Self> {
+        Ok(Self {
+            writer,
+            dictionary: None,
+            input: Vec::new(),
+            finished: false,
+            phantom: std::marker::PhantomData,
+        })
     }
 
     /// Creates a new decoder, using an existing dictionary.
     ///
     /// # Errors
     ///
-    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    /// Returns an error if the dictionary cannot be loaded.
     pub fn with_dictionary(writer: W, dictionary: &[u8]) -> io::Result<Self> {
+        DecoderDictionary::try_copy(dictionary)?;
         Ok(Self {
             writer,
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            input: Vec::new(),
+            finished: false,
             phantom: std::marker::PhantomData,
         })
     }
@@ -642,34 +653,39 @@ impl<W: Write> Decoder<'static, W> {
 
 impl<'a, W: Write> Decoder<'a, W> {
     /// Creates a new decoder around the given prepared writer.
-    ///
-    /// Scaffold — not implemented yet.
     pub const fn with_writer(writer: W) -> Self {
         Self {
             writer,
             dictionary: None,
+            input: Vec::new(),
+            finished: false,
             phantom: std::marker::PhantomData,
         }
     }
 
     /// Creates a new decoder around the given `Write` and raw decoder.
     ///
-    /// Scaffold — not implemented yet.
+    /// The raw decoder is not used yet — it mirrors zstd-rs's shape.
     pub const fn with_decoder(writer: W, _decoder: ()) -> Self {
         Self {
             writer,
             dictionary: None,
+            input: Vec::new(),
+            finished: false,
             phantom: std::marker::PhantomData,
         }
     }
 
     /// Creates a decoder that uses the provided context to decompress a stream.
     ///
-    /// Scaffold — not implemented yet.
+    /// The context is not used yet — the pure-Rust context type is not
+    /// available; the decoder behaves like [`Decoder::with_writer`].
     pub const fn with_context(writer: W, _context: &mut ()) -> Self {
         Self {
             writer,
             dictionary: None,
+            input: Vec::new(),
+            finished: false,
             phantom: std::marker::PhantomData,
         }
     }
@@ -689,6 +705,8 @@ impl<'a, W: Write> Decoder<'a, W> {
         Ok(Self {
             writer,
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
+            input: Vec::new(),
+            finished: false,
             phantom: std::marker::PhantomData,
         })
     }
@@ -710,31 +728,34 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Finishes the stream.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an error if the final decompression write fails.
     pub fn finish(mut self) -> io::Result<W> {
-        let _ = self.do_finish();
-        Err(unsupported())
+        self.do_finish()?;
+        Ok(self.into_inner())
     }
 
     /// Attempts to finish the stream.
     ///
-    /// Scaffold — not implemented yet.
+    /// This is idempotent: a finished decoder is a no-op.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an error if the final decompression write fails.
     pub fn do_finish(&mut self) -> io::Result<()> {
-        Err(unsupported())
+        if self.finished {
+            return Ok(());
+        }
+        self.flush()?;
+        self.finished = true;
+        Ok(())
     }
 
     /// Return a recommendation for the size of data to write at once.
     #[must_use]
     pub const fn recommended_input_size() -> usize {
-        0
+        128 * 1024
     }
 
     /// Returns a wrapper around `self` that is intended to flush the stream on drop.
@@ -770,13 +791,11 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Sets the expected size of the input.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_pledged_src_size(&mut self, _size: Option<u64>) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the stream cannot be finished.
+    pub const fn set_pledged_src_size(&mut self, _size: Option<u64>) -> io::Result<()> {
+        Ok(())
     }
 
     /// Sets the maximum back-reference distance.
@@ -803,12 +822,28 @@ impl<'a, W: Write> Decoder<'a, W> {
 }
 
 impl<W: Write> Write for Decoder<'_, W> {
-    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        Err(unsupported())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.finished {
+            return Err(io::Error::other("decoder is finished"));
+        }
+        self.input.extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Err(unsupported())
+        if self.input.is_empty() {
+            return Ok(());
+        }
+        let out = crate::decompress::frame::decompress_all_with_dict(
+            &self.input,
+            false,
+            self.dictionary.as_ref(),
+        )
+        .map_err(map_error_code)?;
+        self.writer.write_all(&out)?;
+        self.writer.flush()?;
+        self.input.clear();
+        Ok(())
     }
 }
 
@@ -1423,5 +1458,72 @@ mod tests {
             encoder.write(b"more").unwrap_err().kind(),
             io::ErrorKind::Other
         );
+    }
+
+    #[test]
+    fn decoder_write_flush_decompresses() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let frame = crate::bulk::compress(&data, 3).unwrap();
+        let mut out = Vec::new();
+        {
+            let mut dec = Decoder::with_writer(&mut out);
+            dec.write_all(&frame).unwrap();
+            dec.flush().unwrap();
+        }
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn decoder_finish_returns_writer_and_round_trips() {
+        let data = b"hello decoder finish".to_vec();
+        let frame = crate::bulk::compress(&data, 3).unwrap();
+        let mut out = Vec::new();
+        let mut dec = Decoder::new(&mut out).unwrap();
+        dec.write_all(&frame).unwrap();
+        let _ = dec.finish().unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn decoder_write_after_finish_errors() {
+        let frame = crate::bulk::compress(b"hello", 3).unwrap();
+        let mut dec = Decoder::new(Vec::new()).unwrap();
+        dec.write_all(&frame).unwrap();
+        dec.do_finish().unwrap();
+        assert!(dec.write(b"x").is_err());
+    }
+
+    #[test]
+    fn decoder_empty_do_finish_ok() {
+        let mut dec = Decoder::new(Vec::new()).unwrap();
+        assert!(dec.do_finish().is_ok());
+    }
+
+    #[test]
+    fn decoder_with_dictionary_round_trip() {
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let frame = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            0,
+            &FrameSettings {
+                magicbytes: true,
+                content_size: None,
+                dictionary: Some(DictState::RawOwned(dict.to_vec())),
+            },
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut dec = Decoder::with_dictionary(&mut out, dict).unwrap();
+        dec.write_all(&frame).unwrap();
+        dec.finish().unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn decoder_recommended_input_size_nonzero() {
+        assert!(Decoder::<io::Cursor<Vec<u8>>>::recommended_input_size() > 0);
     }
 }

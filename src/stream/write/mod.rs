@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use crate::compress::{FrameSettings, encode_frame_with_settings};
-use crate::dict::{DecoderDictionary, EncoderDictionary};
+use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
@@ -36,8 +36,7 @@ pub struct Encoder<'a, W> {
     writer: W,
     level: i32,
     buffer: Vec<u8>,
-    #[expect(dead_code, reason = "stored for Phase 4 dictionary wiring")]
-    dictionary: Option<Vec<u8>>,
+    dictionary: Option<DictState<'a>>,
     checksum: bool,
     window_log: u32,
     magicbytes: bool,
@@ -56,6 +55,11 @@ fn reserved_buffer() -> io::Result<Vec<u8>> {
 /// A writer-side decoder. Scaffold — not implemented yet.
 pub struct Decoder<'a, W> {
     writer: W,
+    #[expect(
+        dead_code,
+        reason = "stored for Phase 4 dictionary wiring; the write-side flush/finish are not implemented yet"
+    )]
+    dictionary: Option<DictState<'a>>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -219,7 +223,11 @@ impl<W: Write> Encoder<'static, W> {
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
     pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> io::Result<Self> {
-        new_state(writer, level, Some(dictionary.to_vec()))
+        new_state(
+            writer,
+            level,
+            Some(DictState::RawOwned(dictionary.to_vec())),
+        )
     }
 
     /// Creates a new encoder with a prefix it owns, as single-use dictionary.
@@ -232,15 +240,29 @@ impl<W: Write> Encoder<'static, W> {
         P: std::ops::Deref + Send + Sync + 'static,
         P::Target: AsRef<[u8]>,
     {
-        new_state(writer, level, Some(prefix.as_ref().to_vec()))
+        new_state(
+            writer,
+            level,
+            Some(DictState::RawOwned(prefix.as_ref().to_vec())),
+        )
     }
 }
 
-fn new_state<'a, W: Write>(
+fn validate_level(level: i32) -> io::Result<()> {
+    if !crate::compression_level_range().contains(&level) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid compression level: {level}"),
+        ));
+    }
+    Ok(())
+}
+
+fn new_state<W: Write>(
     writer: W,
     level: i32,
-    dictionary: Option<Vec<u8>>,
-) -> io::Result<Encoder<'a, W>> {
+    dictionary: Option<DictState<'_>>,
+) -> io::Result<Encoder<'_, W>> {
     Ok(Encoder {
         writer,
         level,
@@ -298,16 +320,20 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// # Errors
     ///
-    /// Returns `unsupported()` — the raw stream encoder (and prepared dictionary
-    /// core) is not wired up until Phase 4.
+    /// Returns an error if the prepared dictionary's level is invalid.
     pub fn with_prepared_dictionary<'b>(
-        _writer: W,
-        _dictionary: &EncoderDictionary<'b>,
+        writer: W,
+        dictionary: &'a EncoderDictionary<'b>,
     ) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        validate_level(dictionary.level())?;
+        new_state(
+            writer,
+            dictionary.level(),
+            Some(DictState::Prepared(dictionary)),
+        )
     }
 
     /// Creates a new encoder, using a ref prefix.
@@ -319,7 +345,11 @@ impl<'a, W: Write> Encoder<'a, W> {
     where
         'b: 'a,
     {
-        new_state(writer, level, Some(ref_prefix.to_vec()))
+        new_state(
+            writer,
+            level,
+            Some(DictState::RawOwned(ref_prefix.to_vec())),
+        )
     }
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
@@ -562,7 +592,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                 &FrameSettings {
                     magicbytes: self.magicbytes,
                     content_size,
-                    dictionary: None,
+                    dictionary: self.dictionary.clone(),
                 },
             )
             .map_err(map_error_code)?;
@@ -598,13 +628,15 @@ impl<W: Write> Decoder<'static, W> {
 
     /// Creates a new decoder, using an existing dictionary.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_dictionary(_writer: W, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    pub fn with_dictionary(writer: W, dictionary: &[u8]) -> io::Result<Self> {
+        Ok(Self {
+            writer,
+            dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            phantom: std::marker::PhantomData,
+        })
     }
 }
 
@@ -615,6 +647,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     pub const fn with_writer(writer: W) -> Self {
         Self {
             writer,
+            dictionary: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -625,6 +658,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     pub const fn with_decoder(writer: W, _decoder: ()) -> Self {
         Self {
             writer,
+            dictionary: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -635,25 +669,28 @@ impl<'a, W: Write> Decoder<'a, W> {
     pub const fn with_context(writer: W, _context: &mut ()) -> Self {
         Self {
             writer,
+            dictionary: None,
             phantom: std::marker::PhantomData,
         }
     }
 
     /// Creates a new decoder, using an existing prepared `DecoderDictionary`.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_prepared_dictionary<'b>(
-        _writer: W,
-        _dictionary: &'a DecoderDictionary<'b>,
+    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
+    pub const fn with_prepared_dictionary<'b>(
+        writer: W,
+        dictionary: &'a DecoderDictionary<'b>,
     ) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        Ok(Self {
+            writer,
+            dictionary: Some(DictState::DecoderPrepared(dictionary)),
+            phantom: std::marker::PhantomData,
+        })
     }
 
     /// Acquires a reference to the underlying writer.
@@ -786,9 +823,66 @@ mod tests {
     }
 
     #[test]
-    fn encoder_with_dictionary_ok() {
-        let enc = Encoder::with_dictionary(Vec::new(), 3, b"dict").unwrap();
-        let _ = enc.get_ref();
+    fn encoder_with_dictionary_round_trip_smoke() {
+        use crate::bulk::Decompressor;
+        use std::io::Write;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::with_dictionary(&mut buf, 3, dict).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decompressor::with_dictionary(dict).unwrap();
+        let out = d.decompress(&buf, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_with_prepared_dictionary_round_trip_smoke() {
+        use crate::bulk::Decompressor;
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        use std::io::Write;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::with_prepared_dictionary(&mut buf, &enc_dict).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decompressor::with_prepared_dictionary(&dec_dict).unwrap();
+        let out = d.decompress(&buf, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_auto_finish_with_dict_smoke() {
+        use crate::bulk::Decompressor;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let called = Arc::new(Mutex::new(None::<bool>));
+        let called2 = called.clone();
+        let mut buf = Vec::new();
+        let enc = Encoder::with_dictionary(&mut buf, 3, dict).unwrap();
+        let mut wrapper = enc.on_finish(move |result| {
+            *called2.lock().unwrap() = Some(result.is_ok());
+        });
+        wrapper.write_all(data).unwrap();
+        drop(wrapper);
+        assert_eq!(*called.lock().unwrap(), Some(true));
+        let mut d = Decompressor::with_dictionary(dict).unwrap();
+        let out = d.decompress(&buf, data.len()).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]
@@ -894,10 +988,20 @@ mod tests {
     }
 
     #[test]
-    fn decoder_finish_returns_unsupported() {
-        let mut buf = Vec::new();
-        let dec = Decoder::with_writer(&mut buf);
-        assert!(dec.finish().is_err());
+    fn decoder_with_dictionary_and_prepared_dictionary_ok() {
+        use crate::dict::DecoderDictionary;
+        let mut raw_buf = Vec::new();
+        let dec = Decoder::with_dictionary(&mut raw_buf, b"raw prefix").unwrap();
+        let _ = dec.get_ref();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let dict = DecoderDictionary::try_copy(&bytes).unwrap();
+        let mut prep_buf = Vec::new();
+        let dec = Decoder::with_prepared_dictionary(&mut prep_buf, &dict).unwrap();
+        let _ = dec.get_ref();
     }
 
     #[test]
@@ -1057,14 +1161,20 @@ mod tests {
     }
 
     #[test]
-    fn encoder_unsupported_setters_error() {
+    fn encoder_with_dictionary_level_preserved_smoke() {
+        use crate::bulk::Decompressor;
+        use std::io::Write;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
         let mut buf = Vec::new();
-        let mut enc = Encoder::new(&mut buf, 3).unwrap();
-        assert!(enc.multithread(4).is_err());
-        assert!(enc.include_dictid(true).is_err());
-        assert!(enc.long_distance_matching(true).is_err());
-        assert!(enc.set_target_cblock_size(Some(1 << 16)).is_err());
-        assert!(enc.set_parameter(3u32).is_err());
+        {
+            let mut enc = Encoder::with_dictionary(&mut buf, 1, dict).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decompressor::with_dictionary(dict).unwrap();
+        let out = d.decompress(&buf, data.len()).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]

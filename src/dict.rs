@@ -4,9 +4,6 @@
 //! The dictionary must be present during decompression,
 //! but can be shared across multiple "similar" files.
 //!
-//! Note: `as_cdict`/`as_ddict`/`from_cdict` (the `CDict`/`DDict` bridge) are
-//! not implemented yet — they are deferred to Phase 5.
-
 use std::io;
 
 const ZSTD_MAGIC_DICTIONARY: u32 = 0xEC30_A437;
@@ -104,6 +101,7 @@ fn validate_full_header(table: &[u8]) -> io::Result<()> {
 }
 
 /// Internal dictionary bytes: either a copy or a borrow.
+#[derive(Debug, Clone)]
 enum DictBytes<'a> {
     Owned(Vec<u8>),
     Borrowed(&'a [u8]),
@@ -119,6 +117,7 @@ impl DictBytes<'_> {
 }
 
 /// Internal repr of a prepared dictionary. Not public.
+#[derive(Debug, Clone)]
 struct DictInner<'a> {
     bytes: DictBytes<'a>,
     full_magic: bool,
@@ -147,22 +146,47 @@ pub(crate) enum DictState<'a> {
     DecoderPrepared(&'a DecoderDictionary<'a>),
 }
 
-impl std::fmt::Debug for DecoderDictionary<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DecoderDictionary")
-            .field("full_magic", &self.inner.full_magic)
-            .field("dict_id", &self.inner.dict_id)
-            .finish_non_exhaustive()
+/// Public mirror of zstd-rs `CDict<'a>`: a digested compression dictionary.
+///
+/// A handle to a validated dictionary. Cloning shares the same bytes and
+/// tables (cheap); the bytes are owned (`'static`) or borrowed for `'a`.
+/// Field layout is intentionally opaque — accessors are `as_cdict`/`bytes()`.
+#[derive(Debug, Clone)]
+pub struct CDict<'a> {
+    inner: DictInner<'a>,
+    level: i32,
+}
+
+impl CDict<'_> {
+    pub(crate) const fn level(&self) -> i32 {
+        self.level
+    }
+    pub(crate) const fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+    pub(crate) const fn dict_id(&self) -> u32 {
+        self.inner.dict_id()
+    }
+    pub(crate) const fn full_magic(&self) -> bool {
+        self.inner.full_magic()
     }
 }
 
-impl std::fmt::Debug for EncoderDictionary<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EncoderDictionary")
-            .field("level", &self.level)
-            .field("full_magic", &self.inner.full_magic)
-            .field("dict_id", &self.inner.dict_id)
-            .finish_non_exhaustive()
+/// Public mirror of zstd-rs `DDict<'a>`: a digested decompression dictionary.
+#[derive(Debug, Clone)]
+pub struct DDict<'a> {
+    inner: DictInner<'a>,
+}
+
+impl DDict<'_> {
+    pub(crate) const fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+    pub(crate) const fn dict_id(&self) -> u32 {
+        self.inner.dict_id()
+    }
+    pub(crate) const fn full_magic(&self) -> bool {
+        self.inner.full_magic()
     }
 }
 
@@ -170,9 +194,9 @@ impl std::fmt::Debug for EncoderDictionary<'_> {
 ///
 /// A dictionary can include its own copy of the data (if it is `'static`), or it can merely point
 /// to a separate buffer (if it has another lifetime).
+#[derive(Debug, Clone)]
 pub struct EncoderDictionary<'a> {
-    inner: DictInner<'a>,
-    level: i32,
+    cdict: CDict<'a>,
 }
 
 impl EncoderDictionary<'static> {
@@ -206,12 +230,14 @@ impl EncoderDictionary<'static> {
     pub fn try_copy(dictionary: &[u8], level: i32) -> io::Result<Self> {
         let info = validate(dictionary)?;
         Ok(Self {
-            inner: DictInner {
-                bytes: DictBytes::Owned(dictionary.to_vec()),
-                full_magic: info.full_magic,
-                dict_id: info.dict_id,
+            cdict: CDict {
+                inner: DictInner {
+                    bytes: DictBytes::Owned(dictionary.to_vec()),
+                    full_magic: info.full_magic,
+                    dict_id: info.dict_id,
+                },
+                level,
             },
-            level,
         })
     }
 }
@@ -244,34 +270,49 @@ impl<'a> EncoderDictionary<'a> {
     pub fn try_new(dictionary: &'a [u8], level: i32) -> io::Result<Self> {
         let info = validate(dictionary)?;
         Ok(Self {
-            inner: DictInner {
-                bytes: DictBytes::Borrowed(dictionary),
-                full_magic: info.full_magic,
-                dict_id: info.dict_id,
+            cdict: CDict {
+                inner: DictInner {
+                    bytes: DictBytes::Borrowed(dictionary),
+                    full_magic: info.full_magic,
+                    dict_id: info.dict_id,
+                },
+                level,
             },
-            level,
         })
+    }
+
+    /// Wraps a prepared dictionary.
+    #[must_use]
+    pub const fn from_cdict(cdict: CDict<'a>) -> Self {
+        Self { cdict }
     }
 }
 
-impl EncoderDictionary<'_> {
+impl<'a> EncoderDictionary<'a> {
+    /// Returns reference to the inner `CDict`.
+    #[must_use]
+    pub const fn as_cdict(&self) -> &CDict<'a> {
+        &self.cdict
+    }
+
     pub(crate) const fn level(&self) -> i32 {
-        self.level
+        self.cdict.level()
     }
     pub(crate) const fn bytes(&self) -> &[u8] {
-        self.inner.bytes()
+        self.cdict.bytes()
     }
     pub(crate) const fn dict_id(&self) -> u32 {
-        self.inner.dict_id()
+        self.cdict.dict_id()
     }
     pub(crate) const fn full_magic(&self) -> bool {
-        self.inner.full_magic()
+        self.cdict.full_magic()
     }
 }
 
 /// Prepared dictionary for decompression.
+#[derive(Debug, Clone)]
 pub struct DecoderDictionary<'a> {
-    inner: DictInner<'a>,
+    ddict: DDict<'a>,
 }
 
 impl DecoderDictionary<'static> {
@@ -305,10 +346,12 @@ impl DecoderDictionary<'static> {
     pub fn try_copy(dictionary: &[u8]) -> io::Result<Self> {
         let info = validate(dictionary)?;
         Ok(Self {
-            inner: DictInner {
-                bytes: DictBytes::Owned(dictionary.to_vec()),
-                full_magic: info.full_magic,
-                dict_id: info.dict_id,
+            ddict: DDict {
+                inner: DictInner {
+                    bytes: DictBytes::Owned(dictionary.to_vec()),
+                    full_magic: info.full_magic,
+                    dict_id: info.dict_id,
+                },
             },
         })
     }
@@ -340,24 +383,30 @@ impl<'a> DecoderDictionary<'a> {
     pub fn try_new(dict: &'a [u8]) -> io::Result<Self> {
         let info = validate(dict)?;
         Ok(Self {
-            inner: DictInner {
-                bytes: DictBytes::Borrowed(dict),
-                full_magic: info.full_magic,
-                dict_id: info.dict_id,
+            ddict: DDict {
+                inner: DictInner {
+                    bytes: DictBytes::Borrowed(dict),
+                    full_magic: info.full_magic,
+                    dict_id: info.dict_id,
+                },
             },
         })
     }
-}
 
-impl DecoderDictionary<'_> {
+    /// Returns reference to the inner `DDict`.
+    #[must_use]
+    pub const fn as_ddict(&self) -> &DDict<'a> {
+        &self.ddict
+    }
+
     pub(crate) const fn bytes(&self) -> &[u8] {
-        self.inner.bytes()
+        self.ddict.bytes()
     }
     pub(crate) const fn dict_id(&self) -> u32 {
-        self.inner.dict_id()
+        self.ddict.dict_id()
     }
     pub(crate) const fn full_magic(&self) -> bool {
-        self.inner.full_magic()
+        self.ddict.full_magic()
     }
 }
 
@@ -796,10 +845,10 @@ mod tests {
     fn encoder_try_copy_accepts_raw_content() {
         let dict =
             EncoderDictionary::try_copy(b"raw content", 3).expect("raw content should be valid");
-        assert!(!dict.inner.full_magic);
-        assert_eq!(dict.inner.dict_id, 0);
-        assert_eq!(dict.level, 3);
-        match &dict.inner.bytes {
+        assert!(!dict.cdict.inner.full_magic);
+        assert_eq!(dict.cdict.inner.dict_id, 0);
+        assert_eq!(dict.cdict.level, 3);
+        match &dict.cdict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), b"raw content"),
             DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
@@ -809,8 +858,8 @@ mod tests {
     fn decoder_try_copy_accepts_raw_content() {
         let dict =
             DecoderDictionary::try_copy(b"raw content").expect("raw content should be valid");
-        assert!(!dict.inner.full_magic);
-        match &dict.inner.bytes {
+        assert!(!dict.ddict.inner.full_magic);
+        match &dict.ddict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), b"raw content"),
             DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
@@ -818,11 +867,11 @@ mod tests {
 
     #[test]
     fn encoder_try_new_borrows_bytes() {
-        let content = synthetic_full_dict(0x42);
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
         let dict = EncoderDictionary::try_new(&content, 1).expect("full dict should be valid");
-        assert!(dict.inner.full_magic);
-        assert_eq!(dict.inner.dict_id, 0x42);
-        match &dict.inner.bytes {
+        assert!(dict.cdict.inner.full_magic);
+        assert_eq!(dict.cdict.inner.dict_id, 0x42);
+        match &dict.cdict.inner.bytes {
             DictBytes::Borrowed(b) => assert_eq!(*b, content.as_slice()),
             DictBytes::Owned(_) => panic!("new variant must borrow bytes"),
         }
@@ -830,10 +879,10 @@ mod tests {
 
     #[test]
     fn decoder_try_new_borrows_bytes() {
-        let content = synthetic_full_dict(0x42);
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
         let dict = DecoderDictionary::try_new(&content).expect("full dict should be valid");
-        assert!(dict.inner.full_magic);
-        match &dict.inner.bytes {
+        assert!(dict.ddict.inner.full_magic);
+        match &dict.ddict.inner.bytes {
             DictBytes::Borrowed(b) => assert_eq!(*b, content.as_slice()),
             DictBytes::Owned(_) => panic!("new variant must borrow bytes"),
         }
@@ -841,9 +890,9 @@ mod tests {
 
     #[test]
     fn encoder_copy_is_owned_and_static() {
-        let content = synthetic_full_dict(0x42);
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
         let dict: EncoderDictionary<'static> = EncoderDictionary::copy(&content, 3);
-        match &dict.inner.bytes {
+        match &dict.cdict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), content.as_slice()),
             DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
@@ -892,7 +941,7 @@ mod tests {
 
     #[test]
     fn accessors_full_borrowed() {
-        let content = synthetic_full_dict(0x42);
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
         let encoder = EncoderDictionary::try_new(&content, 1).expect("full should be valid");
         assert_eq!(encoder.bytes(), content.as_slice());
         assert_eq!(encoder.dict_id(), 0x42);
@@ -1405,5 +1454,59 @@ mod training_stats_tests {
                                 b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
                               .into_iter().map(|s| &s[..]));
         assert!(stats.total_count() > 0);
+    }
+}
+
+#[cfg(test)]
+mod dict_type_tests {
+    use super::*;
+
+    #[test]
+    fn as_cdict_returns_inner_handle() {
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
+        let encoder = EncoderDictionary::try_new(&content, 3).expect("full dict should be valid");
+        let cdict = encoder.as_cdict();
+        assert!(cdict.full_magic());
+        assert_eq!(cdict.dict_id(), 0x42);
+        assert_eq!(cdict.level(), 3);
+        assert_eq!(cdict.bytes(), content.as_slice());
+    }
+
+    #[test]
+    fn as_ddict_returns_inner_handle() {
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
+        let decoder = DecoderDictionary::try_new(&content).expect("full dict should be valid");
+        let ddict = decoder.as_ddict();
+        assert!(ddict.full_magic());
+        assert_eq!(ddict.dict_id(), 0x42);
+        assert_eq!(ddict.bytes(), content.as_slice());
+    }
+
+    #[test]
+    fn from_cdict_roundtrip_owned() {
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
+        let encoder = EncoderDictionary::try_copy(&content, 3).expect("full should be valid");
+        let cdict = encoder.as_cdict().clone();
+        let rebuilt = EncoderDictionary::from_cdict(cdict);
+        assert_eq!(rebuilt.as_cdict().level(), 3);
+        assert_eq!(rebuilt.as_cdict().dict_id(), 0x42);
+        assert_eq!(rebuilt.bytes(), content.as_slice());
+    }
+
+    #[test]
+    fn from_cdict_roundtrip_borrowed() {
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
+        let encoder = EncoderDictionary::try_new(&content, 1).expect("full should be valid");
+        let rebuilt = EncoderDictionary::from_cdict(encoder.as_cdict().clone());
+        assert_eq!(rebuilt.as_cdict().level(), 1);
+        assert_eq!(rebuilt.bytes(), content.as_slice());
+    }
+
+    #[test]
+    fn as_cdict_borrowed_preserves_lifetime() {
+        let content = valid_full_dict(0x42, &[0xAB; 16]);
+        let encoder = EncoderDictionary::try_new(&content, 3).expect("full should be valid");
+        let cdict = encoder.as_cdict();
+        assert_eq!(cdict.bytes().len(), content.len());
     }
 }

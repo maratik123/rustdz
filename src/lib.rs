@@ -15,7 +15,7 @@
 //! * `compress` — provisional frame-assembly scaffold ([`encode_frame`](compress::encode_frame)); Phase 3.2/3.3 will add the supported bulk/stream compression entry points.
 //! * `decompress` — frame decoding internals exposed for API parity; the
 //!   high-level [`bulk`] entry points are the supported path.
-//! * `dict` — dictionary API ([`EncoderDictionary`](dict::EncoderDictionary), [`DecoderDictionary`](dict::DecoderDictionary), and the `from_*` training functions). `as_cdict`/`as_ddict`/`from_cdict` are deferred to Phase 5.
+//! * `dict` — dictionary API ([`EncoderDictionary`](dict::EncoderDictionary), [`DecoderDictionary`](dict::DecoderDictionary), and the `from_*` training functions). `as_cdict`/`as_ddict`/`from_cdict` are implemented as the `CDict`/`DDict` bridge.
 //! * `error` — the public error type.
 //! * `format` — Zstandard format parsing/writing (magic, header, content size,
 //!   checksum); exposed as an adopted public API for API parity.

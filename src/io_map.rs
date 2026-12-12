@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn vec_with_capacity_allocates() {
         let v = vec_with_capacity(1024).expect("allocation should succeed");
-        assert_eq!(v.len(), 0);
+        assert_eq!(v, []);
         assert!(v.capacity() >= 1024);
     }
 }

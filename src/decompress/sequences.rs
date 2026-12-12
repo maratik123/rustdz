@@ -504,10 +504,14 @@ mod tests {
         // Bitstream: no initial states (RLE), no extras (codes 0), end mark only.
         let src = vec![0x00u8, 0x00u8, 0x00u8, 0x01u8];
         let (sequences, rest, _tables) = decode_sequences(&src, 1, 0x54, None).unwrap();
-        assert_eq!(sequences.len(), 1);
-        assert_eq!(sequences[0].literals_length, 0);
-        assert_eq!(sequences[0].offset_value, 4);
-        assert_eq!(sequences[0].match_length, 3);
+        assert_eq!(
+            sequences,
+            [Sequence {
+                literals_length: 0,
+                offset_value: 4,
+                match_length: 3,
+            }]
+        );
         assert_eq!(rest, []);
     }
 
@@ -574,10 +578,14 @@ mod tests {
         }
 
         let (sequences, rest, _tables) = decode_sequences(&bytes, 1, 0x00, None).unwrap();
-        assert_eq!(sequences.len(), 1);
-        assert_eq!(sequences[0].literals_length, 0);
-        assert_eq!(sequences[0].offset_value, 4);
-        assert_eq!(sequences[0].match_length, 3);
+        assert_eq!(
+            sequences,
+            [Sequence {
+                literals_length: 0,
+                offset_value: 4,
+                match_length: 3,
+            }]
+        );
         assert_eq!(rest, []);
     }
 }

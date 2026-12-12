@@ -299,6 +299,6 @@ mod tests {
         let data = b"abcdefghij";
         let (literals, sequences) = lazy_sequences(data, &params).expect("lazy should succeed");
         assert_eq!(literals, data, "tiny block → all literals");
-        assert_eq!(sequences.len(), 0);
+        assert_eq!(sequences, []);
     }
 }

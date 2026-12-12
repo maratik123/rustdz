@@ -124,5 +124,5 @@ fn stream_do_finish_is_idempotent() {
     encoder.write_all(&[1u8; 100]).unwrap();
     encoder.do_finish().unwrap();
     encoder.do_finish().unwrap();
-    assert_ne!(encoder.get_ref().len(), 0);
+    assert_ne!(encoder.get_ref(), &[]);
 }

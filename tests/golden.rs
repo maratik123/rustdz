@@ -16,25 +16,19 @@ const EMPTY_BLOCK: &[u8] = include_bytes!(concat!(
 #[test]
 fn golden_empty_block_decodes_via_bulk() {
     let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
-    let out = decompress(EMPTY_BLOCK, size).unwrap();
-    assert_eq!(out.len(), size);
-    assert!(
-        out.is_empty(),
-        "empty-block frame must decode to zero bytes"
-    );
+    assert_eq!(size, 0);
+    let out = decompress(EMPTY_BLOCK, 0).unwrap();
+    assert_eq!(out, [], "empty-block frame must decode to zero bytes");
 }
 
 #[test]
 fn golden_empty_block_decodes_via_stream() {
     let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
+    assert_eq!(size, 0);
     let mut d = Decoder::new(Cursor::new(EMPTY_BLOCK)).unwrap();
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
-    assert_eq!(out.len(), size);
-    assert!(
-        out.is_empty(),
-        "empty-block frame must decode to zero bytes"
-    );
+    assert_eq!(out, [], "empty-block frame must decode to zero bytes");
 }
 
 #[test]

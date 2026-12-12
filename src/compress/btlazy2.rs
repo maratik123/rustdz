@@ -587,6 +587,6 @@ mod tests {
         let (literals, sequences) =
             btlazy2_sequences(data, &params).expect("btlazy2 should succeed");
         assert_eq!(literals, data, "tiny block → all literals");
-        assert_eq!(sequences.len(), 0);
+        assert_eq!(sequences, []);
     }
 }

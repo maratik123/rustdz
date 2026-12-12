@@ -17,6 +17,8 @@ DoD: frame header parsing/serialization works; at least one ported test passes.
 
 ## Phase 2: Decompression
 
+([Phase 2](2-decompression.md))
+
 - [x] `decompress` — FSE/Huffman decoding, literals and repeat blocks. ([2.1-decompress.md](2.1-decompress.md))
 - [x] Port tests for decompression (valid frames decode; round-trip with known vectors deferred to Phase 3). ([2.2-tests.md](2.2-tests.md))
 - [x] Fix deficiencies before Phase 3 ([2.3-fixes.md](2.3-fixes.md))
@@ -25,6 +27,8 @@ DoD: frame header parsing/serialization works; at least one ported test passes.
 DoD: valid frames decode; round-trip with known vectors.
 
 ## Phase 3: Compression
+
+([Phase 3](3-compression.md))
 
 - [x] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md)) — done (3.1.1–3.1.10; 10/10 byte-exact fixtures via internal core, 10/10 decompress, 8/10 via public bulk::compress)
 - [x] `compress bulk API` — `compress`, `Compressor`, `compress_bound`, `compression_level_range()`, `DEFAULT_COMPRESSION_LEVEL` ([3.2-compress-bulk.md](3.2-compress-bulk.md))
@@ -42,10 +46,10 @@ DoD: compress/decompress with dictionary.
 
 ## Phase 5: Feature parity с zstd-rs
 
-- [ ] Bulk/stream WriteBuf-реализация ([5-parity.md](5-parity.md))
-- [ ] `set_parameter` generic
-- [ ] dict-типы: `as_cdict`/`as_ddict`/`from_cdict`
-- [ ] Полный parity-аудит public API
+- [ ] Bulk/stream WriteBuf-реализация ([5.1-bulk-stream-writebuf.md](5.1-bulk-stream-writebuf.md))
+- [ ] `set_parameter` generic ([5.2](5.2-set-parameter.md))
+- [ ] dict-типы: `as_cdict`/`as_ddict`/`from_cdict` ([5.3](5.3-dict-types.md))
+- [ ] Полный parity-аудит public API ([5.4](5.4-parity-audit.md))
 
 DoD: все заглушки 1.3 реализованы (или осознанно отложены); public API rustdz совпадает с zstd-rs.
 

@@ -1,4 +1,11 @@
 //! Train a dictionary from various sources.
+//!
+//! A dictionary can help improve the compression of small files.
+//! The dictionary must be present during decompression,
+//! but can be shared across multiple "similar" files.
+//!
+//! Note: `as_cdict`/`as_ddict`/`from_cdict` (the `CDict`/`DDict` bridge) are
+//! not implemented yet — they are deferred to Phase 5.
 
 use std::io;
 
@@ -19,9 +26,8 @@ struct DictInfo {
 }
 
 /// Validates dictionary bytes, mirroring C `ZSTD_DDict`/`ZSTD_CDict` load:
-/// no magic -> rawContent (always accepted); magic -> fullDict (header +
-/// tables). Full table parsing is deferred — only the magic + size/header is
-/// checked here.
+/// no magic -> rawContent (always accepted); magic -> fullDict (header:
+/// magic + dictID + size check is done here).
 fn validate(dict: &[u8]) -> io::Result<DictInfo> {
     if dict.len() >= 4
         && u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]) == ZSTD_MAGIC_DICTIONARY
@@ -43,20 +49,14 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
 }
 
 /// Internal dictionary bytes: either a copy or a borrow.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
-)]
+#[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
 enum DictBytes<'a> {
     Owned(Vec<u8>),
     Borrowed(&'a [u8]),
 }
 
 /// Internal repr of a prepared dictionary. Not public.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
-)]
+#[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
 struct DictInner<'a> {
     bytes: DictBytes<'a>,
     full_magic: bool,
@@ -64,16 +64,13 @@ struct DictInner<'a> {
 }
 
 /// Prepared dictionary for compression.
+///
+/// A dictionary can include its own copy of the data (if it is `'static`), or it can merely point
+/// to a separate buffer (if it has another lifetime).
 pub struct EncoderDictionary<'a> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
     inner: DictInner<'a>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
     level: i32,
 }
 
@@ -94,8 +91,7 @@ impl EncoderDictionary<'static> {
     )]
     #[must_use]
     pub fn copy(dictionary: &[u8], level: i32) -> Self {
-        Self::try_copy(dictionary, level)
-            .expect("zstd returned null pointer when creating dict")
+        Self::try_copy(dictionary, level).expect("zstd returned null pointer when creating dict")
     }
 
     /// Creates a prepared dictionary for compression, or an error if zstd
@@ -159,10 +155,7 @@ impl<'a> EncoderDictionary<'a> {
 
 /// Prepared dictionary for decompression.
 pub struct DecoderDictionary<'a> {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fields read in Phase 4.2; tests consume the scaffold")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
     inner: DictInner<'a>,
 }
 
@@ -183,8 +176,7 @@ impl DecoderDictionary<'static> {
     )]
     #[must_use]
     pub fn copy(dictionary: &[u8]) -> Self {
-        Self::try_copy(dictionary)
-            .expect("zstd returned null pointer when creating dict")
+        Self::try_copy(dictionary).expect("zstd returned null pointer when creating dict")
     }
 
     /// Creates a prepared dictionary for decompression, or an error if zstd
@@ -242,8 +234,19 @@ impl<'a> DecoderDictionary<'a> {
     }
 }
 
-/// Trains a dictionary from a big continuous chunk of data, with all samples
+/// Train a dictionary from a big continuous chunk of data, with all samples
 /// contiguous in memory.
+///
+/// This is the most efficient way to train a dictionary,
+/// since this is directly fed into the training pipeline.
+///
+/// * `sample_data` is the concatenation of all sample data.
+/// * `sample_sizes` is the size of each sample in `sample_data`.
+///   The sum of all `sample_sizes` should equal the length of `sample_data`.
+/// * `max_size` is the maximum size of the dictionary to generate. A buffer of
+///   that size is allocated up front, for the dictionary to be written into.
+///
+/// The result is the dictionary data.
 ///
 /// # Errors
 ///
@@ -519,7 +522,12 @@ pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> io::Resul
     let mut data = vec_with_capacity(total_length)?;
 
     // Copy every sample to a big chunk of memory
-    data.extend(samples.iter().map(AsRef::as_ref).flat_map(|s| s.iter().copied()));
+    data.extend(
+        samples
+            .iter()
+            .map(AsRef::as_ref)
+            .flat_map(|s| s.iter().copied()),
+    );
 
     let sizes: Vec<_> = samples.iter().map(|s| s.as_ref().len()).collect();
 
@@ -633,23 +641,25 @@ mod tests {
 
     #[test]
     fn encoder_try_copy_accepts_raw_content() {
-        let dict = EncoderDictionary::try_copy(b"raw content", 3).expect("raw content should be valid");
+        let dict =
+            EncoderDictionary::try_copy(b"raw content", 3).expect("raw content should be valid");
         assert!(!dict.inner.full_magic);
         assert_eq!(dict.inner.dict_id, 0);
         assert_eq!(dict.level, 3);
         match &dict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), b"raw content"),
-            _ => panic!("copy variant must own bytes"),
+            DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
     }
 
     #[test]
     fn decoder_try_copy_accepts_raw_content() {
-        let dict = DecoderDictionary::try_copy(b"raw content").expect("raw content should be valid");
+        let dict =
+            DecoderDictionary::try_copy(b"raw content").expect("raw content should be valid");
         assert!(!dict.inner.full_magic);
         match &dict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), b"raw content"),
-            _ => panic!("copy variant must own bytes"),
+            DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
     }
 
@@ -661,7 +671,7 @@ mod tests {
         assert_eq!(dict.inner.dict_id, 0x42);
         match &dict.inner.bytes {
             DictBytes::Borrowed(b) => assert_eq!(*b, content.as_slice()),
-            _ => panic!("new variant must borrow bytes"),
+            DictBytes::Owned(_) => panic!("new variant must borrow bytes"),
         }
     }
 
@@ -672,7 +682,7 @@ mod tests {
         assert!(dict.inner.full_magic);
         match &dict.inner.bytes {
             DictBytes::Borrowed(b) => assert_eq!(*b, content.as_slice()),
-            _ => panic!("new variant must borrow bytes"),
+            DictBytes::Owned(_) => panic!("new variant must borrow bytes"),
         }
     }
 
@@ -682,7 +692,7 @@ mod tests {
         let dict: EncoderDictionary<'static> = EncoderDictionary::copy(&content, 3);
         match &dict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), content.as_slice()),
-            _ => panic!("copy variant must own bytes"),
+            DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
     }
 
@@ -782,7 +792,8 @@ mod tests {
     #[test]
     fn from_samples_two_samples_ok() {
         let sample = b"hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world hello world";
-        let dict = from_samples(&[&sample[..], &sample[..], &sample[..], &sample[..]], 512).expect("four samples should train");
+        let dict = from_samples(&[&sample[..], &sample[..], &sample[..], &sample[..]], 512)
+            .expect("four samples should train");
         let info = validate(&dict).expect("dict should pass validation");
         assert!(info.full_magic);
     }
@@ -805,16 +816,15 @@ mod tests {
             Ok(io::Cursor::new(sample.to_vec())),
             Ok(io::Cursor::new(sample.to_vec())),
         ];
-        let dict = from_sample_iterator(items.into_iter(), 512).expect("iterator should train");
+        let dict = from_sample_iterator(items, 512).expect("iterator should train");
         assert!(validate(&dict).expect("dict should validate").full_magic);
     }
 
     #[test]
     fn from_sample_iterator_error_item_propagates() {
-        let items: Vec<io::Result<io::Cursor<Vec<u8>>>> = vec![
-            Err(io::Error::new(io::ErrorKind::Other, "open failed")),
-        ];
-        let Err(err) = from_sample_iterator(items.into_iter(), 512) else {
+        let items: Vec<io::Result<io::Cursor<Vec<u8>>>> =
+            vec![Err(io::Error::other("open failed"))];
+        let Err(err) = from_sample_iterator(items, 512) else {
             panic!("error item must propagate");
         };
         assert_eq!(err.to_string(), "open failed");
@@ -867,10 +877,7 @@ struct TrainingStats {
     rep_offset: [u32; MAX_REPOFFSET],
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "scaffold — consumed by 4.1.3.2 (entropy tables)")
-)]
+#[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
 impl TrainingStats {
     const fn new() -> Self {
         let mut rep_offset = [0u32; MAX_REPOFFSET];

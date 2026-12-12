@@ -36,7 +36,6 @@ pub(crate) fn create_stream_context() -> io::Result<()> {
     Err(unsupported())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

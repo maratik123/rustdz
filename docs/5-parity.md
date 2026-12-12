@@ -16,6 +16,18 @@ Feature parity с zstd-rs: реализовать то, что было отло
 - [ ] 5.6 — port LDM ([5.6-ldm-port.md](5.6-ldm-port.md))
 - [ ] 5.7 — RFC 9659 8 MB window cap ([5.7-rfc9659-window-cap.md](5.7-rfc9659-window-cap.md))
 
+## Subdivision
+
+Each Phase 5 item is split into subtask docs:
+
+- `5.1.1`–`5.1.4` (bulk buffer paths, bulk Compressor/Decompressor, stream Encoder/Decoder, stream free functions)
+- `5.2.1`–`5.2.3` (parameter types, generic set_parameter, set_parameter tests)
+- `5.3.1`–`5.3.3` (dict types, accessors, dict-type tests)
+- `5.4.1`–`5.4.3` (inventory, behavior comparison, divergences/checks)
+- `5.5.1`–`5.5.3` (windowLog API, override use, golden tests)
+- `5.6.1.1`–`5.6.1.3` (gear hash, optLdm/seqStore, blockCompress/enablement), `5.6.2`, `5.6.3`
+- `5.7.1`–`5.7.3` (docs decision, rfc-amendments, coverage confirmation)
+
 ## DoD
 
 Все заглушки 1.3 реализованы (или осознанно отложены); public API rustdz совпадает с zstd-rs по именам/сигнатурам/поведению.

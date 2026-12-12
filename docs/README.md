@@ -10,7 +10,7 @@
 - Phase 1 (Foundation): done.
 - Phase 2 (Decompression): done.
 - Phase 3 (Compression): done.
-- Phase 4 (Dictionary API): done (4.1 done; 4.2 done; 4.3 done) — [4-dictionary.md](4-dictionary.md): 4.1 — dict implementation ([4.1-dict-api.md](4.1-dict-api.md)); 4.2 — integration ([4.2-dict-integration.md](4.2-dict-integration.md)); 4.3 — tests ([4.3-tests.md](4.3-tests.md)).
+- Phase 4 (Dictionary API): done.
 - Public API notes (see `plan.md`): `decompress`/`format` are adopted public
   modules; `compress_bound` and `compression_level_range()` are implemented
   (Phase 3); RFC 9659's 8 MB HTTP window cap is NOT enforced by rustdz —

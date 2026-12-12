@@ -844,11 +844,10 @@ mod tests {
         use crate::bulk::Decompressor;
         use crate::dict::{DecoderDictionary, EncoderDictionary};
         use std::io::Write;
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0xCAFE_BABE,
+            b"some full-dictionary content shared by the data",
+        );
         let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
@@ -993,11 +992,10 @@ mod tests {
         let mut raw_buf = Vec::new();
         let dec = Decoder::with_dictionary(&mut raw_buf, b"raw prefix").unwrap();
         let _ = dec.get_ref();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0xCAFE_BABE,
+            b"some full-dictionary content shared by the data",
+        );
         let dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let mut prep_buf = Vec::new();
         let dec = Decoder::with_prepared_dictionary(&mut prep_buf, &dict).unwrap();

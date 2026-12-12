@@ -26,8 +26,9 @@ struct DictInfo {
 }
 
 /// Validates dictionary bytes, mirroring C `ZSTD_DDict`/`ZSTD_CDict` load:
-/// no magic -> rawContent (always accepted); magic -> fullDict (header:
-/// magic + dictID + size check is done here).
+/// no magic -> rawContent (always accepted); magic -> fullDict (validated by
+/// parsing the header: Huffman literals table, three FSE `NCount` headers
+/// (offcode / matchLength / litLength) and the 12-byte repStartValue).
 fn validate(dict: &[u8]) -> io::Result<DictInfo> {
     if dict.len() >= 4
         && u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]) == ZSTD_MAGIC_DICTIONARY
@@ -36,6 +37,7 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
             return Err(invalid_dictionary());
         }
         let dict_id = u32::from_le_bytes([dict[4], dict[5], dict[6], dict[7]]);
+        validate_full_header(&dict[8..])?;
         Ok(DictInfo {
             full_magic: true,
             dict_id,
@@ -46,6 +48,59 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
             dict_id: 0,
         })
     }
+}
+
+/// Parses the entropy header of a full dictionary (magic + dictID excluded),
+/// mirroring C `ZSTD_loadDEntropy`. Returns the error if the header is corrupt
+/// or truncated.
+fn validate_full_header(table: &[u8]) -> io::Result<()> {
+    use crate::decompress::compressed::fse_decode::parse_huffman_tree;
+    use crate::decompress::fse::parse_ncount_body;
+
+    // Huffman literals table (C: HUF_readDTableX2_wksp).
+    let (_log, _weights, mut rest) = parse_huffman_tree(table).map_err(|_| invalid_dictionary())?;
+
+    // Offcode NCount (C: MaxOff=31, OffFSELog=8).
+    let (log, max_sv, _counts, consumed) =
+        parse_ncount_body(rest, 31).map_err(|_| invalid_dictionary())?;
+    if log > 8 || usize::from(max_sv) > 31 {
+        return Err(invalid_dictionary());
+    }
+    rest = &rest[consumed..];
+
+    // MatchLength NCount (C: MaxML=52, MLFSELog=9).
+    let (log, max_sv, _counts, consumed) =
+        parse_ncount_body(rest, 52).map_err(|_| invalid_dictionary())?;
+    if log > 9 || usize::from(max_sv) > 52 {
+        return Err(invalid_dictionary());
+    }
+    rest = &rest[consumed..];
+
+    // LitLength NCount (C: MaxLL=35, LLFSELog=9).
+    let (log, max_sv, _counts, consumed) =
+        parse_ncount_body(rest, 35).map_err(|_| invalid_dictionary())?;
+    if log > 9 || usize::from(max_sv) > 35 {
+        return Err(invalid_dictionary());
+    }
+    rest = &rest[consumed..];
+
+    // 12-byte repStartValue; content size is what remains after it.
+    if rest.len() < 12 {
+        return Err(invalid_dictionary());
+    }
+    let content_size = rest.len() - 12;
+    for k in 0..3 {
+        let rep = u32::from_le_bytes(
+            rest[4 * k..4 * k + 4]
+                .try_into()
+                .map_err(|_| invalid_dictionary())?,
+        );
+        let rep_len = usize::try_from(rep).map_err(|_| invalid_dictionary())?;
+        if rep == 0 || rep_len > content_size {
+            return Err(invalid_dictionary());
+        }
+    }
+    Ok(())
 }
 
 /// Internal dictionary bytes: either a copy or a borrow.
@@ -665,15 +720,41 @@ where
 }
 
 #[cfg(test)]
+pub(crate) fn valid_full_dict(dict_id: u32, content: &[u8]) -> Vec<u8> {
+    // Build a real, valid header via the training path (mirroring
+    // write_entropy_tables) instead of placeholder bytes.
+    let mut stats = TrainingStats::new();
+    stats.count_lit[b'a' as usize] = 40;
+    stats.count_lit[b'b' as usize] = 30;
+    stats.count_lit[b'c' as usize] = 20;
+    stats.count_lit[b'd' as usize] = 10;
+    stats.offcode_count[0] = 25;
+    stats.offcode_count[1] = 20;
+    stats.offcode_count[2] = 15;
+    stats.offcode_count[3] = 10;
+    stats.offcode_count[4] = 5;
+    stats.match_length_count[0] = 30;
+    stats.match_length_count[1] = 25;
+    stats.match_length_count[2] = 20;
+    stats.lit_length_count[0] = 35;
+    stats.lit_length_count[1] = 30;
+    stats.lit_length_count[2] = 25;
+    let mut header = Vec::new();
+    write_entropy_tables(&stats, 4, &mut header).expect("tables should build");
+    let mut d = Vec::new();
+    d.extend_from_slice(&ZSTD_MAGIC_DICTIONARY.to_le_bytes());
+    d.extend_from_slice(&dict_id.to_le_bytes());
+    d.extend_from_slice(&header);
+    d.extend_from_slice(content);
+    d
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn synthetic_full_dict(dict_id: u32) -> Vec<u8> {
-        let mut d = Vec::new();
-        d.extend_from_slice(&ZSTD_MAGIC_DICTIONARY.to_le_bytes());
-        d.extend_from_slice(&dict_id.to_le_bytes());
-        d.extend_from_slice(&[0u8; 16]); // placeholder table bytes
-        d
+        valid_full_dict(dict_id, &[0xAB; 16])
     }
 
     #[test]

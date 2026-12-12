@@ -605,11 +605,10 @@ mod tests {
     fn full_dict_roundtrip_via_public_api() {
         use crate::bulk::Compressor;
         use crate::dict::{DecoderDictionary, EncoderDictionary};
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0xCAFE_BABE,
+            b"some full-dictionary content shared by the data",
+        );
         let enc = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let dec = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
@@ -624,11 +623,10 @@ mod tests {
     fn mismatching_full_dict_errors() {
         use crate::bulk::Compressor;
         use crate::dict::{DecoderDictionary, EncoderDictionary};
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0xCAFE_BABE,
+            b"some full-dictionary content shared by the data",
+        );
         let enc = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut wrong_bytes = bytes.clone();
         wrong_bytes[4..8].copy_from_slice(&0x0000_0001u32.to_le_bytes());
@@ -659,11 +657,10 @@ mod tests {
     fn set_prepared_dictionary_and_decompress_roundtrip() {
         use crate::bulk::Compressor;
         use crate::dict::{DecoderDictionary, EncoderDictionary};
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0xCAFE_BABE,
+            b"some full-dictionary content shared by the data",
+        );
         let enc = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let dec = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";

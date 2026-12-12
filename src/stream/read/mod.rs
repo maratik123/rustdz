@@ -594,12 +594,7 @@ mod tests {
     }
 
     fn full_dict_bytes(dict_id: u32) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&dict_id.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
-        bytes
+        crate::dict::valid_full_dict(dict_id, b"some full-dictionary content shared by the data")
     }
 
     fn encode_with_write_encoder<W: io::Write>(
@@ -785,11 +780,10 @@ mod tests {
     fn read_side_encoder_with_dictionary_and_prepared_ok() {
         use crate::dict::EncoderDictionary;
         let _enc = Encoder::with_dictionary(io::Cursor::new(Vec::new()), 3, b"dict").unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0xCAFE_BABE,
+            b"some full-dictionary content shared by the data",
+        );
         let prepared = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let _enc =
             Encoder::with_prepared_dictionary(io::Cursor::new(Vec::new()), &prepared).unwrap();

@@ -405,10 +405,10 @@ mod tests {
     fn prepared_full_dict_frame_emits_dict_id_and_roundtrips() {
         use crate::decompress::frame::decompress_frame_with_dict;
         use crate::dict::{DictState, EncoderDictionary};
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0x1234_5678u32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut settings = FrameSettings {
             magicbytes: true,
@@ -476,11 +476,10 @@ mod tests {
 
     #[test]
     fn prepared_dict_uses_prefix_in_match_finding() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0x7777_7777u32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]); // placeholder tables
-        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let bytes = crate::dict::valid_full_dict(
+            0x7777_7777,
+            b"some full-dictionary content shared by the data",
+        );
         let dict = EncoderDictionary::try_new(&bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {

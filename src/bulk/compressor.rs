@@ -227,10 +227,10 @@ mod tests {
 
     #[test]
     fn prepared_dict_frame_has_dict_id() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
-        bytes.extend_from_slice(&0x1234_5678u32.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 16]);
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut c = Compressor::with_prepared_dictionary(&dict).unwrap();
         let data = b"hello world";
@@ -244,9 +244,10 @@ mod tests {
     fn with_dictionary_rejects_invalid_level_and_corrupt_header() {
         assert!(Compressor::with_dictionary(23, b"dict").is_err());
         assert!(Compressor::with_dictionary(3, &0xEC30_A437u32.to_le_bytes()).is_err());
+        // magic + dictID with no entropy tables is a corrupt header
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
         bytes.extend_from_slice(&0x42u32.to_le_bytes());
-        assert!(Compressor::with_dictionary(3, &bytes).is_ok());
+        assert!(Compressor::with_dictionary(3, &bytes).is_err());
     }
 }

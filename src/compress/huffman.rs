@@ -504,10 +504,6 @@ impl HuffmanTable {
     }
 
     /// Exact maximum nbBits of the tree after clamping (tableLog).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by 4.1.3.2 (entropy tables)")
-    )]
     pub(crate) const fn max_bits(&self) -> u8 {
         self.max_bits
     }

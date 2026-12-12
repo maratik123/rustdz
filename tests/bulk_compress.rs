@@ -103,10 +103,58 @@ fn set_compression_level_validates() {
 }
 
 #[test]
-fn dictionary_paths_are_unsupported() {
-    assert!(Compressor::with_dictionary(3, b"dict").is_err());
+fn compressor_with_dictionary_roundtrip() {
+    // Full dict-aware decompression lands in Phase 4.2.3; today the compress
+    // path threads the dictionary through settings while the frame is still
+    // emitted without a dictId (Phase 4.2.4), so this is a plain round-trip.
+    let data = b"payload with a raw dictionary";
+    let mut c = Compressor::with_dictionary(3, b"raw prefix").unwrap();
+    let frame = c.compress(data).unwrap();
+    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+}
+
+#[test]
+fn compressor_with_prepared_dictionary_roundtrip() {
+    let dict = rustdz::dict::EncoderDictionary::try_new(b"raw prefix", 3).unwrap();
+    let mut c = Compressor::with_prepared_dictionary(&dict).unwrap();
+    let data = b"payload with a prepared dictionary";
+    let frame = c.compress(data).unwrap();
+    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+}
+
+#[test]
+fn compressor_set_dictionary_roundtrip() {
     let mut c = Compressor::new(3).unwrap();
-    assert!(c.set_dictionary(3, b"dict").is_err());
+    c.set_dictionary(3, b"raw prefix").unwrap();
+    let data = b"payload with a dictionary set on an existing compressor";
+    let frame = c.compress(data).unwrap();
+    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+}
+
+#[test]
+fn with_dictionary_invalid_level_rejected() {
+    let err = Compressor::with_dictionary(23, b"dict").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn set_dictionary_invalid_level_rejected() {
+    let mut c = Compressor::new(3).unwrap();
+    let err = c.set_dictionary(23, b"dict").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    // The rejected level leaves the previous dictionary unset.
+    let data = b"still usable";
+    let frame = c.compress(data).unwrap();
+    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+}
+
+#[test]
+fn set_dictionary_rejects_corrupt_full_dict() {
+    let mut c = Compressor::new(3).unwrap();
+    let err = c
+        .set_dictionary(3, &0xEC30_A437u32.to_le_bytes())
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }
 
 #[test]

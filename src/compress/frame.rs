@@ -8,6 +8,7 @@
 //! encoded in a loop that tracks savings, and a checksum is written at the end
 //! of the frame when enabled.
 
+use crate::dict::DictState;
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
@@ -207,12 +208,15 @@ pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<
 }
 
 /// Additional frame-level options beyond level/checksum/window.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FrameSettings {
+#[derive(Debug, Clone)]
+#[expect(dead_code, reason = "dictionary threaded through for Phase 4.2.4")]
+pub(crate) struct FrameSettings<'a> {
     /// Emit the 4-byte magic bytes at the start of the frame.
     pub magicbytes: bool,
     /// Store the content size in the header (None = unknown).
     pub content_size: Option<u64>,
+    /// Dictionary state for this frame (deferred dictId emission: Phase 4.2.4).
+    pub dictionary: Option<DictState<'a>>,
 }
 
 /// Encodes `data` as a zstd frame with an explicit window-log override
@@ -228,9 +232,10 @@ pub(crate) fn encode_frame_with_window(
         with_checksum,
         level,
         window_log,
-        FrameSettings {
+        &FrameSettings {
             magicbytes: true,
             content_size: Some(data.len() as u64),
+            dictionary: None,
         },
     )
 }
@@ -241,7 +246,7 @@ pub(crate) fn encode_frame_with_settings(
     with_checksum: bool,
     level: i32,
     window_log: u32,
-    settings: FrameSettings,
+    settings: &FrameSettings<'_>,
 ) -> Result<Vec<u8>, Error> {
     let params = params_for_level_with_window(level, data.len(), window_log)?;
     let total = data.len();
@@ -290,6 +295,8 @@ pub(crate) fn encode_frame_with_settings(
     } else {
         settings.content_size
     };
+    // Dictionary-related header emission (dictId) is deferred to Phase 4.2.4;
+    // the dictionary is only threaded through settings for now.
     let header = FrameHeader {
         window_size: if single_segment {
             total as u64

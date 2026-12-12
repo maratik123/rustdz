@@ -90,6 +90,29 @@ impl DictInner<'_> {
     }
 }
 
+/// Crate-internal dictionary state for the bulk compressor: raw bytes
+/// (borrowed or owned) or a prepared `EncoderDictionary` reference.
+#[derive(Debug, Clone)]
+#[expect(
+    dead_code,
+    reason = "threaded through encode_frame; consumed in Phase 4.2.4"
+)]
+pub(crate) enum DictState<'a> {
+    RawBorrowed(&'a [u8]),
+    RawOwned(Vec<u8>),
+    Prepared(&'a EncoderDictionary<'a>),
+}
+
+impl std::fmt::Debug for EncoderDictionary<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncoderDictionary")
+            .field("level", &self.level)
+            .field("full_magic", &self.inner.full_magic)
+            .field("dict_id", &self.inner.dict_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Prepared dictionary for compression.
 ///
 /// A dictionary can include its own copy of the data (if it is `'static`), or it can merely point

@@ -559,9 +559,10 @@ impl<W: Write> Write for Encoder<'_, W> {
                 self.checksum,
                 self.level,
                 self.window_log,
-                FrameSettings {
+                &FrameSettings {
                     magicbytes: self.magicbytes,
                     content_size,
+                    dictionary: None,
                 },
             )
             .map_err(map_error_code)?;

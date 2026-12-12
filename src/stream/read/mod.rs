@@ -3,15 +3,30 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
-use crate::decompress::frame::decompress_all;
-use crate::dict::{DecoderDictionary, EncoderDictionary};
-use crate::io_map::{map_error_code, unsupported};
+use crate::compression_level_range;
+use crate::decompress::frame::decompress_all_with_dict;
+use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
+use crate::io_map::map_error_code;
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
 
 /// Recommended output buffer size.
 const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
+
+fn validate_raw_dictionary(dictionary: &[u8]) -> io::Result<()> {
+    EncoderDictionary::try_new(dictionary, 0).map(|_| ())
+}
+
+fn validate_level(level: i32) -> io::Result<()> {
+    if !compression_level_range().contains(&level) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid compression level: {level}"),
+        ));
+    }
+    Ok(())
+}
 
 /// A decoder that decompresses input data from another `Read`.
 ///
@@ -27,6 +42,7 @@ pub struct Decoder<'a, R> {
     output: Option<Vec<u8>>,
     pos: usize,
     frame_complete: bool,
+    dictionary: Option<DictState<'a>>,
     _marker: PhantomData<&'a ()>,
 }
 
@@ -53,6 +69,7 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
             output: None,
             pos: 0,
             frame_complete: false,
+            dictionary: None,
             _marker: PhantomData,
         })
     }
@@ -80,30 +97,38 @@ impl<R: BufRead> Decoder<'static, R> {
             output: None,
             pos: 0,
             frame_complete: false,
+            dictionary: None,
             _marker: PhantomData,
         })
     }
 
     /// Creates a new decoder, using an existing dictionary.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_dictionary(_reader: R, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn with_dictionary(reader: R, dictionary: &[u8]) -> io::Result<Self> {
+        Self::try_with_dictionary(reader, dictionary).map_err(|(_, error)| error)
     }
 
     /// Creates a decoder using a dictionary, returning the reader on error.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn try_with_dictionary(reader: R, _dictionary: &[u8]) -> Result<Self, (R, io::Error)> {
-        Err((reader, unsupported()))
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn try_with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, (R, io::Error)> {
+        if let Err(error) = validate_raw_dictionary(dictionary) {
+            return Err((reader, error));
+        }
+        Ok(Self {
+            reader,
+            single_frame: false,
+            output: None,
+            pos: 0,
+            frame_complete: false,
+            dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            _marker: PhantomData,
+        })
     }
 }
 
@@ -121,6 +146,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             output: None,
             pos: 0,
             frame_complete: false,
+            dictionary: None,
             _marker: PhantomData,
         }
     }
@@ -136,64 +162,83 @@ impl<'a, R: BufRead> Decoder<'a, R> {
 
     /// Creates a new decoder, using an existing `DecoderDictionary`.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
+    /// The dictionary must be the same one used during compression.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an error if the dictionary cannot be loaded (it is already validated).
     pub fn with_prepared_dictionary<'b>(
-        _reader: R,
-        _dictionary: &'a DecoderDictionary<'b>,
+        reader: R,
+        dictionary: &'a DecoderDictionary<'b>,
     ) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        Self::try_with_prepared_dictionary(reader, dictionary).map_err(|(_, error)| error)
     }
 
     /// Creates a decoder using a prepared dictionary, returning the reader on error.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
+    /// The dictionary must be the same one used during compression.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn try_with_prepared_dictionary<'b>(
+    /// Returns an error if the dictionary cannot be loaded (it is already validated).
+    pub const fn try_with_prepared_dictionary<'b>(
         reader: R,
-        _dictionary: &'a DecoderDictionary<'b>,
+        dictionary: &'a DecoderDictionary<'b>,
     ) -> Result<Self, (R, io::Error)>
     where
         'b: 'a,
     {
-        Err((reader, unsupported()))
+        Ok(Self {
+            reader,
+            single_frame: false,
+            output: None,
+            pos: 0,
+            frame_complete: false,
+            dictionary: Some(DictState::DecoderPrepared(dictionary)),
+            _marker: PhantomData,
+        })
     }
 
     /// Creates a new decoder, using a ref prefix.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
+    /// The prefix must be the same one used during compression.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_ref_prefix<'b>(_reader: R, _ref_prefix: &'b [u8]) -> io::Result<Self>
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        Self::try_with_ref_prefix(reader, ref_prefix).map_err(|(_, error)| error)
     }
 
     /// Creates a decoder using a reference prefix, returning the reader on error.
     ///
-    /// Dictionary support lands in Phase 4; this always returns an error.
+    /// The prefix must be the same one used during compression.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn try_with_ref_prefix<'b>(reader: R, _ref_prefix: &'b [u8]) -> Result<Self, (R, io::Error)>
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn try_with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> Result<Self, (R, io::Error)>
     where
         'b: 'a,
     {
-        Err((reader, unsupported()))
+        if let Err(error) = validate_raw_dictionary(ref_prefix) {
+            return Err((reader, error));
+        }
+        Ok(Self {
+            reader,
+            single_frame: false,
+            output: None,
+            pos: 0,
+            frame_complete: false,
+            dictionary: Some(DictState::RawOwned(ref_prefix.to_vec())),
+            _marker: PhantomData,
+        })
     }
 
     /// Recommendation for the size of the output buffer.
@@ -257,7 +302,8 @@ impl<R: BufRead> Read for Decoder<'_, R> {
         if self.output.is_none() {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
-            let out = decompress_all(&input, self.single_frame).map_err(map_error_code)?;
+            let out = decompress_all_with_dict(&input, self.single_frame, self.dictionary.as_ref())
+                .map_err(map_error_code)?;
             self.output = Some(out);
             self.pos = 0;
         }
@@ -303,37 +349,37 @@ pub struct Encoder<'a, R> {
 impl<R: Read> Encoder<'static, BufReader<R>> {
     /// Creates a new encoder.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn new(_reader: R, _level: i32) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an error if the level is invalid or the dictionary cannot be loaded.
+    pub fn new(reader: R, level: i32) -> io::Result<Self> {
+        let buffer_size = IN_BUFFER_SIZE;
+        Self::with_buffer(BufReader::with_capacity(buffer_size, reader), level)
     }
 }
 
 impl<R: BufRead> Encoder<'static, R> {
     /// Creates a new encoder around a `BufRead`.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_buffer(_reader: R, _level: i32) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an error if the level is invalid or the dictionary cannot be loaded.
+    pub fn with_buffer(reader: R, level: i32) -> io::Result<Self> {
+        Self::with_dictionary(reader, level, &[])
     }
 
     /// Creates a new encoder, using an existing dictionary.
     ///
-    /// Scaffold — not implemented yet.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn with_dictionary(_reader: R, _level: i32, _dictionary: &[u8]) -> io::Result<Self> {
-        Err(unsupported())
+    /// Returns an error if the level is invalid or the dictionary cannot be loaded.
+    pub fn with_dictionary(reader: R, level: i32, dictionary: &[u8]) -> io::Result<Self> {
+        validate_level(level)?;
+        validate_raw_dictionary(dictionary)?;
+        Ok(Self {
+            reader,
+            phantom: PhantomData,
+        })
     }
 }
 
@@ -352,19 +398,23 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     /// Creates a new encoder, using an existing `EncoderDictionary`.
     ///
-    /// Scaffold — not implemented yet.
+    /// The dictionary must be the same as the one used during compression.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
+    /// Returns an error if the prepared dictionary's level is invalid.
     pub fn with_prepared_dictionary<'b>(
-        _reader: R,
-        _dictionary: &EncoderDictionary<'b>,
+        reader: R,
+        dictionary: &'a EncoderDictionary<'b>,
     ) -> io::Result<Self>
     where
         'b: 'a,
     {
-        Err(unsupported())
+        validate_level(dictionary.level())?;
+        Ok(Self {
+            reader,
+            phantom: PhantomData,
+        })
     }
 
     /// Recommendation for the size of the output buffer.
@@ -391,7 +441,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     ///
     /// Always returns an error (not implemented).
     pub fn flush(&mut self, _out: &mut [u8]) -> io::Result<usize> {
-        Err(unsupported())
+        Err(crate::io_map::unsupported())
     }
 
     /// Return the inner `Read`.
@@ -543,28 +593,216 @@ mod tests {
         assert!(Decoder::<io::Cursor<Vec<u8>>>::recommended_output_size() > 0);
     }
 
-    #[test]
-    fn with_dictionary_returns_unsupported() {
-        let r = Decoder::with_dictionary(io::Cursor::new(Vec::new()), b"dict");
-        assert!(r.is_err());
+    fn full_dict_bytes(dict_id: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&dict_id.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        bytes
+    }
+
+    fn encode_with_write_encoder<W: io::Write>(
+        writer: &mut W,
+        level: i32,
+        dict: &[u8],
+        data: &[u8],
+    ) -> io::Result<()> {
+        use std::io::Write as _;
+        let mut enc = crate::stream::write::Encoder::with_dictionary(writer, level, dict)?;
+        enc.write_all(data)?;
+        enc.finish()?;
+        Ok(())
     }
 
     #[test]
-    fn try_with_dictionary_returns_unsupported() {
-        let r = Decoder::try_with_dictionary(io::Cursor::new(Vec::new()), b"dict");
-        assert!(r.is_err());
+    fn with_dictionary_round_trip_smoke() {
+        use std::io::Read as _;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let mut buf = Vec::new();
+        encode_with_write_encoder(&mut buf, 3, dict, data).unwrap();
+        let mut d = Decoder::with_dictionary(io::Cursor::new(buf), dict).unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]
-    fn with_ref_prefix_returns_unsupported() {
-        let r2 =
-            Decoder::<io::Cursor<Vec<u8>>>::with_ref_prefix(io::Cursor::new(Vec::new()), b"prefix");
-        assert!(r2.is_err());
+    fn try_with_dictionary_round_trip_smoke() {
+        use std::io::Read as _;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let mut buf = Vec::new();
+        encode_with_write_encoder(&mut buf, 3, dict, data).unwrap();
+        let mut d = Decoder::try_with_dictionary(io::Cursor::new(buf), dict)
+            .map_err(|(_, err)| err)
+            .unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]
-    fn try_with_ref_prefix_returns_unsupported() {
-        let r = Decoder::try_with_ref_prefix(io::Cursor::new(Vec::new()), b"prefix");
-        assert!(r.is_err());
+    fn try_with_dictionary_returns_reader_on_corrupt_dict() {
+        let corrupt = vec![0x37, 0xA4, 0x30, 0xEC];
+        let (reader, err) =
+            match Decoder::try_with_dictionary(io::Cursor::new(Vec::new()), &corrupt) {
+                Ok(_) => panic!("corrupt dict must error"),
+                Err((reader, err)) => (reader, err),
+            };
+        assert!(err.to_string().contains("dictionary"));
+        assert_eq!(reader.position(), 0);
+    }
+
+    #[test]
+    fn with_prepared_dictionary_round_trip_smoke() {
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        use std::io::{Read as _, Write as _};
+        let bytes = full_dict_bytes(0xCAFE_BABE);
+        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
+                    .unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &dec_dict).unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn try_with_prepared_dictionary_round_trip_smoke() {
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        use std::io::{Read as _, Write as _};
+        let bytes = full_dict_bytes(0xCAFE_BABE);
+        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
+                    .unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decoder::try_with_prepared_dictionary(io::Cursor::new(buf), &dec_dict)
+            .map_err(|(_, err)| err)
+            .unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn dict_id_mismatch_at_read_decompression_errors() {
+        use crate::dict::{DecoderDictionary, EncoderDictionary};
+        use std::io::{Read as _, Write as _};
+        let right = full_dict_bytes(0xCAFE_BABE);
+        let mut wrong_bytes = right.clone();
+        wrong_bytes[4..8].copy_from_slice(&0x0000_0001u32.to_le_bytes());
+        let enc_dict = EncoderDictionary::try_copy(&right, 3).unwrap();
+        let wrong_dec_dict = DecoderDictionary::try_copy(&wrong_bytes).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
+                    .unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d =
+            Decoder::with_prepared_dictionary(io::Cursor::new(buf), &wrong_dec_dict).unwrap();
+        let mut out = Vec::new();
+        assert!(d.read_to_end(&mut out).is_err());
+    }
+
+    #[test]
+    fn with_ref_prefix_round_trip_smoke() {
+        use std::io::{Read as _, Write as _};
+        let prefix = b"some ref prefix that appears in the data too";
+        let data = b"some ref prefix that appears in the data too";
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_ref_prefix(&mut buf, 3, prefix).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decoder::with_ref_prefix(io::Cursor::new(buf), prefix).unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn try_with_ref_prefix_round_trip_smoke() {
+        use std::io::{Read as _, Write as _};
+        let prefix = b"some ref prefix that appears in the data too";
+        let data = b"some ref prefix that appears in the data too";
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_ref_prefix(&mut buf, 3, prefix).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decoder::try_with_ref_prefix(io::Cursor::new(buf), prefix)
+            .map_err(|(_, err)| err)
+            .unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn raw_dict_round_trip_unit() {
+        use std::io::{Read as _, Write as _};
+        let dict = b"abc some dictionary";
+        let data = b"abc some dictionary abc some dictionary";
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_dictionary(&mut buf, 3, dict).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        let mut d = Decoder::with_dictionary(io::Cursor::new(buf), dict).unwrap();
+        let mut out = Vec::new();
+        d.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn read_side_encoder_with_dictionary_and_prepared_ok() {
+        use crate::dict::EncoderDictionary;
+        let _enc = Encoder::with_dictionary(io::Cursor::new(Vec::new()), 3, b"dict").unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let prepared = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let _enc =
+            Encoder::with_prepared_dictionary(io::Cursor::new(Vec::new()), &prepared).unwrap();
+    }
+
+    #[test]
+    fn read_side_encoder_with_dictionary_rejects_corrupt_dict() {
+        let corrupt = vec![0x37, 0xA4, 0x30, 0xEC];
+        assert!(Encoder::with_dictionary(io::Cursor::new(Vec::new()), 3, &corrupt).is_err());
+    }
+
+    #[test]
+    fn read_side_encoder_rejects_invalid_level() {
+        assert!(Encoder::with_dictionary(io::Cursor::new(Vec::new()), 99, b"dict").is_err());
     }
 }

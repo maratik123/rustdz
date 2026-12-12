@@ -907,6 +907,16 @@ mod tests {
     }
 
     #[test]
+    fn from_continuous_overflow_sizes_errors() {
+        let data = vec![0u8; 1];
+        let sizes = vec![usize::MAX, 1];
+        let Err(err) = from_continuous(&data, &sizes, 256) else {
+            panic!("overflowing sizes must error");
+        };
+        assert_eq!(err.to_string(), "sample sizes don't add up");
+    }
+
+    #[test]
     fn from_continuous_huge_max_size_propagates_oom() {
         let data = vec![0u8; 512];
         let sizes = vec![512];
@@ -1004,7 +1014,6 @@ struct TrainingStats {
     rep_offset: [u32; MAX_REPOFFSET],
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
 impl TrainingStats {
     const fn new() -> Self {
         let mut rep_offset = [0u32; MAX_REPOFFSET];
@@ -1094,6 +1103,7 @@ impl TrainingStats {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only in tests"))]
     fn total_count(&self) -> u64 {
         self.count_lit.iter().map(|&c| u64::from(c)).sum::<u64>()
             + self
@@ -1103,10 +1113,12 @@ impl TrainingStats {
                 .sum::<u64>()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only in tests"))]
     fn match_length_total(&self) -> u64 {
         self.match_length_count.iter().map(|&c| u64::from(c)).sum()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only in tests"))]
     fn lit_length_total(&self) -> u64 {
         self.lit_length_count.iter().map(|&c| u64::from(c)).sum()
     }

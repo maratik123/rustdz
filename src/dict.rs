@@ -49,18 +49,45 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
 }
 
 /// Internal dictionary bytes: either a copy or a borrow.
-#[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
 enum DictBytes<'a> {
     Owned(Vec<u8>),
     Borrowed(&'a [u8]),
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
+)]
+impl DictBytes<'_> {
+    const fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v.as_slice(),
+            Self::Borrowed(b) => b,
+        }
+    }
+}
+
 /// Internal repr of a prepared dictionary. Not public.
-#[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
 struct DictInner<'a> {
     bytes: DictBytes<'a>,
     full_magic: bool,
     dict_id: u32,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
+)]
+impl DictInner<'_> {
+    pub(crate) const fn bytes(&self) -> &[u8] {
+        self.bytes.bytes()
+    }
+    pub(crate) const fn dict_id(&self) -> u32 {
+        self.dict_id
+    }
+    pub(crate) const fn full_magic(&self) -> bool {
+        self.full_magic
+    }
 }
 
 /// Prepared dictionary for compression.
@@ -68,9 +95,7 @@ struct DictInner<'a> {
 /// A dictionary can include its own copy of the data (if it is `'static`), or it can merely point
 /// to a separate buffer (if it has another lifetime).
 pub struct EncoderDictionary<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
     inner: DictInner<'a>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
     level: i32,
 }
 
@@ -153,9 +178,27 @@ impl<'a> EncoderDictionary<'a> {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
+)]
+impl EncoderDictionary<'_> {
+    pub(crate) const fn level(&self) -> i32 {
+        self.level
+    }
+    pub(crate) const fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+    pub(crate) const fn dict_id(&self) -> u32 {
+        self.inner.dict_id()
+    }
+    pub(crate) const fn full_magic(&self) -> bool {
+        self.inner.full_magic()
+    }
+}
+
 /// Prepared dictionary for decompression.
 pub struct DecoderDictionary<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "fields read in Phase 4.2"))]
     inner: DictInner<'a>,
 }
 
@@ -231,6 +274,22 @@ impl<'a> DecoderDictionary<'a> {
                 dict_id: info.dict_id,
             },
         })
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "accessors used in Phase 4.2 bulk/stream paths")
+)]
+impl DecoderDictionary<'_> {
+    pub(crate) const fn bytes(&self) -> &[u8] {
+        self.inner.bytes()
+    }
+    pub(crate) const fn dict_id(&self) -> u32 {
+        self.inner.dict_id()
+    }
+    pub(crate) const fn full_magic(&self) -> bool {
+        self.inner.full_magic()
     }
 }
 
@@ -694,6 +753,61 @@ mod tests {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), content.as_slice()),
             DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),
         }
+    }
+
+    #[test]
+    fn accessors_raw_owned() {
+        let dict = EncoderDictionary::try_copy(b"raw content", 3).expect("raw should be valid");
+        assert_eq!(dict.bytes(), b"raw content");
+        assert_eq!(dict.dict_id(), 0);
+        assert!(!dict.full_magic());
+        assert_eq!(dict.level(), 3);
+        let decoder = DecoderDictionary::try_copy(b"raw content").expect("raw should be valid");
+        assert_eq!(decoder.bytes(), b"raw content");
+        assert_eq!(decoder.dict_id(), 0);
+        assert!(!decoder.full_magic());
+    }
+
+    #[test]
+    fn accessors_full_owned() {
+        let content = synthetic_full_dict(0x1234);
+        let encoder = EncoderDictionary::try_copy(&content, 5).expect("full should be valid");
+        assert_eq!(encoder.bytes(), content.as_slice());
+        assert_eq!(encoder.dict_id(), 0x1234);
+        assert!(encoder.full_magic());
+        assert_eq!(encoder.level(), 5);
+        let decoder = DecoderDictionary::try_copy(&content).expect("full should be valid");
+        assert_eq!(decoder.bytes(), content.as_slice());
+        assert_eq!(decoder.dict_id(), 0x1234);
+        assert!(decoder.full_magic());
+    }
+
+    #[test]
+    fn accessors_raw_borrowed() {
+        let content = b"raw content".to_vec();
+        let encoder = EncoderDictionary::try_new(&content, 3).expect("raw should be valid");
+        assert_eq!(encoder.bytes(), content.as_slice());
+        assert_eq!(encoder.dict_id(), 0);
+        assert!(!encoder.full_magic());
+        assert_eq!(encoder.level(), 3);
+        let decoder = DecoderDictionary::try_new(&content).expect("raw should be valid");
+        assert_eq!(decoder.bytes(), content.as_slice());
+        assert_eq!(decoder.dict_id(), 0);
+        assert!(!decoder.full_magic());
+    }
+
+    #[test]
+    fn accessors_full_borrowed() {
+        let content = synthetic_full_dict(0x42);
+        let encoder = EncoderDictionary::try_new(&content, 1).expect("full should be valid");
+        assert_eq!(encoder.bytes(), content.as_slice());
+        assert_eq!(encoder.dict_id(), 0x42);
+        assert!(encoder.full_magic());
+        assert_eq!(encoder.level(), 1);
+        let decoder = DecoderDictionary::try_new(&content).expect("full should be valid");
+        assert_eq!(decoder.bytes(), content.as_slice());
+        assert_eq!(decoder.dict_id(), 0x42);
+        assert!(decoder.full_magic());
     }
 
     #[test]

@@ -261,8 +261,8 @@ const STRATEGY_TABLE: [[Strategy; 23]; 4] = [
 ];
 
 // Bound constants (zstd.h / zstd_internal.h, 64-bit size_t).
-const WINDOWLOG_MIN: u32 = 10;
-const WINDOWLOG_MAX: u32 = 31;
+pub(crate) const WINDOWLOG_MIN: u32 = 10;
+pub(crate) const WINDOWLOG_MAX: u32 = 31;
 const HASHLOG_MIN: u32 = 6;
 const HASHLOG_MAX: u32 = 30;
 const CHAINLOG_MIN: u32 = 6;

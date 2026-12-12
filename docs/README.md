@@ -16,7 +16,7 @@
   (Phase 3); RFC 9659's 8 MB HTTP window cap is NOT enforced by rustdz —
   it is the responsibility of consumers (Phase 5, see 5.7).
 
-- Phase 5 (Feature parity with zstd-rs): draft — see `docs/5-parity.md` (not started). Scoped Phase 5 items: 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility).
+- Phase 5 (Feature parity with zstd-rs): in progress — 5.5 `windowLog` override + w14/w17 golden tests done; see `docs/5-parity.md`. Scoped Phase 5 items: 5.5 `windowLog` override + w14/w17 golden tests (done), 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility).
 - Phase 6 (Tests and DoD): not started — see `docs/roadmap.md`.
 
 ## Workflow

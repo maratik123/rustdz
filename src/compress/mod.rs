@@ -19,7 +19,7 @@ pub(crate) mod huffman;
 mod lazy;
 mod lazy2;
 pub(crate) mod match_finding;
-mod params;
+pub(crate) mod params;
 #[cfg(test)]
 mod parity_fixtures;
 pub(crate) mod sequences;

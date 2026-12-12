@@ -170,33 +170,29 @@ fn regenerate() -> Vec<(Fixture, Vec<u8>)> {
         .collect()
 }
 
-// NOTE: `bulk::compress` exposes no windowLog override (C `ZSTD_c_windowLog` is
-// not reachable via the public API). Golden fixtures were produced with an explicit
-// `window_log`; fixtures whose explicit window log cannot be reproduced through the
-// public API are recorded as skipped here (printed via eprintln) rather than asserted
-// as passing. Everything that matches byte-for-byte via the public API is asserted.
-
 #[test]
 fn bulk_compress_matches_golden_fixtures() {
-    let mut skipped = Vec::new();
+    let mut failures = Vec::new();
     for (f, input) in regenerate() {
         let golden = std::fs::read(fixture_path().join(f.name)).unwrap();
-        match rustdz::bulk::compress(&input, f.level) {
-            Ok(bytes) if bytes == golden => {}
-            Ok(bytes) => {
-                skipped.push(format!(
-                    "{} (fixture produced with explicit windowLog {}; bulk::compress has no windowLog parameter and does not byte-match; got {} golden {})",
-                    f.name, f.window_log, bytes.len(), golden.len()
-                ));
-            }
-            Err(_) => {
-                skipped.push(format!("{} (compress failed)", f.name));
-            }
+        // Golden fixtures were produced with an explicit windowLog; reproduce them
+        // via the public override.
+        let mut compressor = rustdz::bulk::Compressor::new(f.level).unwrap();
+        compressor.set_window_log(f.window_log).unwrap();
+        let bytes = compressor.compress(&input).unwrap();
+        if bytes != golden {
+            failures.push(format!(
+                "{}: got {} golden {}",
+                f.name,
+                bytes.len(),
+                golden.len()
+            ));
         }
     }
-    eprintln!(
-        "skipped (no public windowLog override): {}",
-        skipped.join("; ")
+    assert!(
+        failures.is_empty(),
+        "parity bulk compress failures:\n{}",
+        failures.join("\n")
     );
 }
 

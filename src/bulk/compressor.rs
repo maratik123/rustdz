@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 
+use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_slice, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary};
 use crate::io_map::map_error_code;
@@ -11,6 +12,7 @@ use crate::io_map::map_error_code;
 /// A bulk compressor.
 pub struct Compressor<'a> {
     level: i32,
+    window_log: Option<u32>,
     dictionary: Option<DictState<'a>>,
     _marker: PhantomData<&'a [u8]>,
 }
@@ -19,6 +21,7 @@ impl fmt::Debug for Compressor<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Compressor")
             .field("level", &self.level)
+            .field("window_log", &self.window_log)
             .field("dictionary", &self.dictionary)
             .finish_non_exhaustive()
     }
@@ -28,6 +31,7 @@ impl Default for Compressor<'static> {
     fn default() -> Self {
         Self {
             level: crate::DEFAULT_COMPRESSION_LEVEL,
+            window_log: None,
             dictionary: None,
             _marker: PhantomData,
         }
@@ -45,6 +49,7 @@ impl Compressor<'static> {
         validate_level(level)?;
         Ok(Self {
             level,
+            window_log: None,
             dictionary: None,
             _marker: PhantomData,
         })
@@ -63,6 +68,7 @@ impl<'a> Compressor<'a> {
         validate_raw_dict(dictionary)?;
         Ok(Self {
             level,
+            window_log: None,
             dictionary: Some(DictState::RawBorrowed(dictionary)),
             _marker: PhantomData,
         })
@@ -80,6 +86,7 @@ impl<'a> Compressor<'a> {
         validate_level(dictionary.level())?;
         Ok(Self {
             level: dictionary.level(),
+            window_log: None,
             dictionary: Some(DictState::Prepared(dictionary)),
             _marker: PhantomData,
         })
@@ -94,6 +101,22 @@ impl<'a> Compressor<'a> {
     pub fn set_compression_level(&mut self, level: i32) -> io::Result<()> {
         validate_level(level)?;
         self.level = level;
+        Ok(())
+    }
+
+    /// Changes the window log used by this compressor (overrides the default).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window log is outside [10, 31] (`ZSTD_WINDOWLOG_MIN`/`MAX`).
+    pub fn set_window_log(&mut self, window_log: u32) -> io::Result<()> {
+        if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&window_log) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid window log: {window_log}"),
+            ));
+        }
+        self.window_log = Some(window_log);
         Ok(())
     }
 
@@ -143,7 +166,7 @@ impl<'a> Compressor<'a> {
             data,
             false,
             self.level,
-            0,
+            self.window_log.unwrap_or(0),
             &FrameSettings {
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
@@ -170,7 +193,7 @@ impl<'a> Compressor<'a> {
             source,
             false,
             self.level,
-            0,
+            self.window_log.unwrap_or(0),
             &FrameSettings {
                 magicbytes: true,
                 content_size: Some(source.len() as u64),
@@ -238,5 +261,24 @@ mod tests {
         bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
         bytes.extend_from_slice(&0x42u32.to_le_bytes());
         assert!(Compressor::with_dictionary(3, &bytes).is_err());
+    }
+
+    #[test]
+    fn set_window_log_validates_range() {
+        let mut c = Compressor::new(3).unwrap();
+        assert!(c.set_window_log(9).is_err());
+        assert!(c.set_window_log(32).is_err());
+        assert!(c.set_window_log(10).is_ok());
+        assert!(c.set_window_log(31).is_ok());
+    }
+
+    #[test]
+    fn set_window_log_feeds_compress() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_window_log(14).unwrap();
+        let a = c.compress(&vec![0x42u8; 40_000]).unwrap();
+        let mut c2 = Compressor::new(3).unwrap(); // default (no override)
+        let b = c2.compress(&vec![0x42u8; 40_000]).unwrap();
+        assert_ne!(a, b);
     }
 }

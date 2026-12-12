@@ -30,7 +30,7 @@ DoD: valid frames decode; round-trip with known vectors.
 
 ([Phase 3](3-compression.md))
 
-- [x] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md)) — done (3.1.1–3.1.10; 10/10 byte-exact via internal core `encode_frame`, 10/10 decompress against golden fixtures, 8/10 via public `bulk::compress` — multi-block w14/w17 skipped, see 3.1.10)
+- [x] `compress core` — hash tables, match finding, entropy coding (Huffman/FSE/tANS) ([3.1-compress-core.md](3.1-compress-core.md)) — done (3.1.1–3.1.10; 10/10 byte-exact via internal core `encode_frame`, 10/10 decompress against golden fixtures, 10/10 via public `bulk::compress` (incl. multi-block w14/w17 via windowLog override, see 5.5))
 - [x] `compress bulk API` — `compress`, `Compressor`, `compress_bound`, `compression_level_range()`, `DEFAULT_COMPRESSION_LEVEL` ([3.2-compress-bulk.md](3.2-compress-bulk.md))
 - [x] `compress stream write side` — `Encoder`/`AutoFinishEncoder`/`AutoFlushDecoder`, перенос stub из read side ([3.3-compress-stream.md](3.3-compress-stream.md))
 - [x] Port tests for compression (compress → decompress round-trip; empty-frame round-trip) ([3.4-tests.md](3.4-tests.md)). Round-trip tests deferred from 2.2 (compression not yet implemented).
@@ -52,7 +52,7 @@ DoD: compress/decompress with dictionary.
 - [ ] `set_parameter` generic ([5.2](5.2-set-parameter.md))
 - [ ] dict-типы: `as_cdict`/`as_ddict`/`from_cdict` ([5.3](5.3-dict-types.md))
 - [ ] Полный parity-аудит public API ([5.4](5.4-parity-audit.md))
-- [ ] `windowLog` override в bulk ([5.5](5.5-windowlog-override.md))
+- [x] `windowLog` override в bulk ([5.5](5.5-windowlog-override.md))
 - [ ] LDM port ([5.6](5.6-ldm-port.md))
 - [ ] RFC 9659 8 MB window cap — consumer responsibility ([5.7](5.7-rfc9659-window-cap.md))
 

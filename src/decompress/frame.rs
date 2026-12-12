@@ -7,6 +7,7 @@ use crate::decompress::compressed::{
 };
 use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
+use crate::dict::DictState;
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;
@@ -129,16 +130,37 @@ fn regenerated_size_sum(
     }
 }
 
+/// Reference-window prefix from the dictionary: raw bytes verbatim; prepared
+/// dict content after its 8-byte magic+dictID header (mirrors
+/// `compress::frame::dict_prefix`).
+fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
+    match dict {
+        DictState::RawBorrowed(b) => b,
+        DictState::RawOwned(v) => v.as_slice(),
+        DictState::Prepared(d) => {
+            let bytes = d.bytes();
+            if d.full_magic() && bytes.len() >= 8 {
+                &bytes[8..]
+            } else {
+                bytes
+            }
+        }
+    }
+}
+
 pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
-    decompress_frame_with_dict(data, out, None)
+    decompress_frame_with_dict(data, out, None, None)
 }
 
 /// Decompresses `data`, verifying the frame header's dictId (if present)
 /// against `expected_dict_id`. A raw dictionary carries no dictId check.
+/// `dict` supplies the reference window prefix (raw bytes or prepared-dict
+/// content) used for match expansion; entropy tables are not consulted.
 pub(crate) fn decompress_frame_with_dict(
     data: &[u8],
     out: &mut Vec<u8>,
     expected_dict_id: Option<u32>,
+    dict: Option<&DictState<'_>>,
 ) -> Result<usize, Error> {
     let (header, mut rest) = parse_frame_start(data)?;
     if let Some(id) = header.dict_id
@@ -216,13 +238,14 @@ pub(crate) fn decompress_frame_with_dict(
                 if !rest_after.is_empty() {
                     return Err(Error::InvalidBlock);
                 }
-                let block_out = execute_with_prev(
-                    out.as_slice(),
-                    &literals,
-                    &sequences,
-                    effective_window(&header),
-                )
-                .map_err(|_| Error::InvalidBlock)?;
+                let mut prev = match dict {
+                    Some(d) => dict_prefix(d).to_vec(),
+                    None => Vec::new(),
+                };
+                prev.extend_from_slice(out);
+                let block_out =
+                    execute_with_prev(&prev, &literals, &sequences, effective_window(&header))
+                        .map_err(|_| Error::InvalidBlock)?;
                 out.extend_from_slice(&block_out);
             }
         }
@@ -244,6 +267,16 @@ pub(crate) fn decompress_frame_with_dict(
 }
 
 pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>, Error> {
+    decompress_all_with_dict(data, single_frame, None)
+}
+
+/// Same as [`decompress_all`], but passes the dictionary prefix to each frame
+/// (raw dict bytes or prepared-dict content).
+pub(crate) fn decompress_all_with_dict(
+    data: &[u8],
+    single_frame: bool,
+    dict: Option<&DictState<'_>>,
+) -> Result<Vec<u8>, Error> {
     if data.is_empty() {
         return Err(Error::InvalidHeader);
     }
@@ -254,7 +287,16 @@ pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>,
             rest = r;
             continue;
         }
-        let frame_len = decompress_frame(rest, &mut out)?;
+        let frame_len = match dict {
+            None => decompress_frame(rest, &mut out)?,
+            Some(d) => {
+                let expected_dict_id = match d {
+                    DictState::Prepared(p) if p.full_magic() => Some(p.dict_id()),
+                    _ => None,
+                };
+                decompress_frame_with_dict(rest, &mut out, expected_dict_id, Some(d))?
+            }
+        };
         rest = &rest[frame_len..];
         if single_frame {
             if !rest.is_empty() {
@@ -553,12 +595,12 @@ mod tests {
         assert_eq!(header.dict_id, Some(0xCAFE_BABE));
 
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0xCAFE_BABE)).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, Some(0xCAFE_BABE), None).unwrap();
         assert_eq!(out, data);
 
         let mut out2 = Vec::new();
         assert_matches!(
-            decompress_frame_with_dict(&frame, &mut out2, Some(0x1234_5678)),
+            decompress_frame_with_dict(&frame, &mut out2, Some(0x1234_5678), None),
             Err(Error::InvalidHeader)
         );
     }
@@ -585,8 +627,79 @@ mod tests {
         assert!(header.dict_id.is_none());
 
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678)).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None).unwrap();
         assert_eq!(out, data);
+    }
+
+    #[test]
+    fn raw_dict_roundtrip_through_decompress_all() {
+        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::dict::DictState;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let settings = FrameSettings {
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: Some(DictState::RawBorrowed(dict)),
+        };
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
+
+        let out =
+            decompress_all_with_dict(&frame, false, Some(&DictState::RawBorrowed(dict))).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn prepared_dict_roundtrip_through_decompress_all() {
+        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::dict::{DictState, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]); // placeholder tables
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let settings = FrameSettings {
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: Some(DictState::Prepared(&dict)),
+        };
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert_eq!(header.dict_id, Some(0xCAFE_BABE));
+
+        let out =
+            decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&dict))).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn prepared_dict_with_wrong_dict_id_errors() {
+        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::dict::{DictState, EncoderDictionary};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
+        bytes.extend_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(b"some full-dictionary content shared by the data");
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut wrong_bytes = bytes.clone();
+        wrong_bytes[4..8].copy_from_slice(&0x0000_0001u32.to_le_bytes());
+        let wrong = EncoderDictionary::try_copy(&wrong_bytes, 3).unwrap();
+        let data = b"some full-dictionary content shared by the data";
+        let settings = FrameSettings {
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: Some(DictState::Prepared(&dict)),
+        };
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let out = decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&wrong)));
+        assert_matches!(out, Err(Error::InvalidHeader));
     }
 
     #[test]

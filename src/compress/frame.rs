@@ -412,17 +412,17 @@ mod tests {
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x1234_5678));
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678)).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None).unwrap();
         assert_eq!(out, data);
 
         let mut out2 = Vec::new();
         assert_matches!(
-            decompress_frame_with_dict(&frame, &mut out2, Some(0x0000_0001)),
+            decompress_frame_with_dict(&frame, &mut out2, Some(0x0000_0001), None),
             Err(Error::InvalidHeader)
         );
 
         let mut out3 = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out3, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out3, None, None).unwrap();
         assert_eq!(out3, data);
 
         settings.dictionary = Some(DictState::RawBorrowed(b"raw"));

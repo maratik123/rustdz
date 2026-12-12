@@ -1,6 +1,6 @@
 //! Compressor scaffold (Phase 3).
 //!
-//! Exposes a single provisional entry point, [`encode_frame`](crate::compress::encode_frame),
+//! Exposes a single provisional entry point, [`encode_frame`],
 //! used as the basis for the ported core tests. Not a stable public API — the
 //! supported bulk/stream compression entry points land in Phase 3.2/3.3.
 

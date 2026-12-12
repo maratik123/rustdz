@@ -54,7 +54,7 @@ fn hash2(p: &[u8], hash_log: u32) -> u32 {
         return u32::from(p[0]);
     }
     let v = u16::from_le_bytes([p[0], p[1]]);
-    (u32::from(v)).wrapping_mul(KNUTH) >> (32 - hash_log)
+    u32::from(v).wrapping_mul(KNUTH) >> (32 - hash_log)
 }
 
 /// C reference: `recordFingerprint_generic`.

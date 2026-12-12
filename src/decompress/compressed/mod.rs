@@ -462,7 +462,7 @@ mod tests {
                 bit_count -= 16;
             }
         }
-        assert!(remaining == 1, "invalid normalized distribution");
+        assert_eq!(remaining, 1, "invalid normalized distribution");
         // flush remaining bitStream: write (bitCount+7)/8 bytes
         let flush = u32::try_from(bit_count).unwrap().div_ceil(8);
         for i in 0..flush {

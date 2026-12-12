@@ -12,9 +12,9 @@
 //! `pub` on purpose and will not be hidden):
 //!
 //! * `bulk` — one-shot decompression (`bulk::decompress`, `bulk::Decompressor`).
-//! * `compress` — provisional frame-assembly scaffold ([`encode_frame`](crate::compress::encode_frame)); Phase 3.2/3.3 will add the supported bulk/stream compression entry points.
+//! * `compress` — provisional frame-assembly scaffold ([`encode_frame`](compress::encode_frame)); Phase 3.2/3.3 will add the supported bulk/stream compression entry points.
 //! * `decompress` — frame decoding internals exposed for API parity; the
-//!   high-level [`bulk`](crate::bulk) entry points are the supported path.
+//!   high-level [`bulk`] entry points are the supported path.
 //! * `dict` — dictionary scaffolds (Phase 4).
 //! * `error` — the public error type.
 //! * `format` — Zstandard format parsing/writing (magic, header, content size,
@@ -32,7 +32,7 @@
 //!
 //! # Scaffolds
 //!
-//! [`compress`](crate::compress) and [`dict`](crate::dict) are documented
+//! [`compress`] and [`dict`] are documented
 //! scaffolds — not implemented yet (Phase 3/4).
 
 #![deny(missing_docs)]
@@ -55,7 +55,7 @@ pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;
 #[must_use]
 pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
     // ZSTD_minCLevel() = -ZSTD_TARGETLENGTH_MAX, ZSTD_TARGETLENGTH_MAX = ZSTD_BLOCKSIZE_MAX = 1 << 17
-    -(131_072)..=22
+    -131_072..=22
 }
 
 /// How large a buffer a compressed block might need, at worst.

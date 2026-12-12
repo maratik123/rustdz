@@ -1042,7 +1042,7 @@ mod tests {
         let table = build_table(&PINNED_HISTOGRAM, 11).unwrap();
         assert_eq!(table.max_bits, 9);
         for &(sym, nb_bits, value) in &PINNED_CODES {
-            assert_eq!(table.weights[sym], (table.max_bits + 1 - nb_bits));
+            assert_eq!(table.weights[sym], table.max_bits + 1 - nb_bits);
             assert_eq!(table.codes[sym], value);
         }
         // No other symbols present in the pinned histogram are tabled.

@@ -266,7 +266,7 @@ impl<'a> BtOptFinder<'a> {
                 };
                 let rep_index = curr.saturating_sub(rep_offset as usize);
                 // intentional unsigned semantics: repOffset-1 < curr-dictLimit
-                let rep_len = if ((rep_offset.wrapping_sub(1)) as usize)
+                let rep_len = if (rep_offset.wrapping_sub(1) as usize)
                     < curr.saturating_sub(WINDOW_START_INDEX)
                     && rep_index >= window_low
                     && read_min_match(data, ip_idx, min_match)

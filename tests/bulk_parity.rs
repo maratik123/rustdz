@@ -34,7 +34,7 @@ fn fill_deterministic_with(rng: &mut Splitmix, n: usize) -> Vec<u8> {
     let mut counter = 0u32;
     let mut done = 0;
     while done < n {
-        let want = (4096usize).min(n - done);
+        let want = 4096usize.min(n - done);
         buf.extend_from_slice(&block[..want]);
         if want >= 4 {
             let last = buf.len() - 1;

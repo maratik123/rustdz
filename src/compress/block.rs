@@ -539,7 +539,7 @@ pub(crate) fn encode_compressed_body(
     let order = usize::from(strategy_order(params.strategy));
 
     // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).
-    let shift = (9usize.saturating_sub(order)).min(3);
+    let shift = 9usize.saturating_sub(order).min(3);
     let repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
     let mintc = if repeat == RepeatMode::Valid {
         6

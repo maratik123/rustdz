@@ -49,7 +49,7 @@ pub(crate) fn rle_frame(byte: u8, count: u32) -> Vec<u8> {
 pub(crate) fn skippable_frame(content: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
-    out.extend_from_slice(&(u32::try_from(content.len()).unwrap()).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(content.len()).unwrap().to_le_bytes());
     out.extend_from_slice(content);
     out
 }

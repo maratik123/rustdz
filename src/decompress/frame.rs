@@ -647,6 +647,7 @@ mod tests {
                 include_dictid: true,
                 enable_ldm: None,
                 target_cblock_size: None,
+                strategy: None,
             },
         )
         .unwrap();
@@ -684,6 +685,7 @@ mod tests {
                 include_dictid: true,
                 enable_ldm: None,
                 target_cblock_size: None,
+                strategy: None,
             },
         )
         .unwrap();
@@ -711,6 +713,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -747,6 +750,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -781,6 +785,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let out = decompress_all_with_dict(
@@ -875,6 +880,7 @@ mod magicless_tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         assert!(!frame.starts_with(&crate::format::magic::MAGIC));

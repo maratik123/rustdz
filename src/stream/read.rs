@@ -417,6 +417,7 @@ pub struct Encoder<'a, R> {
     include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -469,6 +470,7 @@ impl<R: BufRead> Encoder<'static, R> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             pledged_src_size: None,
             pending: Vec::new(),
             pending_offset: 0,
@@ -505,6 +507,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             pledged_src_size: None,
             pending: Vec::new(),
             pending_offset: 0,
@@ -532,8 +535,9 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// Sets the given zstd compression parameter.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag` and
-    /// `EnableLongDistanceMatching`. Other variants return `Unsupported`.
+    /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
+    /// `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
+    /// Other variants return `Unsupported`.
     ///
     /// # Errors
     ///
@@ -565,6 +569,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             CParameter::TargetCBlockSize(size) => {
                 self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
+            CParameter::Strategy(strategy) => self.strategy = Some(strategy),
             _ => return Err(unsupported()),
         }
         Ok(())
@@ -705,6 +710,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     include_dictid: self.include_dictid,
                     enable_ldm: self.enable_ldm,
                     target_cblock_size: self.target_cblock_size,
+                    strategy: self.strategy,
                 },
             )
             .map_err(map_error_code)?;
@@ -1229,6 +1235,21 @@ mod tests {
         enc.set_parameter(CParameter::ChecksumFlag(true)).unwrap();
         enc.set_parameter(CParameter::WindowLog(12)).unwrap();
         enc.set_parameter(CParameter::CompressionLevel(5)).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        let frame = &out[..n];
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut got = Vec::new();
+        d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn read_encoder_set_parameter_strategy_btultra_roundtrip() {
+        let data = b"the quick brown fox jumps over the lazy dog".repeat(50);
+        let mut enc = Encoder::new(data.as_slice(), 7).unwrap();
+        enc.set_parameter(CParameter::Strategy(crate::parameters::Strategy::BtUltra))
+            .unwrap();
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];

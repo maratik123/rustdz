@@ -294,6 +294,21 @@ fn clamp_params(mut c_params: CParams) -> CParams {
 }
 
 impl Strategy {
+    /// Maps the public `parameters::Strategy` enum onto the internal one (same order).
+    pub(crate) const fn from_public(s: crate::parameters::Strategy) -> Self {
+        match s {
+            crate::parameters::Strategy::Fast => Self::Fast,
+            crate::parameters::Strategy::DFast => Self::DFast,
+            crate::parameters::Strategy::Greedy => Self::Greedy,
+            crate::parameters::Strategy::Lazy => Self::Lazy,
+            crate::parameters::Strategy::Lazy2 => Self::Lazy2,
+            crate::parameters::Strategy::BtLazy2 => Self::BtLazy2,
+            crate::parameters::Strategy::BtOpt => Self::BtOpt,
+            crate::parameters::Strategy::BtUltra => Self::BtUltra,
+            crate::parameters::Strategy::BtUltra2 => Self::BtUltra2,
+        }
+    }
+
     const fn from_order(order: u32) -> Self {
         match order {
             1 => Self::Fast,

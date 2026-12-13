@@ -47,6 +47,7 @@ pub struct Encoder<'a, W> {
     include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
     finished: bool,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -284,6 +285,7 @@ fn new_state<W: Write>(
         include_dictid: true,
         enable_ldm: None,
         target_cblock_size: None,
+        strategy: None,
         finished: false,
         pending: Vec::new(),
         pending_offset: 0,
@@ -307,6 +309,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             finished: false,
             pending: Vec::new(),
             pending_offset: 0,
@@ -445,7 +448,8 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Sets the given zstd compression parameter.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching` and `TargetCBlockSize`.
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`,
+    /// `TargetCBlockSize` and `Strategy`.
     /// Other variants return `Unsupported` (Phase 4+).
     ///
     /// # Errors
@@ -478,6 +482,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             CParameter::TargetCBlockSize(size) => {
                 self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
+            CParameter::Strategy(strategy) => self.strategy = Some(strategy),
             _ => return Err(unsupported()),
         }
         Ok(())
@@ -637,6 +642,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     include_dictid: self.include_dictid,
                     enable_ldm: self.enable_ldm,
                     target_cblock_size: self.target_cblock_size,
+                    strategy: self.strategy,
                 },
             )
             .map_err(map_error_code)?;
@@ -956,6 +962,23 @@ mod tests {
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
         let err = enc.set_parameter(CParameter::WindowLog(32)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn encoder_set_parameter_strategy_btultra_roundtrip() {
+        let data = b"the quick brown fox jumps over the lazy dog".repeat(50);
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 7).unwrap();
+            enc.set_parameter(CParameter::Strategy(crate::parameters::Strategy::BtUltra))
+                .unwrap();
+            enc.write_all(&data).unwrap();
+            enc.flush().unwrap();
+        }
+        let mut dec = crate::stream::read::Decoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        io::Read::read_to_end(&mut dec, &mut out).unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]
@@ -1764,6 +1787,7 @@ mod tests {
                 include_dictid: true,
                 enable_ldm: None,
                 target_cblock_size: None,
+                strategy: None,
             },
         )
         .unwrap();

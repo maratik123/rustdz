@@ -230,6 +230,8 @@ pub(crate) struct FrameSettings<'a> {
     /// Target raw size per cblock (`None`/`Some(0)` = no constraint; otherwise
     /// each block's raw size is capped at this budget).
     pub target_cblock_size: Option<u32>,
+    /// Explicit strategy override (`None` = level heuristic).
+    pub strategy: Option<crate::parameters::Strategy>,
 }
 
 /// `header_magicbytes`: the effective emit-magic flag (`None` => present).
@@ -302,6 +304,7 @@ pub(crate) fn encode_frame_with_window(
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         },
     )
 }
@@ -314,7 +317,10 @@ fn encode_frame_core(
     window_log: u32,
     settings: &FrameSettings<'_>,
 ) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
-    let params = params_for_level_with_window(level, data.len(), window_log)?;
+    let mut params = params_for_level_with_window(level, data.len(), window_log)?;
+    if let Some(strategy) = settings.strategy {
+        params.strategy = crate::compress::params::Strategy::from_public(strategy);
+    }
     let prefix = dict_prefix(settings);
     let mut full = Vec::new();
     if !prefix.is_empty() {
@@ -481,6 +487,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         assert!(
@@ -547,6 +554,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let data = b"hello world";
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
@@ -589,6 +597,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -609,6 +618,7 @@ mod tests {
                 include_dictid: true,
                 enable_ldm: None,
                 target_cblock_size: None,
+                strategy: None,
             },
         )
         .unwrap();
@@ -631,6 +641,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -651,6 +662,7 @@ mod tests {
                 include_dictid: true,
                 enable_ldm: None,
                 target_cblock_size: None,
+                strategy: None,
             },
         )
         .unwrap();
@@ -705,6 +717,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: Some(1024),
+            strategy: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -767,6 +780,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
         let mut out = Vec::new();
@@ -798,6 +812,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -816,6 +831,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -834,6 +850,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;

@@ -25,6 +25,7 @@ pub struct Compressor<'a> {
     include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
     _marker: PhantomData<&'a [u8]>,
 }
@@ -53,6 +54,7 @@ impl Default for Compressor<'static> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             pledged_src_size: None,
             _marker: PhantomData,
         }
@@ -78,6 +80,7 @@ impl Compressor<'static> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -104,6 +107,7 @@ impl<'a> Compressor<'a> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -129,6 +133,7 @@ impl<'a> Compressor<'a> {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            strategy: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -213,6 +218,7 @@ impl<'a> Compressor<'a> {
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
+            strategy: self.strategy,
         }
     }
 
@@ -293,6 +299,7 @@ impl<'a> Compressor<'a> {
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
+            strategy: self.strategy,
         };
         encode_frame_into_buf(
             source,
@@ -328,6 +335,7 @@ impl<'a> Compressor<'a> {
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
+            strategy: self.strategy,
         };
         encode_frame_with_settings(
             data,
@@ -342,7 +350,7 @@ impl<'a> Compressor<'a> {
     /// Sets a compression parameter for this compressor.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching` and `TargetCBlockSize`.
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
     /// Other variants return `Unsupported`.
     ///
     /// # Errors
@@ -377,6 +385,7 @@ impl<'a> Compressor<'a> {
             crate::parameters::CParameter::TargetCBlockSize(size) => {
                 self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
+            crate::parameters::CParameter::Strategy(strategy) => self.strategy = Some(strategy),
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -844,6 +853,75 @@ mod tests {
             .unwrap();
         let frame2 = c2.compress(&data).unwrap();
         assert!(frame2.len() > 4);
+    }
+
+    #[test]
+    fn set_parameter_strategy_btultra_roundtrips() {
+        let data: Vec<u8> = (0..4096usize)
+            .map(|i| u8::try_from(i % 43).unwrap())
+            .collect();
+        let mut c = Compressor::new(7).unwrap(); // default strategy: Lazy2
+        c.set_parameter(crate::parameters::CParameter::Strategy(
+            crate::parameters::Strategy::BtUltra,
+        ))
+        .unwrap();
+        let frame = c.compress(&data).unwrap();
+        // Valid frame; strategy was applied (does not error).
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame, &mut out, None, None, None, None,
+        )
+        .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_parameter_strategy_greedy_roundtrips() {
+        let data: Vec<u8> = (0..4096usize)
+            .map(|i| u8::try_from(i % 43).unwrap())
+            .collect();
+        let mut c = Compressor::new(7).unwrap();
+        c.set_parameter(crate::parameters::CParameter::Strategy(
+            crate::parameters::Strategy::Greedy,
+        ))
+        .unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame, &mut out, None, None, None, None,
+        )
+        .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_parameter_strategy_unsupported_none() {
+        // Strategy is applied for every variant; the core dispatches all 9.
+        let data: Vec<u8> = (0..2048usize)
+            .map(|i| u8::try_from(i % 43).unwrap())
+            .collect();
+        for strategy in [
+            crate::parameters::Strategy::Fast,
+            crate::parameters::Strategy::DFast,
+            crate::parameters::Strategy::Greedy,
+            crate::parameters::Strategy::Lazy,
+            crate::parameters::Strategy::Lazy2,
+            crate::parameters::Strategy::BtLazy2,
+            crate::parameters::Strategy::BtOpt,
+            crate::parameters::Strategy::BtUltra,
+            crate::parameters::Strategy::BtUltra2,
+        ] {
+            let mut c = Compressor::new(3).unwrap();
+            c.set_parameter(crate::parameters::CParameter::Strategy(strategy))
+                .unwrap();
+            let frame = c.compress(&data).unwrap();
+            let mut out = Vec::new();
+            crate::decompress::frame::decompress_frame_with_dict(
+                &frame, &mut out, None, None, None, None,
+            )
+            .unwrap();
+            assert_eq!(out, data);
+        }
     }
 
     #[test]

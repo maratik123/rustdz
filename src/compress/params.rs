@@ -50,215 +50,135 @@ pub(crate) struct CParams {
     pub strategy: Strategy,
 }
 
+impl CParams {
+    const fn new(
+        window_log: u32,
+        chain_log: u32,
+        hash_log: u32,
+        search_log: u32,
+        min_match: u32,
+        target_length: u32,
+        strategy: Strategy,
+    ) -> Self {
+        Self {
+            window_log,
+            chain_log,
+            hash_log,
+            search_log,
+            min_match,
+            target_length,
+            strategy,
+        }
+    }
+}
+
 /// Pre-defined compression level parameters (`ZSTD_defaultCParameters`,
-/// `clevels.h`). Each row is `[W, C, H, S, L, TL]`.
-const CLEVEL_TABLE: [[[u32; 6]; 23]; 4] = [
+/// `clevels.h`), merging the level table with the strategy table. Each row is
+/// a `CParams` with the row's strategy.
+const CLEVEL_TABLE: [[CParams; 23]; 4] = [
     [
         // srcSize > 256 KB ("default")
-        [19, 12, 13, 1, 6, 1],   // base for negative levels
-        [19, 13, 14, 1, 7, 0],   // level 1
-        [20, 15, 16, 1, 6, 0],   // level 2
-        [21, 16, 17, 1, 5, 0],   // level 3
-        [21, 18, 18, 1, 5, 0],   // level 4
-        [21, 18, 19, 3, 5, 2],   // level 5
-        [21, 18, 19, 3, 5, 4],   // level 6
-        [21, 19, 20, 4, 5, 8],   // level 7
-        [21, 19, 20, 4, 5, 16],  // level 8
-        [22, 20, 21, 4, 5, 16],  // level 9
-        [22, 21, 22, 5, 5, 16],  // level 10
-        [22, 21, 22, 6, 5, 16],  // level 11
-        [22, 22, 23, 6, 5, 32],  // level 12
-        [22, 22, 22, 4, 5, 32],  // level 13
-        [22, 22, 23, 5, 5, 32],  // level 14
-        [22, 23, 23, 6, 5, 32],  // level 15
-        [22, 22, 22, 5, 5, 48],  // level 16
-        [23, 23, 22, 5, 4, 64],  // level 17
-        [23, 23, 22, 6, 3, 64],  // level 18
-        [23, 24, 22, 7, 3, 256], // level 19
-        [25, 25, 23, 7, 3, 256], // level 20
-        [26, 26, 24, 7, 3, 512], // level 21
-        [27, 27, 25, 9, 3, 999], // level 22
+        CParams::new(19, 12, 13, 1, 6, 1, Strategy::Fast), // base for negative levels
+        CParams::new(19, 13, 14, 1, 7, 0, Strategy::Fast), // level 1
+        CParams::new(20, 15, 16, 1, 6, 0, Strategy::Fast), // level 2
+        CParams::new(21, 16, 17, 1, 5, 0, Strategy::DFast), // level 3
+        CParams::new(21, 18, 18, 1, 5, 0, Strategy::DFast), // level 4
+        CParams::new(21, 18, 19, 3, 5, 2, Strategy::Greedy), // level 5
+        CParams::new(21, 18, 19, 3, 5, 4, Strategy::Lazy), // level 6
+        CParams::new(21, 19, 20, 4, 5, 8, Strategy::Lazy), // level 7
+        CParams::new(21, 19, 20, 4, 5, 16, Strategy::Lazy2), // level 8
+        CParams::new(22, 20, 21, 4, 5, 16, Strategy::Lazy2), // level 9
+        CParams::new(22, 21, 22, 5, 5, 16, Strategy::Lazy2), // level 10
+        CParams::new(22, 21, 22, 6, 5, 16, Strategy::Lazy2), // level 11
+        CParams::new(22, 22, 23, 6, 5, 32, Strategy::Lazy2), // level 12
+        CParams::new(22, 22, 22, 4, 5, 32, Strategy::BtLazy2), // level 13
+        CParams::new(22, 22, 23, 5, 5, 32, Strategy::BtLazy2), // level 14
+        CParams::new(22, 23, 23, 6, 5, 32, Strategy::BtLazy2), // level 15
+        CParams::new(22, 22, 22, 5, 5, 48, Strategy::BtOpt), // level 16
+        CParams::new(23, 23, 22, 5, 4, 64, Strategy::BtOpt), // level 17
+        CParams::new(23, 23, 22, 6, 3, 64, Strategy::BtUltra), // level 18
+        CParams::new(23, 24, 22, 7, 3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(25, 25, 23, 7, 3, 256, Strategy::BtUltra2), // level 20
+        CParams::new(26, 26, 24, 7, 3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(27, 27, 25, 9, 3, 999, Strategy::BtUltra2), // level 22
     ],
     [
         // srcSize <= 256 KB
-        [18, 12, 13, 1, 5, 1],    // base for negative levels
-        [18, 13, 14, 1, 6, 0],    // level 1
-        [18, 14, 14, 1, 5, 0],    // level 2
-        [18, 16, 16, 1, 4, 0],    // level 3
-        [18, 16, 17, 3, 5, 2],    // level 4
-        [18, 17, 18, 5, 5, 2],    // level 5
-        [18, 18, 19, 3, 5, 4],    // level 6
-        [18, 18, 19, 4, 4, 4],    // level 7
-        [18, 18, 19, 4, 4, 8],    // level 8
-        [18, 18, 19, 5, 4, 8],    // level 9
-        [18, 18, 19, 6, 4, 8],    // level 10
-        [18, 18, 19, 5, 4, 12],   // level 11
-        [18, 19, 19, 7, 4, 12],   // level 12
-        [18, 18, 19, 4, 4, 16],   // level 13
-        [18, 18, 19, 4, 3, 32],   // level 14
-        [18, 18, 19, 6, 3, 128],  // level 15
-        [18, 19, 19, 6, 3, 128],  // level 16
-        [18, 19, 19, 8, 3, 256],  // level 17
-        [18, 19, 19, 6, 3, 128],  // level 18
-        [18, 19, 19, 8, 3, 256],  // level 19
-        [18, 19, 19, 10, 3, 512], // level 20
-        [18, 19, 19, 12, 3, 512], // level 21
-        [18, 19, 19, 13, 3, 999], // level 22
+        CParams::new(18, 12, 13, 1, 5, 1, Strategy::Fast), // base for negative levels
+        CParams::new(18, 13, 14, 1, 6, 0, Strategy::Fast), // level 1
+        CParams::new(18, 14, 14, 1, 5, 0, Strategy::DFast), // level 2
+        CParams::new(18, 16, 16, 1, 4, 0, Strategy::DFast), // level 3
+        CParams::new(18, 16, 17, 3, 5, 2, Strategy::Greedy), // level 4
+        CParams::new(18, 17, 18, 5, 5, 2, Strategy::Greedy), // level 5
+        CParams::new(18, 18, 19, 3, 5, 4, Strategy::Lazy), // level 6
+        CParams::new(18, 18, 19, 4, 4, 4, Strategy::Lazy), // level 7
+        CParams::new(18, 18, 19, 4, 4, 8, Strategy::Lazy2), // level 8
+        CParams::new(18, 18, 19, 5, 4, 8, Strategy::Lazy2), // level 9
+        CParams::new(18, 18, 19, 6, 4, 8, Strategy::Lazy2), // level 10
+        CParams::new(18, 18, 19, 5, 4, 12, Strategy::BtLazy2), // level 11
+        CParams::new(18, 19, 19, 7, 4, 12, Strategy::BtLazy2), // level 12
+        CParams::new(18, 18, 19, 4, 4, 16, Strategy::BtOpt), // level 13
+        CParams::new(18, 18, 19, 4, 3, 32, Strategy::BtOpt), // level 14
+        CParams::new(18, 18, 19, 6, 3, 128, Strategy::BtOpt), // level 15
+        CParams::new(18, 19, 19, 6, 3, 128, Strategy::BtUltra), // level 16
+        CParams::new(18, 19, 19, 8, 3, 256, Strategy::BtUltra), // level 17
+        CParams::new(18, 19, 19, 6, 3, 128, Strategy::BtUltra2), // level 18
+        CParams::new(18, 19, 19, 8, 3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(18, 19, 19, 10, 3, 512, Strategy::BtUltra2), // level 20
+        CParams::new(18, 19, 19, 12, 3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(18, 19, 19, 13, 3, 999, Strategy::BtUltra2), // level 22
     ],
     [
         // srcSize <= 128 KB
-        [17, 12, 12, 1, 5, 1],    // base for negative levels
-        [17, 12, 13, 1, 6, 0],    // level 1
-        [17, 13, 15, 1, 5, 0],    // level 2
-        [17, 15, 16, 2, 5, 0],    // level 3
-        [17, 17, 17, 2, 4, 0],    // level 4
-        [17, 16, 17, 3, 4, 2],    // level 5
-        [17, 16, 17, 3, 4, 4],    // level 6
-        [17, 16, 17, 3, 4, 8],    // level 7
-        [17, 16, 17, 4, 4, 8],    // level 8
-        [17, 16, 17, 5, 4, 8],    // level 9
-        [17, 16, 17, 6, 4, 8],    // level 10
-        [17, 17, 17, 5, 4, 8],    // level 11
-        [17, 18, 17, 7, 4, 12],   // level 12
-        [17, 18, 17, 3, 4, 12],   // level 13
-        [17, 18, 17, 4, 3, 32],   // level 14
-        [17, 18, 17, 6, 3, 256],  // level 15
-        [17, 18, 17, 6, 3, 128],  // level 16
-        [17, 18, 17, 8, 3, 256],  // level 17
-        [17, 18, 17, 10, 3, 512], // level 18
-        [17, 18, 17, 5, 3, 256],  // level 19
-        [17, 18, 17, 7, 3, 512],  // level 20
-        [17, 18, 17, 9, 3, 512],  // level 21
-        [17, 18, 17, 11, 3, 999], // level 22
+        CParams::new(17, 12, 12, 1, 5, 1, Strategy::Fast), // base for negative levels
+        CParams::new(17, 12, 13, 1, 6, 0, Strategy::Fast), // level 1
+        CParams::new(17, 13, 15, 1, 5, 0, Strategy::Fast), // level 2
+        CParams::new(17, 15, 16, 2, 5, 0, Strategy::DFast), // level 3
+        CParams::new(17, 17, 17, 2, 4, 0, Strategy::DFast), // level 4
+        CParams::new(17, 16, 17, 3, 4, 2, Strategy::Greedy), // level 5
+        CParams::new(17, 16, 17, 3, 4, 4, Strategy::Lazy), // level 6
+        CParams::new(17, 16, 17, 3, 4, 8, Strategy::Lazy2), // level 7
+        CParams::new(17, 16, 17, 4, 4, 8, Strategy::Lazy2), // level 8
+        CParams::new(17, 16, 17, 5, 4, 8, Strategy::Lazy2), // level 9
+        CParams::new(17, 16, 17, 6, 4, 8, Strategy::Lazy2), // level 10
+        CParams::new(17, 17, 17, 5, 4, 8, Strategy::BtLazy2), // level 11
+        CParams::new(17, 18, 17, 7, 4, 12, Strategy::BtLazy2), // level 12
+        CParams::new(17, 18, 17, 3, 4, 12, Strategy::BtOpt), // level 13
+        CParams::new(17, 18, 17, 4, 3, 32, Strategy::BtOpt), // level 14
+        CParams::new(17, 18, 17, 6, 3, 256, Strategy::BtOpt), // level 15
+        CParams::new(17, 18, 17, 6, 3, 128, Strategy::BtUltra), // level 16
+        CParams::new(17, 18, 17, 8, 3, 256, Strategy::BtUltra), // level 17
+        CParams::new(17, 18, 17, 10, 3, 512, Strategy::BtUltra), // level 18
+        CParams::new(17, 18, 17, 5, 3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(17, 18, 17, 7, 3, 512, Strategy::BtUltra2), // level 20
+        CParams::new(17, 18, 17, 9, 3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(17, 18, 17, 11, 3, 999, Strategy::BtUltra2), // level 22
     ],
     [
         // srcSize <= 16 KB
-        [14, 12, 13, 1, 5, 1],    // base for negative levels
-        [14, 14, 15, 1, 5, 0],    // level 1
-        [14, 14, 15, 1, 4, 0],    // level 2
-        [14, 14, 15, 2, 4, 0],    // level 3
-        [14, 14, 14, 4, 4, 2],    // level 4
-        [14, 14, 14, 3, 4, 4],    // level 5
-        [14, 14, 14, 4, 4, 8],    // level 6
-        [14, 14, 14, 6, 4, 8],    // level 7
-        [14, 14, 14, 8, 4, 8],    // level 8
-        [14, 15, 14, 5, 4, 8],    // level 9
-        [14, 15, 14, 9, 4, 8],    // level 10
-        [14, 15, 14, 3, 4, 12],   // level 11
-        [14, 15, 14, 4, 3, 24],   // level 12
-        [14, 15, 14, 5, 3, 32],   // level 13
-        [14, 15, 15, 6, 3, 64],   // level 14
-        [14, 15, 15, 7, 3, 256],  // level 15
-        [14, 15, 15, 5, 3, 48],   // level 16
-        [14, 15, 15, 6, 3, 128],  // level 17
-        [14, 15, 15, 7, 3, 256],  // level 18
-        [14, 15, 15, 8, 3, 256],  // level 19
-        [14, 15, 15, 8, 3, 512],  // level 20
-        [14, 15, 15, 9, 3, 512],  // level 21
-        [14, 15, 15, 10, 3, 999], // level 22
-    ],
-];
-
-const STRATEGY_TABLE: [[Strategy; 23]; 4] = [
-    [
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::DFast,
-        Strategy::DFast,
-        Strategy::Greedy,
-        Strategy::Lazy,
-        Strategy::Lazy,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::BtLazy2,
-        Strategy::BtLazy2,
-        Strategy::BtLazy2,
-        Strategy::BtOpt,
-        Strategy::BtOpt,
-        Strategy::BtUltra,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-    ],
-    [
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::DFast,
-        Strategy::DFast,
-        Strategy::Greedy,
-        Strategy::Greedy,
-        Strategy::Lazy,
-        Strategy::Lazy,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::BtLazy2,
-        Strategy::BtLazy2,
-        Strategy::BtOpt,
-        Strategy::BtOpt,
-        Strategy::BtOpt,
-        Strategy::BtUltra,
-        Strategy::BtUltra,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-    ],
-    [
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::DFast,
-        Strategy::DFast,
-        Strategy::Greedy,
-        Strategy::Lazy,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::BtLazy2,
-        Strategy::BtLazy2,
-        Strategy::BtOpt,
-        Strategy::BtOpt,
-        Strategy::BtOpt,
-        Strategy::BtUltra,
-        Strategy::BtUltra,
-        Strategy::BtUltra,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-    ],
-    [
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::Fast,
-        Strategy::DFast,
-        Strategy::Greedy,
-        Strategy::Lazy,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::Lazy2,
-        Strategy::BtLazy2,
-        Strategy::BtLazy2,
-        Strategy::BtOpt,
-        Strategy::BtOpt,
-        Strategy::BtUltra,
-        Strategy::BtUltra,
-        Strategy::BtUltra,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
-        Strategy::BtUltra2,
+        CParams::new(14, 12, 13, 1, 5, 1, Strategy::Fast), // base for negative levels
+        CParams::new(14, 14, 15, 1, 5, 0, Strategy::Fast), // level 1
+        CParams::new(14, 14, 15, 1, 4, 0, Strategy::Fast), // level 2
+        CParams::new(14, 14, 15, 2, 4, 0, Strategy::DFast), // level 3
+        CParams::new(14, 14, 14, 4, 4, 2, Strategy::Greedy), // level 4
+        CParams::new(14, 14, 14, 3, 4, 4, Strategy::Lazy), // level 5
+        CParams::new(14, 14, 14, 4, 4, 8, Strategy::Lazy2), // level 6
+        CParams::new(14, 14, 14, 6, 4, 8, Strategy::Lazy2), // level 7
+        CParams::new(14, 14, 14, 8, 4, 8, Strategy::Lazy2), // level 8
+        CParams::new(14, 15, 14, 5, 4, 8, Strategy::BtLazy2), // level 9
+        CParams::new(14, 15, 14, 9, 4, 8, Strategy::BtLazy2), // level 10
+        CParams::new(14, 15, 14, 3, 4, 12, Strategy::BtOpt), // level 11
+        CParams::new(14, 15, 14, 4, 3, 24, Strategy::BtOpt), // level 12
+        CParams::new(14, 15, 14, 5, 3, 32, Strategy::BtUltra), // level 13
+        CParams::new(14, 15, 15, 6, 3, 64, Strategy::BtUltra), // level 14
+        CParams::new(14, 15, 15, 7, 3, 256, Strategy::BtUltra), // level 15
+        CParams::new(14, 15, 15, 5, 3, 48, Strategy::BtUltra2), // level 16
+        CParams::new(14, 15, 15, 6, 3, 128, Strategy::BtUltra2), // level 17
+        CParams::new(14, 15, 15, 7, 3, 256, Strategy::BtUltra2), // level 18
+        CParams::new(14, 15, 15, 8, 3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(14, 15, 15, 8, 3, 512, Strategy::BtUltra2), // level 20
+        CParams::new(14, 15, 15, 9, 3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(14, 15, 15, 10, 3, 999, Strategy::BtUltra2), // level 22
     ],
 ];
 
@@ -450,17 +370,7 @@ fn params_for_level_and_size(
         level.clamp(0, 22)
     };
 
-    let cp = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
-    let strategy = STRATEGY_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
-    let mut c_params = CParams {
-        window_log: cp[0],
-        chain_log: cp[1],
-        hash_log: cp[2],
-        search_log: cp[3],
-        min_match: cp[4],
-        target_length: cp[5],
-        strategy,
-    };
+    let mut c_params = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
 
     if level < 0 {
         let clamped = level.max(-131_072);
@@ -487,6 +397,18 @@ pub(crate) fn params_for_level_with_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cparams_new_sets_all_fields() {
+        let p = CParams::new(19, 12, 13, 1, 6, 1, Strategy::Fast);
+        assert_eq!(p.window_log, 19);
+        assert_eq!(p.chain_log, 12);
+        assert_eq!(p.hash_log, 13);
+        assert_eq!(p.search_log, 1);
+        assert_eq!(p.min_match, 6);
+        assert_eq!(p.target_length, 1);
+        assert_eq!(p.strategy, Strategy::Fast);
+    }
 
     #[test]
     fn level_zero_uses_default() {

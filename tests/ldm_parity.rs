@@ -64,8 +64,9 @@ fn ldm_enabled_frame_byte_exact() {
     let mut compressor = rustdz::bulk::Compressor::new(17).unwrap();
     compressor.window_log(27).unwrap();
     let bytes = compressor.compress(&input).unwrap();
-    assert!(
-        bytes == golden,
+    assert_eq!(
+        bytes,
+        golden,
         "LDM-enabled frame mismatch: got {} bytes, golden {} bytes",
         bytes.len(),
         golden.len()
@@ -77,5 +78,5 @@ fn ldm_enabled_fixture_roundtrips() {
     let golden = std::fs::read(fixture_path()).unwrap();
     let out = rustdz::bulk::decompress(&golden, INPUT_SIZE).unwrap();
     assert_eq!(out.len(), INPUT_SIZE);
-    assert!(out == fill_deterministic(INPUT_SIZE));
+    assert_eq!(out, fill_deterministic(INPUT_SIZE));
 }

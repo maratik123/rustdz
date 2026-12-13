@@ -685,7 +685,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                 self.window_log,
                 &FrameSettings {
                     block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                    magicbytes: self.magicbytes,
+                    magicbytes: Some(self.magicbytes),
                     content_size,
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,

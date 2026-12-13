@@ -203,7 +203,7 @@ impl<'a> Compressor<'a> {
     fn settings_for(&self, source_len: u64) -> FrameSettings<'a> {
         FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: self.magicbytes,
+            magicbytes: Some(self.magicbytes),
             content_size: if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(source_len))
             } else {
@@ -283,7 +283,7 @@ impl<'a> Compressor<'a> {
         let data_len = source.len() as u64;
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: self.magicbytes,
+            magicbytes: Some(self.magicbytes),
             content_size: if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(data_len))
             } else {
@@ -318,7 +318,7 @@ impl<'a> Compressor<'a> {
         let data_len = data.len() as u64;
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: self.magicbytes,
+            magicbytes: Some(self.magicbytes),
             content_size: if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(data_len))
             } else {

@@ -630,7 +630,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                 self.window_log,
                 &FrameSettings {
                     block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                    magicbytes: self.magicbytes,
+                    magicbytes: Some(self.magicbytes),
                     content_size,
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
@@ -1754,7 +1754,7 @@ mod tests {
             0,
             &FrameSettings {
                 block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
+                magicbytes: Some(true),
                 content_size: None,
                 dictionary: Some(DictState::RawOwned(dict.to_vec())),
                 include_dictid: true,

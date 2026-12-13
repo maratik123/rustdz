@@ -213,8 +213,9 @@ pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<
 /// Additional frame-level options beyond level/checksum/window.
 #[derive(Debug, Clone)]
 pub(crate) struct FrameSettings<'a> {
-    /// Emit the 4-byte magic bytes at the start of the frame.
-    pub magicbytes: bool,
+    /// Emit the 4-byte magic bytes at the start of the frame. `None` (default)
+    /// means magic bytes are present.
+    pub magicbytes: Option<bool>,
     /// Store the content size in the header (None = unknown).
     pub content_size: Option<u64>,
     /// Dictionary state for this frame.
@@ -229,6 +230,13 @@ pub(crate) struct FrameSettings<'a> {
     /// Target raw size per cblock (`None`/`Some(0)` = no constraint; otherwise
     /// each block's raw size is capped at this budget).
     pub target_cblock_size: Option<u32>,
+}
+
+/// `header_magicbytes`: the effective emit-magic flag (`None` => present).
+/// Kept separate from the public `include_magicbytes` flag so the core can be
+/// driven directly.
+fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
+    settings.magicbytes.unwrap_or(true)
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
@@ -288,7 +296,7 @@ pub(crate) fn encode_frame_with_window(
         window_log,
         &FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: None,
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,
@@ -402,7 +410,7 @@ fn assemble_frame(
     destination: &mut (impl WriteBuf + ?Sized),
 ) -> Result<usize, Error> {
     let mut pos = 0usize;
-    if settings.magicbytes {
+    if header_magicbytes(settings) {
         destination.write_bytes(pos, &MAGIC)?;
         pos += MAGIC.len();
     }
@@ -463,6 +471,41 @@ mod tests {
     use std::assert_matches;
 
     #[test]
+    fn magicless_frame_omits_magic_bytes_and_parses_as_header() {
+        let data = b"hello world";
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: Some(false),
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+        };
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        assert!(
+            !frame.starts_with(&MAGIC),
+            "magicless frame must not start with the 4-byte magic"
+        );
+        // Header parses from offset 0 (no magic skip).
+        let (header, rest) = parse_header(&frame).unwrap();
+        assert!(header.single_segment);
+        assert_eq!(header.content_size, Some(data.len() as u64));
+        assert!(!header.checksum);
+        assert_ne!(rest, []);
+        // A magic-bearing frame for the same data differs by exactly the 4-byte magic.
+        let magic_settings = FrameSettings {
+            magicbytes: Some(true),
+            ..settings.clone()
+        };
+        let magic_frame = encode_frame_with_settings(data, false, 3, 0, &magic_settings).unwrap();
+        assert_eq!(frame.len() + MAGIC.len(), magic_frame.len());
+        assert!(magic_frame.starts_with(&MAGIC));
+        // Round-trip is not supported here: the decompress core requires magic
+        // bytes (parsing magicless frames is a separate task).
+    }
+
+    #[test]
     fn single_segment_empty_frame_roundtrip() {
         let frame = encode_frame(&[], false, 3).unwrap();
         let mut out = Vec::new();
@@ -498,7 +541,7 @@ mod tests {
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(11),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
@@ -540,7 +583,7 @@ mod tests {
         let data = b"some dictionary context that appears in the data too";
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
             include_dictid: true,
@@ -560,7 +603,7 @@ mod tests {
             0,
             &FrameSettings {
                 block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
+                magicbytes: Some(true),
                 content_size: Some(data.len() as u64),
                 dictionary: None,
                 include_dictid: true,
@@ -582,7 +625,7 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
@@ -602,7 +645,7 @@ mod tests {
             0,
             &FrameSettings {
                 block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
+                magicbytes: Some(true),
                 content_size: Some(data.len() as u64),
                 dictionary: None,
                 include_dictid: true,
@@ -656,7 +699,7 @@ mod tests {
         }
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,
@@ -717,7 +760,7 @@ mod tests {
     fn encode_frame_with_custom_block_size_max_roundtrips() {
         let data = vec![0xAB; 200_000usize];
         let settings = FrameSettings {
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(200_000),
             dictionary: None,
             block_size_max: 65_536,
@@ -750,7 +793,7 @@ mod tests {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             content_size: None,
-            magicbytes: true,
+            magicbytes: Some(true),
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
@@ -768,7 +811,7 @@ mod tests {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             content_size: Some(100),
-            magicbytes: true,
+            magicbytes: Some(true),
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
@@ -786,7 +829,7 @@ mod tests {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             content_size: Some(3000),
-            magicbytes: true,
+            magicbytes: Some(true),
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,

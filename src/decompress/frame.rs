@@ -614,7 +614,7 @@ mod tests {
             0,
             &FrameSettings {
                 block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
+                magicbytes: Some(true),
                 content_size: Some(data.len() as u64),
                 dictionary: Some(DictState::Prepared(&dict)),
                 include_dictid: true,
@@ -651,7 +651,7 @@ mod tests {
             0,
             &FrameSettings {
                 block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
+                magicbytes: Some(true),
                 content_size: Some(data.len() as u64),
                 dictionary: Some(DictState::RawBorrowed(b"raw")),
                 include_dictid: true,
@@ -678,7 +678,7 @@ mod tests {
         let data = b"some dictionary context that appears in the data too";
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
             include_dictid: true,
@@ -709,7 +709,7 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
@@ -742,7 +742,7 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes: Some(true),
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,

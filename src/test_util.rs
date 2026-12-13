@@ -1,5 +1,6 @@
 //! Shared helpers for unit tests. Not public API; only compiled under `#[cfg(test)]`.
 
+use crate::decompress::fse::Cell;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
@@ -75,4 +76,119 @@ pub(crate) fn compressed_frame(content: &[u8]) -> Vec<u8> {
     out.extend_from_slice(content);
     out.push(0);
     out
+}
+
+/// Decodes a hex string, ignoring whitespace (fixture-tolerant variant).
+pub(crate) fn hex_decode(hex: &str) -> Vec<u8> {
+    let hex = hex.split_whitespace().collect::<Vec<_>>().join("");
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let mut chars = hex.chars();
+    while let (Some(hi), Some(lo)) = (chars.next(), chars.next()) {
+        let hi = hi.to_digit(16).unwrap();
+        let lo = lo.to_digit(16).unwrap();
+        out.push(u8::try_from((hi << 4) | lo).unwrap());
+    }
+    out
+}
+
+/// Deterministic test data: repeating printable lines, truncated to `n`.
+pub(crate) fn text_data(n: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut counter = 0usize;
+    while buf.len() < n {
+        buf.extend_from_slice(
+            format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+        );
+        counter += 1;
+    }
+    buf.truncate(n);
+    buf
+}
+
+/// Builds a direct-mode tree header for `weights` (RFC 8878 / C reference).
+pub(crate) fn direct_tree(weights: &[u8]) -> Vec<u8> {
+    let o_size = weights.len();
+    let mut src = vec![u8::try_from(127 + o_size).unwrap()];
+    for (n, &w) in weights.iter().enumerate() {
+        if n % 2 == 0 {
+            src.push(w << 4);
+        } else {
+            let last = src.len() - 1;
+            src[last] |= w & 0x0F;
+        }
+    }
+    src
+}
+
+/// Encodes `symbols` with the weights as a single (non-FSE) stream.
+pub(crate) fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
+    let mut sum = 0u32;
+    for &w in weights {
+        if w > 0 {
+            sum += 1u32 << (w - 1);
+        }
+    }
+    let max_bits = u8::try_from(if sum.is_power_of_two() {
+        sum.trailing_zeros()
+    } else {
+        sum.ilog2() + 1
+    })
+    .unwrap();
+    let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
+    order.sort_by_key(|&i| weights[i]);
+    let mut codes = vec![0u32; weights.len()];
+    let mut u_start = 0usize;
+    for &i in &order {
+        let w = weights[i];
+        let nb_bits = max_bits + 1 - w;
+        let length = 1usize << (w - 1);
+        codes[i] = u32::try_from(u_start).unwrap() >> (max_bits - nb_bits);
+        u_start += length;
+    }
+    let mut bits: Vec<u8> = Vec::new();
+    for &sym in symbols.iter().rev() {
+        let w = weights[sym as usize];
+        let nb_bits = max_bits + 1 - w;
+        let code = codes[sym as usize];
+        for i in 0..nb_bits {
+            bits.push(u8::try_from((code >> i) & 1).unwrap());
+        }
+    }
+    bits.push(1);
+    let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        bytes[i / 8] |= b << (i % 8);
+    }
+    bytes
+}
+
+/// Searches for a valid state chain producing `symbols`.
+pub(crate) fn search(table: &[Cell], symbols: &[u8], states: &mut [usize], i: usize) -> bool {
+    if i == symbols.len() {
+        return true;
+    }
+    let candidates: Vec<usize> = table
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.symbol == symbols[i])
+        .map(|(st, _)| st)
+        .collect();
+    for st in candidates {
+        if i == 0 {
+            states[i] = st;
+            if search(table, symbols, states, i + 1) {
+                return true;
+            }
+        } else {
+            let cell = &table[states[i - 1]];
+            let range = 1usize << cell.nb_bits;
+            if st >= cell.new_state as usize && st < cell.new_state as usize + range {
+                states[i] = st;
+                if search(table, symbols, states, i + 1) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

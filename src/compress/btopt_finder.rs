@@ -88,6 +88,51 @@ struct StepContext<'a> {
     larger_ptr: usize,
 }
 
+/// Outcome of `tree_byte_step` applied to the caller's tracking state:
+/// `Smaller`/`Larger` continue (the caller re-reads the advanced pointers
+/// from `ctx` and the new match index), `Break(true/false)` sets the dummy
+/// flag and breaks the loop. Returns `Some(true)` for the smaller-dummy
+/// break, `Some(false)` for the larger-dummy break, `None` to continue.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries the full step-tracking state"
+)]
+fn step_and_track(
+    chain_table: &mut [u32],
+    ctx: &mut StepContext<'_>,
+    common_smaller: &mut usize,
+    common_larger: &mut usize,
+    smaller_ptr: &mut usize,
+    larger_ptr: &mut usize,
+    smaller_dummy: &mut bool,
+    larger_dummy: &mut bool,
+    match_index: &mut usize,
+) -> Option<bool> {
+    let match_length = ctx.match_length;
+    match tree_byte_step(chain_table, ctx) {
+        ByteStep::Smaller { match_index: mi } => {
+            *common_smaller = match_length;
+            *smaller_ptr = ctx.smaller_ptr;
+            *match_index = mi;
+            None
+        }
+        ByteStep::Larger { match_index: mi } => {
+            *common_larger = match_length;
+            *larger_ptr = ctx.larger_ptr;
+            *match_index = mi;
+            None
+        }
+        ByteStep::Break(smaller) => {
+            if smaller {
+                *smaller_dummy = true;
+            } else {
+                *larger_dummy = true;
+            }
+            Some(smaller)
+        }
+    }
+}
+
 /// Shared result of the byte-level step: either the loop must continue
 /// (advanced pointers and next match slot) or it must break (dummy-slot match).
 enum ByteStep {
@@ -260,25 +305,20 @@ impl BtOptFinder {
                 smaller_ptr,
                 larger_ptr,
             };
-            match tree_byte_step(&mut self.chain_table, &mut ctx) {
-                ByteStep::Smaller { match_index: mi } => {
-                    common_smaller = match_length;
-                    smaller_ptr = ctx.smaller_ptr;
-                    match_index = mi;
-                }
-                ByteStep::Larger { match_index: mi } => {
-                    common_larger = match_length;
-                    larger_ptr = ctx.larger_ptr;
-                    match_index = mi;
-                }
-                ByteStep::Break(smaller) => {
-                    if smaller {
-                        smaller_dummy = true;
-                    } else {
-                        larger_dummy = true;
-                    }
-                    break;
-                }
+            if step_and_track(
+                &mut self.chain_table,
+                &mut ctx,
+                &mut common_smaller,
+                &mut common_larger,
+                &mut smaller_ptr,
+                &mut larger_ptr,
+                &mut smaller_dummy,
+                &mut larger_dummy,
+                &mut match_index,
+            )
+            .is_some()
+            {
+                break;
             }
         }
 
@@ -467,25 +507,20 @@ impl BtOptFinder {
                 smaller_ptr,
                 larger_ptr,
             };
-            match tree_byte_step(&mut self.chain_table, &mut ctx) {
-                ByteStep::Smaller { match_index: mi } => {
-                    common_smaller = match_length;
-                    smaller_ptr = ctx.smaller_ptr;
-                    match_index = mi;
-                }
-                ByteStep::Larger { match_index: mi } => {
-                    common_larger = match_length;
-                    larger_ptr = ctx.larger_ptr;
-                    match_index = mi;
-                }
-                ByteStep::Break(smaller) => {
-                    if smaller {
-                        smaller_dummy = true;
-                    } else {
-                        larger_dummy = true;
-                    }
-                    break;
-                }
+            if step_and_track(
+                &mut self.chain_table,
+                &mut ctx,
+                &mut common_smaller,
+                &mut common_larger,
+                &mut smaller_ptr,
+                &mut larger_ptr,
+                &mut smaller_dummy,
+                &mut larger_dummy,
+                &mut match_index,
+            )
+            .is_some()
+            {
+                break;
             }
         }
 

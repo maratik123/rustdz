@@ -680,16 +680,7 @@ mod tests {
     use super::super::params::Strategy;
     use super::super::parity_fixtures::fill_deterministic;
     use super::*;
-
-    fn hex_decode(hex: &str) -> Vec<u8> {
-        hex.as_bytes()
-            .chunks(2)
-            .filter_map(|pair| {
-                let s = std::str::from_utf8(pair).ok()?;
-                u8::from_str_radix(s, 16).ok()
-            })
-            .collect()
-    }
+    use crate::test_util::hex_decode;
 
     fn w17_params() -> CParams {
         CParams {

@@ -404,6 +404,7 @@ mod tests {
     use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
     use crate::compress::sequences::{CompressSeq, FseEntropy};
+    use crate::test_util::text_data;
 
     /// Repeats a short plain-text signature so the matcher finds a plain
     /// match during the block.
@@ -486,20 +487,6 @@ mod tests {
             block2_shared.offset_saved1, 0,
             "previous block\'s saved offset must not leak into block 2's init"
         );
-    }
-
-    fn text_data(n: usize) -> Vec<u8> {
-        let mut buf = Vec::new();
-        let mut counter = 0usize;
-        while buf.len() < n {
-            buf.extend_from_slice(
-                format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n")
-                    .as_bytes(),
-            );
-            counter += 1;
-        }
-        buf.truncate(n);
-        buf
     }
 
     /// Replays the sequences emitted for one block with the C reference's

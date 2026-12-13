@@ -867,6 +867,7 @@ pub(crate) fn encode_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::text_data;
 
     #[test]
     fn raw_block_roundtrip() {
@@ -942,20 +943,6 @@ mod tests {
         assert_eq!(seq.len(), 1);
         assert_eq!(seq[0].literals_length, 8);
         assert_eq!(seq[0].match_length, 16);
-    }
-
-    fn text_data(n: usize) -> Vec<u8> {
-        let mut buf = Vec::new();
-        let mut counter = 0usize;
-        while buf.len() < n {
-            buf.extend_from_slice(
-                format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n")
-                    .as_bytes(),
-            );
-            counter += 1;
-        }
-        buf.truncate(n);
-        buf
     }
 
     // Failing test reproducing the L3 divergence (docs/3.4.7.4-l3-huf-repeat.md):

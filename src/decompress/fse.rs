@@ -271,6 +271,37 @@ impl FseDecoder {
     }
 }
 
+/// Advances `ip` past the low bytes of `bit_count` and reloads the
+/// little-endian stream at the new position. Returns the 4-byte read at the
+/// new position shifted by the remaining `bit_count`.
+#[expect(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "i/ip/iend are small, bounded indices mirroring C FSE_readNCount_body"
+)]
+fn advance_stream(
+    src: &[u8],
+    ip: &mut usize,
+    bit_count: &mut i32,
+    iend: usize,
+) -> Result<u32, Error> {
+    if *ip <= iend - 7 || *ip as i32 + (*bit_count >> 3) <= iend as i32 - 4 {
+        *ip += (*bit_count >> 3) as usize;
+        *bit_count &= 7;
+    } else {
+        *bit_count -= 8 * (iend as i32 - 4 - *ip as i32);
+        *bit_count &= 31;
+        *ip = iend - 4;
+    }
+    let bit_stream = u32::from_le_bytes(
+        src[*ip..*ip + 4]
+            .try_into()
+            .map_err(|_| Error::UnexpectedEof)?,
+    ) >> *bit_count;
+    Ok(bit_stream)
+}
+
 // Faithful port of the C FSE_readNCount_body control flow; casts mirror the
 // C reference (small, bounded indices).
 #[expect(
@@ -348,19 +379,7 @@ pub(crate) fn parse_ncount_body(
             if charnum >= max_sv1 {
                 break;
             }
-            if ip <= iend - 7 || ip as i32 + (bit_count >> 3) <= iend as i32 - 4 {
-                ip += (bit_count >> 3) as usize;
-                bit_count &= 7;
-            } else {
-                bit_count -= 8 * (iend as i32 - 4 - ip as i32);
-                bit_count &= 31;
-                ip = iend - 4;
-            }
-            bit_stream = u32::from_le_bytes(
-                src[ip..ip + 4]
-                    .try_into()
-                    .map_err(|_| Error::UnexpectedEof)?,
-            ) >> bit_count;
+            bit_stream = advance_stream(src, &mut ip, &mut bit_count, iend)?;
         }
         {
             let max = (2 * threshold - 1) - remaining;
@@ -395,19 +414,7 @@ pub(crate) fn parse_ncount_body(
             if charnum >= max_sv1 {
                 break;
             }
-            if ip <= iend - 7 || ip as i32 + (bit_count >> 3) <= iend as i32 - 4 {
-                ip += (bit_count >> 3) as usize;
-                bit_count &= 7;
-            } else {
-                bit_count -= 8 * (iend as i32 - 4 - ip as i32);
-                bit_count &= 31;
-                ip = iend - 4;
-            }
-            bit_stream = u32::from_le_bytes(
-                src[ip..ip + 4]
-                    .try_into()
-                    .map_err(|_| Error::UnexpectedEof)?,
-            ) >> bit_count;
+            bit_stream = advance_stream(src, &mut ip, &mut bit_count, iend)?;
         }
     }
     if remaining != 1 {
@@ -431,38 +438,10 @@ pub(crate) fn parse_ncount_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::search;
     use std::assert_matches;
 
     fn encode_fse(decoder: &FseDecoder, symbols: &[u8]) -> Vec<u8> {
-        fn search(table: &[Cell], symbols: &[u8], states: &mut [usize], i: usize) -> bool {
-            if i == symbols.len() {
-                return true;
-            }
-            let candidates: Vec<usize> = table
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.symbol == symbols[i])
-                .map(|(st, _)| st)
-                .collect();
-            for st in candidates {
-                if i == 0 {
-                    states[i] = st;
-                    if search(table, symbols, states, i + 1) {
-                        return true;
-                    }
-                } else {
-                    let cell = &table[states[i - 1]];
-                    let range = 1usize << cell.nb_bits;
-                    if st >= cell.new_state as usize && st < cell.new_state as usize + range {
-                        states[i] = st;
-                        if search(table, symbols, states, i + 1) {
-                            return true;
-                        }
-                    }
-                }
-            }
-            false
-        }
         let table = &decoder.table;
         let table_log = decoder.table_log;
         let mut states = vec![0usize; symbols.len()];

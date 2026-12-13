@@ -454,6 +454,7 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{direct_tree, encode_stream};
     use std::assert_matches;
 
     fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
@@ -485,61 +486,6 @@ mod tests {
             ),
             Err(Error::InvalidBlock)
         );
-    }
-
-    fn direct_tree(weights: &[u8]) -> Vec<u8> {
-        let o_size = weights.len();
-        let mut src = vec![u8::try_from(127 + o_size).unwrap()];
-        for (n, &w) in weights.iter().enumerate() {
-            if n % 2 == 0 {
-                src.push(w << 4);
-            } else {
-                let last = src.len() - 1;
-                src[last] |= w & 0x0F;
-            }
-        }
-        src
-    }
-
-    fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
-        let mut sum = 0u32;
-        for &w in weights {
-            if w > 0 {
-                sum += 1u32 << (w - 1);
-            }
-        }
-        let max_bits = u8::try_from(if sum.is_power_of_two() {
-            sum.trailing_zeros()
-        } else {
-            sum.ilog2() + 1
-        })
-        .unwrap();
-        let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
-        order.sort_by_key(|&i| weights[i]);
-        let mut codes = vec![0u32; weights.len()];
-        let mut u_start = 0usize;
-        for &i in &order {
-            let w = weights[i];
-            let nb_bits = max_bits + 1 - w;
-            let length = 1usize << (w - 1);
-            codes[i] = u32::try_from(u_start).unwrap() >> (max_bits - nb_bits);
-            u_start += length;
-        }
-        let mut bits: Vec<u8> = Vec::new();
-        for &sym in symbols.iter().rev() {
-            let w = weights[sym as usize];
-            let nb_bits = max_bits + 1 - w;
-            let code = codes[sym as usize];
-            for i in 0..nb_bits {
-                bits.push(u8::try_from((code >> i) & 1).unwrap());
-            }
-        }
-        bits.push(1);
-        let mut bytes = vec![0u8; bits.len().div_ceil(8)];
-        for (i, &b) in bits.iter().enumerate() {
-            bytes[i / 8] |= b << (i % 8);
-        }
-        bytes
     }
 
     fn compressed_block_body(weights: &[u8], symbols: &[u8], treeless: bool) -> Vec<u8> {

@@ -377,6 +377,20 @@ pub(crate) fn rle_c_table(symbol: u8) -> CTable {
 }
 
 /// Mirrors C `FSE_writeNCount_generic` (safe path).
+/// Writes the low 16 bits of `bit_stream` as 2 little-endian bytes to `out`
+/// and clears them. Caller checks `bit_count > 16` first.
+fn flush_low_16_bits(
+    out: &mut Vec<u8>,
+    bit_stream: &mut u32,
+    bit_count: &mut i32,
+) -> Result<(), Error> {
+    out.push(u8::try_from(*bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+    out.push(u8::try_from((*bit_stream >> 8) & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
+    *bit_stream >>= 16;
+    *bit_count -= 16;
+    Ok(())
+}
+
 pub(crate) fn write_ncount_body(
     normalized: &[i16],
     max_symbol_value: usize,
@@ -431,13 +445,7 @@ pub(crate) fn write_ncount_body(
             );
             bit_count += 2;
             if bit_count > 16 {
-                out.push(u8::try_from(bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
-                out.push(
-                    u8::try_from((bit_stream >> 8) & 0xFF)
-                        .map_err(|_| Error::InvalidHuffmanTable)?,
-                );
-                bit_stream >>= 16;
-                bit_count -= 16;
+                flush_low_16_bits(&mut out, &mut bit_stream, &mut bit_count)?;
             }
         }
 
@@ -465,12 +473,7 @@ pub(crate) fn write_ncount_body(
             threshold >>= 1;
         }
         if bit_count > 16 {
-            out.push(u8::try_from(bit_stream & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?);
-            out.push(
-                u8::try_from((bit_stream >> 8) & 0xFF).map_err(|_| Error::InvalidHuffmanTable)?,
-            );
-            bit_stream >>= 16;
-            bit_count -= 16;
+            flush_low_16_bits(&mut out, &mut bit_stream, &mut bit_count)?;
         }
     }
 

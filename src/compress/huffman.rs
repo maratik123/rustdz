@@ -1006,6 +1006,7 @@ mod tests {
 
     use super::*;
     use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
+    use crate::test_util::hex_decode;
     use std::assert_matches;
 
     fn counts_from(symbols: &[u8]) -> [u32; 256] {
@@ -1139,18 +1140,6 @@ mod tests {
         let stream_1x = stream_1x.unwrap();
         let stream_4x = stream_4x.unwrap();
         (litbytes, header, stream_1x, stream_4x)
-    }
-
-    fn hex_decode(hex: &str) -> Vec<u8> {
-        let hex = hex.split_whitespace().collect::<Vec<_>>().join("");
-        let mut out = Vec::with_capacity(hex.len() / 2);
-        let mut chars = hex.chars();
-        while let (Some(hi), Some(lo)) = (chars.next(), chars.next()) {
-            let hi = hi.to_digit(16).unwrap();
-            let lo = lo.to_digit(16).unwrap();
-            out.push(u8::try_from((hi << 4) | lo).unwrap());
-        }
-        out
     }
 
     #[test]

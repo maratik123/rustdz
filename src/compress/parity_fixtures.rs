@@ -6,33 +6,21 @@
 
 use std::path::Path;
 
+use rand_xoshiro::{
+    SplitMix64,
+    rand_core::{Rng, SeedableRng},
+};
+
 use super::frame::encode_frame_with_window;
 
-struct Splitmix {
-    state: u64,
-}
-
-impl Splitmix {
-    fn new() -> Self {
-        Self { state: 0x5EED }
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64);
-        z ^ (z >> 31)
-    }
-}
-
 pub(crate) fn fill_deterministic(n: usize) -> Vec<u8> {
-    fill_deterministic_with(&mut Splitmix::new(), n)
+    fill_deterministic_with(&mut SplitMix64::seed_from_u64(0x5EED), n)
 }
 
 /// Mirrors the generator's shared-RNG behavior: each deterministic fixture
 /// advances the PRNG by one 4 KiB block of 512 u64s, starting from however
 /// many deterministic fixtures ran before it.
-fn fill_deterministic_with(rng: &mut Splitmix, n: usize) -> Vec<u8> {
+fn fill_deterministic_with(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
     let mut block = [0u8; 4096];
     for i in (0..4096).step_by(8) {
         let v = rng.next_u64();
@@ -162,7 +150,7 @@ fn fixture_path() -> std::path::PathBuf {
 mod tests {
     use super::*;
 
-    fn data_for(kind: u8, rng: &mut Splitmix) -> Vec<u8> {
+    fn data_for(kind: u8, rng: &mut SplitMix64) -> Vec<u8> {
         match kind {
             0 => Vec::new(),
             1 => fill_text(8192),
@@ -182,7 +170,7 @@ mod tests {
         // state advances across fixtures in FIXTURES order (deterministic
         // fixtures consume one 4 KiB block of 512 u64s each; text/empty
         // fixtures consume nothing). That is what produced the golden frames.
-        let mut rng = Splitmix::new();
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
         let mut failures = Vec::new();
         for f in FIXTURES {
             let ours =
@@ -211,7 +199,7 @@ mod tests {
         // Same shared RNG recipe as the encode test: regenerate the input
         // bytes per fixture and decompress the golden frame; the output
         // must match byte-for-byte.
-        let mut rng = Splitmix::new();
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
         let mut failures = Vec::new();
         for f in FIXTURES {
             let expected = data_for(f.kind, &mut rng);

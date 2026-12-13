@@ -6,31 +6,17 @@
 //! compare. Complements `bulk_compress.rs` (which covers single-level smoke and
 //! level differences) rather than duplicating it.
 
+use rand_xoshiro::rand_core::SeedableRng;
 use rustdz::bulk::{
     Compressor, Decompressor, compress, compress_to_buffer, decompress, decompress_to_buffer,
 };
 
-struct Splitmix {
-    state: u64,
-}
-
-impl Splitmix {
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64);
-        z ^ (z >> 31)
-    }
-    fn fill(&mut self, buf: &mut [u8]) {
-        for i in (0..buf.len()).step_by(8) {
-            let v = self.next_u64();
-            let r = (buf.len() - i).min(8);
-            buf[i..i + r].copy_from_slice(&v.to_le_bytes()[..r]);
-        }
+fn fill_deterministic(seed: u64, buf: &mut [u8]) {
+    let mut rng = rand_xoshiro::SplitMix64::seed_from_u64(seed);
+    for i in (0..buf.len()).step_by(8) {
+        let v = rand_xoshiro::rand_core::Rng::next_u64(&mut rng);
+        let r = (buf.len() - i).min(8);
+        buf[i..i + r].copy_from_slice(&v.to_le_bytes()[..r]);
     }
 }
 
@@ -59,7 +45,7 @@ fn text_data(n: usize) -> Vec<u8> {
 
 fn random_data(seed: u64, n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
-    Splitmix::new(seed).fill(&mut buf);
+    fill_deterministic(seed, &mut buf);
     buf
 }
 
@@ -118,9 +104,8 @@ fn roundtrip_large_multi_block_data() {
 
 #[test]
 fn roundtrip_via_compressor_and_decompressor() {
-    let mut rng = Splitmix::new(0xDEAD_BEEF);
     let mut data = vec![0u8; 50_000];
-    rng.fill(&mut data);
+    fill_deterministic(0xDEAD_BEEF, &mut data);
     for level in [1, 3, 22] {
         let mut c = Compressor::new(level).unwrap();
         let frame = c.compress(&data).unwrap();

@@ -4,26 +4,13 @@
 //! `src/compress/parity_fixtures.rs`) and checks that `rustdz::bulk::compress`
 //! and `rustdz::bulk::decompress` match the golden fixtures byte-for-byte.
 
+use rand_xoshiro::{
+    SplitMix64,
+    rand_core::{Rng, SeedableRng},
+};
 use std::path::Path;
 
-struct Splitmix {
-    state: u64,
-}
-
-impl Splitmix {
-    fn new() -> Self {
-        Self { state: 0x5EED }
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64);
-        z ^ (z >> 31)
-    }
-}
-
-fn fill_deterministic_with(rng: &mut Splitmix, n: usize) -> Vec<u8> {
+fn fill_deterministic_with(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
     let mut block = [0u8; 4096];
     for i in (0..4096).step_by(8) {
         let v = rng.next_u64();
@@ -142,7 +129,7 @@ fn fixture_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/parity")
 }
 
-fn data_for(kind: u8, rng: &mut Splitmix) -> Vec<u8> {
+fn data_for(kind: u8, rng: &mut SplitMix64) -> Vec<u8> {
     match kind {
         1 => fill_text(8192),
         2 => fill_deterministic_with(rng, 100 * 1024),
@@ -153,7 +140,7 @@ fn data_for(kind: u8, rng: &mut Splitmix) -> Vec<u8> {
 }
 
 fn regenerate() -> Vec<(Fixture, Vec<u8>)> {
-    let mut rng = Splitmix::new();
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
     FIXTURES
         .iter()
         .map(|f| {

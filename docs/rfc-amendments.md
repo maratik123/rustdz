@@ -25,3 +25,24 @@ Notes:
   correctly.
 - The 4-byte write boundary ends at 0xFFFFFFFE; 0xFFFFFFFF and above use the 8-byte
   field (flag 3), matching the C reference.
+
+## RFC 9659 8 MB window cap — not enforced
+
+- **RFC 9659** (HTTP "zstd" content coding): encoders MUST NOT generate frames
+  requiring a larger window than 8 MB; decoders MUST support a Window_Size up to
+  and including 8 MB (windowLog 23).
+- **C reference** (`zstd-rs/.../zstd`): does NOT enforce this cap either.
+  `ZSTD_c_windowLog` is clamped between `ZSTD_WINDOWLOG_ABSOLUTEMIN` (10) and
+  `ZSTD_WINDOWLOG_MAX` (31 on 64-bit; 30 on 32-bit) — no 8 MB ceiling exists.
+  RFC 8878 likewise allows window sizes up to 128 MB / 32-bit windows.
+- **rustdz**: matches the C reference. rustdz does NOT enforce the 8 MB cap;
+  it is the responsibility of consumers of the library (HTTP "zstd" content
+  coding callers must enforce the 8 MB ceiling themselves). The 8 MB window is
+  covered by tests (large-l3-w23, multi-block-l3-w23) purely as evidence of
+  support, not as enforcement.
+
+Notes:
+- No enforcement was added to rustdz (no `ZSTD_c_windowLog`-style ceiling,
+  no public API change). Divergence status: **no divergence from the C
+  reference**; RFC 9659's cap is a consumer-side requirement, not a library
+  enforcement.

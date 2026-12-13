@@ -339,10 +339,10 @@ pub(crate) fn gear_init(params: &LdmParams) -> RollingHashState {
     }
 }
 
-pub(crate) const fn gear_reset(state: &mut RollingHashState, data: &[u8], min_match_length: usize) {
+pub(crate) const fn gear_reset(state: &mut RollingHashState, data: &[u8]) {
     let mut hash = state.rolling;
     let mut n = 0usize;
-    while n < min_match_length {
+    while n < data.len() {
         hash = (hash << 1).wrapping_add(GEAR_TAB[data[n] as usize]);
         n += 1;
     }
@@ -798,11 +798,7 @@ fn generate_sequences_internal(
         return Ok(iend - anchor);
     }
 
-    gear_reset(
-        &mut hash_state,
-        &src[istart..istart + min_match_length],
-        min_match_length,
-    );
+    gear_reset(&mut hash_state, &src[istart..istart + min_match_length]);
     ip += min_match_length;
 
     let mut splits = [0usize; LDM_BATCH_SIZE];
@@ -891,11 +887,7 @@ fn generate_sequences_internal(
 
             // Repeating/overlapping pattern: skip ahead.
             if anchor > ip + hashed {
-                gear_reset(
-                    &mut hash_state,
-                    &src[anchor - min_match_length..anchor],
-                    min_match_length,
-                );
+                gear_reset(&mut hash_state, &src[anchor - min_match_length..anchor]);
                 ip = anchor - hashed;
                 break;
             }
@@ -997,7 +989,7 @@ mod tests {
         let data: Vec<u8> = (0..=255).collect();
         let params = test_params(7);
         let mut state = gear_init(&params);
-        gear_reset(&mut state, &data, 64);
+        gear_reset(&mut state, &data[..64]);
         assert_eq!(state.rolling, 0x67df_8078_a253_ea14);
     }
 

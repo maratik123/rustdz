@@ -35,13 +35,11 @@ pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
         }
         let ip = &src[1..];
         weights.reserve(o_size);
-        let mut n = 0;
-        while n < o_size {
+        for n in (0..o_size).step_by(2) {
             weights.push(ip[n / 2] >> 4);
             if n + 1 < o_size {
                 weights.push(ip[n / 2] & 15);
             }
-            n += 2;
         }
         i_size + 1
     } else {

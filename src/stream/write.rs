@@ -621,6 +621,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     magicbytes: self.magicbytes,
                     content_size,
                     dictionary: self.dictionary.clone(),
+                    include_dictid: true,
                 },
             )
             .map_err(map_error_code)?;
@@ -1702,6 +1703,7 @@ mod tests {
                 magicbytes: true,
                 content_size: None,
                 dictionary: Some(DictState::RawOwned(dict.to_vec())),
+                include_dictid: true,
             },
         )
         .unwrap();

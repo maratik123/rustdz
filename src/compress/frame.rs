@@ -222,6 +222,8 @@ pub(crate) struct FrameSettings<'a> {
     /// Raw `maxBlockSize` config value; 0 selects the C reference default
     /// (`ZSTD_resolveMaxBlockSize`).
     pub block_size_max: usize,
+    /// Store the dictionary ID in the header (default true).
+    pub include_dictid: bool,
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
@@ -256,6 +258,9 @@ fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
 /// dictId for the frame header: only full dictionaries (magic-carrying) emit
 /// one. Raw dictionaries carry no dictId (C raw-dictionary framing).
 const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<u32> {
+    if !settings.include_dictid {
+        return None;
+    }
     match &settings.dictionary {
         Some(DictState::Prepared(d)) if d.full_magic() => Some(d.dict_id()),
         Some(DictState::DecoderPrepared(d)) if d.full_magic() => Some(d.dict_id()),
@@ -281,6 +286,7 @@ pub(crate) fn encode_frame_with_window(
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: None,
+            include_dictid: true,
         },
     )
 }
@@ -475,6 +481,7 @@ mod tests {
             magicbytes: true,
             content_size: Some(11),
             dictionary: Some(DictState::Prepared(&dict)),
+            include_dictid: true,
         };
         let data = b"hello world";
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
@@ -514,6 +521,7 @@ mod tests {
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -531,6 +539,7 @@ mod tests {
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: None,
+                include_dictid: true,
             },
         )
         .unwrap();
@@ -550,6 +559,7 @@ mod tests {
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -567,6 +577,7 @@ mod tests {
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: None,
+                include_dictid: true,
             },
         )
         .unwrap();
@@ -641,6 +652,7 @@ mod tests {
             content_size: Some(200_000),
             dictionary: None,
             block_size_max: 65_536,
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
         let mut out = Vec::new();
@@ -669,6 +681,7 @@ mod tests {
             content_size: None,
             magicbytes: true,
             dictionary: None,
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -684,6 +697,7 @@ mod tests {
             content_size: Some(100),
             magicbytes: true,
             dictionary: None,
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -699,6 +713,7 @@ mod tests {
             content_size: Some(3000),
             magicbytes: true,
             dictionary: None,
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;

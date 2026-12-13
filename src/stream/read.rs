@@ -485,6 +485,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     magicbytes: true,
                     content_size: Some(input.len() as u64),
                     dictionary: self.dictionary.clone(),
+                    include_dictid: true,
                 },
             )
             .map_err(map_error_code)?;

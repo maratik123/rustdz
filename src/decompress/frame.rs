@@ -592,6 +592,7 @@ mod tests {
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: Some(DictState::Prepared(&dict)),
+                include_dictid: true,
             },
         )
         .unwrap();
@@ -626,6 +627,7 @@ mod tests {
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: Some(DictState::RawBorrowed(b"raw")),
+                include_dictid: true,
             },
         )
         .unwrap();
@@ -650,6 +652,7 @@ mod tests {
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -677,6 +680,7 @@ mod tests {
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -707,6 +711,7 @@ mod tests {
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
+            include_dictid: true,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let out = decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&wrong)));

@@ -11,10 +11,19 @@ use crate::dict::{DictState, EncoderDictionary};
 use crate::io_map::map_error_code;
 
 /// A bulk compressor.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "bulk wrapper mirrors the zstd-rs encoder parameter set (checksum/magic/contentsize/dictid)"
+)]
 pub struct Compressor<'a> {
     level: i32,
     window_log: Option<u32>,
     dictionary: Option<DictState<'a>>,
+    checksum: bool,
+    magicbytes: bool,
+    include_contentsize: bool,
+    include_dictid: bool,
+    pledged_src_size: Option<u64>,
     _marker: PhantomData<&'a [u8]>,
 }
 
@@ -24,6 +33,8 @@ impl fmt::Debug for Compressor<'_> {
             .field("level", &self.level)
             .field("window_log", &self.window_log)
             .field("dictionary", &self.dictionary)
+            .field("checksum", &self.checksum)
+            .field("magicbytes", &self.magicbytes)
             .finish_non_exhaustive()
     }
 }
@@ -34,6 +45,11 @@ impl Default for Compressor<'static> {
             level: crate::DEFAULT_COMPRESSION_LEVEL,
             window_log: None,
             dictionary: None,
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
+            pledged_src_size: None,
             _marker: PhantomData,
         }
     }
@@ -52,6 +68,11 @@ impl Compressor<'static> {
             level,
             window_log: None,
             dictionary: None,
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
+            pledged_src_size: None,
             _marker: PhantomData,
         })
     }
@@ -71,6 +92,11 @@ impl<'a> Compressor<'a> {
             level,
             window_log: None,
             dictionary: Some(DictState::RawBorrowed(dictionary)),
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
+            pledged_src_size: None,
             _marker: PhantomData,
         })
     }
@@ -89,6 +115,11 @@ impl<'a> Compressor<'a> {
             level: dictionary.level(),
             window_log: None,
             dictionary: Some(DictState::Prepared(dictionary)),
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
+            pledged_src_size: None,
             _marker: PhantomData,
         })
     }
@@ -159,6 +190,20 @@ impl<'a> Compressor<'a> {
         Ok(())
     }
 
+    fn settings_for(&self, source_len: u64) -> FrameSettings<'a> {
+        FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: self.magicbytes,
+            content_size: if self.include_contentsize {
+                Some(self.pledged_src_size.unwrap_or(source_len))
+            } else {
+                None
+            },
+            dictionary: self.dictionary.clone(),
+            include_dictid: self.include_dictid,
+        }
+    }
+
     /// Compresses a block of data and returns the compressed result.
     ///
     /// The level controls the core encoder's parameters (hash table bits,
@@ -169,17 +214,13 @@ impl<'a> Compressor<'a> {
     ///
     /// Returns an error if the data cannot be encoded.
     pub fn compress(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
+        self.check_pledged_size(data.len() as u64)?;
         encode_frame_with_settings(
             data,
-            false,
+            self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
-            &FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
-                content_size: Some(data.len() as u64),
-                dictionary: self.dictionary.clone(),
-            },
+            &self.settings_for(data.len() as u64),
         )
         .map_err(map_error_code)
     }
@@ -197,20 +238,244 @@ impl<'a> Compressor<'a> {
         source: &[u8],
         destination: &mut [u8],
     ) -> io::Result<usize> {
+        self.check_pledged_size(source.len() as u64)?;
         encode_frame_into_slice(
             source,
-            false,
+            self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
-            &FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: true,
-                content_size: Some(source.len() as u64),
-                dictionary: self.dictionary.clone(),
-            },
+            &self.settings_for(source.len() as u64),
             destination,
         )
         .map_err(map_error_code)
+    }
+
+    /// Compresses a block of data with `prefix` as its single-use dictionary,
+    /// into the given destination buffer.
+    ///
+    /// The prefix is used as a raw reference window for this call and is not
+    /// persisted in the compressor; a prepared dictionary previously set on
+    /// the compressor is set aside for this call and used again afterwards.
+    /// The prefix is not recorded in the frame (raw-dictionary framing).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the destination buffer is too small or encoding fails.
+    pub fn compress_to_buffer_with_prefix(
+        &mut self,
+        source: &[u8],
+        destination: &mut [u8],
+        prefix: &[u8],
+    ) -> io::Result<usize> {
+        self.check_pledged_size(source.len() as u64)?;
+        let data_len = source.len() as u64;
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: self.magicbytes,
+            content_size: if self.include_contentsize {
+                Some(self.pledged_src_size.unwrap_or(data_len))
+            } else {
+                None
+            },
+            dictionary: Some(DictState::RawBorrowed(prefix)),
+            include_dictid: self.include_dictid,
+        };
+        encode_frame_into_slice(
+            source,
+            self.checksum,
+            self.level,
+            self.window_log.unwrap_or(0),
+            &settings,
+            destination,
+        )
+        .map_err(map_error_code)
+    }
+
+    /// Compresses a block of data with `prefix` as its single-use dictionary,
+    /// and returns the compressed result.
+    ///
+    /// See [`Compressor::compress_to_buffer_with_prefix()`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the data cannot be encoded.
+    pub fn compress_with_prefix(&mut self, data: &[u8], prefix: &[u8]) -> io::Result<Vec<u8>> {
+        self.check_pledged_size(data.len() as u64)?;
+        let data_len = data.len() as u64;
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: self.magicbytes,
+            content_size: if self.include_contentsize {
+                Some(self.pledged_src_size.unwrap_or(data_len))
+            } else {
+                None
+            },
+            dictionary: Some(DictState::RawBorrowed(prefix)),
+            include_dictid: self.include_dictid,
+        };
+        encode_frame_with_settings(
+            data,
+            self.checksum,
+            self.level,
+            self.window_log.unwrap_or(0),
+            &settings,
+        )
+        .map_err(map_error_code)
+    }
+
+    /// Sets a compression parameter for this compressor.
+    ///
+    /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
+    /// `ContentSizeFlag`, `Format` and `DictIdFlag`. Other variants return
+    /// `Unsupported`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parameter is out of range or not implemented.
+    pub fn set_parameter(&mut self, parameter: crate::parameters::CParameter) -> io::Result<()> {
+        match parameter {
+            crate::parameters::CParameter::CompressionLevel(level) => {
+                validate_level(level)?;
+                self.level = level;
+            }
+            crate::parameters::CParameter::WindowLog(log) => {
+                if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&log) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid window log: {log}"),
+                    ));
+                }
+                self.window_log = Some(log);
+            }
+            crate::parameters::CParameter::ChecksumFlag(enabled) => self.checksum = enabled,
+            crate::parameters::CParameter::ContentSizeFlag(enabled) => {
+                self.include_contentsize = enabled;
+            }
+            crate::parameters::CParameter::Format(format) => {
+                self.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
+            }
+            crate::parameters::CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "parameter not implemented",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the expected size of the input.
+    ///
+    /// The pledged size is stored; if it does not match the actual size of
+    /// the data being compressed, an error is returned (bulk analog of the
+    /// stream-side mismatch error).
+    ///
+    /// Giving a `None` size means the size is unknown (this is the default).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the size is invalid.
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+        self.pledged_src_size = size;
+        Ok(())
+    }
+
+    /// Errors if a pledged size was set and the actual size differs
+    /// (bulk analog of the stream-side size mismatch error).
+    fn check_pledged_size(&self, len: u64) -> io::Result<()> {
+        if let Some(pledged) = self.pledged_src_size
+            && pledged != len
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("pledged size {pledged} does not match actual size {len}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Controls whether zstd should include a content checksum at the end
+    /// of each frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_checksum(&mut self, include_checksum: bool) -> io::Result<()> {
+        self.checksum = include_checksum;
+        Ok(())
+    }
+
+    /// Enables multithreaded compression.
+    ///
+    /// Scaffold — worker threads are not wired up.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error (not implemented).
+    pub fn multithread(&mut self, _n_workers: u32) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "multithread not implemented",
+        ))
+    }
+
+    /// Enables or disables storing of the dict id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_dictid(&mut self, include_dictid: bool) -> io::Result<()> {
+        self.include_dictid = include_dictid;
+        Ok(())
+    }
+
+    /// Enables or disables storing of the contentsize.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> io::Result<()> {
+        self.include_contentsize = include_contentsize;
+        Ok(())
+    }
+
+    /// Enables or disables long-distance matching.
+    ///
+    /// Scaffold — long-distance matching is not wired up.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error (not implemented).
+    pub fn long_distance_matching(&mut self, _long_distance_matching: bool) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "long_distance_matching not implemented",
+        ))
+    }
+
+    /// Sets the target size for compressed blocks.
+    ///
+    /// Scaffold — the core does not respect a target compressed block size.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error (not implemented).
+    pub fn set_target_cblock_size(&mut self, _target_size: Option<u32>) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "set_target_cblock_size not implemented",
+        ))
+    }
+
+    /// Enables or disables the magic bytes at the beginning of each frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+        self.magicbytes = include_magicbytes;
+        Ok(())
     }
 }
 
@@ -304,5 +569,206 @@ mod tests {
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
+    }
+
+    #[test]
+    fn set_parameter_checksum_flag_roundtrip() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::ChecksumFlag(true))
+            .unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        assert!(frame.len() > 4 + 4); // magic + header + content + 4-byte checksum
+        let mut c2 = Compressor::new(3).unwrap();
+        c2.set_parameter(crate::parameters::CParameter::ChecksumFlag(false))
+            .unwrap();
+        let frame2 = c2.compress(b"hello world").unwrap();
+        let r = &frame2[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(!header.checksum);
+    }
+
+    #[test]
+    fn set_parameter_content_size_flag_roundtrip() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::ContentSizeFlag(false))
+            .unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.content_size.is_none());
+    }
+
+    #[test]
+    fn set_parameter_format_magicless_omits_magic() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::Format(
+            crate::parameters::FrameFormat::Magicless,
+        ))
+        .unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let (header, _) = parse_header(&frame[..]).unwrap();
+        assert_eq!(header.content_size, Some(11));
+    }
+
+    #[test]
+    fn set_parameter_compression_level_and_window_log_ok() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::CompressionLevel(5))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::WindowLog(12))
+            .unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        assert!(frame.len() > 4);
+    }
+
+    #[test]
+    fn set_parameter_unsupported_variants_return_error() {
+        let mut c = Compressor::new(3).unwrap();
+        let err = c
+            .set_parameter(crate::parameters::CParameter::TargetCBlockSize(128))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = c
+            .set_parameter(crate::parameters::CParameter::NbWorkers(4))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = c
+            .set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
+                true,
+            ))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn set_pledged_src_size_mismatch_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_pledged_src_size(Some(42)).unwrap();
+        let frame = c.compress(b"hello world");
+        assert!(frame.is_err());
+        c.set_pledged_src_size(Some(11)).unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert_eq!(header.content_size, Some(11));
+        c.set_pledged_src_size(None).unwrap();
+        let _ = c.compress(b"hello world").unwrap();
+    }
+
+    #[test]
+    fn include_checksum_applied() {
+        let mut c = Compressor::new(3).unwrap();
+        c.include_checksum(true).unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.checksum);
+    }
+
+    #[test]
+    fn include_contentsize_applied() {
+        let mut c = Compressor::new(3).unwrap();
+        c.include_contentsize(false).unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.content_size.is_none());
+    }
+
+    #[test]
+    fn include_magicbytes_applied() {
+        let mut c = Compressor::new(3).unwrap();
+        c.include_magicbytes(false).unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let (header, _) = parse_header(&frame[..]).unwrap();
+        assert_eq!(header.content_size, Some(11));
+        let mut c2 = Compressor::new(3).unwrap();
+        c2.include_magicbytes(true).unwrap();
+        let frame2 = c2.compress(b"hello world").unwrap();
+        assert_eq!(&frame2[..4], &[0x28, 0xB5, 0x2F, 0xFD][..]);
+    }
+
+    #[test]
+    fn include_dictid_applied() {
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut c = Compressor::with_prepared_dictionary(&dict).unwrap();
+        c.include_dictid(false).unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
+        c.include_dictid(true).unwrap();
+        let frame2 = c.compress(b"hello world").unwrap();
+        let r2 = &frame2[4..];
+        let (header2, _) = parse_header(r2).unwrap();
+        assert_eq!(header2.dict_id, Some(0x1234_5678));
+    }
+
+    #[test]
+    fn long_distance_matching_unsupported() {
+        let mut c = Compressor::new(3).unwrap();
+        let err = c.long_distance_matching(true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn set_target_cblock_size_unsupported() {
+        let mut c = Compressor::new(3).unwrap();
+        let err = c.set_target_cblock_size(Some(128)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn multithread_unsupported() {
+        let mut c = Compressor::new(3).unwrap();
+        let err = c.multithread(4).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn compress_with_prefix_uses_prefix_as_dictionary() {
+        let mut c = Compressor::new(3).unwrap();
+        let data = b"some data sharing content with the prefix";
+        let prefix = b"prefix shared content";
+        let frame = c.compress_with_prefix(data, prefix).unwrap();
+        // Frame produced; raw prefix carries no dict id (raw-dictionary framing).
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
+    }
+
+    #[test]
+    fn compress_to_buffer_with_prefix_matches_compress_with_prefix() {
+        let mut c = Compressor::new(3).unwrap();
+        let data = b"some data sharing content with the prefix";
+        let prefix = b"prefix shared content";
+        let mut buf = vec![0u8; 4096];
+        let n = c
+            .compress_to_buffer_with_prefix(data, &mut buf, prefix)
+            .unwrap();
+        let frame = &buf[..n];
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
+    }
+
+    #[test]
+    fn compress_with_prefix_restores_dictionary_state() {
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut c = Compressor::with_prepared_dictionary(&dict).unwrap();
+        c.compress_with_prefix(b"hello world", b"prefix").unwrap();
+        // prepared dictionary is restored after the call
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert_eq!(header.dict_id, Some(0x1234_5678));
     }
 }

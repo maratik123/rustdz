@@ -44,6 +44,7 @@ pub struct Encoder<'a, W> {
     magicbytes: bool,
     pledged_src_size: Option<u64>,
     include_contentsize: bool,
+    include_dictid: bool,
     finished: bool,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -65,6 +66,7 @@ pub struct Decoder<'a, W> {
     input: Vec<u8>,
     finished: bool,
     window_log_max: Option<u32>,
+    pledged_src_size: Option<u64>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -96,8 +98,6 @@ where
 /// If it is dropped by any other panic, the stream is still flushed; should
 /// the writer or the callback panic in turn, that second panic is discarded.
 ///
-/// Note: the wrapped `Decoder` is itself scaffold in this phase — `flush()`
-/// returns an `Unsupported` error, so the callback will receive that error.
 ///
 /// [`auto_flush()`]: Decoder::auto_flush
 /// [`Decoder`]: Decoder
@@ -278,6 +278,7 @@ fn new_state<W: Write>(
         magicbytes: true,
         pledged_src_size: None,
         include_contentsize: true,
+        include_dictid: true,
         finished: false,
         pending: Vec::new(),
         pending_offset: 0,
@@ -298,27 +299,12 @@ impl<'a, W: Write> Encoder<'a, W> {
             magicbytes: true,
             pledged_src_size: None,
             include_contentsize: true,
+            include_dictid: true,
             finished: false,
             pending: Vec::new(),
             pending_offset: 0,
             phantom: std::marker::PhantomData,
         }
-    }
-
-    /// Creates a new encoder from the given `Write` and raw encoder.
-    ///
-    /// `encoder` is not used yet — the raw stream encoder is not wired up until
-    /// Phase 3.3.2b.
-    pub const fn with_encoder(writer: W, _encoder: ()) -> Self {
-        Self::with_writer(writer)
-    }
-
-    /// Creates an encoder that uses the provided context to compress a stream.
-    ///
-    /// `context` is not used yet — the raw stream context is not wired up until
-    /// Phase 3.3.2b.
-    pub const fn with_context(writer: W, _context: &mut ()) -> Self {
-        Self::with_writer(writer)
     }
 
     /// Creates a new encoder, using an existing prepared `EncoderDictionary`.
@@ -478,6 +464,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             CParameter::Format(format) => {
                 self.magicbytes = matches!(format, FrameFormat::One);
             }
+            CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
             _ => return Err(unsupported()),
         }
         Ok(())
@@ -519,13 +506,12 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables or disables storing of the dict id.
     ///
-    /// Scaffold — dictionary support is Phase 4.
-    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn include_dictid(&mut self, _include_dictid: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn include_dictid(&mut self, include_dictid: bool) -> io::Result<()> {
+        self.include_dictid = include_dictid;
+        Ok(())
     }
 
     /// Enables or disables storing of the contentsize.
@@ -606,6 +592,17 @@ impl<W: Write> Write for Encoder<'_, W> {
         }
         if self.pending.is_empty() {
             let data = std::mem::take(&mut self.buffer);
+            if let Some(pledged) = self.pledged_src_size
+                && pledged != data.len() as u64
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "pledged size {pledged} does not match actual input size {}",
+                        data.len()
+                    ),
+                ));
+            }
             let content_size = if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(data.len() as u64))
             } else {
@@ -621,7 +618,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     magicbytes: self.magicbytes,
                     content_size,
                     dictionary: self.dictionary.clone(),
-                    include_dictid: true,
+                    include_dictid: self.include_dictid,
                 },
             )
             .map_err(map_error_code)?;
@@ -658,6 +655,7 @@ impl<W: Write> Decoder<'static, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            pledged_src_size: None,
             phantom: std::marker::PhantomData,
         })
     }
@@ -675,6 +673,7 @@ impl<W: Write> Decoder<'static, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            pledged_src_size: None,
             phantom: std::marker::PhantomData,
         })
     }
@@ -689,35 +688,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
-            phantom: std::marker::PhantomData,
-        }
-    }
-
-    /// Creates a new decoder around the given `Write` and raw decoder.
-    ///
-    /// The raw decoder is not used yet — it mirrors zstd-rs's shape.
-    pub const fn with_decoder(writer: W, _decoder: ()) -> Self {
-        Self {
-            writer,
-            dictionary: None,
-            input: Vec::new(),
-            finished: false,
-            window_log_max: None,
-            phantom: std::marker::PhantomData,
-        }
-    }
-
-    /// Creates a decoder that uses the provided context to decompress a stream.
-    ///
-    /// The context is not used yet — the pure-Rust context type is not
-    /// available; the decoder behaves like [`Decoder::with_writer`].
-    pub const fn with_context(writer: W, _context: &mut ()) -> Self {
-        Self {
-            writer,
-            dictionary: None,
-            input: Vec::new(),
-            finished: false,
-            window_log_max: None,
+            pledged_src_size: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -740,6 +711,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            pledged_src_size: None,
             phantom: std::marker::PhantomData,
         })
     }
@@ -838,10 +810,14 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Sets the expected size of the input.
     ///
+    /// The pledged size is validated at flush/finish time: a decompressed
+    /// size that differs from the pledged size errors.
+    ///
     /// # Errors
     ///
     /// Returns an error if the stream cannot be finished.
-    pub const fn set_pledged_src_size(&mut self, _size: Option<u64>) -> io::Result<()> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+        self.pledged_src_size = size;
         Ok(())
     }
 
@@ -888,6 +864,17 @@ impl<W: Write> Write for Decoder<'_, W> {
             self.window_log_max,
         )
         .map_err(map_error_code)?;
+        if let Some(pledged) = self.pledged_src_size
+            && pledged != out.len() as u64
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "pledged size {pledged} does not match decompressed size {}",
+                    out.len()
+                ),
+            ));
+        }
         self.writer.write_all(&out)?;
         self.writer.flush()?;
         self.input.clear();
@@ -995,8 +982,8 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-        let err = enc.set_parameter(CParameter::DictIdFlag(true)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        // DictIdFlag is implemented (stores the flag and omits the dict id).
+        assert!(enc.set_parameter(CParameter::DictIdFlag(false)).is_ok());
     }
 
     #[test]
@@ -1136,21 +1123,6 @@ mod tests {
     fn encoder_with_writer_ok() {
         let mut buf = Vec::new();
         let enc = Encoder::with_writer(&mut buf);
-        let _ = enc.get_ref();
-    }
-
-    #[test]
-    fn encoder_with_encoder_ok() {
-        let mut buf = Vec::new();
-        let enc = Encoder::with_encoder(&mut buf, ());
-        let _ = enc.get_ref();
-    }
-
-    #[test]
-    fn encoder_with_context_ok() {
-        let mut buf = Vec::new();
-        let ctx = &mut ();
-        let enc = Encoder::with_context(&mut buf, ctx);
         let _ = enc.get_ref();
     }
 
@@ -1727,5 +1699,106 @@ mod tests {
     #[test]
     fn decoder_recommended_input_size_nonzero() {
         assert!(Decoder::<io::Cursor<Vec<u8>>>::recommended_input_size() > 0);
+    }
+
+    #[test]
+    fn encoder_set_pledged_src_size_mismatch_errors_at_flush() {
+        use std::io::Write;
+        let data = b"hello pledged".to_vec();
+        let mut buf = Vec::new();
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.set_pledged_src_size(Some(999)).unwrap();
+        enc.write_all(&data).unwrap();
+        assert!(enc.flush().is_err());
+
+        let mut buf2 = Vec::new();
+        let mut enc = Encoder::new(&mut buf2, 3).unwrap();
+        enc.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+    }
+
+    #[test]
+    fn encoder_include_dictid_false_omits_header_dict_id() {
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
+        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::with_prepared_dictionary(&mut buf, &enc_dict).unwrap();
+            enc.include_dictid(false).unwrap();
+            enc.write_all(b"hello").unwrap();
+            enc.flush().unwrap();
+        }
+        let (header, _rest) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
+        assert!(header.dict_id.is_none());
+    }
+
+    #[test]
+    fn encoder_include_dictid_true_preserves_header_dict_id() {
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
+        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::with_prepared_dictionary(&mut buf, &enc_dict).unwrap();
+            enc.write_all(b"hello").unwrap();
+            enc.flush().unwrap();
+        }
+        let (header, _rest) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
+        assert_eq!(header.dict_id, Some(0x1234_5678));
+    }
+
+    #[test]
+    fn encoder_set_parameter_dict_id_flag() {
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
+        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut buf = Vec::new();
+        let mut enc = Encoder::with_prepared_dictionary(&mut buf, &enc_dict).unwrap();
+        enc.set_parameter(CParameter::DictIdFlag(false)).unwrap();
+        enc.write_all(b"hello").unwrap();
+        enc.flush().unwrap();
+        let (header, _rest) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
+        assert!(header.dict_id.is_none());
+    }
+
+    #[test]
+    fn decoder_set_pledged_src_size_validated_at_flush() {
+        use std::io::Write;
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let frame = crate::bulk::compress(&data, 3).unwrap();
+
+        // Matching pledged size round-trips.
+        let mut out = Vec::new();
+        {
+            let mut dec = Decoder::with_writer(&mut out);
+            dec.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+            dec.write_all(&frame).unwrap();
+            dec.flush().unwrap();
+        }
+        assert_eq!(out, data);
+
+        // Mismatching pledged size errors at flush.
+        let mut out2 = Vec::new();
+        {
+            let mut dec = Decoder::with_writer(&mut out2);
+            dec.set_pledged_src_size(Some(999)).unwrap();
+            dec.write_all(&frame).unwrap();
+            assert!(dec.flush().is_err());
+        }
+    }
+
+    #[test]
+    fn decoder_include_magicbytes_unsupported() {
+        let mut dec = Decoder::with_writer(Vec::new());
+        let err = dec.include_magicbytes(true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 }

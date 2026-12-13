@@ -110,7 +110,7 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the window log is outside [10, 31] (`ZSTD_WINDOWLOG_MIN`/`MAX`).
-    pub fn set_window_log(&mut self, window_log: u32) -> io::Result<()> {
+    pub fn window_log(&mut self, window_log: u32) -> io::Result<()> {
         if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&window_log) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -267,18 +267,18 @@ mod tests {
     }
 
     #[test]
-    fn set_window_log_validates_range() {
+    fn window_log_validates_range() {
         let mut c = Compressor::new(3).unwrap();
-        assert!(c.set_window_log(9).is_err());
-        assert!(c.set_window_log(32).is_err());
-        assert!(c.set_window_log(10).is_ok());
-        assert!(c.set_window_log(31).is_ok());
+        assert!(c.window_log(9).is_err());
+        assert!(c.window_log(32).is_err());
+        assert!(c.window_log(10).is_ok());
+        assert!(c.window_log(31).is_ok());
     }
 
     #[test]
-    fn set_window_log_feeds_compress() {
+    fn window_log_feeds_compress() {
         let mut c = Compressor::new(3).unwrap();
-        c.set_window_log(14).unwrap();
+        c.window_log(14).unwrap();
         let a = c.compress(&vec![0x42u8; 40_000]).unwrap();
         let mut c2 = Compressor::new(3).unwrap(); // default (no override)
         let b = c2.compress(&vec![0x42u8; 40_000]).unwrap();

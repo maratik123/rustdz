@@ -178,7 +178,7 @@ fn bulk_compress_matches_golden_fixtures() {
         // Golden fixtures were produced with an explicit windowLog; reproduce them
         // via the public override.
         let mut compressor = rustdz::bulk::Compressor::new(f.level).unwrap();
-        compressor.set_window_log(f.window_log).unwrap();
+        compressor.window_log(f.window_log).unwrap();
         let bytes = compressor.compress(&input).unwrap();
         if bytes != golden {
             failures.push(format!(

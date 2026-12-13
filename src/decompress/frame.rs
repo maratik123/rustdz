@@ -11,7 +11,6 @@ use crate::dict::DictState;
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;
-use crate::format::magic::check_magic;
 
 /// Parses the literals block header (C `ZSTD_decodeLiteralsBlock`,
 /// `istart[0]` encoding). Returns `(kind, lit_size, lit_csize, rest)` where
@@ -49,11 +48,15 @@ pub(crate) fn skippable_magic(bytes: &[u8]) -> Option<u32> {
     }
 }
 
-/// Parses the frame magic and header from `data`, returning the header and the
-/// bytes after the header.
+/// Parses the frame header from `data`, returning the header and the bytes after
+/// it. Frames starting with the 4-byte magic are parsed after the magic; anything
+/// else is parsed as a magicless frame (RFC 8878 §4.2) with the header at offset 0.
 fn parse_frame_start(data: &[u8]) -> Result<(crate::format::header::FrameHeader, &[u8]), Error> {
-    check_magic(data)?;
-    parse_header(&data[4..])
+    if data.starts_with(&crate::format::magic::MAGIC) {
+        parse_header(&data[4..])
+    } else {
+        parse_header(data)
+    }
 }
 
 /// Consumes the body of `block` from `rest`, returning the number of bytes consumed.
@@ -813,5 +816,54 @@ mod tests {
         let mut out = Vec::new();
         decompress_frame_with_dict(GOLDEN, &mut out, None, None, None)
             .expect("frame with treeless size_format=2 block must decode");
+    }
+}
+
+#[cfg(test)]
+mod magicless_tests {
+    use super::*;
+    use crate::compress::{encode_frame_with_settings, FrameSettings, DEFAULT_MAX_BLOCK_SIZE};
+
+    fn magicless_frame(data: &[u8]) -> Vec<u8> {
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: Some(false),
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+        };
+        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        assert!(!frame.starts_with(&crate::format::magic::MAGIC));
+        frame
+    }
+
+    #[test]
+    fn magicless_frame_roundtrips() {
+        let data = b"hello world";
+        let frame = magicless_frame(data);
+        let mut out = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn magicless_frame_through_decompress_all() {
+        let data = b"hello world, magicless";
+        let frame = magicless_frame(data);
+        let out = decompress_all(&frame, true).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn invalid_frame_still_errors() {
+        let mut out = Vec::new();
+        // Descriptor with reserved bit set — neither magic nor a valid magicless header.
+        let data = [0x08, 0x00, 0x00];
+        assert!(decompress_frame_with_dict(&data, &mut out, None, None, None).is_err());
+        // Too short to parse as a magicless header.
+        let data = [0x00];
+        assert!(decompress_frame_with_dict(&data, &mut out, None, None, None).is_err());
     }
 }

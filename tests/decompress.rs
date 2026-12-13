@@ -73,7 +73,7 @@ fn bulk_invalid_magic_errors() {
     let mut d = Decompressor::new().unwrap();
     assert_matches!(
         d.decompress(&frame, 5),
-        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid magic bytes")
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData
     );
 }
 
@@ -160,7 +160,7 @@ fn stream_invalid_magic_errors() {
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
-        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid magic bytes")
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData
     );
 }
 
@@ -385,7 +385,7 @@ fn stream_invalid_frame_errors_not_panics() {
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
-        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("invalid magic bytes")
+        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData
     );
 }
 

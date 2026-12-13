@@ -339,12 +339,10 @@ pub(crate) fn gear_init(params: &LdmParams) -> RollingHashState {
     }
 }
 
-pub(crate) const fn gear_reset(state: &mut RollingHashState, data: &[u8]) {
+pub(crate) fn gear_reset(state: &mut RollingHashState, data: &[u8]) {
     let mut hash = state.rolling;
-    let mut n = 0usize;
-    while n < data.len() {
-        hash = (hash << 1).wrapping_add(GEAR_TAB[data[n] as usize]);
-        n += 1;
+    for &b in data {
+        hash = (hash << 1).wrapping_add(GEAR_TAB[b as usize]);
     }
     state.rolling = hash;
 }

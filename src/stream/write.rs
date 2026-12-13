@@ -46,6 +46,7 @@ pub struct Encoder<'a, W> {
     include_contentsize: bool,
     include_dictid: bool,
     enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
     finished: bool,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -281,6 +282,7 @@ fn new_state<W: Write>(
         include_contentsize: true,
         include_dictid: true,
         enable_ldm: None,
+        target_cblock_size: None,
         finished: false,
         pending: Vec::new(),
         pending_offset: 0,
@@ -303,6 +305,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             finished: false,
             pending: Vec::new(),
             pending_offset: 0,
@@ -441,7 +444,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Sets the given zstd compression parameter.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format`, `DictIdFlag` and `EnableLongDistanceMatching`.
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching` and `TargetCBlockSize`.
     /// Other variants return `Unsupported` (Phase 4+).
     ///
     /// # Errors
@@ -470,6 +473,9 @@ impl<'a, W: Write> Encoder<'a, W> {
             CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
             CParameter::EnableLongDistanceMatching(enabled) => {
                 self.enable_ldm = Some(enabled);
+            }
+            CParameter::TargetCBlockSize(size) => {
+                self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
             _ => return Err(unsupported()),
         }
@@ -548,13 +554,14 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Sets the target size for compressed blocks.
     ///
-    /// Scaffold — the core does not respect a target compressed block size.
+    /// No value, or a value of zero, results in no constraint for the block sizes.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_target_cblock_size(&mut self, _target_size: Option<u32>) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> io::Result<()> {
+        self.target_cblock_size = target_size;
+        Ok(())
     }
 
     /// Sets the maximum back-reference distance.
@@ -628,7 +635,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
                     enable_ldm: self.enable_ldm,
-                    target_cblock_size: None,
+                    target_cblock_size: self.target_cblock_size,
                 },
             )
             .map_err(map_error_code)?;
@@ -986,10 +993,6 @@ mod tests {
     #[test]
     fn encoder_set_parameter_unsupported_variants_error() {
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-        let err = enc
-            .set_parameter(CParameter::TargetCBlockSize(128))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         // DictIdFlag is implemented (stores the flag and omits the dict id).
@@ -1569,6 +1572,35 @@ mod tests {
         enc.do_finish().unwrap();
         enc.write_all(b"this should not work").unwrap_err();
         enc.finish().unwrap();
+    }
+
+    #[test]
+    fn encoder_set_target_cblock_size_roundtrip() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let buf = Vec::new();
+        let mut enc = Encoder::new(buf, 3).unwrap();
+        enc.set_target_cblock_size(Some(1024)).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let buf = enc.finish().unwrap();
+        let s = decode_all(&buf[..]).unwrap();
+        assert_eq!(s, data);
+
+        // set_parameter with TargetCBlockSize is accepted.
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.set_parameter(CParameter::TargetCBlockSize(1024))
+            .unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let buf = enc.finish().unwrap();
+        let s = decode_all(&buf[..]).unwrap();
+        assert_eq!(s, data);
+
+        // Removing the constraint is accepted.
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.set_target_cblock_size(None).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
     }
 
     #[test]

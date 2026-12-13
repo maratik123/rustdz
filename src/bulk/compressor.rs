@@ -24,6 +24,7 @@ pub struct Compressor<'a> {
     include_contentsize: bool,
     include_dictid: bool,
     enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
     pledged_src_size: Option<u64>,
     _marker: PhantomData<&'a [u8]>,
 }
@@ -51,6 +52,7 @@ impl Default for Compressor<'static> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             pledged_src_size: None,
             _marker: PhantomData,
         }
@@ -75,6 +77,7 @@ impl Compressor<'static> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -100,6 +103,7 @@ impl<'a> Compressor<'a> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -124,6 +128,7 @@ impl<'a> Compressor<'a> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -207,7 +212,7 @@ impl<'a> Compressor<'a> {
             dictionary: self.dictionary.clone(),
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
-            target_cblock_size: None,
+            target_cblock_size: self.target_cblock_size,
         }
     }
 
@@ -287,7 +292,7 @@ impl<'a> Compressor<'a> {
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
-            target_cblock_size: None,
+            target_cblock_size: self.target_cblock_size,
         };
         encode_frame_into_buf(
             source,
@@ -322,7 +327,7 @@ impl<'a> Compressor<'a> {
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
-            target_cblock_size: None,
+            target_cblock_size: self.target_cblock_size,
         };
         encode_frame_with_settings(
             data,
@@ -337,7 +342,7 @@ impl<'a> Compressor<'a> {
     /// Sets a compression parameter for this compressor.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format`, `DictIdFlag` and `EnableLongDistanceMatching`.
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching` and `TargetCBlockSize`.
     /// Other variants return `Unsupported`.
     ///
     /// # Errors
@@ -368,6 +373,9 @@ impl<'a> Compressor<'a> {
             crate::parameters::CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
             crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
                 self.enable_ldm = Some(enabled);
+            }
+            crate::parameters::CParameter::TargetCBlockSize(size) => {
+                self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
             _ => {
                 return Err(io::Error::new(
@@ -469,16 +477,16 @@ impl<'a> Compressor<'a> {
 
     /// Sets the target size for compressed blocks.
     ///
-    /// Scaffold — the core does not respect a target compressed block size.
+    /// A lower block size may result in slightly lower speed (~2%) and compression ratio
+    /// (~0.1%), but may decrease end-to-end latency in low-bandwidth environments.
+    /// No value, or a value of zero, results in no constraint for the block sizes.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn set_target_cblock_size(&mut self, _target_size: Option<u32>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "set_target_cblock_size not implemented",
-        ))
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> io::Result<()> {
+        self.target_cblock_size = target_size;
+        Ok(())
     }
 
     /// Enables or disables the magic bytes at the beginning of each frame.
@@ -638,10 +646,6 @@ mod tests {
     fn set_parameter_unsupported_variants_return_error() {
         let mut c = Compressor::new(3).unwrap();
         let err = c
-            .set_parameter(crate::parameters::CParameter::TargetCBlockSize(128))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-        let err = c
             .set_parameter(crate::parameters::CParameter::NbWorkers(4))
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
@@ -762,10 +766,74 @@ mod tests {
     }
 
     #[test]
-    fn set_target_cblock_size_unsupported() {
+    fn set_target_cblock_size_splits_into_blocks_roundtrip() {
         let mut c = Compressor::new(3).unwrap();
-        let err = c.set_target_cblock_size(Some(128)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        c.set_target_cblock_size(Some(1024)).unwrap();
+        let mut data = Vec::new();
+        for i in 0..150_000u32 {
+            data.push(u8::try_from(i % 251).unwrap());
+        }
+        let frame = c.compress(&data).unwrap();
+        let r = &frame[4..];
+        let (header, mut rest) = parse_header(r).unwrap();
+        let mut blocks = 0usize;
+        loop {
+            let (block, next) =
+                crate::decompress::block::parse_block_header(rest, header.window_size).unwrap();
+            blocks += 1;
+            if block.kind == crate::decompress::block::BlockKind::Raw {
+                assert!(
+                    block.size <= 1024,
+                    "raw block size {} exceeds target 1024",
+                    block.size
+                );
+            }
+            let body = match block.kind {
+                crate::decompress::block::BlockKind::Rle => 1,
+                _ => block.size as usize,
+            };
+            rest = &next[body..];
+            if block.last_block {
+                break;
+            }
+        }
+        assert!(blocks >= 90, "expected ~145 blocks, got {blocks}");
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
+            .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_target_cblock_size_none_unchanged() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_target_cblock_size(None).unwrap();
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let frame = c.compress(&data).unwrap();
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
+            .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_parameter_target_cblock_size_ok() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::TargetCBlockSize(1024))
+            .unwrap();
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let frame = c.compress(&data).unwrap();
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
+            .unwrap();
+        assert_eq!(out, data);
+
+        // Zero maps to no constraint and is accepted.
+        let mut c2 = Compressor::new(3).unwrap();
+        c2.set_parameter(crate::parameters::CParameter::TargetCBlockSize(0))
+            .unwrap();
+        let frame2 = c2.compress(&data).unwrap();
+        assert!(frame2.len() > 4);
     }
 
     #[test]

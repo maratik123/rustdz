@@ -402,6 +402,7 @@ pub struct Encoder<'a, R> {
     include_contentsize: bool,
     include_dictid: bool,
     enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
     pledged_src_size: Option<u64>,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -453,6 +454,7 @@ impl<R: BufRead> Encoder<'static, R> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             pledged_src_size: None,
             pending: Vec::new(),
             pending_offset: 0,
@@ -488,6 +490,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             include_contentsize: true,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
             pledged_src_size: None,
             pending: Vec::new(),
             pending_offset: 0,
@@ -544,6 +547,9 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
             CParameter::EnableLongDistanceMatching(enabled) => {
                 self.enable_ldm = Some(enabled);
+            }
+            CParameter::TargetCBlockSize(size) => {
+                self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
             _ => return Err(unsupported()),
         }
@@ -616,6 +622,18 @@ impl<'a, R: BufRead> Encoder<'a, R> {
         Ok(())
     }
 
+    /// Sets the target size for compressed blocks.
+    ///
+    /// No value, or a value of zero, results in no constraint for the block sizes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> io::Result<()> {
+        self.target_cblock_size = target_size;
+        Ok(())
+    }
+
     /// Sets the maximum back-reference distance.
     ///
     /// The window size is capped at `1 << log_distance`; `0` selects the level's
@@ -672,7 +690,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
                     enable_ldm: self.enable_ldm,
-                    target_cblock_size: None,
+                    target_cblock_size: self.target_cblock_size,
                 },
             )
             .map_err(map_error_code)?;
@@ -1205,6 +1223,43 @@ mod tests {
         let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn read_encoder_set_target_cblock_size_roundtrip() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        enc.set_target_cblock_size(Some(1024)).unwrap();
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            let n = enc.flush(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        let mut dec = Decoder::new(io::Cursor::new(out)).unwrap();
+        let mut got = Vec::new();
+        Read::read_to_end(&mut dec, &mut got).unwrap();
+        assert_eq!(got, data);
+
+        // set_parameter with TargetCBlockSize is accepted.
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        enc.set_parameter(CParameter::TargetCBlockSize(1024))
+            .unwrap();
+        let mut out = Vec::new();
+        loop {
+            let n = enc.flush(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        let mut dec = Decoder::new(io::Cursor::new(out)).unwrap();
+        let mut got = Vec::new();
+        Read::read_to_end(&mut dec, &mut got).unwrap();
         assert_eq!(got, data);
     }
 

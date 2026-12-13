@@ -8,7 +8,7 @@
 //! splitmix64 seed 0x5EED), level 3, `window_log` 13 — small window so
 //! cross-block repcodes clamp against the next block's maxRep.
 
-use rand_xoshiro::rand_core::{Rng, SeedableRng};
+use rand_core::{Rng, SeedableRng};
 use rustdz::bulk::Decompressor;
 use rustdz::bulk::decompress;
 

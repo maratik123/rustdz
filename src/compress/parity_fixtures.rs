@@ -6,10 +6,8 @@
 
 use std::path::Path;
 
-use rand_xoshiro::{
-    SplitMix64,
-    rand_core::{Rng, SeedableRng},
-};
+use rand_core::{Rng, SeedableRng};
+use rand_xoshiro::SplitMix64;
 
 use super::frame::encode_frame_with_window;
 

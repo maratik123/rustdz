@@ -6,7 +6,7 @@
 //! compare. Complements `bulk_compress.rs` (which covers single-level smoke and
 //! level differences) rather than duplicating it.
 
-use rand_xoshiro::rand_core::SeedableRng;
+use rand_core::{Rng, SeedableRng};
 use rustdz::bulk::{
     Compressor, Decompressor, compress, compress_to_buffer, decompress, decompress_to_buffer,
 };
@@ -14,7 +14,7 @@ use rustdz::bulk::{
 fn fill_deterministic(seed: u64, buf: &mut [u8]) {
     let mut rng = rand_xoshiro::SplitMix64::seed_from_u64(seed);
     for i in (0..buf.len()).step_by(8) {
-        let v = rand_xoshiro::rand_core::Rng::next_u64(&mut rng);
+        let v = rng.next_u64();
         let r = (buf.len() - i).min(8);
         buf[i..i + r].copy_from_slice(&v.to_le_bytes()[..r]);
     }

@@ -3,7 +3,7 @@
 # Deterministic: same commit + same zstd version + same level => same bytes.
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 COMMIT="be8a9c5a7d8458b0f287dfdfdfedce938d3a30d7"
 LEVEL=19

@@ -7,7 +7,7 @@ Pre-compressed zstd frames produced by the zstd CLI, used by `tests/external_fix
 Regenerate with:
 
 ```sh
-./generate.sh
+./scripts/generate.sh
 ```
 
 Requirements: git, zstd, python3, sha256sum. The script is deterministic:
@@ -104,7 +104,7 @@ Re-used by the L2 task (3.4.7.2): the 2 MiB compressible-text input at level 3
 (DFast) exercises exactly the rep[2]/final-rep bookkeeping path — a multi-block
 frame containing raw-fallback blocks whose matcher history must NOT leak into
 the next block. The fixture is produced by the C reference implementation
-(`scripts/generate-goldens.sh`; see the 2 MiB text golden section above).
+(`./scripts/generate-goldens.sh`; see the 2 MiB text golden section above).
 
 - Test: `tests/golden_l2_final_rep.rs` (`golden_l2_2mb_text_roundtrips_via_bulk`,
   `golden_l2_2mb_text_roundtrips_via_stream`,

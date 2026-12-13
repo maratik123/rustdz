@@ -1,7 +1,7 @@
 //! Byte-exact parity tests against the golden fixtures in `tests/data/parity/`.
 //!
 //! Inputs are regenerated deterministically from the same splitmix64 recipe as
-//! `scripts/generate-goldens.sh` (seed 0x5EED). The frames must match the
+//! `tests/data/scripts/generate-goldens.sh` (seed 0x5EED). The frames must match the
 //! fixtures byte-for-byte.
 
 use std::path::Path;
@@ -59,7 +59,7 @@ fn fill_deterministic_with(rng: &mut Splitmix, n: usize) -> Vec<u8> {
 }
 
 fn fill_text(n: usize) -> Vec<u8> {
-    // Mirrors the C generator (scripts/generate-goldens.sh): full lines are
+    // Mirrors the C generator (tests/data/scripts/generate-goldens.sh): full lines are
     // written with snprintf; a truncated final line writes rem-1 bytes then a
     // NUL, leaving the remainder zero-filled.
     let mut buf = vec![0u8; n];
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn fixture_parity() {
-        // Mirrors scripts/generate-goldens.sh: a single shared splitmix64
+        // Mirrors tests/data/scripts/generate-goldens.sh: a single shared splitmix64
         // state advances across fixtures in FIXTURES order (deterministic
         // fixtures consume one 4 KiB block of 512 u64s each; text/empty
         // fixtures consume nothing). That is what produced the golden frames.
@@ -241,7 +241,7 @@ mod l1_saved_offset_fixture {
 
     #[test]
     fn l1_saved_offset_fixture_byte_exact() {
-        // Fresh PRNG (same as scripts/generate-goldens.sh per-fixture recipe):
+        // Fresh PRNG (same as tests/data/scripts/generate-goldens.sh per-fixture recipe):
         // the fixture was generated with a fresh 0x5EED RNG, 300 KiB, level 3,
         // window_log 13 — see tests/data/README.md ("L1 saved-offset fixture").
         let data = fill_deterministic(300 * 1024);

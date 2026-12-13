@@ -4,7 +4,7 @@
 # Deterministic: same C source + same compiler flags => same bytes.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../../.."
 ROOT="$(pwd)"
 BUILD="$ROOT/target/ref-build"
 SRC="$ROOT/zstd-rs/zstd-safe/zstd-sys/zstd"

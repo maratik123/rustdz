@@ -14,7 +14,7 @@ use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
-use crate::write_buf::Sink;
+use crate::write_buf::WriteBuf;
 
 use super::block::{
     DEFAULT_MAX_BLOCK_SIZE, FrameShared, encode_block, encode_raw_block, max_block_size,
@@ -377,29 +377,34 @@ fn encode_frame_core(
     Ok((header, blocks))
 }
 
-/// Assembles a frame into `sink`.
+/// Assembles a frame into `destination`, returning the number of bytes written.
 fn assemble_frame(
     header: &FrameHeader,
     blocks: &[Vec<u8>],
     settings: &FrameSettings<'_>,
     data: &[u8],
-    sink: &mut impl Sink,
-) -> Result<(), Error> {
+    destination: &mut (impl WriteBuf + ?Sized),
+) -> Result<usize, Error> {
+    let mut pos = 0usize;
     if settings.magicbytes {
-        sink.write_bytes(&MAGIC)?;
+        destination.write_bytes(pos, &MAGIC)?;
+        pos += MAGIC.len();
     }
     let mut header_buf = Vec::new();
     write_header(header, &mut header_buf)?;
-    sink.write_bytes(&header_buf)?;
+    destination.write_bytes(pos, &header_buf)?;
+    pos += header_buf.len();
     for block in blocks {
-        sink.write_bytes(block)?;
+        destination.write_bytes(pos, block)?;
+        pos += block.len();
     }
     if header.checksum {
         let mut buf = Vec::new();
         write_checksum(checksum(data), &mut buf);
-        sink.write_bytes(&buf)?;
+        destination.write_bytes(pos, &buf)?;
+        pos += buf.len();
     }
-    Ok(())
+    Ok(pos)
 }
 
 /// Encodes `data` as a zstd frame with explicit extra settings, into a Vec.
@@ -411,8 +416,9 @@ pub(crate) fn encode_frame_with_settings(
     settings: &FrameSettings<'_>,
 ) -> Result<Vec<u8>, Error> {
     let (header, blocks) = encode_frame_core(data, with_checksum, level, window_log, settings)?;
-    let mut out = Vec::new();
-    assemble_frame(&header, &blocks, settings, data, &mut out)?;
+    let mut out = vec![0u8; crate::compress_bound(data.len())];
+    let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
+    out.truncate(n);
     Ok(out)
 }
 
@@ -420,18 +426,16 @@ pub(crate) fn encode_frame_with_settings(
 ///
 /// Returns the number of bytes written. Fails with `DestinationTooSmall`
 /// when the frame does not fit in `destination`.
-pub(crate) fn encode_frame_into_slice(
+pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     data: &[u8],
     with_checksum: bool,
     level: i32,
     window_log: u32,
     settings: &FrameSettings<'_>,
-    destination: &mut [u8],
+    destination: &mut C,
 ) -> Result<usize, Error> {
     let (header, blocks) = encode_frame_core(data, with_checksum, level, window_log, settings)?;
-    let mut sink = crate::write_buf::WriteBuf::new(destination);
-    assemble_frame(&header, &blocks, settings, data, &mut sink)?;
-    Ok(sink.written())
+    assemble_frame(&header, &blocks, settings, data, destination)
 }
 
 #[cfg(test)]

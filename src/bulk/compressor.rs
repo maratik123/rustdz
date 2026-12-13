@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
-use crate::compress::{FrameSettings, encode_frame_into_slice, encode_frame_with_settings};
+use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary};
 use crate::io_map::map_error_code;
 
@@ -233,13 +233,13 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the destination buffer is too small or encoding fails.
-    pub fn compress_to_buffer(
+    pub fn compress_to_buffer<C: crate::write_buf::WriteBuf + ?Sized>(
         &mut self,
         source: &[u8],
-        destination: &mut [u8],
+        destination: &mut C,
     ) -> io::Result<usize> {
         self.check_pledged_size(source.len() as u64)?;
-        encode_frame_into_slice(
+        encode_frame_into_buf(
             source,
             self.checksum,
             self.level,
@@ -261,10 +261,10 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the destination buffer is too small or encoding fails.
-    pub fn compress_to_buffer_with_prefix(
+    pub fn compress_to_buffer_with_prefix<C: crate::write_buf::WriteBuf + ?Sized>(
         &mut self,
         source: &[u8],
-        destination: &mut [u8],
+        destination: &mut C,
         prefix: &[u8],
     ) -> io::Result<usize> {
         self.check_pledged_size(source.len() as u64)?;
@@ -280,7 +280,7 @@ impl<'a> Compressor<'a> {
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
         };
-        encode_frame_into_slice(
+        encode_frame_into_buf(
             source,
             self.checksum,
             self.level,

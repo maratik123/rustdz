@@ -39,7 +39,7 @@
 
 pub mod error;
 mod io_map;
-mod write_buf;
+pub mod write_buf;
 
 pub mod bulk;
 pub mod compress;
@@ -55,6 +55,7 @@ pub use self::stream::{
     Decoder, Encoder, compress_file, compress_file_into, compress_sized, compress_sized_into,
     copy_decode, copy_encode, decode_all, decompressed_size, encode_all,
 };
+pub use self::write_buf::WriteBuf;
 
 /// Default compression level (`ZSTD_CLEVEL_DEFAULT` == 3).
 pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;

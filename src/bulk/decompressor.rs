@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
-use crate::write_buf::{Sink, WriteBuf};
+use crate::write_buf::WriteBuf;
 
 /// A bulk decompressor.
 pub struct Decompressor<'a> {
@@ -107,31 +107,30 @@ impl<'a> Decompressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the destination buffer is too small or the data is invalid.
-    pub fn decompress_to_buffer(
+    pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(
         &mut self,
         source: &[u8],
-        destination: &mut [u8],
+        destination: &mut C,
     ) -> io::Result<usize> {
         // Fail fast on an undersized destination when the exact size is known
         // (all frames record their content size); otherwise fall back to the
         // eager decode.
         if let Some(exact) = total_decompressed_size(source)
-            && exact > destination.len() as u64
+            && exact > destination.capacity() as u64
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
                     "destination buffer is too small: {exact} bytes needed, {} given",
-                    destination.len()
+                    destination.capacity()
                 ),
             ));
         }
         let out =
             decompress_all_with_dict(source, false, self.dictionary.as_ref(), self.window_log_max)
                 .map_err(map_error_code)?;
-        let mut sink = WriteBuf::new(destination);
-        Sink::write_bytes(&mut sink, &out).map_err(map_error_code)?;
-        Ok(sink.written())
+        destination.write_bytes(0, &out).map_err(map_error_code)?;
+        Ok(out.len())
     }
 
     /// Decompresses a block of data and returns the decompressed result.

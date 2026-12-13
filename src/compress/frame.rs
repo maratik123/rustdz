@@ -226,6 +226,9 @@ pub(crate) struct FrameSettings<'a> {
     pub include_dictid: bool,
     /// Explicit override for long-distance matching (`None` = internal default).
     pub enable_ldm: Option<bool>,
+    /// Target raw size per cblock (`None`/`Some(0)` = no constraint; otherwise
+    /// each block's raw size is capped at this budget).
+    pub target_cblock_size: Option<u32>,
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
@@ -290,6 +293,7 @@ pub(crate) fn encode_frame_with_window(
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         },
     )
 }
@@ -332,8 +336,16 @@ fn encode_frame_core(
     let mut shared = FrameShared::new();
     shared.prefix_len = prefix_len;
     shared.enable_ldm = settings.enable_ldm;
+    let target = settings
+        .target_cblock_size
+        .filter(|&t| t > 0)
+        .map(|t| t as usize);
     while !rest.is_empty() {
-        let block_size = optimal_block_size(rest, block_size_max, params.strategy.order(), savings);
+        let block_size = {
+            let optimal =
+                optimal_block_size(rest, block_size_max, params.strategy.order(), savings);
+            target.map_or(optimal, |t| optimal.min(t)).min(rest.len())
+        };
         let last_block = rest.len() == block_size;
         let block = encode_block(
             window,
@@ -491,6 +503,7 @@ mod tests {
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let data = b"hello world";
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
@@ -532,6 +545,7 @@ mod tests {
             dictionary: Some(DictState::RawBorrowed(dict)),
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -551,6 +565,7 @@ mod tests {
                 dictionary: None,
                 include_dictid: true,
                 enable_ldm: None,
+                target_cblock_size: None,
             },
         )
         .unwrap();
@@ -572,6 +587,7 @@ mod tests {
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -591,6 +607,7 @@ mod tests {
                 dictionary: None,
                 include_dictid: true,
                 enable_ldm: None,
+                target_cblock_size: None,
             },
         )
         .unwrap();
@@ -632,6 +649,45 @@ mod tests {
     }
 
     #[test]
+    fn target_cblock_size_splits_into_multiple_blocks() {
+        let mut data = vec![0u8; 100_000];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = u8::try_from(i % 251).unwrap();
+        }
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: Some(1024),
+        };
+        let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
+        let r = &frame[4..];
+        let (header, mut rest) = parse_header(r).unwrap();
+        assert!(header.single_segment);
+        let mut blocks = 0usize;
+        loop {
+            let (block, next) =
+                crate::decompress::block::parse_block_header(rest, header.window_size).unwrap();
+            blocks += 1;
+            let body = match block.kind {
+                crate::decompress::block::BlockKind::Rle => 1,
+                _ => block.size as usize,
+            };
+            rest = &next[body..];
+            if block.last_block {
+                break;
+            }
+        }
+        assert!(blocks >= 90, "expected ~100 blocks, got {blocks}");
+        let mut out = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
     fn last_block_flag_set_on_final_block() {
         let data = vec![0xAA; 100];
         let frame = encode_frame(&data, false, 3).unwrap();
@@ -667,6 +723,7 @@ mod tests {
             block_size_max: 65_536,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
         let mut out = Vec::new();
@@ -697,6 +754,7 @@ mod tests {
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -714,6 +772,7 @@ mod tests {
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -731,6 +790,7 @@ mod tests {
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
+            target_cblock_size: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;

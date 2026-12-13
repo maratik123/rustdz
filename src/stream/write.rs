@@ -628,6 +628,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
                     enable_ldm: self.enable_ldm,
+                    target_cblock_size: None,
                 },
             )
             .map_err(map_error_code)?;
@@ -1726,6 +1727,7 @@ mod tests {
                 dictionary: Some(DictState::RawOwned(dict.to_vec())),
                 include_dictid: true,
                 enable_ldm: None,
+                target_cblock_size: None,
             },
         )
         .unwrap();

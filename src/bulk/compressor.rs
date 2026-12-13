@@ -207,6 +207,7 @@ impl<'a> Compressor<'a> {
             dictionary: self.dictionary.clone(),
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
+            target_cblock_size: None,
         }
     }
 
@@ -286,6 +287,7 @@ impl<'a> Compressor<'a> {
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
+            target_cblock_size: None,
         };
         encode_frame_into_buf(
             source,
@@ -320,6 +322,7 @@ impl<'a> Compressor<'a> {
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
+            target_cblock_size: None,
         };
         encode_frame_with_settings(
             data,

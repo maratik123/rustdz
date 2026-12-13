@@ -672,6 +672,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
                     enable_ldm: self.enable_ldm,
+                    target_cblock_size: None,
                 },
             )
             .map_err(map_error_code)?;

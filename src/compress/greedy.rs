@@ -73,9 +73,9 @@ pub(crate) fn lazy_repcode_at(
     Ok(())
 }
 
-/// Catch-up block at the end of a lazy depth loop: back-track an offset-based
-/// match toward `anchor` and rotate the rep-history offsets.
-pub(crate) const fn lazy_catch_up(
+/// Back-track an offset-based match toward `anchor` and rotate the rep-history
+/// offsets. Shared by `lazy_catch_up` and `catch_up_and_store`.
+const fn backtrack_offset_match(
     data: &[u8],
     anchor: usize,
     start: &mut usize,
@@ -98,6 +98,28 @@ pub(crate) const fn lazy_catch_up(
     }
 }
 
+/// Catch-up block at the end of a lazy depth loop: back-track an offset-based
+/// match toward `anchor` and rotate the rep-history offsets.
+pub(crate) const fn lazy_catch_up(
+    data: &[u8],
+    anchor: usize,
+    start: &mut usize,
+    offbase: u32,
+    match_length: &mut usize,
+    offset_1: &mut u32,
+    offset_2: &mut u32,
+) {
+    backtrack_offset_match(
+        data,
+        anchor,
+        start,
+        offbase,
+        match_length,
+        offset_1,
+        offset_2,
+    );
+}
+
 /// Catches an offset-based match backward up to `anchor`, keeping the rep
 /// history in sync, then stores the sequence. Returns the new `anchor`.
 #[expect(
@@ -115,18 +137,15 @@ pub(crate) fn catch_up_and_store(
     offset_1: &mut u32,
     offset_2: &mut u32,
 ) -> Result<usize, Error> {
-    if offbase_is_offset(offbase) {
-        let offset = offbase_to_offset(offbase);
-        while *start > anchor
-            && *start - offset as usize > 0
-            && data[*start - 1] == data[*start - offset as usize - 1]
-        {
-            *start -= 1;
-            *match_length += 1;
-        }
-        *offset_2 = *offset_1;
-        *offset_1 = offset;
-    }
+    backtrack_offset_match(
+        data,
+        anchor,
+        start,
+        offbase,
+        match_length,
+        offset_1,
+        offset_2,
+    );
     emit_sequence(
         literals,
         sequences,

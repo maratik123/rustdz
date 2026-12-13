@@ -11,6 +11,7 @@ use crate::write_buf::{Sink, WriteBuf};
 /// A bulk decompressor.
 pub struct Decompressor<'a> {
     dictionary: Option<DictState<'a>>,
+    window_log_max: Option<u32>,
     _marker: PhantomData<&'a [u8]>,
 }
 
@@ -18,6 +19,7 @@ impl Default for Decompressor<'static> {
     fn default() -> Self {
         Self {
             dictionary: None,
+            window_log_max: None,
             _marker: PhantomData,
         }
     }
@@ -42,6 +44,7 @@ impl Decompressor<'static> {
         validate_raw_dict(dictionary)?;
         Ok(Self {
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            window_log_max: None,
             _marker: PhantomData,
         })
     }
@@ -61,6 +64,7 @@ impl<'a> Decompressor<'a> {
     {
         Ok(Self {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
+            window_log_max: None,
             _marker: PhantomData,
         })
     }
@@ -122,8 +126,9 @@ impl<'a> Decompressor<'a> {
                 ),
             ));
         }
-        let out = decompress_all_with_dict(source, false, self.dictionary.as_ref())
-            .map_err(map_error_code)?;
+        let out =
+            decompress_all_with_dict(source, false, self.dictionary.as_ref(), self.window_log_max)
+                .map_err(map_error_code)?;
         let mut sink = WriteBuf::new(destination);
         Sink::write_bytes(&mut sink, &out).map_err(map_error_code)?;
         Ok(sink.written())
@@ -155,8 +160,9 @@ impl<'a> Decompressor<'a> {
             None => capacity,
         };
         let _out = vec_with_capacity(needed)?;
-        let out = decompress_all_with_dict(data, false, self.dictionary.as_ref())
-            .map_err(map_error_code)?;
+        let out =
+            decompress_all_with_dict(data, false, self.dictionary.as_ref(), self.window_log_max)
+                .map_err(map_error_code)?;
         if out.len() > capacity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -171,14 +177,26 @@ impl<'a> Decompressor<'a> {
 
     /// Sets a decompression parameter for this decompressor.
     ///
-    /// Scaffold — parameters land in Phase 5; this is a no-op that always
-    /// succeeds, mirroring the zstd-rs signature where parameters are applied
-    /// to the (absent) C context. Do not rely on any parameter being applied.
+    /// Applied parameters: `WindowLogMax` (stored; decompression is eager and
+    /// enforces the bound at decompress time). Other variants return
+    /// `Unsupported`.
     ///
     /// # Errors
     ///
-    /// Never returns an error.
-    pub fn set_parameter<P>(&mut self, _parameter: P) -> io::Result<()> {
+    /// Returns an error if the parameter is out of range or not implemented.
+    pub fn set_parameter(&mut self, parameter: crate::parameters::DParameter) -> io::Result<()> {
+        match parameter {
+            crate::parameters::DParameter::WindowLogMax(log) => {
+                if log > 31 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid window log max: {log}"),
+                    ));
+                }
+                self.window_log_max = Some(log);
+            }
+            _ => return Err(unsupported()),
+        }
         Ok(())
     }
 
@@ -196,13 +214,13 @@ impl<'a> Decompressor<'a> {
 
     /// Sets the maximum back-reference distance.
     ///
-    /// Scaffold — parameters land in Phase 5; this returns an error.
+    /// Stored; decompression enforces the bound at decompress time.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn window_log_max(&mut self, _log_distance: u32) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the log distance is out of range.
+    pub fn window_log_max(&mut self, log_distance: u32) -> io::Result<()> {
+        self.set_parameter(crate::parameters::DParameter::WindowLogMax(log_distance))
     }
 }
 
@@ -341,16 +359,54 @@ mod tests {
     }
 
     #[test]
-    fn set_parameter_is_a_documented_noop() {
+    fn set_parameter_window_log_max_ok_and_out_of_range_rejected() {
         let mut d = Decompressor::new().unwrap();
-        assert!(d.set_parameter(0u32).is_ok());
+        d.set_parameter(crate::parameters::DParameter::WindowLogMax(12))
+            .unwrap();
+        d.set_parameter(crate::parameters::DParameter::WindowLogMax(0))
+            .unwrap();
+        let err = d
+            .set_parameter(crate::parameters::DParameter::WindowLogMax(32))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
-    fn window_log_max_is_unsupported_scaffold() {
+    fn set_parameter_format_unsupported() {
         let mut d = Decompressor::new().unwrap();
-        let err = d.window_log_max(10).unwrap_err();
+        let err = d
+            .set_parameter(crate::parameters::DParameter::Format(
+                crate::parameters::FrameFormat::One,
+            ))
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn window_log_max_ok_and_enforced_at_decompress_time() {
+        // non-single-segment frame with window_size 1024 (window log 10)
+        let header = FrameHeader {
+            window_size: 1024,
+            single_segment: false,
+            checksum: false,
+            content_size: None,
+            dict_id: None,
+        };
+        let mut frame = Vec::new();
+        write_magic(&mut frame);
+        write_header(&header, &mut frame).unwrap();
+        frame.extend_from_slice(&block_header(true, 0, 11));
+        frame.extend_from_slice(b"hello world");
+        let mut d = Decompressor::new().unwrap();
+        // bound 10: 1<<10 = 1024, frame window 1024 fits
+        d.window_log_max(10).unwrap();
+        let out = d.decompress(&frame, 11).unwrap();
+        assert_eq!(out, b"hello world");
+        // bound 9: window 1024 exceeds 512 -> error
+        let mut d2 = Decompressor::new().unwrap();
+        d2.window_log_max(9).unwrap();
+        let err = d2.decompress(&frame, 11).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

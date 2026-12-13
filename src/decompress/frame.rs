@@ -150,21 +150,33 @@ fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
     }
 }
 
-pub(crate) fn decompress_frame(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
-    decompress_frame_with_dict(data, out, None, None)
+/// Rejects the frame when its window size exceeds the expected bound.
+const fn check_window_log_max(
+    header: &crate::format::header::FrameHeader,
+    max_log: Option<u32>,
+) -> Result<(), Error> {
+    if let Some(log) = max_log
+        && header.window_size > (1u64 << log)
+    {
+        return Err(Error::InvalidHeader);
+    }
+    Ok(())
 }
 
 /// Decompresses `data`, verifying the frame header's dictId (if present)
 /// against `expected_dict_id`. A raw dictionary carries no dictId check.
 /// `dict` supplies the reference window prefix (raw bytes or prepared-dict
 /// content) used for match expansion; entropy tables are not consulted.
+/// `window_log_max` (when set) rejects frames whose window size exceeds the bound.
 pub(crate) fn decompress_frame_with_dict(
     data: &[u8],
     out: &mut Vec<u8>,
     expected_dict_id: Option<u32>,
     dict: Option<&DictState<'_>>,
+    window_log_max: Option<u32>,
 ) -> Result<usize, Error> {
     let (header, mut rest) = parse_frame_start(data)?;
+    check_window_log_max(&header, window_log_max)?;
     if let Some(id) = header.dict_id
         && expected_dict_id.is_some_and(|e| e != id)
     {
@@ -269,7 +281,7 @@ pub(crate) fn decompress_frame_with_dict(
 }
 
 pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>, Error> {
-    decompress_all_with_dict(data, single_frame, None)
+    decompress_all_with_dict(data, single_frame, None, None)
 }
 
 /// Same as [`decompress_all`], but passes the dictionary prefix to each frame
@@ -278,6 +290,7 @@ pub(crate) fn decompress_all_with_dict(
     data: &[u8],
     single_frame: bool,
     dict: Option<&DictState<'_>>,
+    window_log_max: Option<u32>,
 ) -> Result<Vec<u8>, Error> {
     if data.is_empty() {
         return Err(Error::InvalidHeader);
@@ -290,14 +303,20 @@ pub(crate) fn decompress_all_with_dict(
             continue;
         }
         let frame_len = match dict {
-            None => decompress_frame(rest, &mut out)?,
+            None => decompress_frame_with_dict(rest, &mut out, None, None, window_log_max)?,
             Some(d) => {
                 let expected_dict_id = match d {
                     DictState::Prepared(p) if p.full_magic() => Some(p.dict_id()),
                     DictState::DecoderPrepared(p) if p.full_magic() => Some(p.dict_id()),
                     _ => None,
                 };
-                decompress_frame_with_dict(rest, &mut out, expected_dict_id, Some(d))?
+                decompress_frame_with_dict(
+                    rest,
+                    &mut out,
+                    expected_dict_id,
+                    Some(d),
+                    window_log_max,
+                )?
             }
         };
         rest = &rest[frame_len..];
@@ -436,7 +455,7 @@ mod tests {
     fn compressed_block_with_trailing_slack_is_rejected() {
         let mut out = Vec::new();
         assert_matches!(
-            decompress_frame(&synthetic_slack_frame(&[0xFF]), &mut out),
+            decompress_frame_with_dict(&synthetic_slack_frame(&[0xFF]), &mut out, None, None, None),
             Err(Error::InvalidBlock)
         );
     }
@@ -545,7 +564,10 @@ mod tests {
         data.extend_from_slice(&v.to_le_bytes()[..3]);
         data.extend_from_slice(b"12345");
         let mut out = Vec::new();
-        assert_matches!(decompress_frame(&data, &mut out), Err(Error::InvalidHeader));
+        assert_matches!(
+            decompress_frame_with_dict(&data, &mut out, None, None, None),
+            Err(Error::InvalidHeader)
+        );
         assert_eq!(out, Vec::<u8>::new());
     }
 
@@ -554,7 +576,7 @@ mod tests {
         let weights = [1u8, 1u8, 2u8];
         let data = treeless_frame(&weights, &[0, 1, 0, 1], &[0, 1, 0, 1, 0, 1]);
         let mut out = Vec::new();
-        let len = decompress_frame(&data, &mut out).unwrap();
+        let len = decompress_frame_with_dict(&data, &mut out, None, None, None).unwrap();
         assert_eq!(out, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
         assert_eq!(len, data.len());
     }
@@ -568,7 +590,10 @@ mod tests {
         data.extend_from_slice(&block_header(true, 2, size));
         data.extend_from_slice(&body);
         let mut out = Vec::new();
-        assert_matches!(decompress_frame(&data, &mut out), Err(Error::InvalidBlock));
+        assert_matches!(
+            decompress_frame_with_dict(&data, &mut out, None, None, None),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]
@@ -601,12 +626,12 @@ mod tests {
         assert_eq!(header.dict_id, Some(0xCAFE_BABE));
 
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0xCAFE_BABE), None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, Some(0xCAFE_BABE), None, None).unwrap();
         assert_eq!(out, data);
 
         let mut out2 = Vec::new();
         assert_matches!(
-            decompress_frame_with_dict(&frame, &mut out2, Some(0x1234_5678), None),
+            decompress_frame_with_dict(&frame, &mut out2, Some(0x1234_5678), None, None),
             Err(Error::InvalidHeader)
         );
     }
@@ -636,7 +661,7 @@ mod tests {
         assert!(header.dict_id.is_none());
 
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None, None).unwrap();
         assert_eq!(out, data);
     }
 
@@ -660,7 +685,8 @@ mod tests {
         assert!(header.dict_id.is_none());
 
         let out =
-            decompress_all_with_dict(&frame, false, Some(&DictState::RawBorrowed(dict))).unwrap();
+            decompress_all_with_dict(&frame, false, Some(&DictState::RawBorrowed(dict)), None)
+                .unwrap();
         assert_eq!(out, data);
     }
 
@@ -687,8 +713,8 @@ mod tests {
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0xCAFE_BABE));
 
-        let out =
-            decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&dict))).unwrap();
+        let out = decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&dict)), None)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -714,14 +740,16 @@ mod tests {
             include_dictid: true,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
-        let out = decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&wrong)));
+        let out = decompress_all_with_dict(&frame, false, Some(&DictState::Prepared(&wrong)), None);
         assert_matches!(out, Err(Error::InvalidHeader));
     }
 
     #[test]
     fn compressed_block_without_slack_decodes() {
         let mut out = Vec::new();
-        let len = decompress_frame(&synthetic_slack_frame(&[]), &mut out).unwrap();
+        let len =
+            decompress_frame_with_dict(&synthetic_slack_frame(&[]), &mut out, None, None, None)
+                .unwrap();
         assert_eq!(out, [0xAA, 0xBB, 0xCC, 0xDD]);
         assert_eq!(len, synthetic_slack_frame(&[]).len());
     }
@@ -773,7 +801,7 @@ mod tests {
     #[test]
     fn treeless_size_format_2_frame_decodes() {
         let mut out = Vec::new();
-        decompress_frame(GOLDEN, &mut out)
+        decompress_frame_with_dict(GOLDEN, &mut out, None, None, None)
             .expect("frame with treeless size_format=2 block must decode");
     }
 }

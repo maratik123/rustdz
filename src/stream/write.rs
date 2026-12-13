@@ -64,7 +64,7 @@ pub struct Decoder<'a, W> {
     dictionary: Option<DictState<'a>>,
     input: Vec<u8>,
     finished: bool,
-    window_log_max: u32,
+    window_log_max: Option<u32>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -657,7 +657,7 @@ impl<W: Write> Decoder<'static, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
-            window_log_max: 0,
+            window_log_max: None,
             phantom: std::marker::PhantomData,
         })
     }
@@ -674,7 +674,7 @@ impl<W: Write> Decoder<'static, W> {
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
             input: Vec::new(),
             finished: false,
-            window_log_max: 0,
+            window_log_max: None,
             phantom: std::marker::PhantomData,
         })
     }
@@ -688,7 +688,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
-            window_log_max: 0,
+            window_log_max: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -702,7 +702,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
-            window_log_max: 0,
+            window_log_max: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -717,7 +717,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: None,
             input: Vec::new(),
             finished: false,
-            window_log_max: 0,
+            window_log_max: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -739,7 +739,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             input: Vec::new(),
             finished: false,
-            window_log_max: 0,
+            window_log_max: None,
             phantom: std::marker::PhantomData,
         })
     }
@@ -813,8 +813,8 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Sets the given zstd decompression parameter.
     ///
-    /// Applied parameters: `WindowLogMax` (stored; decompression is eager and
-    /// does not enforce it yet). Other variants return `Unsupported`
+    /// Applied parameters: `WindowLogMax` (stored; eager decompression enforces
+    /// the bound at decompress time). Other variants return `Unsupported`
     /// (Phase 4+).
     ///
     /// # Errors
@@ -829,7 +829,7 @@ impl<'a, W: Write> Decoder<'a, W> {
                         format!("invalid window log max: {log}"),
                     ));
                 }
-                self.window_log_max = log;
+                self.window_log_max = Some(log);
             }
             _ => return Err(unsupported()),
         }
@@ -847,7 +847,7 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Sets the maximum back-reference distance.
     ///
-    /// Stored; eager decompression does not enforce it yet.
+    /// Stored; eager decompression enforces the bound at decompress time.
     ///
     /// # Errors
     ///
@@ -885,6 +885,7 @@ impl<W: Write> Write for Decoder<'_, W> {
             &self.input,
             false,
             self.dictionary.as_ref(),
+            self.window_log_max,
         )
         .map_err(map_error_code)?;
         self.writer.write_all(&out)?;
@@ -1034,11 +1035,20 @@ mod tests {
         let mut out = Vec::new();
         {
             let mut dec = Decoder::with_writer(&mut out);
-            dec.set_parameter(DParameter::WindowLogMax(12)).unwrap();
+            dec.set_parameter(DParameter::WindowLogMax(17)).unwrap();
             dec.write_all(&buf).unwrap();
             dec.flush().unwrap();
         }
         assert_eq!(out, data);
+
+        // A bound smaller than the frame's window log must fail at flush.
+        let mut out2 = Vec::new();
+        {
+            let mut dec = Decoder::with_writer(&mut out2);
+            dec.set_parameter(DParameter::WindowLogMax(12)).unwrap();
+            dec.write_all(&buf).unwrap();
+            assert!(dec.flush().is_err());
+        }
     }
 
     #[test]

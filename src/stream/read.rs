@@ -304,8 +304,9 @@ impl<R: BufRead> Read for Decoder<'_, R> {
         if self.output.is_none() {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
-            let out = decompress_all_with_dict(&input, self.single_frame, self.dictionary.as_ref())
-                .map_err(map_error_code)?;
+            let out =
+                decompress_all_with_dict(&input, self.single_frame, self.dictionary.as_ref(), None)
+                    .map_err(map_error_code)?;
             self.output = Some(out);
             self.pos = 0;
         }

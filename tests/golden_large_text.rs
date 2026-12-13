@@ -2,10 +2,8 @@
 //! reference implementation (tests/data/parity/text-l3-2mb.zst, sha256
 //! 2dee036e91ec6098b91b7eba96cf8265c71b058ff7f7f991a8b0f19e79b1f58d).
 //!
-//! KNOWN ISSUE (Phase 3.4, not fixed in this subtask): rustdz does not byte-match
-//! this C-reference frame (`compress` output differs from the golden bytes).
-//! The byte-exact test is `#[ignore]`d until that is fixed (see L3). The
-//! roundtrip test now passes since the multi-block treeless dispatch fix.
+//! Both tests pass: byte-exact re-encode via the L3 HUF-repeat fix and the
+//! multi-block treeless dispatch fix (Phase 3.4.7.4).
 
 use rustdz::bulk::{compress, decompress};
 

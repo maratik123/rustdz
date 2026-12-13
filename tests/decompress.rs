@@ -225,9 +225,16 @@ fn bulk_decompress_capacity_below_content_size_errors() {
 fn bulk_decompress_to_buffer_insufficient_buffer_errors() {
     let frame = raw_frame(b"hello world", false);
     let mut d = Decompressor::new().unwrap();
-    let mut dest = vec![0u8; 5];
+    // fixed-length slice destination: undersized must error
+    let mut dest = [0u8; 5];
     let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    // growable Vec destination: grows, must succeed
+    let mut vdest = vec![0u8; 5];
+    let n = d.decompress_to_buffer(&frame, &mut vdest).unwrap();
+    assert_eq!(n, 11);
+    assert_eq!(&vdest[..n], b"hello world");
+    assert_eq!(vdest.len(), 11);
 }
 
 #[test]

@@ -156,6 +156,52 @@ mod tests {
     }
 
     #[test]
+    fn compress_to_buffer_grows_empty_vec_destination() {
+        let data = b"hello world, this is a longer buffer for testing writes";
+        let mut dest = Vec::new();
+        let n = compress_to_buffer(data, &mut dest, 3).unwrap();
+        assert!(n > 0);
+        assert_eq!(dest.len(), n);
+        assert_eq!(&dest[..n][..4], &[0x28, 0xB5, 0x2F, 0xFD]);
+
+        let mut out = Vec::new();
+        let m = decompress_to_buffer(&dest, &mut out).unwrap();
+        assert_eq!(m, data.len());
+        assert_eq!(&out[..m], data);
+    }
+
+    #[test]
+    fn decompress_to_buffer_grows_empty_vec_destination() {
+        let data = b"hello world, this is a longer buffer for testing writes";
+        let frame = crate::compress::encode_frame(data, false, 3).unwrap();
+        let mut dest = Vec::new();
+        let n = decompress_to_buffer(&frame, &mut dest).unwrap();
+        assert_eq!(n, data.len());
+        assert_eq!(dest.len(), data.len());
+        assert_eq!(&dest[..n], data);
+    }
+
+    #[test]
+    fn compressor_compress_to_buffer_grows_empty_vec_destination() {
+        let data = b"hello world";
+        let mut c = Compressor::new(3).unwrap();
+        let mut dest = Vec::new();
+        let n = c.compress_to_buffer(data, &mut dest).unwrap();
+        assert!(n > 0 && dest.len() == n);
+    }
+
+    #[test]
+    fn decompressor_decompress_to_buffer_grows_empty_vec_destination() {
+        let data = b"hello world";
+        let frame = crate::compress::encode_frame(data, false, 3).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        let mut dest = Vec::new();
+        let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
+        assert_eq!(n, data.len());
+        assert_eq!(dest, data);
+    }
+
+    #[test]
     fn decompressor_decompress_to_buffer_into_vec_destination() {
         let data = b"hello world";
         let frame = crate::compress::encode_frame(data, false, 3).unwrap();

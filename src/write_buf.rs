@@ -10,12 +10,12 @@ use crate::error::Error;
 /// Mirrors the `WriteBuf` shape of the `zstd` crate, minus the raw-pointer
 /// protocol (pure Rust here): callers pass `&mut C` where `C: WriteBuf + ?Sized`.
 ///
-/// Implementations must keep `pos + bytes.len() <= capacity()` on every
-/// `write_bytes` call and copy the bytes there; the caller tracks the write
-/// position itself.
+/// Fixed-length destinations (slices, arrays) must keep `pos + bytes.len() <= capacity()`
+/// on every `write_bytes` call and copy the bytes there; `Vec<u8>` is growable and
+/// extends to hold the bytes instead. The caller tracks the write position itself.
 pub trait WriteBuf {
     /// The total number of bytes the destination can hold. `Vec<u8>` reports
-    /// `usize::MAX` (unbounded).
+    /// `usize::MAX` (unbounded); fixed-length destinations report their length.
     fn capacity(&self) -> usize;
     /// Writes `bytes` starting at byte `pos`.
     ///
@@ -28,9 +28,9 @@ pub trait WriteBuf {
 /// A growable destination buffer for zstd output where the final size is not
 /// known up front (e.g. `Vec<u8>`).
 ///
-/// This is distinct from the fixed-length [`WriteBuf`]: a fixed destination is
-/// capped by its length, while this trait appends bytes and extends the buffer
-/// as needed.
+/// Appends bytes and extends the buffer as needed. For `Vec<u8>` this matches
+/// the growable [`WriteBuf`] impl (which reports unbounded capacity and
+/// extends); the trait is kept for callers that want append/len/drain semantics.
 pub trait GrowableWriteBuf {
     /// The current usable length of the destination.
     fn len(&self) -> usize;
@@ -91,17 +91,24 @@ impl<const N: usize> WriteBuf for [u8; N] {
 }
 
 impl WriteBuf for Vec<u8> {
-    /// `Vec<u8>` is treated as a fixed-size destination bounded by its
-    /// length, like a slice; use `[u8]` semantics, not an unbounded buffer.
+    /// `Vec<u8>` is growable: capacity is unbounded and writes extend it.
+    /// Mirrors zstd-rs (`Vec<u8>` `WriteBuf`: capacity is `capacity()` of the vec,
+    /// bytes are initialized by `filled_until`/`set_len`); in pure Rust we grow
+    /// instead and truncate to the furthest written byte, matching zstd-rs's
+    /// `set_len` semantics (the length ends up equal to the returned byte count).
     fn capacity(&self) -> usize {
-        self.len()
+        usize::MAX
     }
 
     fn write_bytes(&mut self, pos: usize, bytes: &[u8]) -> Result<(), Error> {
-        if pos + bytes.len() > self.len() {
-            return Err(Error::DestinationTooSmall);
+        let end = pos
+            .checked_add(bytes.len())
+            .ok_or(Error::DestinationTooSmall)?;
+        if end > self.len() {
+            self.resize(end, 0u8);
         }
-        self[pos..pos + bytes.len()].copy_from_slice(bytes);
+        self[pos..end].copy_from_slice(bytes);
+        self.truncate(end);
         Ok(())
     }
 }
@@ -129,13 +136,19 @@ mod tests {
     }
 
     #[test]
-    fn vec_write_bytes_writes_in_place_and_bounds() {
-        let mut v = vec![0u8; 6];
+    fn vec_write_bytes_grows_and_truncates_to_furthest_position() {
+        let mut v = Vec::new();
         WriteBuf::write_bytes(&mut v, 0, b"ab").unwrap();
         WriteBuf::write_bytes(&mut v, 2, b"cd").unwrap();
         assert_eq!(&v[..4], b"abcd");
-        assert!(WriteBuf::write_bytes(&mut v, 0, b"abcdefg").is_err());
-        assert!(WriteBuf::write_bytes(&mut v, 5, b"xy").is_err());
+        assert_eq!(WriteBuf::capacity(&v), usize::MAX);
+        // writes past the current length extend the vec
+        assert!(WriteBuf::write_bytes(&mut v, 0, b"abcdefg").is_ok());
+        assert_eq!(&v, b"abcdefg");
+        // pre-sized destinations truncate trailing zeros down to the written end
+        let mut v = vec![0u8; 8];
+        WriteBuf::write_bytes(&mut v, 0, b"ab").unwrap();
+        assert_eq!(&v, b"ab");
     }
 }
 

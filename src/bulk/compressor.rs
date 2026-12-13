@@ -95,6 +95,11 @@ impl<'a> Compressor<'a> {
 
     /// Changes the compression level used by this compressor.
     ///
+    /// *This will clear any dictionary previously registered.*
+    ///
+    /// If you want to keep the existing dictionary, you will need to pass it again to
+    /// `Self::set_dictionary` instead of using this method.
+    ///
     /// # Errors
     ///
     /// Returns an error if the level is outside the accepted range
@@ -102,6 +107,7 @@ impl<'a> Compressor<'a> {
     pub fn set_compression_level(&mut self, level: i32) -> io::Result<()> {
         validate_level(level)?;
         self.level = level;
+        self.dictionary = None;
         Ok(())
     }
 
@@ -283,5 +289,20 @@ mod tests {
         let mut c2 = Compressor::new(3).unwrap(); // default (no override)
         let b = c2.compress(&vec![0x42u8; 40_000]).unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn set_compression_level_clears_dictionary() {
+        let bytes = crate::dict::valid_full_dict(
+            0x1234_5678,
+            b"some full-dictionary content shared by the data",
+        );
+        let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
+        let mut c = Compressor::with_prepared_dictionary(&dict).unwrap();
+        c.set_compression_level(5).unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let r = &frame[4..];
+        let (header, _) = parse_header(r).unwrap();
+        assert!(header.dict_id.is_none());
     }
 }

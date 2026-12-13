@@ -8,6 +8,7 @@
 //! splitmix64 seed 0x5EED), level 3, `window_log` 13 — small window so
 //! cross-block repcodes clamp against the next block's maxRep.
 
+use rand_xoshiro::rand_core::{Rng, SeedableRng};
 use rustdz::bulk::Decompressor;
 use rustdz::bulk::decompress;
 
@@ -17,20 +18,12 @@ const FIXTURE: &[u8] = include_bytes!(concat!(
     "/tests/data/parity/multi-block-l3-w13.zst"
 ));
 
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 fn fill_deterministic(n: usize, block_size: usize) -> Vec<u8> {
-    let mut state = 0x5EED_u64;
+    let mut rng = rand_xoshiro::SplitMix64::seed_from_u64(0x5EED);
     let mut block = [0u8; 4096];
     let mut i = 0;
     while i < 4096 {
-        let v = splitmix64(&mut state);
+        let v = rng.next_u64();
         block[i..i + 8].copy_from_slice(&v.to_le_bytes());
         i += 8;
     }

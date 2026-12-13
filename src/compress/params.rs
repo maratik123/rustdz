@@ -3,7 +3,9 @@
 //! `ZSTD_adjustCParams_internal` + `ZSTD_clampCParams`).
 
 use crate::DEFAULT_COMPRESSION_LEVEL;
+use crate::common::highbit32;
 use crate::error::Error;
+use crate::parameters::validate_level;
 
 /// Compression strategies, matching the C reference `ZSTD_strategy` order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -324,11 +326,6 @@ impl Strategy {
     }
 }
 
-const fn highbit32(val: u32) -> u32 {
-    // C: 31 - leading zeros = floor(log2(val)); val must be non-zero.
-    val.ilog2()
-}
-
 fn cycle_log(hash_log: u32, strategy: Strategy) -> u32 {
     let bt_scale = u32::from(strategy.order() >= Strategy::BtLazy2.order());
     hash_log - bt_scale
@@ -432,9 +429,7 @@ fn params_for_level_and_size(
     src_size: u64,
     window_log_override: u32,
 ) -> Result<CParams, Error> {
-    if !crate::compression_level_range().contains(&level) {
-        return Err(Error::InvalidLevel(level));
-    }
+    validate_level(level)?;
 
     // Resize rows to the "effective" source size as in the C reference.
     let r_size = if src_size == 0 {

@@ -8,6 +8,7 @@
 //! chain table. It returns sequences carrying the raw C `offBase` values
 //! (1..3 for repcodes, `offset + 3` for plain offsets).
 
+use crate::common::{count_match_simple, read_le32, read_le64};
 use crate::error::Error;
 
 use super::block::encode_compressed_body;
@@ -17,27 +18,6 @@ use super::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
-
-fn read_le64(data: &[u8], idx: usize) -> u64 {
-    let bytes = data.get(idx..idx + 8).unwrap_or(&[0, 0, 0, 0, 0, 0, 0, 0]);
-    u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
-}
-
-fn read_le32(data: &[u8], idx: usize) -> u32 {
-    let bytes = data.get(idx..idx + 4).unwrap_or(&[0, 0, 0, 0]);
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-}
-
-/// Number of bytes of match at `ins` starting at `match_pos`, capped at `iend`.
-const fn count_match(data: &[u8], ins: usize, match_pos: usize, iend: usize) -> usize {
-    let mut n = 0usize;
-    while ins + n < iend && match_pos + n < data.len() && data[ins + n] == data[match_pos + n] {
-        n += 1;
-    }
-    n
-}
 
 fn hash_long(data: &[u8], index: usize, hlog: u32) -> usize {
     usize::try_from(hash_ptr(&data[index..], hlog, 8)).unwrap_or(0)
@@ -149,7 +129,7 @@ impl DoubleFastState<'_> {
             && self.offset_2 > 0
             && read_le32(self.data, ip) == read_le32(self.data, ip - self.offset_2 as usize)
         {
-            let r_length = count_match(
+            let r_length = count_match_simple(
                 self.data,
                 ip + 4,
                 ip + 4 - self.offset_2 as usize,
@@ -258,8 +238,12 @@ pub(crate) fn double_fast_sequences(
             if state.offset_1 > 0
                 && read_le32(data, ip + 1 - state.offset_1 as usize) == read_le32(data, ip + 1)
             {
-                let m_length =
-                    count_match(data, ip + 1 + 4, ip + 1 + 4 - state.offset_1 as usize, iend) + 4;
+                let m_length = count_match_simple(
+                    data,
+                    ip + 1 + 4,
+                    ip + 1 + 4 - state.offset_1 as usize,
+                    iend,
+                ) + 4;
                 ip += 1;
                 state.store_seq(&mut sequences, &mut literals, ip, 1, m_length)?; // REPCODE1_TO_OFFBASE = 1
                 state.anchor = ip + m_length;
@@ -273,7 +257,7 @@ pub(crate) fn double_fast_sequences(
 
             // First matchFound: prefix long match (uses dummy address if long_idx0 < prefix_start)
             if long_idx0 > prefix_start && read_le64(data, long_idx0) == read_le64(data, ip) {
-                let mut m_length = count_match(data, ip + 8, long_idx0 + 8, iend) + 8;
+                let mut m_length = count_match_simple(data, ip + 8, long_idx0 + 8, iend) + 8;
                 let offset = u32::try_from(ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
                 while ip > state.anchor
                     && long_idx0 > prefix_start
@@ -307,12 +291,12 @@ pub(crate) fn double_fast_sequences(
             // Second matchFound: prefix short match
             if small_idx0 > prefix_start && read_le32(data, small_idx0) == read_le32(data, ip) {
                 // short match found; check long match at +1
-                let mut m_length = count_match(data, ip + 4, small_idx0 + 4, iend) + 4;
+                let mut m_length = count_match_simple(data, ip + 4, small_idx0 + 4, iend) + 4;
                 let mut offset = u32::try_from(ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
                 let mut match_pos = small_idx0;
 
                 if idx_l1 > prefix_start && read_le64(data, idx_l1) == read_le64(data, ip1) {
-                    let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, iend) + 8;
+                    let l1_len = count_match_simple(data, ip1 + 8, idx_l1 + 8, iend) + 8;
                     if l1_len > m_length {
                         ip = ip1;
                         m_length = l1_len;

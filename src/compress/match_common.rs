@@ -2,8 +2,8 @@
 //! (greedy / lazy / lazy2 / btlazy2): the initial repcode fixup, the repcode
 //! first-match probe, the sequence store, and the immediate repcode drain.
 
-use super::greedy::{count_match, read_le32};
 use super::sequences::CompressSeq;
+use crate::common::{count_match, read_le32};
 use crate::error::Error;
 
 /// Initial noDict repcode fixup before the match loop (ip starts at 1).

@@ -1,5 +1,6 @@
 //! FSE/tANS table building and bitstream encoding (Phase 3, subtask 3.1.3b).
 
+use crate::common::highbit32;
 use crate::error::Error;
 use std::mem::size_of;
 
@@ -13,11 +14,6 @@ const FSE_DEFAULT_TABLELOG: u8 = 11;
 /// Mirrors C `FSE_TABLESTEP`.
 const fn fse_table_step(table_size: u32) -> u32 {
     (table_size >> 1) + (table_size >> 3) + 3
-}
-
-/// Mirrors C `ZSTD_highbit32` (returns 0 for input 0).
-pub(crate) const fn highbit32(val: u32) -> u32 {
-    if val == 0 { 0 } else { val.ilog2() }
 }
 
 /// Mirrors C `FSE_minTableLog`.

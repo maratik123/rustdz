@@ -37,6 +37,8 @@
 
 #![deny(missing_docs)]
 
+mod common;
+
 pub mod error;
 pub mod write_buf;
 

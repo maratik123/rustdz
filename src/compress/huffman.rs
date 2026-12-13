@@ -4,6 +4,7 @@
 //! `HUF_setMaxHeight` / `HUF_buildCTableFromTree`
 //! (`zstd-rs/zstd-safe/zstd-sys/zstd/lib/compress/huf_compress.c`).
 
+use crate::common::highbit32;
 use crate::compress::fse::{
     build_c_table, compress_using_c_table, normalize_count, optimal_table_log, write_ncount_body,
 };
@@ -30,11 +31,6 @@ const FAKE_BARRIER_COUNT: u32 = 1 << 31;
 const BARRIER_COUNT: u32 = 1 << 30;
 /// Number of nodes in the tree arrays (`2 * (HUF_SYMBOLVALUE_MAX + 1)`) plus the fake barrier entry slot.
 const TABLE_NODES: usize = 2 * 256 + 1;
-
-/// Highest set bit position (C: `ZSTD_highbit32`). Input is non-zero by caller invariant.
-const fn highbit32(val: u32) -> u32 {
-    val.ilog2()
-}
 
 /// Bucket index for a count (C: `HUF_getIndex`).
 fn get_index(count: u32) -> usize {

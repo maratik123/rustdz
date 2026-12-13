@@ -25,6 +25,7 @@
     reason = "block positions and lengths are < 2^24 (128 KiB blocks)"
 )]
 
+use crate::common::highbit32;
 use crate::decompress::sequences::{LL_BITS, ML_BITS};
 
 use super::sequences::{llcode, mlcode};
@@ -48,11 +49,6 @@ const PREDEF_THRESHOLD: usize = 8;
 
 /// Mirrors `repStartValue`.
 pub(crate) const REP_START: [u32; 3] = [1, 4, 8];
-
-/// Mirrors `ZSTD_highbit32` (0 for value 0).
-pub(crate) const fn highbit32(val: u32) -> u32 {
-    if val == 0 { 0 } else { val.ilog2() }
-}
 
 /// Mirrors `ZSTD_bitWeight` (opt == 0 -> approximate bit accuracy).
 const fn bit_weight(stat: u32) -> u32 {

@@ -16,7 +16,7 @@
 use crate::error::Error;
 
 use super::greedy::{
-    K_SEARCH_STRENGTH, REP_START_1, REP_START_2, count_match, offbase_is_offset, offbase_to_offset,
+    K_SEARCH_STRENGTH, REP_START_1, REP_START_2, offbase_is_offset, offbase_to_offset,
 };
 use super::hash_table::hash_ptr;
 use super::match_common::{
@@ -24,6 +24,7 @@ use super::match_common::{
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
+use crate::common::{count_match, highbit32};
 
 /// Mirrors C `OFFSET_TO_OFFBASE`: plain offsets are stored as `offset + 3`.
 const fn offset_to_offbase(offset: u32) -> u32 {
@@ -33,11 +34,6 @@ const fn offset_to_offbase(offset: u32) -> u32 {
 /// Mirrors C `ZSTD_DUBT_UNSORTED_MARK` (for the btlazy2 strategy, the unsorted
 /// mark is encoded as `1`).
 const ZSTD_DUBT_UNSORTED_MARK: u32 = 1;
-
-/// Mirrors C `ZSTD_highbit32` (`val != 0` guaranteed by callers; we treat 0 as 0).
-const fn highbit32(val: u32) -> u32 {
-    if val == 0 { 0 } else { val.ilog2() }
-}
 
 /// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.
 fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> i32 {

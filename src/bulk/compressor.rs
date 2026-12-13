@@ -8,6 +8,7 @@ use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary};
 use crate::error::Error;
+use crate::parameters::validate_level;
 
 /// A bulk compressor.
 #[expect(
@@ -203,7 +204,11 @@ impl<'a> Compressor<'a> {
         Ok(())
     }
 
-    fn settings_for(&self, source_len: u64) -> FrameSettings<'a> {
+    fn settings_for(
+        &self,
+        source_len: u64,
+        dictionary: Option<DictState<'a>>,
+    ) -> FrameSettings<'a> {
         FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: Some(self.magicbytes),
@@ -212,12 +217,20 @@ impl<'a> Compressor<'a> {
             } else {
                 None
             },
-            dictionary: self.dictionary.clone(),
+            dictionary,
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
         }
+    }
+
+    fn settings_for_self(&self, source_len: u64) -> FrameSettings<'a> {
+        self.settings_for(source_len, self.dictionary.clone())
+    }
+
+    fn settings_for_prefix(&self, source_len: u64, prefix: &'a [u8]) -> FrameSettings<'a> {
+        self.settings_for(source_len, Some(DictState::RawBorrowed(prefix)))
     }
 
     /// Compresses a block of data and returns the compressed result.
@@ -236,7 +249,7 @@ impl<'a> Compressor<'a> {
             self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
-            &self.settings_for(data.len() as u64),
+            &self.settings_for_self(data.len() as u64),
         )
     }
 
@@ -259,7 +272,7 @@ impl<'a> Compressor<'a> {
             self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
-            &self.settings_for(source.len() as u64),
+            &self.settings_for_self(source.len() as u64),
             destination,
         )
     }
@@ -282,27 +295,13 @@ impl<'a> Compressor<'a> {
         prefix: &[u8],
     ) -> Result<usize, Error> {
         self.check_pledged_size(source.len() as u64)?;
-        let data_len = source.len() as u64;
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(self.magicbytes),
-            content_size: if self.include_contentsize {
-                Some(self.pledged_src_size.unwrap_or(data_len))
-            } else {
-                None
-            },
-            dictionary: Some(DictState::RawBorrowed(prefix)),
-            include_dictid: self.include_dictid,
-            enable_ldm: self.enable_ldm,
-            target_cblock_size: self.target_cblock_size,
-            strategy: self.strategy,
-        };
+        let source_len = source.len() as u64;
         encode_frame_into_buf(
             source,
             self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
-            &settings,
+            &self.settings_for_prefix(source_len, prefix),
             destination,
         )
     }
@@ -318,26 +317,12 @@ impl<'a> Compressor<'a> {
     pub fn compress_with_prefix(&mut self, data: &[u8], prefix: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_pledged_size(data.len() as u64)?;
         let data_len = data.len() as u64;
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(self.magicbytes),
-            content_size: if self.include_contentsize {
-                Some(self.pledged_src_size.unwrap_or(data_len))
-            } else {
-                None
-            },
-            dictionary: Some(DictState::RawBorrowed(prefix)),
-            include_dictid: self.include_dictid,
-            enable_ldm: self.enable_ldm,
-            target_cblock_size: self.target_cblock_size,
-            strategy: self.strategy,
-        };
         encode_frame_with_settings(
             data,
             self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
-            &settings,
+            &self.settings_for_prefix(data_len, prefix),
         )
     }
 
@@ -506,13 +491,6 @@ fn validate_raw_dict(dictionary: &[u8]) -> Result<(), Error> {
     // Reuse the encoder-dict validation path: raw content is accepted, a
     // corrupt full-dict header is rejected.
     EncoderDictionary::try_new(dictionary, 0)?;
-    Ok(())
-}
-
-fn validate_level(level: i32) -> Result<(), Error> {
-    if !crate::compression_level_range().contains(&level) {
-        return Err(Error::InvalidLevel(level));
-    }
     Ok(())
 }
 

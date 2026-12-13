@@ -20,9 +20,10 @@
     reason = "block positions and lens are < 2^24 (128 KiB blocks)"
 )]
 
-use super::greedy::{REP_NUM, count_match, offset_to_offbase, read_le32};
+use super::greedy::{REP_NUM, offset_to_offbase};
 use super::hash_table::hash_ptr;
 use super::params::CParams;
+use crate::common::{count_match, read_le32};
 
 /// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
 const WINDOW_START_INDEX: usize = 2;
@@ -73,6 +74,67 @@ pub(crate) struct BtOptFinder {
     next_to_update3: usize, // C referential, HC3 table fill cursor
 }
 
+/// Per-iteration state for the byte-comparison step shared by the two
+/// binary-tree search loops.
+struct StepContext<'a> {
+    data: &'a [u8],
+    ip_idx: usize,
+    match_idx: usize,
+    match_index: usize,
+    match_length: usize,
+    next_ptr: usize,
+    bt_low: usize,
+    smaller_ptr: usize,
+    larger_ptr: usize,
+}
+
+/// Shared result of the byte-level step: either the loop must continue
+/// (advanced pointers and next match slot) or it must break (dummy-slot match).
+enum ByteStep {
+    Smaller {
+        match_index: usize,
+    },
+    Larger {
+        match_index: usize,
+    },
+    /// `true` = smaller dummy, `false` = larger dummy.
+    Break(bool),
+}
+
+/// Mirrors the byte-comparison block of the two binary-tree search loops:
+/// stores `match_index` into the chain table at the smaller/larger slot and
+/// advances the matching pointer (or reports the dummy break). Caller sets the
+/// `common_smaller`/`common_larger` tracking and the dummy flag.
+fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteStep {
+    let byte_ip = ctx
+        .data
+        .get(ctx.ip_idx + ctx.match_length)
+        .copied()
+        .unwrap_or(0);
+    let byte_match = ctx
+        .data
+        .get(ctx.match_idx + ctx.match_length)
+        .copied()
+        .unwrap_or(0);
+    if byte_match < byte_ip {
+        chain_table[ctx.smaller_ptr] = ctx.match_index as u32;
+        if ctx.match_index <= ctx.bt_low {
+            return ByteStep::Break(true);
+        }
+        ctx.smaller_ptr = ctx.next_ptr + 1;
+        let match_index = chain_table[ctx.next_ptr + 1] as usize;
+        ByteStep::Smaller { match_index }
+    } else {
+        chain_table[ctx.larger_ptr] = ctx.match_index as u32;
+        if ctx.match_index <= ctx.bt_low {
+            return ByteStep::Break(false);
+        }
+        ctx.larger_ptr = ctx.next_ptr;
+        let match_index = chain_table[ctx.next_ptr] as usize;
+        ByteStep::Larger { match_index }
+    }
+}
+
 impl BtOptFinder {
     pub(crate) fn new(params: &CParams) -> Self {
         let hash_table = vec![0u32; 1usize << params.hash_log];
@@ -111,6 +173,23 @@ impl BtOptFinder {
 
     const fn bt_mask(&self) -> usize {
         (1usize << (self.chain_log - 1)) - 1
+    }
+
+    /// Writes 0 into the trailing smaller/larger chain slots that were not
+    /// marked as dummy (mirrors the `if (!smallerDummy) chainTable[smallerPtr] = 0` pair).
+    fn zero_chain_tail(
+        &mut self,
+        smaller_ptr: usize,
+        larger_ptr: usize,
+        smaller_dummy: bool,
+        larger_dummy: bool,
+    ) {
+        if !smaller_dummy {
+            self.chain_table[smaller_ptr] = 0;
+        }
+        if !larger_dummy {
+            self.chain_table[larger_ptr] = 0;
+        }
     }
 
     /// Mirrors C `ZSTD_insertBt1` for the noDict case. `pos_c` is the position
@@ -170,37 +249,40 @@ impl BtOptFinder {
                 break;
             }
 
-            let byte_ip = data.get(data_idx + match_length).copied().unwrap_or(0);
-            let byte_match = data.get(match_idx + match_length).copied().unwrap_or(0);
-            if byte_match < byte_ip {
-                // match smaller than current
-                self.chain_table[smaller_ptr] = match_index as u32;
-                common_smaller = match_length;
-                if match_index <= bt_low {
-                    smaller_dummy = true;
+            let mut ctx = StepContext {
+                data,
+                ip_idx: data_idx,
+                match_idx,
+                match_index,
+                match_length,
+                next_ptr,
+                bt_low,
+                smaller_ptr,
+                larger_ptr,
+            };
+            match tree_byte_step(&mut self.chain_table, &mut ctx) {
+                ByteStep::Smaller { match_index: mi } => {
+                    common_smaller = match_length;
+                    smaller_ptr = ctx.smaller_ptr;
+                    match_index = mi;
+                }
+                ByteStep::Larger { match_index: mi } => {
+                    common_larger = match_length;
+                    larger_ptr = ctx.larger_ptr;
+                    match_index = mi;
+                }
+                ByteStep::Break(smaller) => {
+                    if smaller {
+                        smaller_dummy = true;
+                    } else {
+                        larger_dummy = true;
+                    }
                     break;
                 }
-                smaller_ptr = next_ptr + 1;
-                match_index = self.chain_table[next_ptr + 1] as usize;
-            } else {
-                // match larger than current
-                self.chain_table[larger_ptr] = match_index as u32;
-                common_larger = match_length;
-                if match_index <= bt_low {
-                    larger_dummy = true;
-                    break;
-                }
-                larger_ptr = next_ptr;
-                match_index = self.chain_table[next_ptr] as usize;
             }
         }
 
-        if !smaller_dummy {
-            self.chain_table[smaller_ptr] = 0;
-        }
-        if !larger_dummy {
-            self.chain_table[larger_ptr] = 0;
-        }
+        self.zero_chain_tail(smaller_ptr, larger_ptr, smaller_dummy, larger_dummy);
 
         let positions = if best_length > 384 {
             192usize.min(best_length - 384)
@@ -374,37 +456,40 @@ impl BtOptFinder {
                 }
             }
 
-            let byte_ip = data.get(ip_idx + match_length).copied().unwrap_or(0);
-            let byte_match = data.get(match_idx + match_length).copied().unwrap_or(0);
-            if byte_match < byte_ip {
-                // match smaller than current
-                self.chain_table[smaller_ptr] = match_index as u32;
-                common_smaller = match_length;
-                if match_index <= bt_low {
-                    smaller_dummy = true;
+            let mut ctx = StepContext {
+                data,
+                ip_idx,
+                match_idx,
+                match_index,
+                match_length,
+                next_ptr,
+                bt_low,
+                smaller_ptr,
+                larger_ptr,
+            };
+            match tree_byte_step(&mut self.chain_table, &mut ctx) {
+                ByteStep::Smaller { match_index: mi } => {
+                    common_smaller = match_length;
+                    smaller_ptr = ctx.smaller_ptr;
+                    match_index = mi;
+                }
+                ByteStep::Larger { match_index: mi } => {
+                    common_larger = match_length;
+                    larger_ptr = ctx.larger_ptr;
+                    match_index = mi;
+                }
+                ByteStep::Break(smaller) => {
+                    if smaller {
+                        smaller_dummy = true;
+                    } else {
+                        larger_dummy = true;
+                    }
                     break;
                 }
-                smaller_ptr = next_ptr + 1;
-                match_index = self.chain_table[next_ptr + 1] as usize;
-            } else {
-                // match larger than current
-                self.chain_table[larger_ptr] = match_index as u32;
-                common_larger = match_length;
-                if match_index <= bt_low {
-                    larger_dummy = true;
-                    break;
-                }
-                larger_ptr = next_ptr;
-                match_index = self.chain_table[next_ptr] as usize;
             }
         }
 
-        if !smaller_dummy {
-            self.chain_table[smaller_ptr] = 0;
-        }
-        if !larger_dummy {
-            self.chain_table[larger_ptr] = 0;
-        }
+        self.zero_chain_tail(smaller_ptr, larger_ptr, smaller_dummy, larger_dummy);
 
         self.next_to_update = match_end_idx
             .saturating_sub(8)

@@ -1,18 +1,6 @@
 //! Hash tables for match finding (Phase 3, scaffold).
 
-/// Read the first 4 bytes of `data` as LE u32; short/missing data reads as zero.
-fn read_le32(data: &[u8]) -> u32 {
-    let bytes = data.get(0..4).unwrap_or(&[0, 0, 0, 0]);
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-}
-
-/// Read the first 8 bytes of `data` as LE u64; short/missing data reads as zero.
-fn read_le64(data: &[u8]) -> u64 {
-    let bytes = data.get(0..8).unwrap_or(&[0; 8]);
-    let mut arr = [0u8; 8];
-    arr.copy_from_slice(bytes);
-    u64::from_le_bytes(arr)
-}
+use crate::common::{read_le32, read_le64};
 
 // Scaffold: result is at most `h_bits` wide (h_bits clamped to <= 32), so the
 // u64 -> u32 cast is never truncating.
@@ -25,28 +13,28 @@ pub(crate) fn hash_ptr(data: &[u8], h_bits: u32, mls: u32) -> u32 {
     let value: u64 = match mls {
         3 => {
             // C reference: ZSTD_hash3Ptr -> ZSTD_hash3(u, h, 0) — U32 arithmetic
-            let u = read_le32(data);
+            let u = read_le32(data, 0);
             u64::from(u.wrapping_shl(32 - 24).wrapping_mul(506_832_829) >> (32 - bits))
         }
         5 => {
-            let u = read_le64(data);
+            let u = read_le64(data, 0);
             (u << (64 - 40)).wrapping_mul(889_523_592_379) >> (64 - bits)
         }
         6 => {
-            let u = read_le64(data);
+            let u = read_le64(data, 0);
             (u << (64 - 48)).wrapping_mul(227_718_039_650_203) >> (64 - bits)
         }
         7 => {
-            let u = read_le64(data);
+            let u = read_le64(data, 0);
             (u << (64 - 56)).wrapping_mul(58_295_818_150_454_627) >> (64 - bits)
         }
         8 => {
-            let u = read_le64(data);
+            let u = read_le64(data, 0);
             u.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits)
         }
         _ => {
             // C reference: ZSTD_hash4Ptr -> ZSTD_hash4(u, h, 0)
-            let u = read_le32(data);
+            let u = read_le32(data, 0);
             u64::from(u.wrapping_mul(2_654_435_761) >> (32 - bits))
         }
     };

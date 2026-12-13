@@ -482,13 +482,9 @@ pub fn from_continuous(
 
 // --- Dictionary content + assembly (Phase 4.1.3.3) ---
 
+use crate::common::highbit32;
 use crate::compress::hash_table::hash_ptr;
 use xxhash_rust::xxh64::xxh64;
-
-/// Mirrors C `ZSTD_highbit32` (0 for value 0).
-const fn highbit32(val: u32) -> u32 {
-    if val == 0 { 0 } else { val.ilog2() }
-}
 
 // C `zdict.h`: ZDICT_DICTSIZE_MIN / ZDICT_CONTENTSIZE_MIN / MINRATIO.
 const ZDICT_DICTSIZE_MIN: usize = 256;

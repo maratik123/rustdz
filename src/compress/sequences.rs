@@ -5,8 +5,9 @@
 //! `ZSTD_buildCTable` / `ZSTD_encodeSequences_body` (`MEM_64bits`, no
 //! long-offset splits).
 
+use crate::common::highbit32;
 use crate::compress::fse::{
-    BitCStream, CState, CTable, bit_cost, build_c_table, encode_symbol, flush_c_state, highbit32,
+    BitCStream, CState, CTable, bit_cost, build_c_table, encode_symbol, flush_c_state,
     init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table,
     write_ncount_body,
 };

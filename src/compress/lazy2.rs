@@ -29,11 +29,7 @@ use super::match_common::{
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
-
-/// Mirrors C `ZSTD_highbit32` (val != 0 guaranteed by callers; we treat 0 as 0).
-const fn highbit32(val: u32) -> u32 {
-    if val == 0 { 0 } else { val.ilog2() }
-}
+use crate::common::highbit32;
 
 /// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.
 fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> Result<i32, Error> {

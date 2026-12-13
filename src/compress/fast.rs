@@ -5,6 +5,7 @@
 //! a chain table (chain size 0 for fast). It returns sequences carrying the raw
 //! C `offBase` values (1..3 for repcodes, `offset + 3` for plain offsets).
 
+use crate::common::{count_match_simple, read_le32};
 use crate::error::Error;
 
 use super::hash_table::hash_ptr;
@@ -13,21 +14,6 @@ use super::sequences::CompressSeq;
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 7; // 1 << (kSearchStrength - 1); kSearchStrength = 8
-
-fn read_le32(data: &[u8], idx: usize) -> u32 {
-    let bytes = data.get(idx..idx + 4).unwrap_or(&[0, 0, 0, 0]);
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-}
-
-/// Number of bytes of match at `ins` starting at `match_pos`, capped at `iend`.
-/// Equivalent to the C `ZSTD_count` (byte loops; same accounting).
-const fn count_match(data: &[u8], ins: usize, match_pos: usize, iend: usize) -> usize {
-    let mut n = 0usize;
-    while ins + n < iend && match_pos + n < data.len() && data[ins + n] == data[match_pos + n] {
-        n += 1;
-    }
-    n
-}
 
 fn hash_at(data: &[u8], index: usize, hlog: u32, mls: u32) -> u32 {
     hash_ptr(&data[index..], hlog, mls)
@@ -94,7 +80,7 @@ impl FastState<'_> {
             && read_le32(self.data, ip0)
                 == read_le32(self.data, ip0.saturating_sub(self.rep_offset2 as usize))
         {
-            let r_length = count_match(
+            let r_length = count_match_simple(
                 self.data,
                 ip0 + 4,
                 ip0 + 4 - self.rep_offset2 as usize,
@@ -216,7 +202,8 @@ pub(crate) fn fast_sequences(
                 let backward =
                     usize::from(match0_start >= 1 && data[ip0_start - 1] == data[match0_start - 1]);
                 let ip0_e = ip0_start - backward;
-                let total = backward + 4 + count_match(data, ip0_start + 4, match0_start + 4, iend);
+                let total =
+                    backward + 4 + count_match_simple(data, ip0_start + 4, match0_start + 4, iend);
                 let lit_len = ip0_e - state.anchor;
                 literals.extend_from_slice(&data[state.anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
@@ -229,7 +216,7 @@ pub(crate) fn fast_sequences(
                 // Write next hash table entry (it's already calculated).
                 state.table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
                 let anchor =
-                    ip0_start + 4 + count_match(data, ip0_start + 4, match0_start + 4, iend);
+                    ip0_start + 4 + count_match_simple(data, ip0_start + 4, match0_start + 4, iend);
                 state.anchor = anchor;
                 if anchor <= ilimit {
                     state.fill_positions(hlog, mls, iend, current0, anchor)?;
@@ -258,7 +245,7 @@ pub(crate) fn fast_sequences(
                     match0_e -= 1;
                 }
                 let backward = ip0 - ip0_e;
-                let total = backward + 4 + count_match(data, ip0 + 4, match_idx + 4, iend);
+                let total = backward + 4 + count_match_simple(data, ip0 + 4, match_idx + 4, iend);
                 let lit_len = ip0_e - state.anchor;
                 literals.extend_from_slice(&data[state.anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
@@ -313,7 +300,7 @@ pub(crate) fn fast_sequences(
                     match0_e -= 1;
                 }
                 let backward = ip0 - ip0_e;
-                let total = backward + 4 + count_match(data, ip0 + 4, match_idx + 4, iend);
+                let total = backward + 4 + count_match_simple(data, ip0 + 4, match_idx + 4, iend);
                 let lit_len = ip0_e - state.anchor;
                 literals.extend_from_slice(&data[state.anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;

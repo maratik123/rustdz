@@ -600,8 +600,8 @@ pub(crate) fn opt_ldm_process_match_candidate(
 }
 
 use super::btopt_price::Match;
-use super::greedy::count_match;
 use super::params::{CParams, Strategy};
+use crate::common::count_match;
 use crate::error::Error;
 
 // mirrors C `ZSTD_resolveEnableLdm` (`zstd_compress.c`).

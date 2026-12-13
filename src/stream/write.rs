@@ -6,7 +6,7 @@ use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
-use crate::parameters::{CParameter, DParameter, FrameFormat};
+use crate::parameters::{CParameter, DParameter, FrameFormat, validate_level};
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
@@ -265,13 +265,6 @@ impl<W: Write> Encoder<'static, W> {
             Some(DictState::RawOwned(prefix.as_ref().to_vec())),
         )
     }
-}
-
-fn validate_level(level: i32) -> Result<(), Error> {
-    if !crate::compression_level_range().contains(&level) {
-        return Err(Error::InvalidLevel(level));
-    }
-    Ok(())
 }
 
 fn new_state<W: Write>(

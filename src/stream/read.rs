@@ -5,11 +5,10 @@ use std::marker::PhantomData;
 
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::{FrameSettings, encode_frame_with_settings};
-use crate::compression_level_range;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
-use crate::parameters::{CParameter, DParameter};
+use crate::parameters::{CParameter, DParameter, validate_level};
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
@@ -19,13 +18,6 @@ const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
 
 fn validate_raw_dictionary(dictionary: &[u8]) -> Result<(), Error> {
     EncoderDictionary::try_new(dictionary, 0).map(|_| ())
-}
-
-fn validate_level(level: i32) -> Result<(), Error> {
-    if !compression_level_range().contains(&level) {
-        return Err(Error::InvalidLevel(level));
-    }
-    Ok(())
 }
 
 /// A decoder that decompresses input data from another `Read`.

@@ -5,6 +5,8 @@
 //! rustdz. zstd-rs gates this behind an `experimental` feature; rustdz keeps it always
 //! available (documented, not a behavior divergence).
 
+use crate::error::Error;
+
 /// Compression strategies, matching the C reference `ZSTD_strategy`. In zstd-rs this is
 /// exposed as the C FFI enum and gated behind `experimental`; rustdz exposes it
 /// unconditionally as a dedicated enum.
@@ -98,6 +100,14 @@ pub enum DParameter {
     /// Frame format toggle. Experimental (always available in rustdz; zstd-rs gates behind
     /// an `experimental` feature).
     Format(FrameFormat),
+}
+
+/// Validates that `level` is within the accepted compression level range.
+pub(crate) fn validate_level(level: i32) -> Result<(), Error> {
+    if !crate::compression_level_range().contains(&level) {
+        return Err(Error::InvalidLevel(level));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -12,20 +12,20 @@ use crate::compress::fse::{
 };
 use crate::error::Error;
 
-const ZSTD_REP_NUM: u32 = 3;
-const MINMATCH: u32 = 3;
-const LL_FSE_LOG: u32 = 9;
-const ML_FSE_LOG: u32 = 9;
-const OF_FSE_LOG: u32 = 8;
-const LL_DEFAULT_LOG: u32 = 6;
-const OF_DEFAULT_LOG: u32 = 5;
-const ML_DEFAULT_LOG: u32 = 6;
-const DEFAULTMAXOF: usize = 28;
-const LONGNBSEQ: usize = 0x7F00;
+pub(crate) const ZSTD_REP_NUM: u32 = 3;
+pub(crate) const MINMATCH: u32 = 3;
+pub(crate) const LL_FSE_LOG: u32 = 9;
+pub(crate) const ML_FSE_LOG: u32 = 9;
+pub(crate) const OF_FSE_LOG: u32 = 8;
+pub(crate) const LL_DEFAULT_LOG: u32 = 6;
+pub(crate) const OF_DEFAULT_LOG: u32 = 5;
+pub(crate) const ML_DEFAULT_LOG: u32 = 6;
+pub(crate) const DEFAULTMAXOF: usize = 28;
+pub(crate) const LONGNBSEQ: usize = 0x7F00;
 const STREAM_ACCUMULATOR_MIN: u32 = 57;
-const MAXLL: usize = 35;
-const MAXOF: usize = 31;
-const MAXML: usize = 52;
+pub(crate) const MAXLL: usize = 35;
+pub(crate) const MAXOF: usize = 31;
+pub(crate) const MAXML: usize = 52;
 const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
 
 /// LL (literals length) additional-bit counts (RFC 8878 §3.1.1.3.2.1.1).
@@ -244,7 +244,12 @@ fn entropy_cost(count: &[u32], max: usize, total: usize) -> usize {
 }
 
 /// Mirrors C `ZSTD_crossEntropyCost`.
-fn cross_entropy_cost(norm: &[i16], accuracy_log: u32, count: &[u32], max: usize) -> usize {
+pub(crate) fn cross_entropy_cost(
+    norm: &[i16],
+    accuracy_log: u32,
+    count: &[u32],
+    max: usize,
+) -> usize {
     let shift = 8 - accuracy_log;
     let mut cost = 0u64;
     for (&norm_s, &count_s) in norm.iter().zip(count.iter()).take(max + 1) {
@@ -262,7 +267,7 @@ fn cross_entropy_cost(norm: &[i16], accuracy_log: u32, count: &[u32], max: usize
 
 /// Mirrors C `ZSTD_fseBitCost`. Returns `Err` when the repeat table cannot
 /// represent the distribution (mirrors C GENERIC error).
-fn fse_bit_cost(ct: &CTable, count: &[u32], max: usize) -> Result<usize, Error> {
+pub(crate) fn fse_bit_cost(ct: &CTable, count: &[u32], max: usize) -> Result<usize, Error> {
     const K_ACCURACY_LOG: u32 = 8;
     if usize::from(ct.max_symbol_value) < max {
         return Err(Error::InvalidHuffmanTable);
@@ -299,7 +304,7 @@ fn n_count_cost(count: &[u32], max: usize, nb_seq: usize, fse_log: u32) -> Resul
 /// Mirrors C `HIST_countFast_wksp` (fast path): counts codes in `codes`,
 /// trims `maxSymbolValue` down to the highest present symbol, returns the
 /// counts [0..=max], the trimmed max, and the largest count (most frequent).
-fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, usize, usize) {
+pub(crate) fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, usize, usize) {
     let mut count = vec![0u32; max_symbol_value + 1];
     if codes.is_empty() {
         return (count, 0, 0);
@@ -320,7 +325,7 @@ fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, usize, usize
 
 /// Mirrors C `ZSTD_selectEncodingType`.
 #[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
-fn select_encoding_type(
+pub(crate) fn select_encoding_type(
     repeat_mode: &mut RepeatMode,
     count: &[u32],
     max: usize,
@@ -366,11 +371,13 @@ fn select_encoding_type(
         let repeat_cost = if *repeat_mode == RepeatMode::None {
             usize::MAX
         } else {
-            fse_bit_cost(prev_ctable, count, max).unwrap_or(usize::MAX)
+            let rc = fse_bit_cost(prev_ctable, count, max);
+            rc.unwrap_or(usize::MAX)
         };
         let n_count_cost_val = n_count_cost(count, max, nb_seq, fse_log)?;
         let compressed_cost =
             (n_count_cost_val << 3).saturating_add(entropy_cost(count, max, nb_seq));
+
         if basic_cost <= repeat_cost && basic_cost <= compressed_cost {
             *repeat_mode = RepeatMode::None;
             return Ok(SymbolEncodingType::Basic);
@@ -389,7 +396,7 @@ fn select_encoding_type(
 /// table description (1 byte for `set_rle`, 0 bytes for basic/repeat, the
 /// `NCount` header for `set_compressed`).
 #[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
-fn build_table(
+pub(crate) fn build_table(
     type_: SymbolEncodingType,
     count: &[u32],
     max: usize,
@@ -489,6 +496,7 @@ fn build_sequences_statistics(
 
     // Literal length
     let (count, max, most_frequent) = count_codes(ll_codes, MAXLL);
+
     let mut ll_repeat = prev.litlength_repeat_mode;
     let ll_type = select_encoding_type(
         &mut ll_repeat,

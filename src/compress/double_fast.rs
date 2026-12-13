@@ -13,7 +13,7 @@ use crate::error::Error;
 use super::block::encode_compressed_body;
 use super::hash_table::hash_ptr;
 use super::params::CParams;
-use super::sequences::{CompressSeq, resolve_off_codes};
+use super::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
@@ -183,6 +183,7 @@ pub(crate) fn double_fast_sequences(
     block_end: usize,
     params: &CParams,
     shared: &mut DoubleFastShared,
+    max_block_size: usize,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     if block_end <= block_start {
         return Ok((Vec::new(), Vec::new()));
@@ -385,6 +386,8 @@ pub(crate) fn double_fast_sequences(
         *params,
         &mut probe_body,
         None,
+        &FseEntropy::default(),
+        max_block_size,
     )
     .is_ok();
     if compressed {
@@ -416,7 +419,7 @@ mod tests {
     use crate::compress::block::{encode_compressed_body, max_block_size};
     use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
-    use crate::compress::sequences::CompressSeq;
+    use crate::compress::sequences::{CompressSeq, FseEntropy};
 
     /// Repeats a short plain-text signature so the matcher finds a plain
     /// match during the block.
@@ -451,7 +454,9 @@ mod tests {
         let data = repeat_data(n);
         let params = params_for_level_with_window(3, n, 13).unwrap();
         let mut shared = clamped_shared(&params, 5000, 3000);
-        let _ = super::double_fast_sequences(&data, 0, data.len(), &params, &mut shared).unwrap();
+        let _ =
+            super::double_fast_sequences(&data, 0, data.len(), &params, &mut shared, 131_072usize)
+                .unwrap();
         // After _cleanup rotation: saved1 (5000) must have been rotated into
         // saved2, replacing the clamped offset_2 (3000).
         assert_eq!(shared.offset_saved1, 5000, "saved offset_1 must survive");
@@ -473,7 +478,8 @@ mod tests {
         let mut shared = clamped_shared(&params, 5000, 3000);
         // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
         // finds a match (this block is raw-fallback-safe: we don't care about compression).
-        let _ = super::double_fast_sequences(&data, 0, 4096, &params, &mut shared).unwrap();
+        let _ = super::double_fast_sequences(&data, 0, 4096, &params, &mut shared, 131_072usize)
+            .unwrap();
         assert!(
             shared.offset_saved1 > 0,
             "block 1 must have saved its clamped offset_1 (test scenario invalid)"
@@ -483,8 +489,15 @@ mod tests {
         shared.offset_1 = 0;
         shared.offset_2 = 0;
         let mut block2_shared = shared;
-        let _ =
-            super::double_fast_sequences(&data, 4096, 8192, &params, &mut block2_shared).unwrap();
+        let _ = super::double_fast_sequences(
+            &data,
+            4096,
+            8192,
+            &params,
+            &mut block2_shared,
+            131_072usize,
+        )
+        .unwrap();
         assert_eq!(
             block2_shared.offset_saved1, 0,
             "previous block\'s saved offset must not leak into block 2's init"
@@ -558,7 +571,7 @@ mod tests {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();
-        let block_size_max = max_block_size(&params);
+        let block_size_max = max_block_size(&params, 131_072usize);
         let strategy_order = params.strategy.order();
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
@@ -570,8 +583,15 @@ mod tests {
             let rest = &data[base..];
             let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
             let block_end = base + block_size;
-            let (literals, sequences) =
-                super::double_fast_sequences(&data, base, block_end, &params, &mut shared).unwrap();
+            let (literals, sequences) = super::double_fast_sequences(
+                &data,
+                base,
+                block_end,
+                &params,
+                &mut shared,
+                block_size_max,
+            )
+            .unwrap();
             let mut body = Vec::new();
             let (savings_delta, compressed) = match encode_compressed_body(
                 &data[base..block_end],
@@ -580,6 +600,8 @@ mod tests {
                 params,
                 &mut body,
                 None,
+                &FseEntropy::default(),
+                block_size_max,
             ) {
                 Ok(section) => (
                     block_size.cast_signed() - (section.size.cast_signed() + 3),
@@ -650,7 +672,7 @@ mod tests {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();
-        let block_size_max = max_block_size(&params);
+        let block_size_max = max_block_size(&params, 131_072usize);
         let strategy_order = params.strategy.order();
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
@@ -664,8 +686,15 @@ mod tests {
             let rest = &data[base..];
             let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
             let block_end = base + block_size;
-            let (literals, sequences) =
-                super::double_fast_sequences(&data, base, block_end, &params, &mut shared).unwrap();
+            let (literals, sequences) = super::double_fast_sequences(
+                &data,
+                base,
+                block_end,
+                &params,
+                &mut shared,
+                block_size_max,
+            )
+            .unwrap();
             let mut body = Vec::new();
             // Mirrors the real frame flow: on an encoding failure the real encoder
             // falls back to a raw block, which carries the literal bytes unchanged and
@@ -678,6 +707,8 @@ mod tests {
                 params,
                 &mut body,
                 None,
+                &FseEntropy::default(),
+                block_size_max,
             ) {
                 Ok(section) => (
                     block_size.cast_signed() - (section.size.cast_signed() + 3),
@@ -741,7 +772,7 @@ mod tests {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();
-        let block_size_max = max_block_size(&params);
+        let block_size_max = max_block_size(&params, 131_072usize);
         let strategy_order = params.strategy.order();
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
@@ -752,8 +783,15 @@ mod tests {
             let rest = &data[base..];
             let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
             let block_end = base + block_size;
-            let (literals, sequences) =
-                super::double_fast_sequences(&data, base, block_end, &params, &mut shared).unwrap();
+            let (literals, sequences) = super::double_fast_sequences(
+                &data,
+                base,
+                block_end,
+                &params,
+                &mut shared,
+                block_size_max,
+            )
+            .unwrap();
             let mut body = Vec::new();
             let compressed = encode_compressed_body(
                 &data[base..block_end],
@@ -762,6 +800,8 @@ mod tests {
                 params,
                 &mut body,
                 None,
+                &FseEntropy::default(),
+                block_size_max,
             )
             .is_ok();
             assert_eq!(
@@ -818,7 +858,8 @@ mod tests_orig {
         let params = params_for_level_with_window(3, n, 17).unwrap();
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
         let (lit, seq) =
-            super::double_fast_sequences(&buf, 0, buf.len(), &params, &mut shared).unwrap();
+            super::double_fast_sequences(&buf, 0, buf.len(), &params, &mut shared, 131_072usize)
+                .unwrap();
         assert_eq!(params.strategy, Strategy::DFast);
         // Mirrors C `ZSTD_compressBlock_doubleFast_noDict_generic` output on
         // the identical splitmix64-derived block (see zstd_double_fast.c).

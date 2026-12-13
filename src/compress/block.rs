@@ -6,7 +6,7 @@
 //! encoding to `huffman.rs` and `sequences.rs`.
 
 use super::btlazy2::btlazy2_sequences;
-use super::btopt_sequences::{btopt_sequences, btultra2_sequences};
+use super::btopt_sequences::{BtOptShared, btopt_sequences_frame, btultra2_sequences_frame};
 use super::double_fast::{DoubleFastShared, double_fast_sequences};
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
@@ -20,14 +20,20 @@ use super::lazy2::lazy2_sequences;
 use super::match_finding::longest_match;
 use super::params::{CParams, Strategy};
 use super::sequences::{
-    CompressSeq, FseEntropy, LongLengthType, SeqStore, encode_sequences_section,
+    CompressSeq, FseEntropy, LongLengthType, RepeatMode as FseRepeatMode, SeqStore,
+    encode_sequences_section,
 };
 use crate::error::Error;
 
-/// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`):
-/// `MIN(maxBlockSize, 1 << windowLog)` where the default cap is 128 KiB.
-pub(crate) const fn max_block_size(params: &CParams) -> usize {
-    let mut cap = 131_072usize;
+/// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
+/// caller does not provide a `maxBlockSize` config value.
+pub(crate) const DEFAULT_MAX_BLOCK_SIZE: usize = 131_072usize;
+
+/// Maximum regenerated size of a single block (C reference:
+/// `MIN(maxBlockSize, 1 << windowLog)`). `config_max` is the caller-provided
+/// `maxBlockSize` (C reference resolves 0 to the default of 128 KiB).
+pub(crate) const fn max_block_size(params: &CParams, config_max: usize) -> usize {
+    let mut cap = config_max;
     let window_cap = 1usize << params.window_log;
     if window_cap < cap {
         cap = window_cap;
@@ -35,7 +41,7 @@ pub(crate) const fn max_block_size(params: &CParams) -> usize {
     cap
 }
 
-fn block_header_bytes(last: bool, kind: u8, size: u32) -> Vec<u8> {
+pub(crate) fn block_header_bytes(last: bool, kind: u8, size: u32) -> Vec<u8> {
     let v = u32::from(last) | (u32::from(kind) << 1) | (size << 3);
     v.to_le_bytes()[..3].to_vec()
 }
@@ -57,11 +63,11 @@ pub(crate) fn encode_rle_block(byte: u8, count: u32, last_block: bool) -> Vec<u8
 
 /// Minimum source size above which even the default compression attempt runs
 /// (mirrors C `MIN_CBLOCK_SIZE + ZSTD_blockHeaderSize + 2` with `MIN_CBLOCK_SIZE=2`).
-const MIN_PRESKIP_SIZE: usize = 2 + 3 + 1 + 1;
+pub(crate) const MIN_PRESKIP_SIZE: usize = 2 + 3 + 1 + 1;
 
 /// Maximum compressed body size below which an RLE block is preferred
 /// (C reference: `rleMaxLength`).
-const RLE_MAX_LENGTH: usize = 25;
+pub(crate) const RLE_MAX_LENGTH: usize = 25;
 
 /// Sort key mirroring the C reference `ZSTD_strategy` order (Fast=1 .. BtUltra2=9).
 const fn strategy_order(strategy: Strategy) -> u8 {
@@ -80,7 +86,7 @@ const fn strategy_order(strategy: Strategy) -> u8 {
 
 /// Minimum compression required to emit a compressed block (C reference:
 /// `ZSTD_minGain`, non-btultra: `srcSize >> 6 + 2`; BtUltra/BtUltra2: `srcSize >> (strat-1) + 2`).
-const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
+pub(crate) const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
     let order = strategy_order(strategy);
     let minlog = if order >= 8 { order - 1 } else { 6 };
     (src_size >> minlog) + 2
@@ -149,7 +155,7 @@ fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
 
 /// Repeat mode of a stored Huffman table (C `HUF_repeat`): none / check / valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RepeatMode {
+pub(crate) enum RepeatMode {
     None,
     Check,
     Valid,
@@ -161,8 +167,8 @@ enum RepeatMode {
 /// (`Check`), and tables known-valid are reused directly (`Valid`).
 #[derive(Debug, Clone)]
 pub(crate) struct PrevHufTable {
-    table: HuffmanTable,
-    repeat_mode: RepeatMode,
+    pub(crate) table: HuffmanTable,
+    pub(crate) repeat_mode: RepeatMode,
 }
 
 /// Outcome of a literals-only section encoding: the section header is appended
@@ -175,6 +181,10 @@ pub(crate) struct EncodedLiteralSection {
     /// Fresh Huffman table to retain for the next block (`Check` mode), if one
     /// was built. Reused tables (`hType=3`) and RLE/raw sections carry none.
     pub(crate) fresh_table: Option<HuffmanTable>,
+    /// Updated FSE entropy state to retain for the next block (`nextCBlock`
+    /// mirror). `Some` whenever the sequence section was built, including raw/RLE
+    /// literals sections (C propagates entropy even when literals fall back to raw).
+    pub(crate) next_fse: Option<FseEntropy>,
 }
 
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,
@@ -183,17 +193,22 @@ pub(crate) struct EncodedLiteralSection {
 pub(crate) struct FrameShared {
     dfast: Option<DoubleFastShared>,
     fallback_table: Option<HashTable>,
-    prev_huf: Option<PrevHufTable>,
+    pub(crate) prev_huf: Option<PrevHufTable>,
+    /// Previous-block FSE entropy state (mirrors C `nextCBlock`/`prevCBlock`).
+    pub(crate) fse: FseEntropy,
     pub(crate) prefix_len: usize,
+    btopt: Option<BtOptShared>,
 }
 
 impl FrameShared {
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             dfast: None,
             fallback_table: None,
             prev_huf: None,
+            fse: FseEntropy::default(),
             prefix_len: 0,
+            btopt: None,
         }
     }
 }
@@ -268,6 +283,7 @@ pub(crate) fn build_sequences(
     block_end: usize,
     params: CParams,
     shared: &mut FrameShared,
+    max_block_size: usize,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let block = &frame[block_start..block_end];
     // With a dictionary prefix, the strategy matchers in this core have no
@@ -283,7 +299,14 @@ pub(crate) fn build_sequences(
         let shared_dfast = shared
             .dfast
             .get_or_insert_with(|| DoubleFastShared::new(params.hash_log, params.chain_log));
-        return double_fast_sequences(frame, block_start, block_end, &params, shared_dfast);
+        return double_fast_sequences(
+            frame,
+            block_start,
+            block_end,
+            &params,
+            shared_dfast,
+            max_block_size,
+        );
     }
     if params.strategy == Strategy::Greedy {
         return greedy_sequences(block, &params);
@@ -297,14 +320,14 @@ pub(crate) fn build_sequences(
     if params.strategy == Strategy::BtLazy2 {
         return btlazy2_sequences(block, &params);
     }
-    if params.strategy == Strategy::BtOpt {
-        return btopt_sequences(block, &params, 0);
-    }
-    if params.strategy == Strategy::BtUltra {
-        return btopt_sequences(block, &params, 2);
+    if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
+        let opt_level = if params.strategy == Strategy::BtUltra { 2 } else { 0 };
+        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(&params));
+        return btopt_sequences_frame(frame, block_start, block_end, &params, opt_level, shared_btopt);
     }
     if params.strategy == Strategy::BtUltra2 {
-        return btultra2_sequences(block, &params);
+        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(&params));
+        return btultra2_sequences_frame(frame, block_start, block_end, &params, shared_btopt);
     }
     let window_size = 1usize << params.window_log;
     let table = shared
@@ -367,7 +390,8 @@ fn encode_sequences_tail(
     sequences: Vec<CompressSeq>,
     params: CParams,
     out: &mut Vec<u8>,
-) -> Result<(), Error> {
+    prev: &FseEntropy,
+) -> Result<FseEntropy, Error> {
     let mut store = SeqStore {
         sequences,
         ll_code: Vec::new(),
@@ -376,16 +400,15 @@ fn encode_sequences_tail(
         long_length_type: LongLengthType::None,
         long_length_pos: 0,
     };
-    let prev = FseEntropy::default();
     let mut next = FseEntropy::default();
     encode_sequences_section(
         &mut store,
-        &prev,
+        prev,
         &mut next,
         u32::from(strategy_order(params.strategy)),
         out,
     )?;
-    Ok(())
+    Ok(next)
 }
 
 fn raw_literals_section(
@@ -393,13 +416,15 @@ fn raw_literals_section(
     sequences: Vec<CompressSeq>,
     params: CParams,
     out: &mut Vec<u8>,
+    prev_fse: &FseEntropy,
 ) -> Result<EncodedLiteralSection, Error> {
     let start = out.len();
     out.extend_from_slice(&raw_literals_bytes(literals)?);
-    encode_sequences_tail(sequences, params, out)?;
+    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
         fresh_table: None,
+        next_fse: Some(next_fse),
     })
 }
 
@@ -409,6 +434,7 @@ fn encode_rle_literals_section(
     sequences: Vec<CompressSeq>,
     params: CParams,
     src_size_u32: u32,
+    prev_fse: &FseEntropy,
 ) -> Result<EncodedLiteralSection, Error> {
     let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
     let mut lit_header = Vec::new();
@@ -429,10 +455,11 @@ fn encode_rle_literals_section(
     lit_header.push(literals[0]);
     let start = out.len();
     out.extend_from_slice(&lit_header);
-    encode_sequences_tail(sequences, params, out)?;
+    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
         fresh_table: None,
+        next_fse: Some(next_fse),
     })
 }
 
@@ -525,6 +552,7 @@ fn huf_compress(
 
     // Histogram.
     let counts = histogram(literals);
+
     let max_symbol_value = counts
         .iter()
         .rposition(|&c| c > 0)
@@ -561,6 +589,7 @@ fn huf_compress(
     // Build the fresh table.
     let huff_log = optimal_huff_log(&counts, max_symbol_value, src_size, 11, optimal_depth);
     let table = build_table(&counts, huff_log)?;
+
     let tree_header = encode_huffman_tree_header(&table)?;
     let h_size = tree_header.len();
     let new_size = estimate_compressed_size(&table, &counts, max_symbol_value);
@@ -599,6 +628,8 @@ pub(crate) fn encode_compressed_body(
     params: CParams,
     out: &mut Vec<u8>,
     prev_huf: Option<&PrevHufTable>,
+    prev_fse: &FseEntropy,
+    max_block_size: usize,
 ) -> Result<EncodedLiteralSection, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
@@ -616,7 +647,7 @@ pub(crate) fn encode_compressed_body(
         8usize << shift
     };
     if src_size < mintc {
-        return raw_literals_section(literals, sequences, params, out);
+        return raw_literals_section(literals, sequences, params, out, prev_fse);
     }
 
     let outcome = huf_compress(literals, &sequences, params, prev_huf)?;
@@ -637,14 +668,14 @@ pub(crate) fn encode_compressed_body(
     // does not beat the raw literals section.
     let min_gain_c = min_gain(src_size, params.strategy);
     if c_lit_size == 0 || c_lit_size as usize >= src_size.saturating_sub(min_gain_c) {
-        return raw_literals_section(literals, sequences, params, out);
+        return raw_literals_section(literals, sequences, params, out, prev_fse);
     }
 
     // Single-symbol literals: RLE section (C `ZSTD_compressRleLiteralsBlock`).
     if c_lit_size == 1 {
         let all_identical = literals.iter().all(|&b| b == literals[0]);
         if src_size >= 8 || all_identical {
-            return encode_rle_literals_section(out, literals, sequences, params, src_size_u32);
+            return encode_rle_literals_section(out, literals, sequences, params, src_size_u32, prev_fse);
         }
     }
 
@@ -686,26 +717,26 @@ pub(crate) fn encode_compressed_body(
             fresh_table = Some(*table);
         }
     }
-    encode_sequences_tail(sequences, params, out)?;
+    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse)?;
     let size = out.len() - start;
-    if size > max_block_size(&params) {
+    if size > max_block_size {
         return Err(Error::InvalidBlock);
     }
-    Ok(EncodedLiteralSection { size, fresh_table })
+    Ok(EncodedLiteralSection { size, fresh_table, next_fse: Some(next_fse) })
 }
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
 /// C reference, which suppresses RLE emission for the first frame block.
 pub(crate) fn encode_block(
     frame: &[u8],
-    block_start: usize,
-    block_end: usize,
+    range: std::ops::Range<usize>,
     last_block: bool,
     first_block: bool,
     params: CParams,
     shared: &mut FrameShared,
+    max_block_size: usize,
 ) -> Result<Vec<u8>, Error> {
-    let data = &frame[block_start..block_end];
+    let data = &frame[range.clone()];
     if data.is_empty() {
         return Ok(encode_raw_block(data, last_block));
     }
@@ -713,7 +744,28 @@ pub(crate) fn encode_block(
     if data.len() < MIN_PRESKIP_SIZE {
         return Ok(encode_raw_block(data, last_block));
     }
-    let (literals, sequences) = build_sequences(frame, block_start, block_end, params, shared)?;
+    let (literals, sequences) = build_sequences(
+        frame,
+        range.start,
+        range.end,
+        params,
+        shared,
+        max_block_size,
+    )?;
+
+    if super::split::splitter_enabled(&params) && sequences.len() > 4 {
+        let input = super::split::SplitBlockInput {
+            frame,
+            block_start: range.start,
+            block_end: range.end,
+            last_block,
+            first_block,
+            params,
+            literals: &literals,
+            sequences: &sequences,
+        };
+        return super::split::encode_split_block(&input, shared, max_block_size);
+    }
     let mut body = Vec::new();
     let compressed = encode_compressed_body(
         data,
@@ -722,8 +774,11 @@ pub(crate) fn encode_block(
         params,
         &mut body,
         shared.prev_huf.as_ref(),
+        &shared.fse,
+        max_block_size,
     );
     match compressed {
+        Err(e) => return Err(e),
         Ok(section) => {
             // Fresh table produced by this block is retained for the next block
             // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
@@ -754,6 +809,22 @@ pub(crate) fn encode_block(
             if compressed_len < raw_len {
                 // C reference: the compressed block header stores the compressed
                 // body size, not the regenerated size.
+                // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
+                if let Some(mut next) = section.next_fse {
+                    // Mirror C's boundary: offcode demoted Valid->Check after a
+                    // successful compressed block; ll/ml repeat modes reused as
+                    // Valid for the next block (per task statement).
+                    if next.offcode_repeat_mode == FseRepeatMode::Valid {
+                        next.offcode_repeat_mode = FseRepeatMode::Check;
+                    }
+                    if next.litlength_repeat_mode == FseRepeatMode::Check {
+                        next.litlength_repeat_mode = FseRepeatMode::Valid;
+                    }
+                    if next.matchlength_repeat_mode == FseRepeatMode::Check {
+                        next.matchlength_repeat_mode = FseRepeatMode::Valid;
+                    }
+                    shared.fse = next;
+                }
                 let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
                 out.extend_from_slice(&body);
                 Ok(out)
@@ -802,8 +873,17 @@ mod tests {
             strategy: Strategy::DFast,
         };
         let mut body = Vec::new();
-        let section = encode_compressed_body(&data, &literals, sequences, params, &mut body, None)
-            .expect("single-symbol literals must encode, not error");
+        let section = encode_compressed_body(
+            &data,
+            &literals,
+            sequences,
+            params,
+            &mut body,
+            None,
+            &FseEntropy::default(),
+            131_072usize,
+        )
+        .expect("single-symbol literals must encode, not error");
         // flSize=2 for 32..4095 literals; header starts with set_rle (bits 0-1).
         assert!(section.size > 0);
         // First byte of the literals section is the set_rle marker (hType=1).
@@ -827,6 +907,7 @@ mod tests {
                 strategy: Strategy::BtUltra2,
             },
             &mut FrameShared::new(),
+            131_072usize,
         )
         .unwrap();
         assert_eq!(literals, b"ABCDEFGH");
@@ -859,9 +940,26 @@ mod tests {
         let params =
             crate::compress::params::params_for_level_with_window(3, data.len(), 13).unwrap();
         let mut shared = FrameShared::new();
-        let block0 = encode_block(&data, 0, 5000, false, true, params, &mut shared).unwrap();
-        let block1 =
-            encode_block(&data, 5000, data.len(), false, false, params, &mut shared).unwrap();
+        let block0 = encode_block(
+            &data,
+            0..5000,
+            false,
+            true,
+            params,
+            &mut shared,
+            131_072usize,
+        )
+        .unwrap();
+        let block1 = encode_block(
+            &data,
+            5000..data.len(),
+            false,
+            false,
+            params,
+            &mut shared,
+            131_072usize,
+        )
+        .unwrap();
         // Block header: 3 bytes; then literals header (2 bits hType + size bits).
         let h_type = |block: &[u8]| block[3] & 0x3;
         assert_eq!(
@@ -873,6 +971,95 @@ mod tests {
             h_type(&block1),
             3,
             "block 1 must reuse block 0's Huffman table (hType=3, set_repeat)"
+        );
+    }
+
+    fn repeated_data(block_size: usize, nb_blocks: usize) -> Vec<u8> {
+        fn block_text(block_size: usize, seed: usize) -> Vec<u8> {
+            let mut buf = Vec::new();
+            let mut counter = seed;
+            while buf.len() < block_size {
+                buf.extend_from_slice(
+                    format!("paragraph {counter:06}: the quick brown fox jumps over the lazy dog\n")
+                        .as_bytes(),
+                );
+                counter += 1;
+            }
+            buf.truncate(block_size);
+            buf
+        }
+        let mut data = Vec::new();
+        for i in 0..nb_blocks {
+            data.extend_from_slice(&block_text(block_size, i * 1000));
+        }
+        data
+    }
+
+    // Parses a compressed block and returns the sequences-section seq_head mode
+    // byte (ll << 6 | of << 4 | ml << 2). `None` if the block is not compressed.
+    fn seq_head_modes(block: &[u8]) -> Option<u8> {
+        use crate::decompress::compressed::{
+            parse_literals_header, parse_sequences_header, LiteralBlockKind,
+        };
+        if block.len() < 3 {
+            return None;
+        }
+        let v = u32::from(block[0]) | (u32::from(block[1]) << 8) | (u32::from(block[2]) << 16);
+        if (v >> 1) & 0x3 != 2 {
+            return None; // not a compressed block
+        }
+        let body = &block[3..];
+        let (kind, _size_format, _regenerated, compressed, rest) = parse_literals_header(body).ok()?;
+        if kind != LiteralBlockKind::Compressed {
+            return None;
+        }
+        let tail = &rest[compressed as usize..];
+        let (_nb, modes, _rest) = parse_sequences_header(tail).ok()?;
+        Some(modes)
+    }
+
+    // Honest expectation after the carry-forward fix: block 0 emits a fresh
+    // ll table. For this data, C-faithful behavior is NOT to repeat the table
+    // for later blocks (the carried table cannot represent block 1's
+    // distribution; C falls back to Compressed for this data too).
+    #[test]
+    fn later_block_repeats_ll_fse_table_across_blocks() {
+        let data = repeated_data(5000, 3);
+        let params =
+            crate::compress::params::params_for_level_with_window(17, data.len(), 27).unwrap();
+        let mut shared = FrameShared::new();
+        let mut blocks = Vec::new();
+        for i in 0..3 {
+            let start = i * 5000;
+            let block = encode_block(
+                &data,
+                start..start + 5000,
+                i == 2,
+                i == 0,
+                params,
+                &mut shared,
+                131_072usize,
+            )
+            .unwrap();
+            blocks.push(block);
+        }
+        // baseline: block 0 emits a fresh ll table
+        let modes0 = seq_head_modes(&blocks[0]).expect("block 0 must be a compressed block");
+        assert_eq!(modes0 >> 6, 2, "block 0 must emit a fresh ll table");
+        // Honest expectation: block 0 fresh; block 1 fresh (the carried
+        // table cannot represent block 1's distribution, so C falls back to
+        // Compressed here); block 2 reuses the table carried from block 1 (Repeat = 3).
+        let modes1 = seq_head_modes(&blocks[1]).expect("block 1 must be a compressed block");
+        let modes2 = seq_head_modes(&blocks[2]).expect("block 2 must be a compressed block");
+        assert_eq!(
+            modes1 >> 6,
+            2,
+            "block 1 must emit a fresh ll table (Compressed = 2)"
+        );
+        assert_eq!(
+            modes2 >> 6,
+            3,
+            "block 2 must reuse the ll FSE table carried from block 1 (Repeat = 3)"
         );
     }
 }

@@ -56,9 +56,10 @@ pub(crate) struct FoundMatch {
     pub len: u32,
 }
 
-/// State shared between tree insertion and search (noDict).
-pub(crate) struct BtOptFinder<'a> {
-    data: &'a [u8],
+/// State shared between tree insertion and search (noDict). Owned tables;
+/// the data slice is passed per call so the finder can persist across blocks
+/// of a frame (frame-relative positions).
+pub(crate) struct BtOptFinder {
     hash_log: u32,
     chain_log: u32,
     window_log: u32,
@@ -72,8 +73,8 @@ pub(crate) struct BtOptFinder<'a> {
     next_to_update3: usize, // C referential, HC3 table fill cursor
 }
 
-impl<'a> BtOptFinder<'a> {
-    pub(crate) fn new(data: &'a [u8], params: &CParams) -> Self {
+impl BtOptFinder {
+    pub(crate) fn new(params: &CParams) -> Self {
         let hash_table = vec![0u32; 1usize << params.hash_log];
         let chain_table = vec![0u32; 1usize << params.chain_log];
         // C reference: hashLog3 = min(17, windowLog) when minMatch == 3 (CCtx path)
@@ -88,7 +89,6 @@ impl<'a> BtOptFinder<'a> {
             Vec::new()
         };
         Self {
-            data,
             hash_log: params.hash_log,
             chain_log: params.chain_log,
             window_log: params.window_log,
@@ -118,8 +118,7 @@ impl<'a> BtOptFinder<'a> {
     /// position updateTree is filling up to), `i_limit` the data-relative end
     /// of the buffer, `mls` the matchfinder class. Returns the number of
     /// positions to skip (`idx += forward`).
-    fn insert_bt1(&mut self, pos_c: usize, target_c: usize, i_limit: usize, mls: u32) -> usize {
-        let data = self.data;
+    fn insert_bt1(&mut self, data: &[u8], pos_c: usize, target_c: usize, i_limit: usize, mls: u32) -> usize {
         let bt_mask = self.bt_mask();
         let bt_low = pos_c.saturating_sub(bt_mask);
         let data_idx = pos_c - WINDOW_START_INDEX;
@@ -207,11 +206,11 @@ impl<'a> BtOptFinder<'a> {
 
     /// Mirrors C `ZSTD_updateTree_internal` (noDict). Fills the tree up to
     /// (not including) `target` (data-relative).
-    fn update_tree(&mut self, target: usize, i_limit: usize, mls: u32) {
+    fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u32) {
         let target_c = target + WINDOW_START_INDEX;
         let mut idx = self.next_to_update;
         while idx < target_c {
-            let forward = self.insert_bt1(idx, target_c, i_limit, mls);
+            let forward = self.insert_bt1(data, idx, target_c, i_limit, mls);
             idx += forward.max(1);
         }
         self.next_to_update = target_c;
@@ -227,6 +226,7 @@ impl<'a> BtOptFinder<'a> {
     )]
     fn insert_bt_and_get_all_matches(
         &mut self,
+        data: &[u8],
         ip_idx: usize,
         i_limit: usize,
         rep: [u32; REP_NUM as usize],
@@ -234,7 +234,6 @@ impl<'a> BtOptFinder<'a> {
         length_to_beat: u32,
         mls: u32,
     ) -> (Vec<FoundMatch>, usize) {
-        let data = self.data;
         let bt_mask = self.bt_mask();
         let curr = ip_idx + WINDOW_START_INDEX;
         let min_match = if mls == 3 { 3 } else { 4 };
@@ -404,8 +403,12 @@ impl<'a> BtOptFinder<'a> {
 
     /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
     /// data-relative buffer end (`iend` in C).
+    /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
+    /// data-relative buffer end (`iend` in C); `data` is the window slice
+    /// (frame-relative positions).
     pub(crate) fn get_all_matches(
         &mut self,
+        data: &[u8],
         ip_idx: usize,
         i_limit: usize,
         rep: [u32; REP_NUM as usize],
@@ -417,9 +420,9 @@ impl<'a> BtOptFinder<'a> {
         if curr < self.next_to_update {
             return Vec::new(); // skipped area
         }
-        self.update_tree(ip_idx, i_limit, mls);
+        self.update_tree(data, ip_idx, i_limit, mls);
         let (matches, _mnum) =
-            self.insert_bt_and_get_all_matches(ip_idx, i_limit, rep, ll0, length_to_beat, mls);
+            self.insert_bt_and_get_all_matches(data, ip_idx, i_limit, rep, ll0, length_to_beat, mls);
         matches
     }
 }
@@ -524,13 +527,13 @@ mod tests {
         assert!(expected.len() >= 30, "fixture has enough positions");
 
         let params = fixture_params();
-        let mut finder = BtOptFinder::new(&data, &params);
+        let mut finder = BtOptFinder::new(&params);
         // minMatch == 5 => mls = BOUNDED(3, 5, 6) = 5
         let mls = 5u32;
 
         for (i, blk) in expected.iter().enumerate() {
             let matches = finder.get_all_matches(
-                blk.pos,
+                &data, blk.pos,
                 BLOCK_BYTES,
                 blk.rep,
                 blk.ll0,

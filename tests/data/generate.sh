@@ -51,7 +51,7 @@ PY
 for src in "$TMP"/*; do
     name="$(basename "$src")"
     zst="$name.zst"
-    zstd -"$LEVEL" -q -o "$zst" "$src"
+    zstd -"$LEVEL" -q --single-thread -o "$zst" "$src"
     orig_sha="$(sha256sum "$src" | cut -d' ' -f1)"
     zst_sha="$(sha256sum "$zst" | cut -d' ' -f1)"
     echo "$zst $orig_sha $zst_sha" >> manifest.txt

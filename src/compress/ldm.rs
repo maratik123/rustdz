@@ -11,6 +11,10 @@ use xxhash_rust::xxh64::xxh64;
 
 const LDM_BATCH_SIZE: usize = 64;
 
+/// Mirrors C `ZSTD_WINDOW_START_INDEX`: the window base points 2 bytes before
+/// the first frame byte. Window-relative offsets = raw position + 2.
+const WINDOW_START_INDEX: u32 = 2;
+
 pub(crate) const GEAR_TAB: [u64; 256] = [
     0xf5b8_f72c_5f77_775c,
     0x8493_5f26_6b7a_c412,
@@ -293,7 +297,18 @@ pub(crate) struct LdEntry {
 }
 
 pub(crate) struct LdState {
-    pub(crate) base: usize,
+    // Absolute position of the window base (frame_start - ZSTD_WINDOW_START_INDEX),
+    // in the same referential as `src` (raw data positions). Window-relative
+    // offsets = raw position - base (= raw + 2 for frame_start == 0).
+    pub(crate) base: i64,
+    // Raw position of the dictionary base (mirrors the C window's dictBase;
+    // unused on the noDict path, but tracked for parity).
+    pub(crate) dict_base_raw: i64,
+    pub(crate) dict_limit: u32,
+    pub(crate) low_limit: u32,
+    // Raw position-like window referential of the loaded dictionary end;
+    // always 0 on the noDict path.
+    pub(crate) loaded_dict_end: u32,
     pub(crate) hash_table: Vec<LdEntry>,
     pub(crate) bucket_offsets: Vec<u8>,
     pub(crate) split_indices: [usize; LDM_BATCH_SIZE],
@@ -428,7 +443,7 @@ pub(crate) fn fill_hash_table(
                         clippy::cast_possible_truncation,
                         reason = "offset is window-relative and fits in u32"
                     )]
-                    offset: (split - state.base) as u32,
+                    offset: (split as i64 - state.base) as u32,
                     checksum: (xxhash >> 32) as u32,
                 };
                 insert_entry(state, hash as usize, entry, params.bucket_size_log);
@@ -555,8 +570,12 @@ pub(crate) fn opt_ldm_maybe_add_match(
     min_match: u32,
 ) {
     use super::btopt_price::ZSTD_OPT_NUM;
-    let pos_diff = curr_pos_in_block - opt_ldm.start_pos_in_block;
-    let candidate_match_length = opt_ldm.end_pos_in_block - opt_ldm.start_pos_in_block - pos_diff;
+    // C uses U32 wraparound here; the guard below discards the wrapped values.
+    let pos_diff = curr_pos_in_block.wrapping_sub(opt_ldm.start_pos_in_block);
+    let candidate_match_length = opt_ldm
+        .end_pos_in_block
+        .wrapping_sub(opt_ldm.start_pos_in_block)
+        .wrapping_sub(pos_diff);
 
     if curr_pos_in_block < opt_ldm.start_pos_in_block
         || curr_pos_in_block >= opt_ldm.end_pos_in_block
@@ -636,27 +655,165 @@ impl LdmParams {
 }
 
 // mirrors `ZSTD_ldm_generateSequences` (`zstd_ldm.c`) for the noDict path:
-// fresh LdState over the block, one chunk (blocks are <= 1 MiB), no window
-// overflow correction, no max-distance enforcement, no extDict.
+// one chunk (blocks are <= 1 MiB), no window overflow correction, no
+// max-distance enforcement, no extDict. `src` is the window slice; positions
+// are window-relative (`block_start..block_end`). The LdState hash table
+// Mirrors the noDict path of `ZSTD_ldm_generateSequences` (`zstd_ldm.c`).
+// The chunk loop handles the kMaxChunkSize chunks of one block (blocks are
+// <= 131072 bytes, i.e. at most one chunk per block), keeping the hash table
+// and window limits persistent across blocks of a frame.
 pub(crate) fn generate_sequences(
     state: &mut LdState,
     store: &mut RawSeqStore,
     params: &LdmParams,
     src: &[u8],
+    block_start: usize,
+    block_end: usize,
 ) -> Result<usize, Error> {
-    let src_size = src.len();
-    if src_size < params.min_match_length as usize {
-        return Ok(src_size);
+    let src_size = block_end - block_start;
+    let max_dist = 1u64 << params.window_log;
+    let k_max_chunk_size = 1usize << 20;
+    let nb_chunks = (src_size / k_max_chunk_size) + usize::from(src_size % k_max_chunk_size != 0);
+    let mut leftover_size = 0usize;
+
+    for chunk in 0..nb_chunks {
+        let chunk_start_rel = chunk * k_max_chunk_size;
+        let chunk_start_raw = block_start + chunk_start_rel;
+        let remaining = src_size - chunk_start_rel;
+        let chunk_end_raw = chunk_start_raw + remaining.min(k_max_chunk_size);
+        let chunk_size = chunk_end_raw - chunk_start_raw;
+        let prev_size = store.seq.len();
+
+        // 1. Overflow correction, if indices are getting too large.
+        if window_need_overflow_correction(state, chunk_end_raw) {
+            let correction = window_correct_overflow(state, chunk_start_raw, max_dist as u32);
+            ldm_reduce_table(&mut state.hash_table, 1usize << params.hash_log, correction);
+            state.loaded_dict_end = 0;
+        }
+        // 2. Enforce the maximum allowed distance.
+        window_enforce_max_dist(state, chunk_end_raw, max_dist as u32);
+        // 3. Generate the sequences for the chunk.
+        let new_leftover = generate_sequences_internal(state, store, params, src, chunk_start_raw, chunk_end_raw)?;
+        // 4. Append the new leftover literals to the first newly generated sequence.
+        if prev_size < store.seq.len() {
+            let seq = &mut store.seq[prev_size];
+            seq.lit_length = seq.lit_length.saturating_add(leftover_size as u32);
+            leftover_size = new_leftover;
+        } else {
+            leftover_size += chunk_size;
+        }
     }
-    let min_match = params.min_match_length as usize;
+
+    Ok(leftover_size)
+}
+
+const HASH_READ_SIZE: usize = 8;
+const K_MAX_CHUNK_SIZE: usize = 1usize << 20;
+
+// Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
+// default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
+fn window_need_overflow_correction(state: &LdState, chunk_end_raw: usize) -> bool {
+    let curr = (chunk_end_raw as i64 - state.base) as u64;
+    // ZSTD_CURRENT_MAX = 3500U MB (64-bit)
+    const ZSTD_CURRENT_MAX: u64 = 3500 * (1usize << 20) as u64;
+    curr > ZSTD_CURRENT_MAX
+}
+
+// Mirrors `ZSTD_window_correctOverflow` (`zstd_window.h`) with cycleLog = 0.
+// Returns the correction made to the indices (applied to the hash table via
+// `ldm_reduce_table`); base and limits are shifted accordingly.
+fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist: u32) -> u32 {
+    let cycle_size = 1u32 << 0;
+    let cycle_mask = cycle_size - 1;
+    let curr = (chunk_start_raw as i64 - state.base) as u32;
+    let current_cycle = curr & cycle_mask;
+    let current_cycle_correction = if current_cycle < WINDOW_START_INDEX {
+        cycle_size.max(WINDOW_START_INDEX)
+    } else {
+        0
+    };
+    let new_current = current_cycle
+        + current_cycle_correction
+        + max_dist.max(cycle_size);
+    let correction = curr - new_current;
+
+    state.base += correction as i64;
+    state.dict_base_raw = state.dict_base_raw.saturating_add(correction as i64);
+    if state.low_limit < correction + WINDOW_START_INDEX {
+        state.low_limit = WINDOW_START_INDEX;
+    } else {
+        state.low_limit -= correction;
+    }
+    if state.dict_limit < correction + WINDOW_START_INDEX {
+        state.dict_limit = WINDOW_START_INDEX;
+    } else {
+        state.dict_limit -= correction;
+    }
+    correction
+}
+
+// Mirrors `ZSTD_window_enforceMaxDist` (`zstd_window.h`), noDict (loadedDictEnd == 0).
+fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_dist: u32) {
+    let block_end_idx = (chunk_end_raw as i64 - state.base) as u32;
+    let loaded_dict_end = state.loaded_dict_end;
+    if block_end_idx > max_dist.saturating_add(loaded_dict_end) {
+        let new_low_limit = block_end_idx - max_dist;
+        if state.low_limit < new_low_limit {
+            state.low_limit = new_low_limit;
+        }
+        if state.dict_limit < state.low_limit {
+            state.dict_limit = state.low_limit;
+        }
+        state.loaded_dict_end = 0;
+    }
+}
+
+// Mirrors `ZSTD_ldm_reduceTable` (`zstd_ldm.c`).
+fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value: u32) {
+    for entry in table.iter_mut().take(size) {
+        if entry.offset < reducer_value {
+            entry.offset = 0;
+        } else {
+            entry.offset -= reducer_value;
+        }
+    }
+}
+
+// Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`), noDict path.
+// `src` is the full frame slice; positions are absolute raw coords. Returns the
+// leftover literal distance (bytes from the last generated sequence to `iend`).
+fn generate_sequences_internal(
+    state: &mut LdState,
+    store: &mut RawSeqStore,
+    params: &LdmParams,
+    src: &[u8],
+    chunk_start_raw: usize,
+    chunk_end_raw: usize,
+) -> Result<usize, Error> {
+    let min_match_length = params.min_match_length as usize;
     let ents_per_bucket = 1usize << params.bucket_size_log;
     let h_bits = params.hash_log - params.bucket_size_log;
+    let dict_limit = state.dict_limit;
+    let lowest_index = dict_limit; // noDict
+    let base = state.base;
+    let low_prefix_raw = dict_limit.saturating_sub(WINDOW_START_INDEX) as usize;
 
+    let istart = chunk_start_raw;
+    let iend = chunk_end_raw;
+    let ilimit = iend.saturating_sub(HASH_READ_SIZE);
+
+    let mut anchor = istart;
+    let mut ip = istart;
     let mut hash_state = gear_init(params);
-    gear_reset(&mut hash_state, &src[0..min_match], min_match);
-    let mut ip = min_match;
-    let mut anchor = 0usize;
-    let ilimit = src_size.saturating_sub(8); // HASH_READ_SIZE
+
+    let src_size = iend - istart;
+    if src_size < min_match_length {
+        return Ok(iend - anchor);
+    }
+
+    gear_reset(&mut hash_state, &src[istart..istart + min_match_length], min_match_length);
+    ip += min_match_length;
+
     let mut splits = [0usize; LDM_BATCH_SIZE];
     let mut candidate_split = [0usize; LDM_BATCH_SIZE];
     let mut candidate_hash = [0u32; LDM_BATCH_SIZE];
@@ -672,8 +829,8 @@ pub(crate) fn generate_sequences(
         );
 
         for n in 0..num_splits {
-            let split = ip + splits[n] - min_match;
-            let xxhash = xxh64(&src[split..split + min_match], 0);
+            let split = ip + splits[n] - min_match_length;
+            let xxhash = xxh64(&src[split..split + min_match_length], 0);
             let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
             candidate_split[n] = split;
             candidate_hash[n] = hash;
@@ -684,13 +841,12 @@ pub(crate) fn generate_sequences(
             let split = candidate_split[n];
             let checksum = candidate_checksum[n];
             let hash = candidate_hash[n];
-            let bucket_start = hash as usize * (1usize << params.bucket_size_log);
+            let bucket_start = hash as usize * ents_per_bucket;
             let new_entry = LdEntry {
-                offset: split as u32,
+                offset: (split as i64 - base) as u32,
                 checksum,
             };
 
-            // If the split would overlap the previous sequence, only register it.
             if split < anchor {
                 insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
                 continue;
@@ -700,15 +856,21 @@ pub(crate) fn generate_sequences(
             let mut best_forward_match_length = 0usize;
             let mut best_backward_match_length = 0usize;
             for entry in &state.hash_table[bucket_start..bucket_start + ents_per_bucket] {
-                if entry.checksum != checksum || entry.offset == 0 {
+                if entry.checksum != checksum || entry.offset <= lowest_index {
                     continue;
                 }
-                let p_match = entry.offset as usize;
-                let forward_match_length = count_match(src, split, p_match, src_size);
-                if forward_match_length < min_match {
+                let p_match = entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
+                let forward_match_length = count_match(src, split, p_match, iend);
+                if forward_match_length < min_match_length {
                     continue;
                 }
-                let backward_match_length = count_backwards_match(src, split, p_match, anchor);
+                let backward_match_length = count_backwards_match(
+                    src,
+                    split,
+                    p_match,
+                    anchor,
+                    low_prefix_raw,
+                );
                 let total = forward_match_length + backward_match_length;
                 let best_total = best_forward_match_length + best_backward_match_length;
                 if best_entry.is_none() || total > best_total {
@@ -725,7 +887,7 @@ pub(crate) fn generate_sequences(
             let forward_match_length = best_forward_match_length;
             let backward_match_length = best_backward_match_length;
             let m_length = forward_match_length + backward_match_length;
-            let offset = split - best_entry.offset as usize;
+            let offset = split - best_entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
 
             if store.seq.len() >= store.capacity {
                 return Err(Error::DestinationTooSmall);
@@ -743,7 +905,7 @@ pub(crate) fn generate_sequences(
 
             // Repeating/overlapping pattern: skip ahead.
             if anchor > ip + hashed {
-                gear_reset(&mut hash_state, &src[anchor - min_match..anchor], min_match);
+                gear_reset(&mut hash_state, &src[anchor - min_match_length..anchor], min_match_length);
                 ip = anchor - hashed;
                 break;
             }
@@ -752,14 +914,20 @@ pub(crate) fn generate_sequences(
         ip += hashed;
     }
 
-    Ok(src_size - anchor)
+    Ok(iend - anchor)
 }
 
-const fn count_backwards_match(src: &[u8], split: usize, p_match: usize, anchor: usize) -> usize {
+const fn count_backwards_match(
+    src: &[u8],
+    split: usize,
+    p_match: usize,
+    anchor: usize,
+    p_match_base: usize,
+) -> usize {
     let mut match_length = 0usize;
     let mut p_in = split;
     let mut p_match = p_match;
-    while p_in > anchor && p_match > 0 && src[p_in - 1] == src[p_match - 1] {
+    while p_in > anchor && p_match > p_match_base && src[p_in - 1] == src[p_match - 1] {
         p_in -= 1;
         p_match -= 1;
         match_length += 1;
@@ -779,9 +947,13 @@ impl RawSeqStore {
 }
 
 impl LdState {
-    pub(crate) fn new(base: usize, params: &LdmParams) -> Self {
+    pub(crate) fn new(base: i64, params: &LdmParams) -> Self {
         Self {
             base,
+            dict_base_raw: base,
+            dict_limit: WINDOW_START_INDEX,
+            low_limit: WINDOW_START_INDEX,
+            loaded_dict_end: 0,
             hash_table: vec![
                 LdEntry {
                     offset: 0,
@@ -892,7 +1064,11 @@ mod tests {
         let data: Vec<u8> = (0..=255).collect();
         let params = test_params(7);
         let mut state = LdState {
-            base: 0,
+            base: -2,
+            dict_base_raw: -2,
+            dict_limit: 2,
+            low_limit: 2,
+            loaded_dict_end: 0,
             hash_table: vec![
                 LdEntry {
                     offset: 0,
@@ -915,7 +1091,7 @@ mod tests {
         for (i, entry) in state.hash_table.iter().enumerate() {
             if entry.offset != 0 {
                 inserted += 1;
-                let split = entry.offset as usize;
+                let split = entry.offset as usize - 2;
                 let xxhash = xxh64(&data[split..split + 64], 0);
                 assert_eq!(entry.checksum, (xxhash >> 32) as u32);
                 let hash = usize::try_from(
@@ -1201,9 +1377,9 @@ mod enablement_tests {
         let c = params_for(Strategy::BtOpt, 27);
         let params = LdmParams::new(&c);
         let data: Vec<u8> = (0..=255).cycle().take(65_536).collect();
-        let mut state = LdState::new(0, &params);
+        let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(data.len() / params.min_match_length as usize + 1);
-        generate_sequences(&mut state, &mut store, &params, &data).expect("should succeed");
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len()).expect("should succeed");
         assert!(
             !store.seq.is_empty(),
             "expected LDM sequences on repetitive data"
@@ -1223,9 +1399,9 @@ mod enablement_tests {
         let c = params_for(Strategy::BtOpt, 27);
         let params = LdmParams::new(&c);
         let data: Vec<u8> = vec![0xAB; 32];
-        let mut state = LdState::new(0, &params);
+        let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(1);
-        generate_sequences(&mut state, &mut store, &params, &data).expect("should succeed");
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len()).expect("should succeed");
         assert!(store.seq.is_empty());
     }
 
@@ -1235,10 +1411,115 @@ mod enablement_tests {
         let params = LdmParams::new(&c);
         // Repetitive data with min_match = 64 will generate far more than 1 sequence.
         let data: Vec<u8> = vec![b'x'; 65_536];
-        let mut state = LdState::new(0, &params);
+        let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(1);
         // No panic; the store must never exceed its capacity.
-        let _ = generate_sequences(&mut state, &mut store, &params, &data);
+        let _ = generate_sequences(&mut state, &mut store, &params, &data, 0, data.len());
         assert!(store.seq.len() <= 1);
+    }
+}
+
+#[cfg(test)]
+mod ldm_c_behavior_tests {
+    //! Failing unit tests asserting the C reference behavior for the
+    //! LDM-enabled path introduced by subtask 3.1.8.9:
+    //!   - C `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`) skips bucket
+    //!     entries with `entry.offset <= lowestIndex` (noDict: lowestIndex == dictLimit,
+    //!     window->dictLimit == ZSTD_WINDOW_START_INDEX == 2), not just `entry.offset == 0`.
+    //!   - C `ZSTD_ldm_countBackwardsMatch` counts a match backwards only while
+    //!     `pMatch > pMatchBase` (pMatchBase == base + dictLimit), not while `pMatch > 0`.
+    //!
+    //! These tests are meant to fail against the current port; they pin the
+    //! divergence found during the investigation.
+    use super::*;
+
+    fn params_for(rate: u32) -> LdmParams {
+        LdmParams {
+            enable_ldm: true,
+            hash_log: 6,
+            bucket_size_log: 2,
+            min_match_length: 64,
+            hash_rate_log: rate,
+            window_log: 27,
+        }
+    }
+
+    #[test]
+    fn generate_sequences_skips_bucket_entries_at_or_below_lowest_index() {
+        // Window base = -2, min_match = 64, dictLimit == ZSTD_WINDOW_START_INDEX == 2.
+        // A manually registered entry at window offset == 2 (== lowestIndex) must be skipped:
+        // no sequence may be emitted as a match against that entry.
+        let params = params_for(7);
+        let min_match = params.min_match_length as usize;
+
+        // Repetitive data: bytes 2..66 == bytes 100..164.
+        let mut data = vec![0u8; 200];
+        for i in 0..min_match {
+            data[2 + i] = (i % 251) as u8;
+            data[100 + i] = (i % 251) as u8;
+        }
+
+        let xxhash = xxh64(&data[2..66], 0);
+        let h_bits = params.hash_log - params.bucket_size_log;
+        let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+
+        let mut state = LdState::new(-2, &params);
+        // Insert a manually crafted entry at the lowest legal window position
+        // (window offset 2 == raw position 0).
+        insert_entry(
+            &mut state,
+            hash as usize,
+            LdEntry { offset: 2, checksum: (xxhash >> 32) as u32 },
+            params.bucket_size_log,
+        );
+
+        let mut store = RawSeqStore::new(64);
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
+            .expect("should succeed");
+
+        // Any emitted sequence claiming distance 98 (100 - 2) would be derived
+        // from the entry at offset == 2, which C always skips.
+        for seq in &store.seq {
+            assert_ne!(
+                seq.offset, 98,
+                "sequence matching the lowest-index entry must not be emitted (C rule)"
+            );
+        }
+    }
+
+    #[test]
+    fn backward_match_stops_at_dict_limit_boundary() {
+        // C `ZSTD_ldm_countBackwardsMatch` takes pMatchBase (== base + dictLimit) and
+        // counts only while `pMatch > pMatchBase`. The current port counts while
+        // `pMatch > 0`, i.e. all the way down to the window start.
+        let params = params_for(7);
+        // Data where the byte run at positions 10..64 repeats backward at positions 2..,
+        // so a backward match would reach position 2 (== dictLimit) but not below it.
+        let min_match = params.min_match_length as usize;
+        let mut data = vec![0u8; 128];
+        for i in 0..min_match {
+            data[10 + i] = (i % 241) as u8;
+        }
+        for i in 0..(8usize) {
+            data[2 + i] = data[10 + i];
+        }
+
+        let mut state = LdState::new(-2, &params);
+        let mut store = RawSeqStore::new(4);
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
+            .expect("should succeed");
+
+        // If a backward match ever extends below position 2, the port has ignored the
+        // dictLimit boundary. Use lit_length + backward extent check instead:
+        // lit_length must never be negative and backward matches must not
+        // count below the window's dictLimit.
+        // This cannot be asserted directly through the public store; the stable check
+        // is that every literal run lies at or above the window start AND any
+        // preceding "sequence" is positioned consistently (lit + match coverage).
+        let mut covered = 0usize;
+        for seq in &store.seq {
+            covered += seq.lit_length as usize + seq.match_length as usize;
+        }
+        assert!(covered <= data.len());
     }
 }

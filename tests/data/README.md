@@ -18,7 +18,7 @@ same commit + same zstd version + same level => same bytes.
 - `binary.bin` (4 MiB) and `large.bin` (16 MiB) are generated with a fixed
   splitmix64 PRNG (seed `0x5EED`): a 4 KiB random block repeated with a
   per-block counter, so the data is binary-like but compresses well.
-- All fixtures are compressed with `zstd -19 -q`.
+- All fixtures are compressed with `zstd -19 -q --single-thread`.
 
 `manifest.txt` records, per `.zst` file, the sha256 of the original content and
 of the `.zst` file itself.
@@ -26,7 +26,7 @@ of the `.zst` file itself.
 ## Byte-exact parity fixtures (`parity/`)
 
 Golden `.zst` frames produced by the C reference implementation
-(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded, `ZSTD_c_nbWorkers=1`),
+(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded, `ZSTD_c_nbWorkers=0`),
 used by byte-exact parity tests (3.1.10). Generation is deterministic:
 same C source + same compiler/flags => byte-identical frames.
 
@@ -86,7 +86,7 @@ Fixture format:
 ## 2 MiB text golden (`parity/text-l3-2mb.zst`)
 
 Golden `.zst` produced by the C reference implementation (default window log,
-`ZSTD_c_nbWorkers=1`, level 3) for a 2 MiB compressible-text input using the same
+`ZSTD_c_nbWorkers=0`, level 3) for a 2 MiB compressible-text input using the same
 `text_data` recipe as `tests/bulk_roundtrip.rs` (repeating line `line {counter:06}:
 the quick brown fox jumps over the lazy dog\n`, truncated to 2 MiB).
 
@@ -131,7 +131,7 @@ commit 18f6261): the C-reference empty frame (empty input, level 3, window log 1
 ## L1 saved-offset fallback fixture (`parity/multi-block-l3-w13.zst`)
 
 Golden `.zst` produced by the C reference implementation
-(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded, `ZSTD_c_nbWorkers=1`)
+(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded, `ZSTD_c_nbWorkers=0`)
 for a small-window multi-block input on which cross-block repcodes clamp
 against the next block's maxRep — the L1 saved-offset fallback/rotation
 path (task 3.4.7.1).

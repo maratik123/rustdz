@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 
+use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_slice, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary};
@@ -168,6 +169,7 @@ impl<'a> Compressor<'a> {
             self.level,
             self.window_log.unwrap_or(0),
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: self.dictionary.clone(),
@@ -195,6 +197,7 @@ impl<'a> Compressor<'a> {
             self.level,
             self.window_log.unwrap_or(0),
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: Some(source.len() as u64),
                 dictionary: self.dictionary.clone(),

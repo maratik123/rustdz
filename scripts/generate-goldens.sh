@@ -94,7 +94,7 @@ static int make_frame(const char *path, const unsigned char *in, size_t in_size,
     if (!ctx) return 1;
     ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level);
     if (window_log >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log);
-    ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, 1); /* single-threaded */
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, 0); /* single-threaded */
 
     size_t bound = ZSTD_compressBound(in_size);
     unsigned char *out = malloc(bound);

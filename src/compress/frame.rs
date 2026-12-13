@@ -16,7 +16,9 @@ use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
 use crate::write_buf::Sink;
 
-use super::block::{FrameShared, encode_block, encode_raw_block, max_block_size};
+use super::block::{
+    DEFAULT_MAX_BLOCK_SIZE, FrameShared, encode_block, encode_raw_block, max_block_size,
+};
 use super::params::params_for_level_with_window;
 
 /// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`).
@@ -217,6 +219,9 @@ pub(crate) struct FrameSettings<'a> {
     pub content_size: Option<u64>,
     /// Dictionary state for this frame.
     pub dictionary: Option<DictState<'a>>,
+    /// Raw `maxBlockSize` config value; 0 selects the C reference default
+    /// (`ZSTD_resolveMaxBlockSize`).
+    pub block_size_max: usize,
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
@@ -272,6 +277,7 @@ pub(crate) fn encode_frame_with_window(
         level,
         window_log,
         &FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: None,
@@ -297,7 +303,12 @@ fn encode_frame_core(
     let window: &[u8] = if prefix.is_empty() { data } else { &full };
     let prefix_len = prefix.len();
     let total = data.len();
-    let block_size_max = max_block_size(&params);
+    let config_max = if settings.block_size_max == 0 {
+        DEFAULT_MAX_BLOCK_SIZE
+    } else {
+        settings.block_size_max
+    };
+    let block_size_max = max_block_size(&params, config_max);
     let window_size = 1u64 << params.window_log;
 
     // Frame loop (C reference: ZSTD_compress_frameChunk): serial blocks of
@@ -316,12 +327,12 @@ fn encode_frame_core(
         let last_block = rest.len() == block_size;
         let block = encode_block(
             window,
-            prefix_len + base,
-            prefix_len + base + block_size,
+            prefix_len + base..prefix_len + base + block_size,
             last_block,
             first_block,
             params,
             &mut shared,
+            block_size_max,
         )?;
         savings += block_size.cast_signed() - block.len().cast_signed();
         first_block = false;
@@ -335,7 +346,9 @@ fn encode_frame_core(
         blocks.push(encode_raw_block(&[], true));
     }
 
-    let single_segment = window_size >= total as u64;
+    // C reference rule (ZSTD_writeFrameHeader): single-segment requires the
+    // content-size flag AND the window covering the pledged size.
+    let single_segment = settings.content_size.is_some() && window_size >= total as u64;
     // Single-segment frames always encode the content size (it doubles as the
     // window size); other frames honor the caller-provided `content_size`.
     let content_size = if single_segment {
@@ -458,6 +471,7 @@ mod tests {
         );
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(11),
             dictionary: Some(DictState::Prepared(&dict)),
@@ -496,6 +510,7 @@ mod tests {
         let dict = b"some dictionary context that appears in the data too";
         let data = b"some dictionary context that appears in the data too";
         let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
@@ -512,6 +527,7 @@ mod tests {
             3,
             0,
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: None,
@@ -530,6 +546,7 @@ mod tests {
         let dict = EncoderDictionary::try_new(&bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
@@ -546,6 +563,7 @@ mod tests {
             3,
             0,
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: None,
@@ -616,6 +634,21 @@ mod tests {
     }
 
     #[test]
+    fn encode_frame_with_custom_block_size_max_roundtrips() {
+        let data = vec![0xAB; 200_000usize];
+        let settings = FrameSettings {
+            magicbytes: true,
+            content_size: Some(200_000),
+            dictionary: None,
+            block_size_max: 65_536,
+        };
+        let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
+        let mut out = Vec::new();
+        decompress_frame(&frame, &mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
     fn optimal_block_size_splits_when_savings_high() {
         // Alternating halves so the splitter splits somewhere.
         let mut data = vec![0xABu8; 131_072];
@@ -624,5 +657,52 @@ mod tests {
         }
         let size = optimal_block_size(&data, 131_072, 3, 100);
         assert!(size <= 131_072);
+    }
+
+    #[test]
+    fn single_segment_requires_content_size_flag() {
+        // C reference: singleSegment = contentSizeFlag && windowSize >= pledgedSrcSize.
+        // windowLog 10 (1024) >= data (100 bytes), but no content-size flag: not single-segment.
+        let data = vec![0xAA; 100];
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            content_size: None,
+            magicbytes: true,
+            dictionary: None,
+        };
+        let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
+        let parsed = parse_header(&frame[4..]).unwrap().0;
+        assert!(!parsed.single_segment);
+        assert_eq!(parsed.content_size, None);
+    }
+
+    #[test]
+    fn single_segment_forced_when_flag_and_window_covers_data() {
+        let data = vec![0xAA; 100];
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            content_size: Some(100),
+            magicbytes: true,
+            dictionary: None,
+        };
+        let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
+        let parsed = parse_header(&frame[4..]).unwrap().0;
+        assert!(parsed.single_segment);
+        assert_eq!(parsed.content_size, Some(100));
+    }
+
+    #[test]
+    fn multi_segment_when_window_smaller_than_data_even_with_flag() {
+        let data = vec![0xAA; 3000];
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            content_size: Some(3000),
+            magicbytes: true,
+            dictionary: None,
+        };
+        let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
+        let parsed = parse_header(&frame[4..]).unwrap().0;
+        assert!(!parsed.single_segment);
+        assert_eq!(parsed.content_size, Some(3000));
     }
 }

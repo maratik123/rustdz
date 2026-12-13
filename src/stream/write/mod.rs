@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 
+use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
@@ -616,6 +617,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                 self.level,
                 self.window_log,
                 &FrameSettings {
+                    block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                     magicbytes: self.magicbytes,
                     content_size,
                     dictionary: self.dictionary.clone(),
@@ -1696,6 +1698,7 @@ mod tests {
             3,
             0,
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: None,
                 dictionary: Some(DictState::RawOwned(dict.to_vec())),

@@ -197,6 +197,12 @@ impl OptPriceState {
         }
     }
 
+    /// First-block detection (mirrors `ZSTD_rescaleFreqs`): entropy stats
+    /// have not been accumulated yet.
+    pub(crate) const fn is_fresh(&self) -> bool {
+        self.lit_length_sum == 0
+    }
+
     #[cfg(test)]
     pub(crate) const fn price_type(&self) -> PriceType {
         self.price_type

@@ -573,6 +573,7 @@ mod tests {
 
     #[test]
     fn frame_with_dict_id_matches_and_mismatches() {
+        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
         use crate::compress::{FrameSettings, encode_frame_with_settings};
         use crate::dict::{DictState, EncoderDictionary};
         let bytes = crate::dict::valid_full_dict(
@@ -587,6 +588,7 @@ mod tests {
             3,
             0,
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: Some(DictState::Prepared(&dict)),
@@ -610,6 +612,7 @@ mod tests {
 
     #[test]
     fn raw_dict_frame_has_no_dict_id_check() {
+        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
         use crate::compress::{FrameSettings, encode_frame_with_settings};
         use crate::dict::DictState;
         let data = b"hello world";
@@ -619,6 +622,7 @@ mod tests {
             3,
             0,
             &FrameSettings {
+                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: true,
                 content_size: Some(data.len() as u64),
                 dictionary: Some(DictState::RawBorrowed(b"raw")),
@@ -636,11 +640,13 @@ mod tests {
 
     #[test]
     fn raw_dict_roundtrip_through_decompress_all() {
+        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
         use crate::compress::{FrameSettings, encode_frame_with_settings};
         use crate::dict::DictState;
         let dict = b"some dictionary context that appears in the data too";
         let data = b"some dictionary context that appears in the data too";
         let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
@@ -657,6 +663,7 @@ mod tests {
 
     #[test]
     fn prepared_dict_roundtrip_through_decompress_all() {
+        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
         use crate::compress::{FrameSettings, encode_frame_with_settings};
         use crate::dict::{DictState, EncoderDictionary};
         let bytes = crate::dict::valid_full_dict(
@@ -666,6 +673,7 @@ mod tests {
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
@@ -682,6 +690,7 @@ mod tests {
 
     #[test]
     fn prepared_dict_with_wrong_dict_id_errors() {
+        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
         use crate::compress::{FrameSettings, encode_frame_with_settings};
         use crate::dict::{DictState, EncoderDictionary};
         let bytes = crate::dict::valid_full_dict(
@@ -694,6 +703,7 @@ mod tests {
         let wrong = EncoderDictionary::try_copy(&wrong_bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),

@@ -69,6 +69,29 @@ const fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
     new_reps
 }
 
+/// Frame-persistent BtOpt state, mirrored from the C reference's frame-level
+/// `matchState` (finder tables, nextToUpdate, entropy stats, rep codes, LDM
+/// hash state). Only per-block stores/tables are rebuilt.
+pub(crate) struct BtOptShared {
+    pub(crate) finder: BtOptFinder,
+    pub(crate) state: OptPriceState,
+    pub(crate) rep: [u32; 3],
+    pub(crate) ldm_state: LdState,
+}
+
+impl BtOptShared {
+    pub(crate) fn new(params: &CParams) -> Self {
+        Self {
+            finder: BtOptFinder::new(params),
+            state: OptPriceState::new(true),
+            rep: REP_START,
+            // Window base = frame_start - ZSTD_WINDOW_START_INDEX; the frame slice
+            // starts at frame_start, so base is -2 (window-relative offsets = raw + 2).
+            ldm_state: LdState::new(-2, &LdmParams::new(params)),
+        }
+    }
+}
+
 /// noDict BtOpt/BtUltra sequences over a block. Mirrors the noDict branch of
 /// `ZSTD_compressBlock_opt_generic` (single block, noDict). `opt_level` is
 /// 0 for `BtOpt` and 2 for `BtUltra` (`ZSTD_compressBlock_btultra` →
@@ -78,76 +101,134 @@ pub(crate) fn btopt_sequences(
     params: &CParams,
     opt_level: i32,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let mut shared = BtOptShared::new(params);
+    btopt_sequences_frame(data, 0, data.len(), params, opt_level, &mut shared)
+}
+
+/// Frame-persistent BtOpt/BtUltra variant: the finder (hash/chain tables,
+/// nextToUpdate), entropy stats and rep history persist across blocks of a
+/// frame; only the per-block LDM store and price table are rebuilt. `data`
+/// is the full window slice; `block_start`/`block_end` are window-relative.
+pub(crate) fn btopt_sequences_frame(
+    data: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: &CParams,
+    opt_level: i32,
+    shared: &mut BtOptShared,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    btopt_sequences_frame_inner(data, block_start, block_end, params, opt_level, shared, false)
+}
+
+fn btopt_sequences_frame_inner(
+    data: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: &CParams,
+    opt_level: i32,
+    shared: &mut BtOptShared,
+    _btultra2: bool,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let mut opt = PriceTable::new();
-    let mut state = OptPriceState::new(true);
-    let mut finder = BtOptFinder::new(data, params);
-    let ldm_store = ldm_store_for(data, params)?;
+    let ldm_store = ldm_store_for(data, block_start, block_end, params, &mut shared.ldm_state)?;
     run_opt(
         data,
+        block_start,
+        block_end,
         params,
         opt_level,
         &mut opt,
-        &mut state,
-        &mut finder,
+        &mut shared.state,
+        &mut shared.finder,
+        &mut shared.rep,
         ldm_store,
     )
 }
 
 /// `BtUltra2` (`ZSTD_compressBlock_btultra2`): same opt parser as `BtUltra`
 /// (optLevel 2), preceded by a stats-seeding pass (`ZSTD_initStats_ultra`)
-/// when `srcSize > 8` (the other `ZSTD_initStats_ultra` conditions — fresh
-/// stats, no ldm, no dictionary, start of frame — are always true in this
-/// noDict per-block port). The seeding pass regenerates the entropy stats and
+/// when the frame is fresh (stats empty, no ldm, no dictionary, start of
+/// frame, srcSize > 8). The seeding pass regenerates the entropy stats and
 /// is discarded; only the entropy stats survive into the real pass, which
 /// rebuilds its history from scratch (`resetSeqStore` + dropped tables).
 pub(crate) fn btultra2_sequences(
     data: &[u8],
     params: &CParams,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let mut shared = BtOptShared::new(params);
+    btultra2_sequences_frame(data, 0, data.len(), params, &mut shared)
+}
+
+/// Frame-persistent BtUltra2 variant. The stats-seeding pass runs only when
+/// the frame is fresh (no data processed yet, no LDM) and the block is larger
+/// than 8 bytes.
+pub(crate) fn btultra2_sequences_frame(
+    data: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: &CParams,
+    shared: &mut BtOptShared,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     const PREDEF_THRESHOLD: usize = 8;
     let mut opt = PriceTable::new();
-    let mut state = OptPriceState::new(true);
-    let mut finder = BtOptFinder::new(data, params);
-    let ldm_store = ldm_store_for(data, params)?;
-    if data.len() > PREDEF_THRESHOLD {
-        // mirror ZSTD_initStats_ultra: let the seeding pass regenerate entropy
-        // stats (and validate the forward pass), then drop the finder history —
-        // only the entropy stats survive into the real pass.
+    let ldm_store = ldm_store_for(data, block_start, block_end, params, &mut shared.ldm_state)?;
+    let frame_fresh = shared.state.is_fresh()
+        && ldm_store.is_none()
+        && block_start == 0;
+    if frame_fresh && (block_end - block_start) > PREDEF_THRESHOLD {
+        // mirror ZSTD_initStats_ultra: seed the entropy stats with a throwaway
+        // pass, keeping only the stats, then drop the finder history.
+        let mut tmp_rep = shared.rep;
+        let seed_store = ldm_store.clone();
         let _ = run_opt(
             data,
+            block_start,
+            block_end,
             params,
             2,
             &mut opt,
-            &mut state,
-            &mut finder,
-            ldm_store.clone(),
+            &mut shared.state,
+            &mut shared.finder,
+            &mut tmp_rep,
+            seed_store,
         )?;
-        finder = BtOptFinder::new(data, params);
+        // the real pass forgets the first-scan history, keeping only stats
+        shared.finder = BtOptFinder::new(params);
     }
     run_opt(
         data,
+        block_start,
+        block_end,
         params,
         2,
         &mut opt,
-        &mut state,
-        &mut finder,
+        &mut shared.state,
+        &mut shared.finder,
+        &mut shared.rep,
         ldm_store,
     )
 }
 
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
 /// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise None.
-/// Returns None and leaves the store empty otherwise — the noDict path stays byte-exact.
-fn ldm_store_for(data: &[u8], params: &CParams) -> Result<Option<RawSeqStore>, Error> {
+/// The LdState hash table persists across blocks (window-relative entries);
+/// only the store is rebuilt per block.
+fn ldm_store_for(
+    data: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: &CParams,
+    ldm_state: &mut LdState,
+) -> Result<Option<RawSeqStore>, Error> {
     if !resolve_enable_ldm(params.strategy, params.window_log) {
         return Ok(None);
     }
     let ldm_params = LdmParams::new(params);
-    let mut ldm_state = LdState::new(0, &ldm_params);
+    let src_size = block_end - block_start;
     // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
-    let capacity = data.len() / ldm_params.min_match_length as usize;
+    let capacity = src_size / ldm_params.min_match_length as usize;
     let mut store = RawSeqStore::new(capacity);
-    generate_sequences(&mut ldm_state, &mut store, &ldm_params, data)?;
+    generate_sequences(ldm_state, &mut store, &ldm_params, data, block_start, block_end)?;
     Ok(Some(store))
 }
 
@@ -157,20 +238,22 @@ fn ldm_store_for(data: &[u8], params: &CParams) -> Result<Option<RawSeqStore>, E
 )]
 fn run_opt(
     data: &[u8],
+    block_start: usize,
+    block_end: usize,
     params: &CParams,
     opt_level: i32,
     opt: &mut PriceTable,
     state: &mut OptPriceState,
     finder: &mut BtOptFinder,
+    rep: &mut [u32; 3],
     ldm_store: Option<RawSeqStore>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let iend = data.len();
+    let iend = block_end;
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(3, 6);
     let min_match = if params.min_match == 3 { 3 } else { 4 };
     let sufficient_len = params.target_length.min((ZSTD_OPT_NUM - 1) as u32);
 
-    let mut rep = REP_START;
     state.rescale_freqs(data, opt_level);
     state.set_base_prices(opt_level);
 
@@ -178,20 +261,25 @@ fn run_opt(
     if let Some(store) = ldm_store {
         opt_ldm.seq_store = store;
     }
-    opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, iend as u32);
+    opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, (iend - block_start) as u32);
 
     let mut sequences = Vec::new();
     let mut literals = Vec::new();
 
-    // noDict: prefixStart == base, so the forward pass starts at data index 1
-    let mut ip = 1usize;
-    let mut anchor = 0usize;
+    // Mirror C: ip starts at istart (== prefixStart == base + dictLimit) and
+    // only advances by one when ip == prefixStart — i.e. only when the block
+    // start equals the window base (block 0 of a fresh frame).
+    let mut ip = block_start;
+    if block_start == 0 {
+        ip = block_start + 1;
+    }
+    let mut anchor = block_start;
 
     while ip < ilimit {
         // find first match
         let litlen = (ip - anchor) as u32;
         let ll0 = u32::from(litlen == 0);
-        let matches_found = finder.get_all_matches(ip, iend, rep, ll0, min_match, mls);
+        let matches_found = finder.get_all_matches(data, ip, iend, *rep, ll0, min_match, mls);
         let mut matches: Vec<Match> = matches_found
             .into_iter()
             .map(|m| Match {
@@ -202,7 +290,7 @@ fn run_opt(
         opt_ldm_process_match_candidate(
             &mut opt_ldm,
             &mut matches,
-            ip as u32,
+            (ip - block_start) as u32,
             (iend - ip) as u32,
             min_match,
         );
@@ -210,12 +298,11 @@ fn run_opt(
             ip += 1;
             continue;
         }
-
         // initialize opt[0] (stretch: match with litlen literals before it)
         opt.stretch_mut(0).mlen = 0;
         opt.stretch_mut(0).litlen = litlen;
         opt.stretch_mut(0).price = state.lit_length_price(litlen, opt_level).cast_signed();
-        opt.stretch_mut(0).rep = rep;
+        opt.stretch_mut(0).rep = *rep;
 
         // large match -> immediate encoding
         let max_ml = matches[matches.len() - 1].len;
@@ -232,7 +319,7 @@ fn run_opt(
             let last_pos = max_ml;
 
             // history update (litlen == 0 -> newReps from confirmed stretch)
-            rep = new_rep(
+            *rep = new_rep(
                 opt.stretch(0).rep,
                 last_stretch.off,
                 u32::from(opt.stretch(0).litlen == 0),
@@ -255,7 +342,7 @@ fn run_opt(
         }
 
         // set prices for first matches starting position == 0
-        opt.init_first_stretch(litlen, state, opt_level, min_match, rep);
+        opt.init_first_stretch(litlen, state, opt_level, min_match, *rep);
         let mut last_pos = opt.set_initial_match_prices(&matches, min_match, state, opt_level);
 
         // check further positions
@@ -343,7 +430,7 @@ fn run_opt(
             let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
 
             let matches_cur =
-                finder.get_all_matches(inr, iend, opt.stretch(cur).rep, ll0_cur, min_match, mls);
+                finder.get_all_matches(data, inr, iend, opt.stretch(cur).rep, ll0_cur, min_match, mls);
             let mut matches_cur: Vec<Match> = matches_cur
                 .into_iter()
                 .map(|m| Match {
@@ -354,7 +441,7 @@ fn run_opt(
             opt_ldm_process_match_candidate(
                 &mut opt_ldm,
                 &mut matches_cur,
-                inr as u32,
+                (inr - block_start) as u32,
                 (iend - inr) as u32,
                 min_match,
             );
@@ -396,7 +483,7 @@ fn run_opt(
             let last_pos = goto_last_pos;
             // cur is the current position in the forward loop
             // history update
-            rep = new_rep(
+            *rep = new_rep(
                 opt.stretch(cur).rep,
                 last_stretch.off,
                 u32::from(opt.stretch(cur).litlen == 0),
@@ -418,6 +505,7 @@ fn run_opt(
             continue;
         }
 
+
         // normal end of forward pass
         let last_stretch = *opt.stretch(last_pos as usize);
         let cur = (last_pos as usize).saturating_sub(last_stretch.mlen as usize);
@@ -430,13 +518,13 @@ fn run_opt(
 
         // history update
         if last_stretch.litlen == 0 {
-            rep = new_rep(
+            *rep = new_rep(
                 opt.stretch(cur).rep,
                 last_stretch.off,
                 u32::from(opt.stretch(cur).litlen == 0),
             );
         } else {
-            rep = last_stretch.rep;
+            *rep = last_stretch.rep;
             // cur adjusted below
         }
 
@@ -793,5 +881,115 @@ mod tests {
 
         let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
         assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+    }
+
+    fn w27_two_block_data() -> Vec<u8> {
+        // 2 blocks of 1024 bytes: repeated 64-byte period, identical intra-block structure
+        (0..2048usize).map(|i| (i % 64) as u8).collect()
+    }
+
+    fn w27_btopt_params() -> CParams {
+        CParams {
+            window_log: 27,
+            ..w17_params()
+        }
+    }
+
+    fn two_block_params(strategy: Strategy) -> CParams {
+        CParams {
+            strategy,
+            ..w27_btopt_params()
+        }
+    }
+
+    #[test]
+    fn btopt_block1_first_sequence_has_zero_litlen() {
+        let params = two_block_params(Strategy::BtOpt);
+        let data = w27_two_block_data();
+        let mut shared = BtOptShared::new(&params);
+        let _ = btopt_sequences_frame(&data, 0, 1024, &params, 0, &mut shared)
+            .expect("block 0 should succeed");
+        let (_literals, sequences) =
+            btopt_sequences_frame(&data, 1024, 2048, &params, 0, &mut shared)
+                .expect("block 1 should succeed");
+        assert!(!sequences.is_empty(), "block 1 should emit at least one sequence");
+        assert_eq!(
+            sequences[0].literals_length,
+            0,
+            "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
+        );
+    }
+
+    #[test]
+    fn btultra_block1_first_sequence_has_zero_litlen() {
+        let params = two_block_params(Strategy::BtUltra);
+        let data = w27_two_block_data();
+        let mut shared = BtOptShared::new(&params);
+        let _ = btopt_sequences_frame(&data, 0, 1024, &params, 2, &mut shared)
+            .expect("block 0 should succeed");
+        let (_literals, sequences) =
+            btopt_sequences_frame(&data, 1024, 2048, &params, 2, &mut shared)
+                .expect("block 1 should succeed");
+        assert!(!sequences.is_empty(), "block 1 should emit at least one sequence");
+        assert_eq!(
+            sequences[0].literals_length,
+            0,
+            "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
+        );
+    }
+
+    #[test]
+    fn btultra2_block1_first_sequence_has_zero_litlen() {
+        let params = two_block_params(Strategy::BtUltra2);
+        let data = w27_two_block_data();
+        let mut shared = BtOptShared::new(&params);
+        let _ = btultra2_sequences_frame(&data, 0, 1024, &params, &mut shared)
+            .expect("block 0 should succeed");
+        let (_literals, sequences) =
+            btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared)
+                .expect("block 1 should succeed");
+        assert!(!sequences.is_empty(), "block 1 should emit at least one sequence");
+        assert_eq!(
+            sequences[0].literals_length,
+            0,
+            "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
+        );
+    }
+    /// Block 256 of the LDM frame (seed 0x5EED, windowLog 27, level 17).
+    /// The rustdz port targets the single-threaded path (per-block LDM,
+    /// mirror of ZSTD_buildSeqStore), whose ground truth (C reference,
+    /// nbWorkers=0) for block 256 is 32 sequences / 32 stored literals /
+    /// 4 trailing literal bytes. The multithreaded golden fixture (nbWorkers=1)
+    /// uses job-level LDM and yields 32 sequences / 30 stored literals /
+    /// 4 trailing literal bytes; that divergence is reported by the
+    /// byte-exact ldm_parity test.
+    #[test]
+    fn ldm_block256_final_stretch_matches_golden_split() {
+        let data = fill_deterministic(68 * 1024 * 1024);
+        let params = CParams {
+            window_log: 27,
+            chain_log: 15,
+            hash_log: 16,
+            search_log: 2,
+            min_match: 5,
+            target_length: 0,
+            strategy: Strategy::BtOpt,
+        };
+        let block_size = 131_072usize;
+        let start = 256 * block_size;
+        let end = (start + block_size).min(data.len());
+        let mut shared = BtOptShared::new(&params);
+        // replay blocks 0..255 (frame-persistent state), then run block 256
+        for b in 0..256 {
+            let s = b * block_size;
+            let e = (s + block_size).min(data.len());
+            btopt_sequences_frame(&data, s, e, &params, 0, &mut shared).expect("replay block");
+        }
+        let (literals, sequences) = btopt_sequences_frame(&data, start, end, &params, 0, &mut shared).expect("block 256");
+        let stored: u32 = sequences.iter().map(|s| s.literals_length).sum();
+        let trailing = literals.len() - stored as usize;
+        assert_eq!(sequences.len(), 32, "32 sequences");
+        assert_eq!(stored, 32, "stored literals must be 32 (single-threaded C), got {}", stored);
+        assert_eq!(trailing, 4, "4 trailing literal bytes (single-threaded C), got {}", trailing);
     }
 }

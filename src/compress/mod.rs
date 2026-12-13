@@ -28,9 +28,11 @@ pub(crate) mod params;
 #[cfg(test)]
 mod parity_fixtures;
 pub(crate) mod sequences;
+pub(crate) mod split;
 
 pub use frame::encode_frame;
 
+pub(crate) use block::DEFAULT_MAX_BLOCK_SIZE;
 pub(crate) use frame::FrameSettings;
 pub(crate) use frame::encode_frame_into_slice;
 pub(crate) use frame::encode_frame_with_settings;

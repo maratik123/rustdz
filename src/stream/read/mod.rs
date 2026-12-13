@@ -3,6 +3,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
+use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::compression_level_range;
 use crate::decompress::frame::decompress_all_with_dict;
@@ -480,6 +481,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                 self.level,
                 0,
                 &FrameSettings {
+                    block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                     magicbytes: true,
                     content_size: Some(input.len() as u64),
                     dictionary: self.dictionary.clone(),

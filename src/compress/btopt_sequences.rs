@@ -680,7 +680,9 @@ mod tests {
     use super::super::params::Strategy;
     use super::super::parity_fixtures::fill_deterministic;
     use super::*;
-    use crate::test_util::hex_decode;
+    use crate::test_util::{
+        assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
+    };
 
     fn w17_params() -> CParams {
         CParams {
@@ -704,66 +706,22 @@ mod tests {
         let params = w17_params();
         let data = fill_deterministic(131_072);
 
-        let mut litbytes = String::new();
-        let mut lastlitbytes = String::new();
-        let mut expected_seqs = Vec::new();
-        let mut expected_nb_seq = None;
-        for line in SEQ_FIXTURE.lines() {
-            let line = line.trim();
-            if let Some(hex) = line.strip_prefix("litbytes=") {
-                litbytes = hex.to_string();
-            } else if let Some(hex) = line.strip_prefix("lastlitbytes=") {
-                lastlitbytes = hex.to_string();
-            } else if let Some(v) = line.strip_prefix("nbSeq=") {
-                expected_nb_seq = Some(v.parse().expect("nbSeq"));
-            } else if let Some(rest) = line.strip_prefix("seq ") {
-                let mut lit = 0u32;
-                let mut off = 0u32;
-                let mut ml = 0u32;
-                for part in rest.split(' ') {
-                    if let Some(v) = part.strip_prefix("lit=") {
-                        lit = v.parse().expect("lit");
-                    } else if let Some(v) = part.strip_prefix("off=") {
-                        off = v.parse().expect("off");
-                    } else if let Some(v) = part.strip_prefix("ml=") {
-                        ml = v.parse().expect("ml");
-                    }
-                }
-                expected_seqs.push((lit, off, ml));
-            }
-        }
+        let parsed = parse_fixture(SEQ_FIXTURE);
 
         let (literals, sequences) =
             btopt_sequences(&data, &params, 0).expect("btopt should succeed");
 
-        assert_eq!(
-            sequences.len(),
-            expected_seqs.len(),
-            "sequence count must match the C reference"
-        );
-        if let Some(n) = expected_nb_seq {
+        assert_seqs_match(&sequences, &parsed.expected_seqs);
+        if let Some(n) = parsed.nb_seq {
             assert_eq!(
                 sequences.len(),
-                n,
+                n as usize,
                 "sequence count must match fixture nbSeq"
             );
         }
-        for (seq, &(lit, off, ml)) in sequences.iter().zip(expected_seqs.iter()) {
-            assert_eq!(seq.literals_length, lit, "literals length");
-            assert_eq!(seq.off_base, off, "offBase");
-            assert_eq!(seq.match_length, ml, "match length");
-        }
 
-        let expected_lits = hex_decode(&litbytes);
-        let mut expected_bytes = expected_lits.clone();
-        expected_bytes.extend_from_slice(&hex_decode(&lastlitbytes));
-        assert_eq!(
-            literals, expected_bytes,
-            "literal bytes (stored + final run)"
-        );
-
-        let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
-        assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+        assert_expected_literals(&literals, &parsed.litbytes, &parsed.lastlitbytes);
+        assert_stored_literals(&sequences, &parsed.litbytes);
     }
 
     #[test]
@@ -802,56 +760,15 @@ mod tests {
             "/tests/data/btultra/btultra-seq-w17.txt"
         ));
 
-        let mut litbytes = String::new();
-        let mut lastlitbytes = String::new();
-        let mut expected_seqs = Vec::new();
-        for line in fixture.lines() {
-            let line = line.trim();
-            if let Some(hex) = line.strip_prefix("litbytes=") {
-                litbytes = hex.to_string();
-            } else if let Some(hex) = line.strip_prefix("lastlitbytes=") {
-                lastlitbytes = hex.to_string();
-            } else if let Some(rest) = line.strip_prefix("seq ") {
-                let mut lit = 0u32;
-                let mut off = 0u32;
-                let mut ml = 0u32;
-                for part in rest.split(' ') {
-                    if let Some(v) = part.strip_prefix("lit=") {
-                        lit = v.parse().expect("lit");
-                    } else if let Some(v) = part.strip_prefix("off=") {
-                        off = v.parse().expect("off");
-                    } else if let Some(v) = part.strip_prefix("ml=") {
-                        ml = v.parse().expect("ml");
-                    }
-                }
-                expected_seqs.push((lit, off, ml));
-            }
-        }
+        let parsed = parse_fixture(fixture);
 
         let (literals, sequences) =
             btopt_sequences(&data, &params, 2).expect("btultra should succeed");
 
-        assert_eq!(
-            sequences.len(),
-            expected_seqs.len(),
-            "sequence count must match the C reference"
-        );
-        for (seq, &(lit, off, ml)) in sequences.iter().zip(expected_seqs.iter()) {
-            assert_eq!(seq.literals_length, lit, "literals length");
-            assert_eq!(seq.off_base, off, "offBase");
-            assert_eq!(seq.match_length, ml, "match length");
-        }
+        assert_seqs_match(&sequences, &parsed.expected_seqs);
 
-        let expected_lits = hex_decode(&litbytes);
-        let mut expected_bytes = expected_lits.clone();
-        expected_bytes.extend_from_slice(&hex_decode(&lastlitbytes));
-        assert_eq!(
-            literals, expected_bytes,
-            "literal bytes (stored + final run)"
-        );
-
-        let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
-        assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+        assert_expected_literals(&literals, &parsed.litbytes, &parsed.lastlitbytes);
+        assert_stored_literals(&sequences, &parsed.litbytes);
     }
 
     #[test]
@@ -867,56 +784,15 @@ mod tests {
             "/tests/data/btultra2/btultra2-seq-w17.txt"
         ));
 
-        let mut litbytes = String::new();
-        let mut lastlitbytes = String::new();
-        let mut expected_seqs = Vec::new();
-        for line in fixture.lines() {
-            let line = line.trim();
-            if let Some(hex) = line.strip_prefix("litbytes=") {
-                litbytes = hex.to_string();
-            } else if let Some(hex) = line.strip_prefix("lastlitbytes=") {
-                lastlitbytes = hex.to_string();
-            } else if let Some(rest) = line.strip_prefix("seq ") {
-                let mut lit = 0u32;
-                let mut off = 0u32;
-                let mut ml = 0u32;
-                for part in rest.split(' ') {
-                    if let Some(v) = part.strip_prefix("lit=") {
-                        lit = v.parse().expect("lit");
-                    } else if let Some(v) = part.strip_prefix("off=") {
-                        off = v.parse().expect("off");
-                    } else if let Some(v) = part.strip_prefix("ml=") {
-                        ml = v.parse().expect("ml");
-                    }
-                }
-                expected_seqs.push((lit, off, ml));
-            }
-        }
+        let parsed = parse_fixture(fixture);
 
         let (literals, sequences) =
             btultra2_sequences(&data, &params).expect("btultra2 should succeed");
 
-        assert_eq!(
-            sequences.len(),
-            expected_seqs.len(),
-            "sequence count must match the C reference"
-        );
-        for (seq, &(lit, off, ml)) in sequences.iter().zip(expected_seqs.iter()) {
-            assert_eq!(seq.literals_length, lit, "literals length");
-            assert_eq!(seq.off_base, off, "offBase");
-            assert_eq!(seq.match_length, ml, "match length");
-        }
+        assert_seqs_match(&sequences, &parsed.expected_seqs);
 
-        let expected_lits = hex_decode(&litbytes);
-        let mut expected_bytes = expected_lits.clone();
-        expected_bytes.extend_from_slice(&hex_decode(&lastlitbytes));
-        assert_eq!(
-            literals, expected_bytes,
-            "literal bytes (stored + final run)"
-        );
-
-        let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
-        assert_eq!(stored, expected_lits.len(), "stored literals byte count");
+        assert_expected_literals(&literals, &parsed.litbytes, &parsed.lastlitbytes);
+        assert_stored_literals(&sequences, &parsed.litbytes);
     }
 
     fn w27_two_block_data() -> Vec<u8> {

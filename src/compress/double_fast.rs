@@ -528,6 +528,43 @@ mod tests {
         (r0, r1, r2)
     }
 
+    /// Computes `(savings_delta, compressed)` for a block, mirroring the real frame flow:
+    /// on an encoding failure the real encoder falls back to a raw block, which carries
+    /// the literal bytes unchanged and updates no rep history (the decoder never decodes
+    /// a raw block, so the decode-simulated history is unchanged). Savings then is -3.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries the block-encoding context"
+    )]
+    fn block_savings_delta(
+        data: &[u8],
+        base: usize,
+        block_end: usize,
+        literals: &[u8],
+        sequences: &[CompressSeq],
+        params: crate::compress::params::CParams,
+        block_size: usize,
+        block_size_max: usize,
+    ) -> (isize, bool) {
+        let mut body = Vec::new();
+        match encode_compressed_body(
+            &data[base..block_end],
+            literals,
+            sequences.to_vec(),
+            params,
+            &mut body,
+            None,
+            &FseEntropy::default(),
+            block_size_max,
+        ) {
+            Ok(section) => (
+                block_size.cast_signed() - (section.size.cast_signed() + 3),
+                true,
+            ),
+            Err(_) => (-3isize, false),
+        }
+    }
+
     /// Replays the 2 MiB/level-3 scenario and returns the first raw-fallback
     /// block's index, the matcher's emitted sequences for that block, the raw
     /// shared history after the block, and the decode-simulated history
@@ -563,23 +600,16 @@ mod tests {
                 block_size_max,
             )
             .unwrap();
-            let mut body = Vec::new();
-            let (savings_delta, compressed) = match encode_compressed_body(
-                &data[base..block_end],
+            let (savings_delta, compressed) = block_savings_delta(
+                &data,
+                base,
+                block_end,
                 &literals,
-                sequences.clone(),
+                &sequences,
                 params,
-                &mut body,
-                None,
-                &FseEntropy::default(),
+                block_size,
                 block_size_max,
-            ) {
-                Ok(section) => (
-                    block_size.cast_signed() - (section.size.cast_signed() + 3),
-                    true,
-                ),
-                Err(_) => (-3isize, false),
-            };
+            );
             savings += savings_delta;
             if compressed {
                 let (sim_p0, sim_p1, sim_p2) =
@@ -666,27 +696,16 @@ mod tests {
                 block_size_max,
             )
             .unwrap();
-            let mut body = Vec::new();
-            // Mirrors the real frame flow: on an encoding failure the real encoder
-            // falls back to a raw block, which carries the literal bytes unchanged and
-            // updates no rep history (the decoder never decodes a raw block, so the
-            // decode-simulated history is unchanged). Savings then is -3.
-            let (savings_delta, compressed) = match encode_compressed_body(
-                &data[base..block_end],
+            let (savings_delta, compressed) = block_savings_delta(
+                &data,
+                base,
+                block_end,
                 &literals,
-                sequences.clone(),
+                &sequences,
                 params,
-                &mut body,
-                None,
-                &FseEntropy::default(),
+                block_size,
                 block_size_max,
-            ) {
-                Ok(section) => (
-                    block_size.cast_signed() - (section.size.cast_signed() + 3),
-                    true,
-                ),
-                Err(_) => (-3isize, false),
-            };
+            );
             savings += savings_delta;
             let repcode_count = sequences.iter().filter(|s| s.off_base < 4).count();
             let plain_count = sequences.len() - repcode_count;
@@ -798,34 +817,8 @@ mod tests_orig {
 
     #[test]
     fn seq_count_fixture_like() {
-        let mut state = 0x5EED_u64;
-        let mut block = [0u8; 4096];
-        for i in (0..4096).step_by(8) {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64);
-            let v = z ^ (z >> 31);
-            let r = (4096 - i).min(8);
-            block[i..i + r].copy_from_slice(&v.to_le_bytes()[..r]);
-        }
         let n = 131_072usize;
-        let mut buf = Vec::with_capacity(n);
-        let mut counter = 0u32;
-        let mut done = 0;
-        while done < n {
-            let want = 4096usize.min(n - done);
-            buf.extend_from_slice(&block[..want]);
-            if want >= 4 {
-                let last = buf.len() - 1;
-                buf[last - 3] = (counter & 0xFF) as u8;
-                buf[last - 2] = ((counter >> 8) & 0xFF) as u8;
-                buf[last - 1] = ((counter >> 16) & 0xFF) as u8;
-                buf[last] = ((counter >> 24) & 0xFF) as u8;
-            }
-            counter += 1;
-            done += want;
-        }
+        let buf = crate::compress::parity_fixtures::fill_deterministic(n);
         let params = params_for_level_with_window(3, n, 17).unwrap();
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
         let (lit, seq) =

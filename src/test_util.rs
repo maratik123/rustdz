@@ -1,5 +1,6 @@
 //! Shared helpers for unit tests. Not public API; only compiled under `#[cfg(test)]`.
 
+use crate::compress::sequences::CompressSeq;
 use crate::decompress::fse::Cell;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
@@ -191,4 +192,78 @@ pub(crate) fn search(table: &[Cell], symbols: &[u8], states: &mut [usize], i: us
         }
     }
     false
+}
+
+/// Parsed verification fixture for the C-reference matchfinder tests:
+/// literal bytes, final pending run, expected sequences, and optional `nbSeq`.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ParsedFixture {
+    pub litbytes: String,
+    pub lastlitbytes: String,
+    pub expected_seqs: Vec<(u32, u32, u32)>,
+    pub nb_seq: Option<u32>,
+}
+
+/// Parses a fixture's `litbytes=` / `lastlitbytes=` / `nbSeq=` / `seq lit=N off=N ml=M` lines.
+pub(crate) fn parse_fixture(fixture: &str) -> ParsedFixture {
+    let mut parsed = ParsedFixture::default();
+    for line in fixture.lines() {
+        let line = line.trim();
+        if let Some(hex) = line.strip_prefix("litbytes=") {
+            parsed.litbytes = hex.to_string();
+        } else if let Some(hex) = line.strip_prefix("lastlitbytes=") {
+            parsed.lastlitbytes = hex.to_string();
+        } else if let Some(v) = line.strip_prefix("nbSeq=") {
+            parsed.nb_seq = Some(v.parse().expect("nbSeq"));
+        } else if let Some(rest) = line.strip_prefix("seq ") {
+            let mut lit = 0u32;
+            let mut off = 0u32;
+            let mut ml = 0u32;
+            for part in rest.split(' ') {
+                if let Some(v) = part.strip_prefix("lit=") {
+                    lit = v.parse().expect("lit");
+                } else if let Some(v) = part.strip_prefix("off=") {
+                    off = v.parse().expect("off");
+                } else if let Some(v) = part.strip_prefix("ml=") {
+                    ml = v.parse().expect("ml");
+                }
+            }
+            parsed.expected_seqs.push((lit, off, ml));
+        }
+    }
+    parsed
+}
+
+/// Asserts the sequences' count and per-sequence (litLength / offBase / matchLength).
+pub(crate) fn assert_seqs_match(sequences: &[CompressSeq], expected: &[(u32, u32, u32)]) {
+    assert_eq!(
+        sequences.len(),
+        expected.len(),
+        "sequence count must match the C reference"
+    );
+    for (seq, &(lit, off, ml)) in sequences.iter().zip(expected.iter()) {
+        assert_eq!(seq.literals_length, lit, "literals length");
+        assert_eq!(seq.off_base, off, "offBase");
+        assert_eq!(seq.match_length, ml, "match length");
+    }
+}
+
+/// Asserts the stored literal bytes (concat of stored literals + final run).
+pub(crate) fn assert_expected_literals(literals: &[u8], litbytes: &str, lastlitbytes: &str) {
+    let mut expected_bytes = hex_decode(litbytes);
+    expected_bytes.extend_from_slice(&hex_decode(lastlitbytes));
+    assert_eq!(
+        literals, expected_bytes,
+        "literal bytes (stored + final run)"
+    );
+}
+
+/// Asserts the stored literal bytes' total length equals the sum of the sequences' litLengths.
+pub(crate) fn assert_stored_literals(sequences: &[CompressSeq], litbytes: &str) {
+    let stored: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
+    assert_eq!(
+        stored,
+        hex_decode(litbytes).len(),
+        "stored literals byte count"
+    );
 }

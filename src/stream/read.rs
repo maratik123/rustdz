@@ -3,12 +3,12 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
-use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-use crate::compress::{FrameSettings, encode_frame_with_settings};
+use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
 use crate::parameters::{CParameter, DParameter, validate_level};
+use crate::stream::{check_pledged_size, content_size_for, frame_settings};
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
@@ -664,33 +664,23 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             // Eager read-all: read the whole input and encode it once.
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
-            if let Some(pledged) = self.pledged_src_size
-                && pledged != input.len() as u64
-            {
-                return Err(Error::InvalidArgument(
-                    "pledged size does not match actual input size",
-                ));
-            }
-            let content_size = if self.include_contentsize {
-                Some(self.pledged_src_size.unwrap_or(input.len() as u64))
-            } else {
-                None
-            };
+            check_pledged_size(self.pledged_src_size, input.len())?;
+            let content_size =
+                content_size_for(self.include_contentsize, self.pledged_src_size, input.len());
             self.pending = encode_frame_with_settings(
                 &input,
                 self.checksum,
                 self.level,
                 self.window_log,
-                &FrameSettings {
-                    block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                    magicbytes: Some(self.magicbytes),
+                &frame_settings(
+                    self.magicbytes,
                     content_size,
-                    dictionary: self.dictionary.clone(),
-                    include_dictid: self.include_dictid,
-                    enable_ldm: self.enable_ldm,
-                    target_cblock_size: self.target_cblock_size,
-                    strategy: self.strategy,
-                },
+                    self.dictionary.clone(),
+                    self.include_dictid,
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                ),
             )?;
             self.pending_offset = 0;
             self.encoded = true;
@@ -714,6 +704,46 @@ mod tests {
     use crate::parameters::CParameter;
     use crate::parameters::DParameter;
     use crate::test_util::{compressed_frame, raw_frame, skippable_frame};
+
+    fn prepared_dict_frame(bytes: &[u8], data: &[u8]) -> Vec<u8> {
+        use crate::dict::EncoderDictionary;
+        use std::io::Write as _;
+        let enc_dict = EncoderDictionary::try_copy(bytes, 3).unwrap();
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
+                    .unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        buf
+    }
+
+    fn ref_prefix_frame(prefix: &[u8], data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut enc =
+                crate::stream::write::Encoder::with_ref_prefix(&mut buf, 3, prefix).unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap();
+        }
+        buf
+    }
+
+    fn flush_all<R: BufRead>(enc: &mut Encoder<'_, R>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            let n = enc.flush(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        out
+    }
 
     #[test]
     fn empty_frame_reads_to_empty() {
@@ -902,20 +932,12 @@ mod tests {
 
     #[test]
     fn with_prepared_dictionary_round_trip_smoke() {
-        use crate::dict::{DecoderDictionary, EncoderDictionary};
-        use std::io::{Read as _, Write as _};
+        use crate::dict::DecoderDictionary;
+        use std::io::Read as _;
         let bytes = full_dict_bytes(0xCAFE_BABE);
-        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
-        let mut buf = Vec::new();
-        {
-            let mut enc =
-                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
-                    .unwrap();
-            enc.write_all(data).unwrap();
-            enc.finish().unwrap();
-        }
+        let buf = prepared_dict_frame(&bytes, data);
         let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &dec_dict).unwrap();
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
@@ -924,20 +946,12 @@ mod tests {
 
     #[test]
     fn try_with_prepared_dictionary_round_trip_smoke() {
-        use crate::dict::{DecoderDictionary, EncoderDictionary};
-        use std::io::{Read as _, Write as _};
+        use crate::dict::DecoderDictionary;
+        use std::io::Read as _;
         let bytes = full_dict_bytes(0xCAFE_BABE);
-        let enc_dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
-        let mut buf = Vec::new();
-        {
-            let mut enc =
-                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
-                    .unwrap();
-            enc.write_all(data).unwrap();
-            enc.finish().unwrap();
-        }
+        let buf = prepared_dict_frame(&bytes, data);
         let mut d = Decoder::try_with_prepared_dictionary(io::Cursor::new(buf), &dec_dict)
             .map_err(|(_, err)| err)
             .unwrap();
@@ -948,22 +962,14 @@ mod tests {
 
     #[test]
     fn dict_id_mismatch_at_read_decompression_errors() {
-        use crate::dict::{DecoderDictionary, EncoderDictionary};
-        use std::io::{Read as _, Write as _};
+        use crate::dict::DecoderDictionary;
+        use std::io::Read as _;
         let right = full_dict_bytes(0xCAFE_BABE);
         let mut wrong_bytes = right.clone();
         wrong_bytes[4..8].copy_from_slice(&0x0000_0001u32.to_le_bytes());
-        let enc_dict = EncoderDictionary::try_copy(&right, 3).unwrap();
         let wrong_dec_dict = DecoderDictionary::try_copy(&wrong_bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
-        let mut buf = Vec::new();
-        {
-            let mut enc =
-                crate::stream::write::Encoder::with_prepared_dictionary(&mut buf, &enc_dict)
-                    .unwrap();
-            enc.write_all(data).unwrap();
-            enc.finish().unwrap();
-        }
+        let buf = prepared_dict_frame(&right, data);
         let mut d =
             Decoder::with_prepared_dictionary(io::Cursor::new(buf), &wrong_dec_dict).unwrap();
         let mut out = Vec::new();
@@ -972,16 +978,10 @@ mod tests {
 
     #[test]
     fn with_ref_prefix_round_trip_smoke() {
-        use std::io::{Read as _, Write as _};
+        use std::io::Read as _;
         let prefix = b"some ref prefix that appears in the data too";
         let data = b"some ref prefix that appears in the data too";
-        let mut buf = Vec::new();
-        {
-            let mut enc =
-                crate::stream::write::Encoder::with_ref_prefix(&mut buf, 3, prefix).unwrap();
-            enc.write_all(data).unwrap();
-            enc.finish().unwrap();
-        }
+        let buf = ref_prefix_frame(prefix, data);
         let mut d = Decoder::with_ref_prefix(io::Cursor::new(buf), prefix).unwrap();
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
@@ -990,16 +990,10 @@ mod tests {
 
     #[test]
     fn try_with_ref_prefix_round_trip_smoke() {
-        use std::io::{Read as _, Write as _};
+        use std::io::Read as _;
         let prefix = b"some ref prefix that appears in the data too";
         let data = b"some ref prefix that appears in the data too";
-        let mut buf = Vec::new();
-        {
-            let mut enc =
-                crate::stream::write::Encoder::with_ref_prefix(&mut buf, 3, prefix).unwrap();
-            enc.write_all(data).unwrap();
-            enc.finish().unwrap();
-        }
+        let buf = ref_prefix_frame(prefix, data);
         let mut d = Decoder::try_with_ref_prefix(io::Cursor::new(buf), prefix)
             .map_err(|(_, err)| err)
             .unwrap();
@@ -1071,15 +1065,7 @@ mod tests {
         let mut out = vec![0u8; 1];
         let n = enc.flush(&mut out).unwrap();
         assert_eq!(n, 1);
-        let mut more = Vec::new();
-        let mut out2 = vec![0u8; 64 * 1024];
-        loop {
-            let n = enc.flush(&mut out2).unwrap();
-            if n == 0 {
-                break;
-            }
-            more.extend_from_slice(&out2[..n]);
-        }
+        let more = flush_all(&mut enc);
         // the first byte plus everything after
         let mut frame = vec![out[0]];
         frame.extend_from_slice(&more);
@@ -1258,15 +1244,7 @@ mod tests {
             .collect();
         let mut enc = Encoder::new(io::Cursor::new(data.clone()), 15).unwrap();
         enc.long_distance_matching(true).unwrap();
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; 32 * 1024];
-        loop {
-            let n = enc.flush(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n]);
-        }
+        let out = flush_all(&mut enc);
         let mut dec = Decoder::with_buffer(io::Cursor::new(out)).unwrap();
         let mut decompressed = Vec::new();
         Read::read_to_end(&mut dec, &mut decompressed).unwrap();
@@ -1274,14 +1252,7 @@ mod tests {
 
         let mut enc2 = Encoder::new(io::Cursor::new(data.clone()), 3).unwrap();
         enc2.long_distance_matching(false).unwrap();
-        let mut out2 = Vec::new();
-        loop {
-            let n = enc2.flush(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            out2.extend_from_slice(&buf[..n]);
-        }
+        let out2 = flush_all(&mut enc2);
         let mut dec2 = Decoder::with_buffer(io::Cursor::new(out2)).unwrap();
         let mut decompressed2 = Vec::new();
         Read::read_to_end(&mut dec2, &mut decompressed2).unwrap();
@@ -1314,15 +1285,7 @@ mod tests {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
         enc.set_target_cblock_size(Some(1024)).unwrap();
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; 32 * 1024];
-        loop {
-            let n = enc.flush(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n]);
-        }
+        let out = flush_all(&mut enc);
         let mut dec = Decoder::new(io::Cursor::new(out)).unwrap();
         let mut got = Vec::new();
         Read::read_to_end(&mut dec, &mut got).unwrap();
@@ -1332,14 +1295,7 @@ mod tests {
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
         enc.set_parameter(CParameter::TargetCBlockSize(1024))
             .unwrap();
-        let mut out = Vec::new();
-        loop {
-            let n = enc.flush(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n]);
-        }
+        let out = flush_all(&mut enc);
         let mut dec = Decoder::new(io::Cursor::new(out)).unwrap();
         let mut got = Vec::new();
         Read::read_to_end(&mut dec, &mut got).unwrap();

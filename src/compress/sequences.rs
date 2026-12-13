@@ -11,6 +11,9 @@ use crate::compress::fse::{
     init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table,
     write_ncount_body,
 };
+use crate::decompress::sequences::{
+    LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_DEFAULT_NORM,
+};
 use crate::error::Error;
 
 pub(crate) const ZSTD_REP_NUM: u32 = 3;
@@ -28,31 +31,6 @@ pub(crate) const MAXLL: usize = 35;
 pub(crate) const MAXOF: usize = 31;
 pub(crate) const MAXML: usize = 52;
 const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
-
-/// LL (literals length) additional-bit counts (RFC 8878 §3.1.1.3.2.1.1).
-pub(crate) const LL_BITS: &[u8] = &[
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11,
-    12, 13, 14, 15, 16,
-];
-/// ML (match length) additional-bit counts.
-pub(crate) const ML_BITS: &[u8] = &[
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-];
-/// LL default normalized counts (`LL_defaultNorm`).
-pub(crate) const LL_DEFAULT_NORM: &[i16] = &[
-    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,
-    -1, -1, -1, -1,
-];
-/// OF default normalized counts (`OF_defaultNorm`).
-pub(crate) const OF_DEFAULT_NORM: &[i16] = &[
-    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
-];
-/// ML default normalized counts (`ML_defaultNorm`).
-pub(crate) const ML_DEFAULT_NORM: &[i16] = &[
-    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
-];
 
 /// -log2(x / 256) lookup table for x in [0, 256).
 /// If x == 0: Return 0

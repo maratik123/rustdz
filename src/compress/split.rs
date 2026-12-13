@@ -20,10 +20,13 @@ use super::huffman::{
 use super::params::{CParams, Strategy};
 use super::sequences::RepeatMode as FseRepeatMode;
 use super::sequences::{
-    CompressSeq, DEFAULTMAXOF, LL_BITS, LL_DEFAULT_LOG, LL_DEFAULT_NORM, LL_FSE_LOG, LONGNBSEQ,
-    MAXLL, MAXML, MAXOF, ML_BITS, ML_DEFAULT_LOG, ML_DEFAULT_NORM, ML_FSE_LOG, OF_DEFAULT_LOG,
-    OF_DEFAULT_NORM, OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM, build_table as build_fse_table,
-    count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, select_encoding_type,
+    CompressSeq, DEFAULTMAXOF, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML, ML_DEFAULT_LOG,
+    ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM,
+    build_table as build_fse_table, count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode,
+    ofcode, select_encoding_type,
+};
+use crate::decompress::sequences::{
+    LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_BITS, OF_DEFAULT_NORM,
 };
 use crate::error::Error;
 
@@ -135,13 +138,76 @@ fn estimate_literals_section(
     est + header
 }
 
+/// Shared LL/ML/OF estimate skeleton: counts codes, selects the encoding
+/// type, builds the FSE table/header and folds in the additional-bit cost.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries the full estimate context (mirrors the original inline block)"
+)]
+fn estimate_section(
+    codes: &[u8],
+    max_code: usize,
+    fse_log: u32,
+    default_norm: &[i16],
+    default_log: u32,
+    bits_table: &[u8],
+    default_allowed_limit: Option<usize>,
+    strategy: u32,
+    nb_seq: usize,
+    fse_tables_size: &mut usize,
+    section_size: &mut usize,
+) -> Result<(), Error> {
+    let (count, max, most_frequent) = count_codes(codes, max_code);
+    let default_allowed = default_allowed_limit.is_none_or(|limit| max <= limit);
+    let mut repeat = FseRepeatMode::None;
+    let encoding_type = select_encoding_type(
+        &mut repeat,
+        &count,
+        max,
+        most_frequent,
+        nb_seq,
+        fse_log,
+        &CTable::empty(),
+        default_norm,
+        default_log,
+        default_allowed,
+        strategy,
+    )?;
+    let mut table = CTable::empty();
+    let mut header = Vec::new();
+    let size = build_fse_table(
+        encoding_type,
+        &count,
+        max,
+        codes,
+        nb_seq,
+        fse_log,
+        default_norm,
+        default_log,
+        max_code,
+        &CTable::empty(),
+        &mut table,
+        &mut header,
+    )?;
+    *fse_tables_size += size;
+    let mut bits = match encoding_type {
+        SymbolEncodingType::Basic => cross_entropy_cost(default_norm, default_log, &count, max),
+        SymbolEncodingType::Rle => 0,
+        SymbolEncodingType::Compressed | SymbolEncodingType::Repeat => {
+            fse_bit_cost(&table, &count, max)?
+        }
+    };
+    bits += codes
+        .iter()
+        .map(|&c| usize::from(bits_table[usize::from(c)]))
+        .sum::<usize>();
+    *section_size += bits >> 3;
+    Ok(())
+}
+
 /// Port of C `ZSTD_buildBlockEntropyStats_sequences` +
 /// `ZSTD_estimateBlockSize_sequences`. Returns the estimated sequences
 /// section size (header + table bytes + content, mirroring C's `writeEntropy=1`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors ZSTD_buildBlockEntropyStats_sequences + ZSTD_estimateBlockSize_sequences one-to-one"
-)]
 fn estimate_sequences(seqs: &[CompressSeq], strategy: u32) -> Result<usize, Error> {
     let nb_seq = seqs.len();
     if nb_seq == 0 {
@@ -164,153 +230,49 @@ fn estimate_sequences(seqs: &[CompressSeq], strategy: u32) -> Result<usize, Erro
     let mut section_size = 0usize;
 
     // LL
-    {
-        let (count, max, most_frequent) = count_codes(&ll_codes, MAXLL);
-        let mut repeat = super::sequences::RepeatMode::None;
-        let ll_type = select_encoding_type(
-            &mut repeat,
-            &count,
-            max,
-            most_frequent,
-            nb_seq,
-            LL_FSE_LOG,
-            &CTable::empty(),
-            LL_DEFAULT_NORM,
-            LL_DEFAULT_LOG,
-            true,
-            strategy,
-        )?;
-        let mut table = CTable::empty();
-        let mut header = Vec::new();
-        let size = build_fse_table(
-            ll_type,
-            &count,
-            max,
-            &ll_codes,
-            nb_seq,
-            LL_FSE_LOG,
-            LL_DEFAULT_NORM,
-            LL_DEFAULT_LOG,
-            MAXLL,
-            &CTable::empty(),
-            &mut table,
-            &mut header,
-        )?;
-        fse_tables_size += size;
-        let mut bits = match ll_type {
-            SymbolEncodingType::Basic => {
-                cross_entropy_cost(LL_DEFAULT_NORM, LL_DEFAULT_LOG, &count, max)
-            }
-            SymbolEncodingType::Rle => 0,
-            SymbolEncodingType::Compressed | SymbolEncodingType::Repeat => {
-                fse_bit_cost(&table, &count, max)?
-            }
-        };
-        bits += ll_codes
-            .iter()
-            .map(|&c| usize::from(LL_BITS[usize::from(c)]))
-            .sum::<usize>();
-        section_size += bits >> 3;
-    }
+    estimate_section(
+        &ll_codes,
+        MAXLL,
+        LL_FSE_LOG,
+        LL_DEFAULT_NORM,
+        LL_DEFAULT_LOG,
+        LL_BITS,
+        None,
+        strategy,
+        nb_seq,
+        &mut fse_tables_size,
+        &mut section_size,
+    )?;
 
     // OF (defaultPolicy disallowed when max > DefaultMaxOff)
-    {
-        let (count, max, most_frequent) = count_codes(&of_codes, MAXOF);
-        let default_allowed = max <= DEFAULTMAXOF;
-        let mut repeat = super::sequences::RepeatMode::None;
-        let of_type = select_encoding_type(
-            &mut repeat,
-            &count,
-            max,
-            most_frequent,
-            nb_seq,
-            OF_FSE_LOG,
-            &CTable::empty(),
-            OF_DEFAULT_NORM,
-            OF_DEFAULT_LOG,
-            default_allowed,
-            strategy,
-        )?;
-        let mut table = CTable::empty();
-        let mut header = Vec::new();
-        let size = build_fse_table(
-            of_type,
-            &count,
-            max,
-            &of_codes,
-            nb_seq,
-            OF_FSE_LOG,
-            OF_DEFAULT_NORM,
-            OF_DEFAULT_LOG,
-            DEFAULTMAXOF,
-            &CTable::empty(),
-            &mut table,
-            &mut header,
-        )?;
-        fse_tables_size += size;
-        let mut bits = match of_type {
-            SymbolEncodingType::Basic => {
-                cross_entropy_cost(OF_DEFAULT_NORM, OF_DEFAULT_LOG, &count, max)
-            }
-            SymbolEncodingType::Rle => 0,
-            SymbolEncodingType::Compressed | SymbolEncodingType::Repeat => {
-                fse_bit_cost(&table, &count, max)?
-            }
-        };
-        // For offsets, offset code is also the number of additional bits.
-        bits += of_codes.iter().map(|&c| usize::from(c)).sum::<usize>();
-        section_size += bits >> 3;
-    }
+    estimate_section(
+        &of_codes,
+        DEFAULTMAXOF,
+        OF_FSE_LOG,
+        OF_DEFAULT_NORM,
+        OF_DEFAULT_LOG,
+        OF_BITS,
+        Some(DEFAULTMAXOF),
+        strategy,
+        nb_seq,
+        &mut fse_tables_size,
+        &mut section_size,
+    )?;
 
     // ML
-    {
-        let (count, max, most_frequent) = count_codes(&ml_codes, MAXML);
-        let mut repeat = super::sequences::RepeatMode::None;
-        let ml_type = select_encoding_type(
-            &mut repeat,
-            &count,
-            max,
-            most_frequent,
-            nb_seq,
-            ML_FSE_LOG,
-            &CTable::empty(),
-            ML_DEFAULT_NORM,
-            ML_DEFAULT_LOG,
-            true,
-            strategy,
-        )?;
-        let mut table = CTable::empty();
-        let mut header = Vec::new();
-        let size = build_fse_table(
-            ml_type,
-            &count,
-            max,
-            &ml_codes,
-            nb_seq,
-            ML_FSE_LOG,
-            ML_DEFAULT_NORM,
-            ML_DEFAULT_LOG,
-            MAXML,
-            &CTable::empty(),
-            &mut table,
-            &mut header,
-        )?;
-        fse_tables_size += size;
-        let mut bits = match ml_type {
-            SymbolEncodingType::Basic => {
-                cross_entropy_cost(ML_DEFAULT_NORM, ML_DEFAULT_LOG, &count, max)
-            }
-            SymbolEncodingType::Rle => 0,
-            SymbolEncodingType::Compressed | SymbolEncodingType::Repeat => {
-                fse_bit_cost(&table, &count, max)?
-            }
-        };
-        bits += ml_codes
-            .iter()
-            .map(|&c| usize::from(ML_BITS[usize::from(c)]))
-            .sum::<usize>();
-        section_size += bits >> 3;
-    }
+    estimate_section(
+        &ml_codes,
+        MAXML,
+        ML_FSE_LOG,
+        ML_DEFAULT_NORM,
+        ML_DEFAULT_LOG,
+        ML_BITS,
+        None,
+        strategy,
+        nb_seq,
+        &mut fse_tables_size,
+        &mut section_size,
+    )?;
 
     // C: writeEntropy=1 (always) — add fseTablesSize, then the header.
     Ok(nb_seq_header_bytes(nb_seq) + section_size + fse_tables_size)

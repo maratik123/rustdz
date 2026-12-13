@@ -2,11 +2,11 @@
 
 use std::io::{self, Write};
 
-use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-use crate::compress::{FrameSettings, encode_frame_with_settings};
+use crate::compress::encode_frame_with_settings;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
 use crate::parameters::{CParameter, DParameter, FrameFormat, validate_level};
+use crate::stream::{check_pledged_size, content_size_for, frame_settings};
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
@@ -25,6 +25,17 @@ fn run_on_drop<F: FnOnce()>(f: F) {
         // Dropping a payload runs arbitrary code, which could panic too.
         std::mem::forget(panic);
     }
+}
+
+macro_rules! do_finish {
+    ($self:expr) => {{
+        if $self.finished {
+            return Ok(());
+        }
+        $self.flush()?;
+        $self.finished = true;
+        Ok(())
+    }};
 }
 
 /// A writer-side encoder.
@@ -435,12 +446,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Returns an error if the stream is already finished, or if the final
     /// frame write fails.
     pub fn do_finish(&mut self) -> Result<(), Error> {
-        if self.finished {
-            return Ok(());
-        }
-        self.flush()?;
-        self.finished = true;
-        Ok(())
+        do_finish!(self)
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -623,34 +629,23 @@ impl<W: Write> Write for Encoder<'_, W> {
         }
         if self.pending.is_empty() {
             let data = std::mem::take(&mut self.buffer);
-            if let Some(pledged) = self.pledged_src_size
-                && pledged != data.len() as u64
-            {
-                return Err(Error::InvalidArgument(
-                    "pledged size does not match actual input size",
-                )
-                .into());
-            }
-            let content_size = if self.include_contentsize {
-                Some(self.pledged_src_size.unwrap_or(data.len() as u64))
-            } else {
-                None
-            };
+            check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
+            let content_size =
+                content_size_for(self.include_contentsize, self.pledged_src_size, data.len());
             self.pending = encode_frame_with_settings(
                 &data,
                 self.checksum,
                 self.level,
                 self.window_log,
-                &FrameSettings {
-                    block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                    magicbytes: Some(self.magicbytes),
+                &frame_settings(
+                    self.magicbytes,
                     content_size,
-                    dictionary: self.dictionary.clone(),
-                    include_dictid: self.include_dictid,
-                    enable_ldm: self.enable_ldm,
-                    target_cblock_size: self.target_cblock_size,
-                    strategy: self.strategy,
-                },
+                    self.dictionary.clone(),
+                    self.include_dictid,
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                ),
             )
             .map_err(io::Error::from)?;
             self.pending_offset = 0;
@@ -784,12 +779,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the final decompression write fails.
     pub fn do_finish(&mut self) -> Result<(), Error> {
-        if self.finished {
-            return Ok(());
-        }
-        self.flush()?;
-        self.finished = true;
-        Ok(())
+        do_finish!(self)
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -923,7 +913,29 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+    use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
     use crate::parameters::{CParameter, DParameter, FrameFormat};
+
+    fn encode_frame(data: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.write_all(data).unwrap();
+            enc.flush().unwrap();
+        }
+        buf
+    }
+
+    fn encode_frame_with_parameter(data: &[u8], parameter: CParameter) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.set_parameter(parameter).unwrap();
+            enc.write_all(data).unwrap();
+            enc.flush().unwrap();
+        }
+        buf
+    }
 
     #[test]
     fn encoder_set_parameter_checksum_flag_roundtrip() {
@@ -1003,28 +1015,14 @@ mod tests {
     #[test]
     fn encoder_set_parameter_format_magicless_omits_magic() {
         let data = b"hello world".to_vec();
-        let mut buf = Vec::new();
-        {
-            let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.set_parameter(CParameter::Format(FrameFormat::Magicless))
-                .unwrap();
-            enc.write_all(&data).unwrap();
-            enc.flush().unwrap();
-        }
+        let buf = encode_frame_with_parameter(&data, CParameter::Format(FrameFormat::Magicless));
         assert_ne!(&buf[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
     }
 
     #[test]
     fn encoder_set_parameter_format_one_keeps_magic() {
         let data = b"hello world".to_vec();
-        let mut buf = Vec::new();
-        {
-            let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.set_parameter(CParameter::Format(FrameFormat::One))
-                .unwrap();
-            enc.write_all(&data).unwrap();
-            enc.flush().unwrap();
-        }
+        let buf = encode_frame_with_parameter(&data, CParameter::Format(FrameFormat::One));
         assert_eq!(&buf[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
     }
 
@@ -1088,12 +1086,7 @@ mod tests {
     fn decoder_set_parameter_round_trip_with_window_log_max() {
         use std::io::Write;
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        let mut buf = Vec::new();
-        {
-            let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.write_all(&data).unwrap();
-            enc.flush().unwrap();
-        }
+        let buf = encode_frame(&data);
         let mut out = Vec::new();
         {
             let mut dec = Decoder::with_writer(&mut out);
@@ -1317,14 +1310,9 @@ mod tests {
     #[test]
     fn encoder_write_flush_round_trip() {
         use crate::stream::read::Decoder as ReadDecoder;
-        use std::io::{self, Read, Write};
+        use std::io::{self, Read};
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        let mut buf = Vec::new();
-        {
-            let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.write_all(&data).unwrap();
-            enc.flush().unwrap();
-        }
+        let buf = encode_frame(&data);
         let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
@@ -1366,14 +1354,9 @@ mod tests {
     #[test]
     fn encoder_include_checksum_default_roundtrip_has_no_checksum() {
         use crate::stream::read::Decoder as ReadDecoder;
-        use std::io::{self, Read, Write};
+        use std::io::{self, Read};
         let data = b"checksum-free".to_vec();
-        let mut buf = Vec::new();
-        {
-            let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.write_all(&data).unwrap();
-            enc.flush().unwrap();
-        }
+        let buf = encode_frame(&data);
         let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();

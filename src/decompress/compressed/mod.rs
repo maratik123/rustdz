@@ -379,6 +379,15 @@ mod tests {
 
     /// Minimal port of the C `FSE_writeNCount_generic` for building valid
     /// `NCount` headers in tests.
+    fn flush_16_bytes(out: &mut Vec<u8>, bit_stream: &mut u32, bit_count: &mut i32) {
+        if *bit_count > 16 {
+            out.push((*bit_stream & 0xFF) as u8);
+            out.push((*bit_stream >> 8 & 0xFF) as u8);
+            *bit_stream >>= 16;
+            *bit_count -= 16;
+        }
+    }
+
     fn write_ncount(normalized_counter: &[i16], max_symbol_value: u8, table_log: u8) -> Vec<u8> {
         let mut out = Vec::new();
         let table_size = 1usize << table_log;
@@ -414,12 +423,7 @@ mod tests {
                 }
                 bit_stream += u32::try_from(symbol - start).unwrap() << bit_count;
                 bit_count += 2;
-                if bit_count > 16 {
-                    out.push((bit_stream & 0xFF) as u8);
-                    out.push((bit_stream >> 8 & 0xFF) as u8);
-                    bit_stream >>= 16;
-                    bit_count -= 16;
-                }
+                flush_16_bytes(&mut out, &mut bit_stream, &mut bit_count);
             }
             {
                 let count = i32::from(normalized_counter[symbol]);
@@ -441,12 +445,7 @@ mod tests {
                     threshold >>= 1;
                 }
             }
-            if bit_count > 16 {
-                out.push((bit_stream & 0xFF) as u8);
-                out.push((bit_stream >> 8 & 0xFF) as u8);
-                bit_stream >>= 16;
-                bit_count -= 16;
-            }
+            flush_16_bytes(&mut out, &mut bit_stream, &mut bit_count);
         }
         assert_eq!(remaining, 1, "invalid normalized distribution");
         // flush remaining bitStream: write (bitCount+7)/8 bytes

@@ -1,5 +1,55 @@
 //! Compress and decompress Zstd streams.
 
+pub(crate) const fn check_pledged_size(
+    pledged: Option<u64>,
+    len: usize,
+) -> Result<(), crate::error::Error> {
+    if let Some(pledged) = pledged
+        && pledged != len as u64
+    {
+        return Err(crate::error::Error::InvalidArgument(
+            "pledged size does not match actual input size",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) const fn content_size_for(
+    include_contentsize: bool,
+    pledged: Option<u64>,
+    len: usize,
+) -> Option<u64> {
+    if include_contentsize {
+        match pledged {
+            Some(p) => Some(p),
+            None => Some(len as u64),
+        }
+    } else {
+        None
+    }
+}
+
+pub(crate) const fn frame_settings(
+    magicbytes: bool,
+    content_size: Option<u64>,
+    dictionary: Option<crate::dict::DictState<'_>>,
+    include_dictid: bool,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
+) -> crate::compress::FrameSettings<'_> {
+    crate::compress::FrameSettings {
+        block_size_max: crate::compress::DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: Some(magicbytes),
+        content_size,
+        dictionary,
+        include_dictid,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    }
+}
+
 pub mod read;
 pub mod write;
 

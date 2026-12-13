@@ -20,7 +20,7 @@ use crate::error::Error;
 
 use super::hash_table::hash_ptr;
 use super::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match,
+    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
@@ -46,6 +46,56 @@ pub(crate) const fn offbase_to_offset(offbase: u32) -> u32 {
 pub(crate) fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> Result<i32, Error> {
     let len_i = i32::try_from(len).map_err(|_| Error::InvalidBlock)?;
     Ok(len_i * factor - i32::try_from(highbit32(offbase)).unwrap_or(0) + base)
+}
+
+/// Repcode-based check at `ip` inside a lazy depth loop: seeds `match_length`
+/// and `offbase`/`start` if the rep match at `ip` wins. Used by the lazy
+/// and lazy2 matchfinders' depth-1 loop.
+pub(crate) fn lazy_repcode_at(
+    data: &[u8],
+    ip: usize,
+    offset_1: u32,
+    iend: usize,
+    match_length: &mut usize,
+    offbase: &mut u32,
+    start: &mut usize,
+) -> Result<(), Error> {
+    let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+    if ml_rep > 0 {
+        let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 3;
+        let gain1 = gain(*match_length, 3, *offbase, 1)?;
+        if ml_rep >= 4 && gain2 > gain1 {
+            *match_length = ml_rep;
+            *offbase = 1;
+            *start = ip;
+        }
+    }
+    Ok(())
+}
+
+/// Catch-up block at the end of a lazy depth loop: back-track an offset-based
+/// match toward `anchor` and rotate the rep-history offsets.
+pub(crate) const fn lazy_catch_up(
+    data: &[u8],
+    anchor: usize,
+    start: &mut usize,
+    offbase: u32,
+    match_length: &mut usize,
+    offset_1: &mut u32,
+    offset_2: &mut u32,
+) {
+    if offbase_is_offset(offbase) {
+        let offset = offbase_to_offset(offbase);
+        while *start > anchor
+            && *start - offset as usize > 0
+            && data[*start - 1] == data[*start - offset as usize - 1]
+        {
+            *start -= 1;
+            *match_length += 1;
+        }
+        *offset_2 = *offset_1;
+        *offset_1 = offset;
+    }
 }
 
 /// Catches an offset-based match backward up to `anchor`, keeping the rep

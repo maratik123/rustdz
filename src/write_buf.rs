@@ -62,17 +62,21 @@ impl GrowableWriteBuf for Vec<u8> {
     }
 }
 
+fn write_into_fixed(buf: &mut [u8], pos: usize, bytes: &[u8]) -> Result<(), Error> {
+    if pos + bytes.len() > buf.len() {
+        return Err(Error::DestinationTooSmall);
+    }
+    buf[pos..pos + bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+
 impl WriteBuf for [u8] {
     fn capacity(&self) -> usize {
         self.len()
     }
 
     fn write_bytes(&mut self, pos: usize, bytes: &[u8]) -> Result<(), Error> {
-        if pos + bytes.len() > self.len() {
-            return Err(Error::DestinationTooSmall);
-        }
-        self[pos..pos + bytes.len()].copy_from_slice(bytes);
-        Ok(())
+        write_into_fixed(self, pos, bytes)
     }
 }
 
@@ -82,11 +86,7 @@ impl<const N: usize> WriteBuf for [u8; N] {
     }
 
     fn write_bytes(&mut self, pos: usize, bytes: &[u8]) -> Result<(), Error> {
-        if pos + bytes.len() > self.len() {
-            return Err(Error::DestinationTooSmall);
-        }
-        self[pos..pos + bytes.len()].copy_from_slice(bytes);
-        Ok(())
+        write_into_fixed(self, pos, bytes)
     }
 }
 

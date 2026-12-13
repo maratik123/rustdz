@@ -18,10 +18,10 @@ use crate::error::Error;
 
 use super::greedy::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2, gain,
-    offbase_is_offset, offbase_to_offset,
+    lazy_catch_up, lazy_repcode_at,
 };
 use super::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
+    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match,
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
@@ -29,10 +29,6 @@ use super::sequences::CompressSeq;
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the greedy port contract.
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C reference structure one-to-one"
-)]
 pub(crate) fn lazy_sequences(
     data: &[u8],
     params: &CParams,
@@ -83,16 +79,15 @@ pub(crate) fn lazy_sequences(
         while ip < ilimit {
             ip += 1;
             // repcode search at ip
-            let ml_rep = repcode_match_at(data, ip, offset_1, iend);
-            if ml_rep > 0 {
-                let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 3;
-                let gain1 = gain(match_length, 3, offbase, 1)?;
-                if ml_rep >= 4 && gain2 > gain1 {
-                    match_length = ml_rep;
-                    offbase = 1;
-                    start = ip;
-                }
-            }
+            lazy_repcode_at(
+                data,
+                ip,
+                offset_1,
+                iend,
+                &mut match_length,
+                &mut offbase,
+                &mut start,
+            )?;
             // search at ip
             let (ml2, ofb_candidate) = state.hc_find_best_match(ip, iend, 3, mls);
             let gain2 = gain(
@@ -116,18 +111,15 @@ pub(crate) fn lazy_sequences(
         }
 
         // catch up (offset-based only)
-        if offbase_is_offset(offbase) {
-            let offset = offbase_to_offset(offbase);
-            while start > anchor
-                && start - offset as usize > 0
-                && data[start - 1] == data[start - offset as usize - 1]
-            {
-                start -= 1;
-                match_length += 1;
-            }
-            offset_2 = offset_1;
-            offset_1 = offset;
-        }
+        lazy_catch_up(
+            data,
+            anchor,
+            &mut start,
+            offbase,
+            &mut match_length,
+            &mut offset_1,
+            &mut offset_2,
+        );
 
         // store sequence
         anchor = emit_sequence(

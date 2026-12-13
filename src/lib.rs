@@ -50,6 +50,12 @@ pub mod format;
 pub mod parameters;
 pub mod stream;
 
+pub use self::error::Error;
+pub use self::stream::{
+    Decoder, Encoder, compress_file, compress_file_into, compress_sized, compress_sized_into,
+    copy_decode, copy_encode, decode_all, decompressed_size, encode_all,
+};
+
 /// Default compression level (`ZSTD_CLEVEL_DEFAULT` == 3).
 pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;
 

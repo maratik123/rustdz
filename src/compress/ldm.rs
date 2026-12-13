@@ -6,6 +6,14 @@
     clippy::cast_possible_truncation,
     reason = "seq store positions and lengths are window-relative and fit in u32"
 )]
+#![expect(
+    clippy::cast_possible_wrap,
+    reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
+)]
+#![expect(
+    clippy::cast_sign_loss,
+    reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
+)]
 
 use xxhash_rust::xxh64::xxh64;
 
@@ -673,7 +681,8 @@ pub(crate) fn generate_sequences(
     let src_size = block_end - block_start;
     let max_dist = 1u64 << params.window_log;
     let k_max_chunk_size = 1usize << 20;
-    let nb_chunks = (src_size / k_max_chunk_size) + usize::from(src_size % k_max_chunk_size != 0);
+    let nb_chunks =
+        (src_size / k_max_chunk_size) + usize::from(!src_size.is_multiple_of(k_max_chunk_size));
     let mut leftover_size = 0usize;
 
     for chunk in 0..nb_chunks {
@@ -693,7 +702,8 @@ pub(crate) fn generate_sequences(
         // 2. Enforce the maximum allowed distance.
         window_enforce_max_dist(state, chunk_end_raw, max_dist as u32);
         // 3. Generate the sequences for the chunk.
-        let new_leftover = generate_sequences_internal(state, store, params, src, chunk_start_raw, chunk_end_raw)?;
+        let new_leftover =
+            generate_sequences_internal(state, store, params, src, chunk_start_raw, chunk_end_raw)?;
         // 4. Append the new leftover literals to the first newly generated sequence.
         if prev_size < store.seq.len() {
             let seq = &mut store.seq[prev_size];
@@ -712,10 +722,9 @@ const K_MAX_CHUNK_SIZE: usize = 1usize << 20;
 
 // Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
 // default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
-fn window_need_overflow_correction(state: &LdState, chunk_end_raw: usize) -> bool {
+const ZSTD_CURRENT_MAX: u64 = 3500 * (1usize << 20) as u64; // ZSTD_CURRENT_MAX = 3500 MiB (64-bit)
+const fn window_need_overflow_correction(state: &LdState, chunk_end_raw: usize) -> bool {
     let curr = (chunk_end_raw as i64 - state.base) as u64;
-    // ZSTD_CURRENT_MAX = 3500U MB (64-bit)
-    const ZSTD_CURRENT_MAX: u64 = 3500 * (1usize << 20) as u64;
     curr > ZSTD_CURRENT_MAX
 }
 
@@ -732,13 +741,11 @@ fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist
     } else {
         0
     };
-    let new_current = current_cycle
-        + current_cycle_correction
-        + max_dist.max(cycle_size);
+    let new_current = current_cycle + current_cycle_correction + max_dist.max(cycle_size);
     let correction = curr - new_current;
 
-    state.base += correction as i64;
-    state.dict_base_raw = state.dict_base_raw.saturating_add(correction as i64);
+    state.base += i64::from(correction);
+    state.dict_base_raw = state.dict_base_raw.saturating_add(i64::from(correction));
     if state.low_limit < correction + WINDOW_START_INDEX {
         state.low_limit = WINDOW_START_INDEX;
     } else {
@@ -753,7 +760,7 @@ fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist
 }
 
 // Mirrors `ZSTD_window_enforceMaxDist` (`zstd_window.h`), noDict (loadedDictEnd == 0).
-fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_dist: u32) {
+const fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_dist: u32) {
     let block_end_idx = (chunk_end_raw as i64 - state.base) as u32;
     let loaded_dict_end = state.loaded_dict_end;
     if block_end_idx > max_dist.saturating_add(loaded_dict_end) {
@@ -782,6 +789,10 @@ fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value: u32) {
 // Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`), noDict path.
 // `src` is the full frame slice; positions are absolute raw coords. Returns the
 // leftover literal distance (bytes from the last generated sequence to `iend`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors ZSTD_ldm_generateSequences_internal one-to-one"
+)]
 fn generate_sequences_internal(
     state: &mut LdState,
     store: &mut RawSeqStore,
@@ -811,7 +822,11 @@ fn generate_sequences_internal(
         return Ok(iend - anchor);
     }
 
-    gear_reset(&mut hash_state, &src[istart..istart + min_match_length], min_match_length);
+    gear_reset(
+        &mut hash_state,
+        &src[istart..istart + min_match_length],
+        min_match_length,
+    );
     ip += min_match_length;
 
     let mut splits = [0usize; LDM_BATCH_SIZE];
@@ -864,13 +879,8 @@ fn generate_sequences_internal(
                 if forward_match_length < min_match_length {
                     continue;
                 }
-                let backward_match_length = count_backwards_match(
-                    src,
-                    split,
-                    p_match,
-                    anchor,
-                    low_prefix_raw,
-                );
+                let backward_match_length =
+                    count_backwards_match(src, split, p_match, anchor, low_prefix_raw);
                 let total = forward_match_length + backward_match_length;
                 let best_total = best_forward_match_length + best_backward_match_length;
                 if best_entry.is_none() || total > best_total {
@@ -905,7 +915,11 @@ fn generate_sequences_internal(
 
             // Repeating/overlapping pattern: skip ahead.
             if anchor > ip + hashed {
-                gear_reset(&mut hash_state, &src[anchor - min_match_length..anchor], min_match_length);
+                gear_reset(
+                    &mut hash_state,
+                    &src[anchor - min_match_length..anchor],
+                    min_match_length,
+                );
                 ip = anchor - hashed;
                 break;
             }
@@ -1379,7 +1393,8 @@ mod enablement_tests {
         let data: Vec<u8> = (0..=255).cycle().take(65_536).collect();
         let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(data.len() / params.min_match_length as usize + 1);
-        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len()).expect("should succeed");
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
+            .expect("should succeed");
         assert!(
             !store.seq.is_empty(),
             "expected LDM sequences on repetitive data"
@@ -1401,7 +1416,8 @@ mod enablement_tests {
         let data: Vec<u8> = vec![0xAB; 32];
         let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(1);
-        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len()).expect("should succeed");
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
+            .expect("should succeed");
         assert!(store.seq.is_empty());
     }
 
@@ -1425,7 +1441,7 @@ mod ldm_c_behavior_tests {
     //! LDM-enabled path introduced by subtask 3.1.8.9:
     //!   - C `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`) skips bucket
     //!     entries with `entry.offset <= lowestIndex` (noDict: lowestIndex == dictLimit,
-    //!     window->dictLimit == ZSTD_WINDOW_START_INDEX == 2), not just `entry.offset == 0`.
+    //!     window->dictLimit == `ZSTD_WINDOW_START_INDEX` == 2), not just `entry.offset == 0`.
     //!   - C `ZSTD_ldm_countBackwardsMatch` counts a match backwards only while
     //!     `pMatch > pMatchBase` (pMatchBase == base + dictLimit), not while `pMatch > 0`.
     //!
@@ -1469,7 +1485,10 @@ mod ldm_c_behavior_tests {
         insert_entry(
             &mut state,
             hash as usize,
-            LdEntry { offset: 2, checksum: (xxhash >> 32) as u32 },
+            LdEntry {
+                offset: 2,
+                checksum: (xxhash >> 32) as u32,
+            },
             params.bucket_size_log,
         );
 
@@ -1500,7 +1519,7 @@ mod ldm_c_behavior_tests {
         for i in 0..min_match {
             data[10 + i] = (i % 241) as u8;
         }
-        for i in 0..(8usize) {
+        for i in 0..8usize {
             data[2 + i] = data[10 + i];
         }
 

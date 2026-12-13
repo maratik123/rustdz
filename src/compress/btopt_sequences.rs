@@ -69,7 +69,7 @@ const fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
     new_reps
 }
 
-/// Frame-persistent BtOpt state, mirrored from the C reference's frame-level
+/// Frame-persistent `BtOpt` state, mirrored from the C reference's frame-level
 /// `matchState` (finder tables, nextToUpdate, entropy stats, rep codes, LDM
 /// hash state). Only per-block stores/tables are rebuilt.
 pub(crate) struct BtOptShared {
@@ -96,6 +96,7 @@ impl BtOptShared {
 /// `ZSTD_compressBlock_opt_generic` (single block, noDict). `opt_level` is
 /// 0 for `BtOpt` and 2 for `BtUltra` (`ZSTD_compressBlock_btultra` →
 /// `ZSTD_compressBlock_opt2`).
+#[cfg(test)]
 pub(crate) fn btopt_sequences(
     data: &[u8],
     params: &CParams,
@@ -117,7 +118,15 @@ pub(crate) fn btopt_sequences_frame(
     opt_level: i32,
     shared: &mut BtOptShared,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    btopt_sequences_frame_inner(data, block_start, block_end, params, opt_level, shared, false)
+    btopt_sequences_frame_inner(
+        data,
+        block_start,
+        block_end,
+        params,
+        opt_level,
+        shared,
+        false,
+    )
 }
 
 fn btopt_sequences_frame_inner(
@@ -151,6 +160,7 @@ fn btopt_sequences_frame_inner(
 /// frame, srcSize > 8). The seeding pass regenerates the entropy stats and
 /// is discarded; only the entropy stats survive into the real pass, which
 /// rebuilds its history from scratch (`resetSeqStore` + dropped tables).
+#[cfg(test)]
 pub(crate) fn btultra2_sequences(
     data: &[u8],
     params: &CParams,
@@ -159,7 +169,7 @@ pub(crate) fn btultra2_sequences(
     btultra2_sequences_frame(data, 0, data.len(), params, &mut shared)
 }
 
-/// Frame-persistent BtUltra2 variant. The stats-seeding pass runs only when
+/// Frame-persistent `BtUltra2` variant. The stats-seeding pass runs only when
 /// the frame is fresh (no data processed yet, no LDM) and the block is larger
 /// than 8 bytes.
 pub(crate) fn btultra2_sequences_frame(
@@ -172,9 +182,7 @@ pub(crate) fn btultra2_sequences_frame(
     const PREDEF_THRESHOLD: usize = 8;
     let mut opt = PriceTable::new();
     let ldm_store = ldm_store_for(data, block_start, block_end, params, &mut shared.ldm_state)?;
-    let frame_fresh = shared.state.is_fresh()
-        && ldm_store.is_none()
-        && block_start == 0;
+    let frame_fresh = shared.state.is_fresh() && ldm_store.is_none() && block_start == 0;
     if frame_fresh && (block_end - block_start) > PREDEF_THRESHOLD {
         // mirror ZSTD_initStats_ultra: seed the entropy stats with a throwaway
         // pass, keeping only the stats, then drop the finder history.
@@ -211,7 +219,7 @@ pub(crate) fn btultra2_sequences_frame(
 
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
 /// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise None.
-/// The LdState hash table persists across blocks (window-relative entries);
+/// The `LdState` hash table persists across blocks (window-relative entries);
 /// only the store is rebuilt per block.
 fn ldm_store_for(
     data: &[u8],
@@ -228,13 +236,24 @@ fn ldm_store_for(
     // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
     let capacity = src_size / ldm_params.min_match_length as usize;
     let mut store = RawSeqStore::new(capacity);
-    generate_sequences(ldm_state, &mut store, &ldm_params, data, block_start, block_end)?;
+    generate_sequences(
+        ldm_state,
+        &mut store,
+        &ldm_params,
+        data,
+        block_start,
+        block_end,
+    )?;
     Ok(Some(store))
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "mirrors the C reference structure one-to-one"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors C ZSTD_compressBlock_opt_generic argument set"
 )]
 fn run_opt(
     data: &[u8],
@@ -269,10 +288,11 @@ fn run_opt(
     // Mirror C: ip starts at istart (== prefixStart == base + dictLimit) and
     // only advances by one when ip == prefixStart — i.e. only when the block
     // start equals the window base (block 0 of a fresh frame).
-    let mut ip = block_start;
-    if block_start == 0 {
-        ip = block_start + 1;
-    }
+    let mut ip = if block_start == 0 {
+        block_start + 1
+    } else {
+        block_start
+    };
     let mut anchor = block_start;
 
     while ip < ilimit {
@@ -429,8 +449,15 @@ fn run_opt(
 
             let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
 
-            let matches_cur =
-                finder.get_all_matches(data, inr, iend, opt.stretch(cur).rep, ll0_cur, min_match, mls);
+            let matches_cur = finder.get_all_matches(
+                data,
+                inr,
+                iend,
+                opt.stretch(cur).rep,
+                ll0_cur,
+                min_match,
+                mls,
+            );
             let mut matches_cur: Vec<Match> = matches_cur
                 .into_iter()
                 .map(|m| Match {
@@ -504,7 +531,6 @@ fn run_opt(
             )?;
             continue;
         }
-
 
         // normal end of forward pass
         let last_stretch = *opt.stretch(last_pos as usize);
@@ -912,10 +938,12 @@ mod tests {
         let (_literals, sequences) =
             btopt_sequences_frame(&data, 1024, 2048, &params, 0, &mut shared)
                 .expect("block 1 should succeed");
-        assert!(!sequences.is_empty(), "block 1 should emit at least one sequence");
+        assert!(
+            !sequences.is_empty(),
+            "block 1 should emit at least one sequence"
+        );
         assert_eq!(
-            sequences[0].literals_length,
-            0,
+            sequences[0].literals_length, 0,
             "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
         );
     }
@@ -930,10 +958,12 @@ mod tests {
         let (_literals, sequences) =
             btopt_sequences_frame(&data, 1024, 2048, &params, 2, &mut shared)
                 .expect("block 1 should succeed");
-        assert!(!sequences.is_empty(), "block 1 should emit at least one sequence");
+        assert!(
+            !sequences.is_empty(),
+            "block 1 should emit at least one sequence"
+        );
         assert_eq!(
-            sequences[0].literals_length,
-            0,
+            sequences[0].literals_length, 0,
             "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
         );
     }
@@ -948,21 +978,23 @@ mod tests {
         let (_literals, sequences) =
             btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared)
                 .expect("block 1 should succeed");
-        assert!(!sequences.is_empty(), "block 1 should emit at least one sequence");
+        assert!(
+            !sequences.is_empty(),
+            "block 1 should emit at least one sequence"
+        );
         assert_eq!(
-            sequences[0].literals_length,
-            0,
+            sequences[0].literals_length, 0,
             "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
         );
     }
     /// Block 256 of the LDM frame (seed 0x5EED, windowLog 27, level 17).
     /// The rustdz port targets the single-threaded path (per-block LDM,
-    /// mirror of ZSTD_buildSeqStore), whose ground truth (C reference,
+    /// mirror of `ZSTD_buildSeqStore`), whose ground truth (C reference,
     /// nbWorkers=0) for block 256 is 32 sequences / 32 stored literals /
     /// 4 trailing literal bytes. The multithreaded golden fixture (nbWorkers=1)
     /// uses job-level LDM and yields 32 sequences / 30 stored literals /
     /// 4 trailing literal bytes; that divergence is reported by the
-    /// byte-exact ldm_parity test.
+    /// byte-exact `ldm_parity` test.
     #[test]
     fn ldm_block256_final_stretch_matches_golden_split() {
         let data = fill_deterministic(68 * 1024 * 1024);
@@ -985,11 +1017,18 @@ mod tests {
             let e = (s + block_size).min(data.len());
             btopt_sequences_frame(&data, s, e, &params, 0, &mut shared).expect("replay block");
         }
-        let (literals, sequences) = btopt_sequences_frame(&data, start, end, &params, 0, &mut shared).expect("block 256");
+        let (literals, sequences) =
+            btopt_sequences_frame(&data, start, end, &params, 0, &mut shared).expect("block 256");
         let stored: u32 = sequences.iter().map(|s| s.literals_length).sum();
         let trailing = literals.len() - stored as usize;
         assert_eq!(sequences.len(), 32, "32 sequences");
-        assert_eq!(stored, 32, "stored literals must be 32 (single-threaded C), got {}", stored);
-        assert_eq!(trailing, 4, "4 trailing literal bytes (single-threaded C), got {}", trailing);
+        assert_eq!(
+            stored, 32,
+            "stored literals must be 32 (single-threaded C), got {stored}"
+        );
+        assert_eq!(
+            trailing, 4,
+            "4 trailing literal bytes (single-threaded C), got {trailing}"
+        );
     }
 }

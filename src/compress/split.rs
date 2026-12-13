@@ -11,18 +11,18 @@ use super::block::{
     EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH, RepeatMode as HufRepeatMode,
     block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
 };
-use super::sequences::RepeatMode as FseRepeatMode;
 use super::fse::CTable;
 use super::huffman::{
-    build_table as build_huf_table, estimate_compressed_size, optimal_huff_log,
-    validate_c_table, write_header,
+    build_table as build_huf_table, estimate_compressed_size, optimal_huff_log, validate_c_table,
+    write_header,
 };
 use super::params::{CParams, Strategy};
+use super::sequences::RepeatMode as FseRepeatMode;
 use super::sequences::{
-    CompressSeq, DEFAULTMAXOF, LL_BITS, LL_DEFAULT_LOG, LL_DEFAULT_NORM, LL_FSE_LOG, LONGNBSEQ, MAXLL,
-    MAXML, MAXOF, ML_BITS, ML_DEFAULT_LOG, ML_DEFAULT_NORM, ML_FSE_LOG, OF_DEFAULT_LOG, OF_DEFAULT_NORM,
-    OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM, build_table as build_fse_table, count_codes,
-    cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, select_encoding_type,
+    CompressSeq, DEFAULTMAXOF, LL_BITS, LL_DEFAULT_LOG, LL_DEFAULT_NORM, LL_FSE_LOG, LONGNBSEQ,
+    MAXLL, MAXML, MAXOF, ML_BITS, ML_DEFAULT_LOG, ML_DEFAULT_NORM, ML_FSE_LOG, OF_DEFAULT_LOG,
+    OF_DEFAULT_NORM, OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM, build_table as build_fse_table,
+    count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, select_encoding_type,
 };
 use crate::error::Error;
 
@@ -72,7 +72,11 @@ fn estimate_literals_section(
 
     // small ? don't even attempt compression (speed opt)
     let repeat = prev_huf.map_or(HufRepeatMode::None, |p| p.repeat_mode);
-    let min_lit_size = if repeat == HufRepeatMode::Valid { 6 } else { 63 };
+    let min_lit_size = if repeat == HufRepeatMode::Valid {
+        6
+    } else {
+        63
+    };
     if lit_size <= min_lit_size {
         return lit_size; // set_basic
     }
@@ -142,6 +146,10 @@ fn estimate_literals_section(
 /// Port of C `ZSTD_buildBlockEntropyStats_sequences` +
 /// `ZSTD_estimateBlockSize_sequences`. Returns the estimated sequences
 /// section size (header + table bytes + content, mirroring C's `writeEntropy=1`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors ZSTD_buildBlockEntropyStats_sequences + ZSTD_estimateBlockSize_sequences one-to-one"
+)]
 fn estimate_sequences(seqs: &[CompressSeq], strategy: u32) -> Result<usize, Error> {
     let nb_seq = seqs.len();
     if nb_seq == 0 {
@@ -155,7 +163,9 @@ fn estimate_sequences(seqs: &[CompressSeq], strategy: u32) -> Result<usize, Erro
     for seq in seqs {
         ll_codes.push(llcode(seq.literals_length));
         of_codes.push(ofcode(seq.off_base));
-        ml_codes.push(mlcode(seq.match_length.saturating_sub(super::sequences::MINMATCH)));
+        ml_codes.push(mlcode(
+            seq.match_length.saturating_sub(super::sequences::MINMATCH),
+        ));
     }
 
     let mut fse_tables_size = 0usize;
@@ -365,14 +375,28 @@ fn derive_block_splits_helper(
     let full_literals = literals_slice(sequences, literals, start_idx, end_idx);
     let first_literals = literals_slice(sequences, literals, start_idx, mid_idx);
     let second_literals = literals_slice(sequences, literals, mid_idx, end_idx);
-    let estimated_original =
-        estimate_chunk(&full_literals, &sequences[start_idx..end_idx], params, prev_huf);
-    let estimated_first =
-        estimate_chunk(&first_literals, &sequences[start_idx..mid_idx], params, prev_huf);
-    let estimated_second =
-        estimate_chunk(&second_literals, &sequences[mid_idx..end_idx], params, prev_huf);
+    let estimated_original = estimate_chunk(
+        &full_literals,
+        &sequences[start_idx..end_idx],
+        params,
+        prev_huf,
+    );
+    let estimated_first = estimate_chunk(
+        &first_literals,
+        &sequences[start_idx..mid_idx],
+        params,
+        prev_huf,
+    );
+    let estimated_second = estimate_chunk(
+        &second_literals,
+        &sequences[mid_idx..end_idx],
+        params,
+        prev_huf,
+    );
     if estimated_first + estimated_second < estimated_original {
-        derive_block_splits_helper(out, start_idx, mid_idx, sequences, literals, params, prev_huf);
+        derive_block_splits_helper(
+            out, start_idx, mid_idx, sequences, literals, params, prev_huf,
+        );
         if out.len() >= MAX_NB_BLOCK_SPLITS {
             return;
         }
@@ -395,7 +419,15 @@ fn derive_block_splits(
         return Vec::new();
     }
     let mut splits = Vec::new();
-    derive_block_splits_helper(&mut splits, 0, nb_seq, sequences, literals, params, prev_huf);
+    derive_block_splits_helper(
+        &mut splits,
+        0,
+        nb_seq,
+        sequences,
+        literals,
+        params,
+        prev_huf,
+    );
     splits
 }
 
@@ -461,7 +493,6 @@ fn make_partition_block(
     }
 }
 
-
 fn carry_forward_fse(
     section: &EncodedLiteralSection,
     body_len: usize,
@@ -471,19 +502,19 @@ fn carry_forward_fse(
 ) {
     // C reference `ZSTD_compressSuperBlock`: confirm entropy tables only when the
     // compressed block actually beats the raw block by at least minGain.
-    if body_len < data_len.saturating_sub(min_gain(data_len, params.strategy)) {
-        if let Some(mut next) = section.next_fse.clone() {
-            if next.offcode_repeat_mode == FseRepeatMode::Valid {
-                next.offcode_repeat_mode = FseRepeatMode::Check;
-            }
-            if next.litlength_repeat_mode == FseRepeatMode::Check {
-                next.litlength_repeat_mode = FseRepeatMode::Valid;
-            }
-            if next.matchlength_repeat_mode == FseRepeatMode::Check {
-                next.matchlength_repeat_mode = FseRepeatMode::Valid;
-            }
-            shared.fse = next;
+    if body_len < data_len.saturating_sub(min_gain(data_len, params.strategy))
+        && let Some(mut next) = section.next_fse.clone()
+    {
+        if next.offcode_repeat_mode == FseRepeatMode::Valid {
+            next.offcode_repeat_mode = FseRepeatMode::Check;
         }
+        if next.litlength_repeat_mode == FseRepeatMode::Check {
+            next.litlength_repeat_mode = FseRepeatMode::Valid;
+        }
+        if next.matchlength_repeat_mode == FseRepeatMode::Check {
+            next.matchlength_repeat_mode = FseRepeatMode::Valid;
+        }
+        shared.fse = next;
     }
 }
 /// Encode a partition that is not split-boundary-derived: a single block.

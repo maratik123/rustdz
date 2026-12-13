@@ -321,12 +321,27 @@ pub(crate) fn build_sequences(
         return btlazy2_sequences(block, &params);
     }
     if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
-        let opt_level = if params.strategy == Strategy::BtUltra { 2 } else { 0 };
-        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(&params));
-        return btopt_sequences_frame(frame, block_start, block_end, &params, opt_level, shared_btopt);
+        let opt_level = if params.strategy == Strategy::BtUltra {
+            2
+        } else {
+            0
+        };
+        let shared_btopt = shared
+            .btopt
+            .get_or_insert_with(|| BtOptShared::new(&params));
+        return btopt_sequences_frame(
+            frame,
+            block_start,
+            block_end,
+            &params,
+            opt_level,
+            shared_btopt,
+        );
     }
     if params.strategy == Strategy::BtUltra2 {
-        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(&params));
+        let shared_btopt = shared
+            .btopt
+            .get_or_insert_with(|| BtOptShared::new(&params));
         return btultra2_sequences_frame(frame, block_start, block_end, &params, shared_btopt);
     }
     let window_size = 1usize << params.window_log;
@@ -621,6 +636,10 @@ fn huf_compress(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors ZSTD_compressLiterals argument set"
+)]
 pub(crate) fn encode_compressed_body(
     data: &[u8],
     literals: &[u8],
@@ -675,7 +694,14 @@ pub(crate) fn encode_compressed_body(
     if c_lit_size == 1 {
         let all_identical = literals.iter().all(|&b| b == literals[0]);
         if src_size >= 8 || all_identical {
-            return encode_rle_literals_section(out, literals, sequences, params, src_size_u32, prev_fse);
+            return encode_rle_literals_section(
+                out,
+                literals,
+                sequences,
+                params,
+                src_size_u32,
+                prev_fse,
+            );
         }
     }
 
@@ -722,7 +748,11 @@ pub(crate) fn encode_compressed_body(
     if size > max_block_size {
         return Err(Error::InvalidBlock);
     }
-    Ok(EncodedLiteralSection { size, fresh_table, next_fse: Some(next_fse) })
+    Ok(EncodedLiteralSection {
+        size,
+        fresh_table,
+        next_fse: Some(next_fse),
+    })
 }
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
@@ -778,7 +808,7 @@ pub(crate) fn encode_block(
         max_block_size,
     );
     match compressed {
-        Err(e) => return Err(e),
+        Err(e) => Err(e),
         Ok(section) => {
             // Fresh table produced by this block is retained for the next block
             // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
@@ -832,7 +862,6 @@ pub(crate) fn encode_block(
                 Ok(encode_raw_block(data, last_block))
             }
         }
-        Err(_) => Ok(encode_raw_block(data, last_block)),
     }
 }
 
@@ -980,8 +1009,10 @@ mod tests {
             let mut counter = seed;
             while buf.len() < block_size {
                 buf.extend_from_slice(
-                    format!("paragraph {counter:06}: the quick brown fox jumps over the lazy dog\n")
-                        .as_bytes(),
+                    format!(
+                        "paragraph {counter:06}: the quick brown fox jumps over the lazy dog\n"
+                    )
+                    .as_bytes(),
                 );
                 counter += 1;
             }
@@ -999,7 +1030,7 @@ mod tests {
     // byte (ll << 6 | of << 4 | ml << 2). `None` if the block is not compressed.
     fn seq_head_modes(block: &[u8]) -> Option<u8> {
         use crate::decompress::compressed::{
-            parse_literals_header, parse_sequences_header, LiteralBlockKind,
+            LiteralBlockKind, parse_literals_header, parse_sequences_header,
         };
         if block.len() < 3 {
             return None;
@@ -1009,7 +1040,8 @@ mod tests {
             return None; // not a compressed block
         }
         let body = &block[3..];
-        let (kind, _size_format, _regenerated, compressed, rest) = parse_literals_header(body).ok()?;
+        let (kind, _size_format, _regenerated, compressed, rest) =
+            parse_literals_header(body).ok()?;
         if kind != LiteralBlockKind::Compressed {
             return None;
         }

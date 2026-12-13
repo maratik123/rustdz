@@ -118,7 +118,14 @@ impl BtOptFinder {
     /// position updateTree is filling up to), `i_limit` the data-relative end
     /// of the buffer, `mls` the matchfinder class. Returns the number of
     /// positions to skip (`idx += forward`).
-    fn insert_bt1(&mut self, data: &[u8], pos_c: usize, target_c: usize, i_limit: usize, mls: u32) -> usize {
+    fn insert_bt1(
+        &mut self,
+        data: &[u8],
+        pos_c: usize,
+        target_c: usize,
+        i_limit: usize,
+        mls: u32,
+    ) -> usize {
         let bt_mask = self.bt_mask();
         let bt_low = pos_c.saturating_sub(bt_mask);
         let data_idx = pos_c - WINDOW_START_INDEX;
@@ -223,6 +230,10 @@ impl BtOptFinder {
     #[expect(
         clippy::too_many_lines,
         reason = "faithful port of ZSTD_insertBtAndGetAllMatches"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors ZSTD_insertBtAndGetAllMatches argument set"
     )]
     fn insert_bt_and_get_all_matches(
         &mut self,
@@ -406,6 +417,10 @@ impl BtOptFinder {
     /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
     /// data-relative buffer end (`iend` in C); `data` is the window slice
     /// (frame-relative positions).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors ZSTD_btGetAllMatches_internal argument set"
+    )]
     pub(crate) fn get_all_matches(
         &mut self,
         data: &[u8],
@@ -421,8 +436,15 @@ impl BtOptFinder {
             return Vec::new(); // skipped area
         }
         self.update_tree(data, ip_idx, i_limit, mls);
-        let (matches, _mnum) =
-            self.insert_bt_and_get_all_matches(data, ip_idx, i_limit, rep, ll0, length_to_beat, mls);
+        let (matches, _mnum) = self.insert_bt_and_get_all_matches(
+            data,
+            ip_idx,
+            i_limit,
+            rep,
+            ll0,
+            length_to_beat,
+            mls,
+        );
         matches
     }
 }
@@ -533,7 +555,8 @@ mod tests {
 
         for (i, blk) in expected.iter().enumerate() {
             let matches = finder.get_all_matches(
-                &data, blk.pos,
+                &data,
+                blk.pos,
                 BLOCK_BYTES,
                 blk.rep,
                 blk.ll0,

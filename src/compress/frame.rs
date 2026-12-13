@@ -509,7 +509,7 @@ mod tests {
     fn single_segment_empty_frame_roundtrip() {
         let frame = encode_frame(&[], false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, []);
     }
 
@@ -518,7 +518,7 @@ mod tests {
         let data = b"hello world";
         let frame = encode_frame(data, true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, data);
     }
 
@@ -526,7 +526,7 @@ mod tests {
     fn single_segment_empty_frame_with_checksum() {
         let frame = encode_frame(&[], true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, []);
     }
 
@@ -554,17 +554,17 @@ mod tests {
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x1234_5678));
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None, None, None).unwrap();
         assert_eq!(out, data);
 
         let mut out2 = Vec::new();
         assert_matches!(
-            decompress_frame_with_dict(&frame, &mut out2, Some(0x0000_0001), None, None),
+            decompress_frame_with_dict(&frame, &mut out2, Some(0x0000_0001), None, None, None),
             Err(Error::InvalidHeader)
         );
 
         let mut out3 = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out3, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out3, None, None, None, None).unwrap();
         assert_eq!(out3, data);
 
         settings.dictionary = Some(DictState::RawBorrowed(b"raw"));
@@ -662,7 +662,7 @@ mod tests {
         let data = vec![0xAA; 300];
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, data);
     }
 
@@ -675,7 +675,7 @@ mod tests {
         let data = data.repeat(10);
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, data);
     }
 
@@ -687,7 +687,7 @@ mod tests {
         }
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, data);
     }
 
@@ -726,7 +726,7 @@ mod tests {
         }
         assert!(blocks >= 90, "expected ~100 blocks, got {blocks}");
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, data);
     }
 
@@ -770,7 +770,7 @@ mod tests {
         };
         let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
         assert_eq!(out, data);
     }
 

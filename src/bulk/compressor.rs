@@ -741,16 +741,20 @@ mod tests {
         let frame = c.compress(&data).unwrap();
         assert!(frame.len() > 4);
         let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
-            .unwrap();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame, &mut out, None, None, None, None,
+        )
+        .unwrap();
         assert_eq!(out, data);
         let mut c2 = Compressor::new(15).unwrap();
         c2.long_distance_matching(false).unwrap();
         let frame2 = c2.compress(&data).unwrap();
         assert!(frame2.len() > 4);
         let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(&frame2, &mut out, None, None, None)
-            .unwrap();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame2, &mut out, None, None, None, None,
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -799,8 +803,10 @@ mod tests {
         }
         assert!(blocks >= 90, "expected ~145 blocks, got {blocks}");
         let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
-            .unwrap();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame, &mut out, None, None, None, None,
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -811,8 +817,10 @@ mod tests {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let frame = c.compress(&data).unwrap();
         let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
-            .unwrap();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame, &mut out, None, None, None, None,
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -824,8 +832,10 @@ mod tests {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let frame = c.compress(&data).unwrap();
         let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
-            .unwrap();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame, &mut out, None, None, None, None,
+        )
+        .unwrap();
         assert_eq!(out, data);
 
         // Zero maps to no constraint and is accepted.

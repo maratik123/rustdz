@@ -5,13 +5,14 @@ use std::marker::PhantomData;
 
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
-use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
+use crate::io_map::{map_error_code, vec_with_capacity};
 use crate::write_buf::WriteBuf;
 
 /// A bulk decompressor.
 pub struct Decompressor<'a> {
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<u32>,
+    magicbytes: Option<bool>,
     _marker: PhantomData<&'a [u8]>,
 }
 
@@ -20,6 +21,7 @@ impl Default for Decompressor<'static> {
         Self {
             dictionary: None,
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         }
     }
@@ -45,6 +47,7 @@ impl Decompressor<'static> {
         Ok(Self {
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -65,6 +68,7 @@ impl<'a> Decompressor<'a> {
         Ok(Self {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -115,7 +119,7 @@ impl<'a> Decompressor<'a> {
         // Fail fast on an undersized destination when the exact size is known
         // (all frames record their content size); otherwise fall back to the
         // eager decode.
-        if let Some(exact) = total_decompressed_size(source)
+        if let Some(exact) = total_decompressed_size(source, self.magicbytes)
             && exact > destination.capacity() as u64
         {
             return Err(io::Error::new(
@@ -126,9 +130,14 @@ impl<'a> Decompressor<'a> {
                 ),
             ));
         }
-        let out =
-            decompress_all_with_dict(source, false, self.dictionary.as_ref(), self.window_log_max)
-                .map_err(map_error_code)?;
+        let out = decompress_all_with_dict(
+            source,
+            false,
+            self.dictionary.as_ref(),
+            self.window_log_max,
+            self.magicbytes,
+        )
+        .map_err(map_error_code)?;
         destination.write_bytes(0, &out).map_err(map_error_code)?;
         Ok(out.len())
     }
@@ -145,7 +154,7 @@ impl<'a> Decompressor<'a> {
         // otherwise decode and check capacity. The output buffer is
         // allocated up front (or the allocation fails), so an impossible
         // capacity errors before any decoding.
-        let exact = total_decompressed_size(data);
+        let exact = total_decompressed_size(data, self.magicbytes);
         let needed = match exact {
             Some(n) if n > capacity as u64 => {
                 return Err(io::Error::new(
@@ -159,9 +168,14 @@ impl<'a> Decompressor<'a> {
             None => capacity,
         };
         let _out = vec_with_capacity(needed)?;
-        let out =
-            decompress_all_with_dict(data, false, self.dictionary.as_ref(), self.window_log_max)
-                .map_err(map_error_code)?;
+        let out = decompress_all_with_dict(
+            data,
+            false,
+            self.dictionary.as_ref(),
+            self.window_log_max,
+            self.magicbytes,
+        )
+        .map_err(map_error_code)?;
         if out.len() > capacity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -177,8 +191,8 @@ impl<'a> Decompressor<'a> {
     /// Sets a decompression parameter for this decompressor.
     ///
     /// Applied parameters: `WindowLogMax` (stored; decompression is eager and
-    /// enforces the bound at decompress time). Other variants return
-    /// `Unsupported`.
+    /// enforces the bound at decompress time) and `Format` (magicbytes expectation).
+    /// Other variants return `Unsupported`.
     ///
     /// # Errors
     ///
@@ -194,7 +208,9 @@ impl<'a> Decompressor<'a> {
                 }
                 self.window_log_max = Some(log);
             }
-            _ => return Err(unsupported()),
+            crate::parameters::DParameter::Format(format) => {
+                self.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
+            }
         }
         Ok(())
     }
@@ -208,7 +224,7 @@ impl<'a> Decompressor<'a> {
     /// do not use it to size a destination without a recorded content size.
     #[must_use]
     pub fn upper_bound(data: &[u8]) -> Option<usize> {
-        upper_bound(data)
+        upper_bound(data, None)
     }
 
     /// Sets the maximum back-reference distance.
@@ -220,6 +236,25 @@ impl<'a> Decompressor<'a> {
     /// Returns an error if the log distance is out of range.
     pub fn window_log_max(&mut self, log_distance: u32) -> io::Result<()> {
         self.set_parameter(crate::parameters::DParameter::WindowLogMax(log_distance))
+    }
+
+    /// Enables or disables expecting the 4-byte magic header.
+    ///
+    /// `true` requires the frame's magic header; `false` expects a magicless
+    /// frame (magic-bearing input is rejected). By default (neither set) both
+    /// are accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parameter is out of range or not implemented.
+    pub fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+        self.set_parameter(crate::parameters::DParameter::Format(
+            if include_magicbytes {
+                crate::parameters::FrameFormat::One
+            } else {
+                crate::parameters::FrameFormat::Magicless
+            },
+        ))
     }
 }
 
@@ -277,6 +312,84 @@ mod tests {
         frame[n - 1] ^= 0xFF;
         let mut d = Decompressor::new().unwrap();
         assert!(d.decompress(&frame, 12).is_err());
+    }
+
+    #[test]
+    fn include_magicbytes_false_roundtrip() {
+        use crate::bulk::Compressor;
+        let data = b"hello magicless world".to_vec();
+        let mut c = Compressor::new(3).unwrap();
+        c.include_magicbytes(false).unwrap();
+        let frame = c.compress(&data).unwrap();
+        assert!(!frame.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
+        let mut d = Decompressor::new().unwrap();
+        d.include_magicbytes(false).unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn include_magicbytes_true_rejects_magicless_frame() {
+        use crate::bulk::Compressor;
+        let data = b"hello magicless world".to_vec();
+        let mut c = Compressor::new(3).unwrap();
+        c.include_magicbytes(false).unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        d.include_magicbytes(true).unwrap();
+        assert!(d.decompress(&frame, data.len()).is_err());
+    }
+
+    #[test]
+    fn include_magicbytes_false_rejects_magic_bearing_frame() {
+        use crate::bulk::Compressor;
+        let data = b"hello magicless world".to_vec();
+        let mut c = Compressor::new(3).unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        d.include_magicbytes(false).unwrap();
+        assert!(d.decompress(&frame, data.len()).is_err());
+    }
+
+    #[test]
+    fn default_accepts_magicless_frame() {
+        use crate::bulk::Compressor;
+        let data = b"hello magicless world".to_vec();
+        let mut c = Compressor::new(3).unwrap();
+        c.include_magicbytes(false).unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_parameter_format_magicless_applied() {
+        use crate::bulk::Compressor;
+        let data = b"format magicless".to_vec();
+        let mut c = Compressor::new(3).unwrap();
+        c.include_magicbytes(false).unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        d.set_parameter(crate::parameters::DParameter::Format(
+            crate::parameters::FrameFormat::Magicless,
+        ))
+        .unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn include_magicbytes_applied_with_dictionary() {
+        use crate::bulk::Compressor;
+        let dict_bytes = crate::dict::valid_full_dict(0x1234_5678, b"shared dictionary content");
+        let mut c = Compressor::with_dictionary(3, &dict_bytes).unwrap();
+        c.include_magicbytes(false).unwrap();
+        let frame = c.compress(b"hello").unwrap();
+        let mut d = Decompressor::with_dictionary(&dict_bytes).unwrap();
+        d.include_magicbytes(false).unwrap();
+        let out = d.decompress(&frame, 5).unwrap();
+        assert_eq!(out, b"hello");
     }
 
     #[test]
@@ -368,17 +481,6 @@ mod tests {
             .set_parameter(crate::parameters::DParameter::WindowLogMax(32))
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-    }
-
-    #[test]
-    fn set_parameter_format_unsupported() {
-        let mut d = Decompressor::new().unwrap();
-        let err = d
-            .set_parameter(crate::parameters::DParameter::Format(
-                crate::parameters::FrameFormat::One,
-            ))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
     #[test]

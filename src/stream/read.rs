@@ -47,6 +47,7 @@ pub struct Decoder<'a, R> {
     frame_complete: bool,
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<u32>,
+    magicbytes: Option<bool>,
     _marker: PhantomData<&'a ()>,
 }
 
@@ -75,6 +76,7 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
             frame_complete: false,
             dictionary: None,
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -104,6 +106,7 @@ impl<R: BufRead> Decoder<'static, R> {
             frame_complete: false,
             dictionary: None,
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -134,6 +137,7 @@ impl<R: BufRead> Decoder<'static, R> {
             frame_complete: false,
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -188,6 +192,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             frame_complete: false,
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -228,6 +233,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             frame_complete: false,
             dictionary: Some(DictState::RawOwned(ref_prefix.to_vec())),
             window_log_max: None,
+            magicbytes: None,
             _marker: PhantomData,
         })
     }
@@ -251,11 +257,11 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// Sets the given zstd decompression parameter.
     ///
     /// Applied parameters: `WindowLogMax` (stored; eager decompression enforces
-    /// the bound at decompress time). Other variants return `Unsupported`.
+    /// the bound at decompress time) and `Format` (magicbytes expectation).
     ///
     /// # Errors
     ///
-    /// Returns an error if the parameter is out of range or not implemented.
+    /// Returns an error if the parameter is out of range.
     pub fn set_parameter(&mut self, parameter: DParameter) -> io::Result<()> {
         match parameter {
             DParameter::WindowLogMax(log) => {
@@ -267,7 +273,9 @@ impl<'a, R: BufRead> Decoder<'a, R> {
                 }
                 self.window_log_max = Some(log);
             }
-            _ => return Err(unsupported()),
+            DParameter::Format(format) => {
+                self.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
+            }
         }
         Ok(())
     }
@@ -285,14 +293,19 @@ impl<'a, R: BufRead> Decoder<'a, R> {
 
     /// Enables or disables expecting the 4-byte magic header.
     ///
-    /// Scaffold — the pure-Rust core does not parse magicless frames, so this
-    /// is not implementable.
+    /// `true` requires the frame's magic header; `false` expects a magicless
+    /// frame (magic-bearing input is rejected). By default (neither set) both
+    /// are accepted.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn include_magicbytes(&mut self, _include_magicbytes: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the parameter is out of range.
+    pub fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+        self.set_parameter(DParameter::Format(if include_magicbytes {
+            crate::parameters::FrameFormat::One
+        } else {
+            crate::parameters::FrameFormat::Magicless
+        }))
     }
 
     /// Return the inner reader without consuming additional input.
@@ -345,6 +358,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
                 self.single_frame,
                 self.dictionary.as_ref(),
                 self.window_log_max,
+                self.magicbytes,
             )
             .map_err(map_error_code)?;
             self.output = Some(out);
@@ -1126,19 +1140,86 @@ mod tests {
     }
 
     #[test]
-    fn read_decoder_set_parameter_format_unsupported() {
-        let mut d = Decoder::new(io::Cursor::new(Vec::new())).unwrap();
-        let err = d
-            .set_parameter(DParameter::Format(crate::parameters::FrameFormat::One))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    fn read_decoder_include_magicbytes_roundtrip() {
+        let data = b"stream magicless".to_vec();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        let frame = &out[..n];
+        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        d.include_magicbytes(false).unwrap();
+        let mut got = Vec::new();
+        d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
     }
 
     #[test]
-    fn read_decoder_include_magicbytes_unsupported() {
-        let mut d = Decoder::new(io::Cursor::new(Vec::new())).unwrap();
-        let err = d.include_magicbytes(true).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    fn read_decoder_include_magicbytes_true_rejects_magicless() {
+        let data = b"stream magicless".to_vec();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
+        d.include_magicbytes(true).unwrap();
+        let mut got = Vec::new();
+        assert!(d.read_to_end(&mut got).is_err());
+    }
+
+    #[test]
+    fn read_decoder_include_magicbytes_false_rejects_magic_bearing() {
+        let data = b"stream plain".to_vec();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
+        d.include_magicbytes(false).unwrap();
+        let mut got = Vec::new();
+        assert!(d.read_to_end(&mut got).is_err());
+    }
+
+    #[test]
+    fn read_decoder_default_accepts_magicless() {
+        let data = b"stream magicless".to_vec();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
+        let mut got = Vec::new();
+        d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn read_decoder_set_parameter_format_magicless_applied() {
+        let data = b"stream magicless".to_vec();
+        let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        let mut out = vec![0u8; 32 * 1024];
+        let n = enc.flush(&mut out).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
+        d.set_parameter(DParameter::Format(
+            crate::parameters::FrameFormat::Magicless,
+        ))
+        .unwrap();
+        let mut got = Vec::new();
+        d.read_to_end(&mut got).unwrap();
+        assert_eq!(got, data);
+    }
+
+    #[test]
+    fn read_decoder_include_magicbytes_false_rejects_skippable_magic_frame() {
+        // The trailing magic-bearing frame must be rejected by a
+        // magicless-expecting decoder.
+        let mut data = skippable_frame(b"ignored");
+        let plain = raw_frame(b"real", false);
+        data.extend_from_slice(&plain);
+        let mut d = Decoder::new(io::Cursor::new(data)).unwrap();
+        d.include_magicbytes(false).unwrap();
+        let mut got = Vec::new();
+        assert!(d.read_to_end(&mut got).is_err());
     }
 
     #[test]

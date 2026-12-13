@@ -68,6 +68,7 @@ pub struct Decoder<'a, W> {
     input: Vec<u8>,
     finished: bool,
     window_log_max: Option<u32>,
+    magicbytes: Option<bool>,
     pledged_src_size: Option<u64>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -672,6 +673,7 @@ impl<W: Write> Decoder<'static, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            magicbytes: None,
             pledged_src_size: None,
             phantom: std::marker::PhantomData,
         })
@@ -690,6 +692,7 @@ impl<W: Write> Decoder<'static, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            magicbytes: None,
             pledged_src_size: None,
             phantom: std::marker::PhantomData,
         })
@@ -705,6 +708,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            magicbytes: None,
             pledged_src_size: None,
             phantom: std::marker::PhantomData,
         }
@@ -728,6 +732,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             input: Vec::new(),
             finished: false,
             window_log_max: None,
+            magicbytes: None,
             pledged_src_size: None,
             phantom: std::marker::PhantomData,
         })
@@ -803,12 +808,11 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// Sets the given zstd decompression parameter.
     ///
     /// Applied parameters: `WindowLogMax` (stored; eager decompression enforces
-    /// the bound at decompress time). Other variants return `Unsupported`
-    /// (Phase 4+).
+    /// the bound at decompress time) and `Format` (magicbytes expectation).
     ///
     /// # Errors
     ///
-    /// Returns an error if the parameter is out of range or not implemented.
+    /// Returns an error if the parameter is out of range.
     pub fn set_parameter(&mut self, parameter: DParameter) -> io::Result<()> {
         match parameter {
             DParameter::WindowLogMax(log) => {
@@ -820,7 +824,9 @@ impl<'a, W: Write> Decoder<'a, W> {
                 }
                 self.window_log_max = Some(log);
             }
-            _ => return Err(unsupported()),
+            DParameter::Format(format) => {
+                self.magicbytes = Some(matches!(format, FrameFormat::One));
+            }
         }
         Ok(())
     }
@@ -851,13 +857,19 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Enables or disables expecting the 4-byte magic header.
     ///
-    /// Scaffold — not implemented yet.
+    /// `true` requires the frame's magic header; `false` expects a magicless
+    /// frame (magic-bearing input is rejected). By default (neither set) both
+    /// are accepted.
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn include_magicbytes(&mut self, _include_magicbytes: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the parameter is out of range.
+    pub fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+        self.set_parameter(DParameter::Format(if include_magicbytes {
+            FrameFormat::One
+        } else {
+            FrameFormat::Magicless
+        }))
     }
 }
 
@@ -879,6 +891,7 @@ impl<W: Write> Write for Decoder<'_, W> {
             false,
             self.dictionary.as_ref(),
             self.window_log_max,
+            self.magicbytes,
         )
         .map_err(map_error_code)?;
         if let Some(pledged) = self.pledged_src_size
@@ -1041,15 +1054,6 @@ mod tests {
         let mut dec = Decoder::with_writer(Vec::new());
         let err = dec.set_parameter(DParameter::WindowLogMax(32)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-    }
-
-    #[test]
-    fn decoder_set_parameter_format_unsupported() {
-        let mut dec = Decoder::with_writer(Vec::new());
-        let err = dec
-            .set_parameter(DParameter::Format(FrameFormat::One))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
     #[test]
@@ -1870,9 +1874,74 @@ mod tests {
     }
 
     #[test]
-    fn decoder_include_magicbytes_unsupported() {
+    fn decoder_include_magicbytes_roundtrip() {
+        let data = b"stream magicless".to_vec();
+        let mut out = Vec::new();
+        let mut enc = Encoder::new(&mut out, 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
         let mut dec = Decoder::with_writer(Vec::new());
-        let err = dec.include_magicbytes(true).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        dec.include_magicbytes(false).unwrap();
+        dec.write_all(&out).unwrap();
+        let out2 = dec.finish().unwrap();
+        assert_eq!(out2, data);
+    }
+
+    #[test]
+    fn decoder_include_magicbytes_true_rejects_magicless() {
+        let data = b"stream magicless".to_vec();
+        let mut out = Vec::new();
+        let mut enc = Encoder::new(&mut out, 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let mut dec = Decoder::with_writer(Vec::new());
+        dec.include_magicbytes(true).unwrap();
+        dec.write_all(&out).unwrap();
+        assert!(dec.finish().is_err());
+    }
+
+    #[test]
+    fn decoder_include_magicbytes_false_rejects_magic_bearing() {
+        let data = b"stream plain".to_vec();
+        let mut out = Vec::new();
+        let mut enc = Encoder::new(&mut out, 3).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let mut dec = Decoder::with_writer(Vec::new());
+        dec.include_magicbytes(false).unwrap();
+        dec.write_all(&out).unwrap();
+        assert!(dec.finish().is_err());
+    }
+
+    #[test]
+    fn decoder_default_accepts_magicless() {
+        let data = b"stream magicless".to_vec();
+        let mut out = Vec::new();
+        let mut enc = Encoder::new(&mut out, 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let mut dec = Decoder::with_writer(Vec::new());
+        dec.write_all(&out).unwrap();
+        let out2 = dec.finish().unwrap();
+        assert_eq!(out2, data);
+    }
+
+    #[test]
+    fn decoder_set_parameter_format_magicless_applied() {
+        let data = b"stream magicless".to_vec();
+        let mut out = Vec::new();
+        let mut enc = Encoder::new(&mut out, 3).unwrap();
+        enc.include_magicbytes(false).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let mut dec = Decoder::with_writer(Vec::new());
+        dec.set_parameter(DParameter::Format(FrameFormat::Magicless))
+            .unwrap();
+        dec.write_all(&out).unwrap();
+        let out2 = dec.finish().unwrap();
+        assert_eq!(out2, data);
     }
 }

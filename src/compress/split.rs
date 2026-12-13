@@ -12,6 +12,7 @@ use super::block::{
     block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
 };
 use super::fse::CTable;
+use super::histogram::histogram;
 use super::huffman::{
     build_table as build_huf_table, estimate_compressed_size, optimal_huff_log, validate_c_table,
     write_header,
@@ -46,15 +47,6 @@ fn count_seq_store_match_bytes(seqs: &[CompressSeq]) -> usize {
 fn nb_seq_header_bytes(nb_seq: usize) -> usize {
     // C: 1 /* seqHead */ + 1 /* min seqSize size */ + (nbSeq >= 128) + (nbSeq >= LONGNBSEQ).
     2usize + usize::from(nb_seq >= 128) + usize::from(nb_seq >= LONGNBSEQ)
-}
-
-/// Builds the Huffman histogram for `literals` (mirrors C `HIST_countFast_wksp`).
-fn histogram(literals: &[u8]) -> [u32; 256] {
-    let mut counts = [0u32; 256];
-    for &b in literals {
-        counts[usize::from(b)] += 1;
-    }
-    counts
 }
 
 /// Port of C `ZSTD_buildBlockEntropyStats_literals` +

@@ -21,8 +21,11 @@
 use crate::error::Error;
 
 use super::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2, count_match,
-    offbase_is_offset, offbase_to_offset, read_le32,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2,
+    offbase_is_offset, offbase_to_offset,
+};
+use super::match_common::{
+    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
@@ -58,24 +61,12 @@ pub(crate) fn lazy2_sequences(
     let mut anchor = anchor_start;
     let mut offset_1 = REP_START_1;
     let mut offset_2 = REP_START_2;
-    let mut offset_saved1 = 0u32;
-    let mut offset_saved2 = 0u32;
 
     // Initial noDict fixup (before the match loop). ip starts at 1.
     let mut ip = 1usize;
-    {
-        let curr = ip; // base is istart; positions are relative
-        let window_low = curr.saturating_sub(window_size);
-        let max_rep = curr - window_low;
-        if offset_2 as usize > max_rep {
-            offset_saved2 = offset_2;
-            offset_2 = 0;
-        }
-        if offset_1 as usize > max_rep {
-            offset_saved1 = offset_1;
-            offset_1 = 0;
-        }
-    }
+    let (new_offset_1, new_offset_2) = initial_repcode_fixup(window_size, offset_1, offset_2, ip);
+    offset_1 = new_offset_1;
+    offset_2 = new_offset_2;
 
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
@@ -92,14 +83,11 @@ pub(crate) fn lazy2_sequences(
     };
 
     while ip < ilimit {
-        let mut match_length = 0usize;
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
         let mut start = ip + 1;
 
         // repcode check (noDict). depth!=0: does NOT store immediately.
-        if offset_1 > 0 && read_le32(data, ip + 1 - offset_1 as usize) == read_le32(data, ip + 1) {
-            match_length = count_match(data, ip + 1 + 4, ip + 1 + 4 - offset_1 as usize, iend) + 4;
-        }
+        let mut match_length = repcode_first_match(data, ip, offset_1, iend);
 
         // first search (depth 0)
         let (ml, offbase_found) = state.hc_find_best_match(ip, iend, 3, mls);
@@ -120,10 +108,8 @@ pub(crate) fn lazy2_sequences(
         while ip < ilimit {
             ip += 1;
             // repcode search at ip
-            if offset_1 > 0
-                && read_le32(data, ip) == read_le32(data, ip.saturating_sub(offset_1 as usize))
-            {
-                let ml_rep = count_match(data, ip + 4, ip + 4 - offset_1 as usize, iend) + 4;
+            let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+            if ml_rep > 0 {
                 let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 3;
                 let gain1 = gain(match_length, 3, offbase, 1)?;
                 if ml_rep >= 4 && gain2 > gain1 {
@@ -156,10 +142,8 @@ pub(crate) fn lazy2_sequences(
             if ip < ilimit {
                 ip += 1;
                 // repcode search at ip
-                if offset_1 > 0
-                    && read_le32(data, ip) == read_le32(data, ip.saturating_sub(offset_1 as usize))
-                {
-                    let ml_rep = count_match(data, ip + 4, ip + 4 - offset_1 as usize, iend) + 4;
+                let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+                if ml_rep > 0 {
                     let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
                     let gain1 = gain(match_length, 4, offbase, 1)?;
                     if ml_rep >= 4 && gain2 > gain1 {
@@ -206,38 +190,32 @@ pub(crate) fn lazy2_sequences(
         }
 
         // store sequence
-        let lit_length = start - anchor;
-        literals.extend_from_slice(&data[anchor..start]);
-        sequences.push(CompressSeq {
-            literals_length: u32::try_from(lit_length).map_err(|_| Error::InvalidBlock)?,
-            off_base: offbase,
-            match_length: u32::try_from(match_length).map_err(|_| Error::InvalidBlock)?,
-        });
-        anchor = start + match_length;
+        anchor = emit_sequence(
+            &mut literals,
+            &mut sequences,
+            data,
+            anchor,
+            start,
+            offbase,
+            match_length,
+        )?;
         ip = anchor;
         if state.lazy_skipping {
             state.lazy_skipping = false;
         }
 
         // immediate repcode drain (noDict)
-        while ip <= ilimit
-            && offset_2 > 0
-            && read_le32(data, ip) == read_le32(data, ip.saturating_sub(offset_2 as usize))
-        {
-            let drain_length = count_match(data, ip + 4, ip + 4 - offset_2 as usize, iend) + 4;
-            std::mem::swap(&mut offset_2, &mut offset_1);
-            sequences.push(CompressSeq {
-                literals_length: 0,
-                off_base: 1,
-                match_length: u32::try_from(drain_length).map_err(|_| Error::InvalidBlock)?,
-            });
-            ip += drain_length;
-            anchor = ip;
-        }
+        ip = drain_repcodes(
+            data,
+            ilimit,
+            iend,
+            ip,
+            &mut offset_1,
+            &mut offset_2,
+            &mut sequences,
+        )?;
+        anchor = ip;
     }
-
-    let _ = offset_saved1;
-    let _ = offset_saved2;
 
     literals.extend_from_slice(&data[anchor..iend]);
     Ok((literals, sequences))

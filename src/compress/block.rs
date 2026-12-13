@@ -11,6 +11,7 @@ use super::double_fast::{DoubleFastShared, double_fast_sequences};
 use super::fast::fast_sequences;
 use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
+use super::histogram::histogram;
 use super::huffman::{
     HuffmanTable, build_table, encode_stream, encode_stream_4, estimate_compressed_size,
     optimal_huff_log, validate_c_table, write_header,
@@ -31,6 +32,56 @@ pub(crate) const DEFAULT_MAX_BLOCK_SIZE: usize = 131_072usize;
 
 /// Lit bytes + encoded sequences produced by a matcher.
 pub(crate) type SeqOutput = (Vec<u8>, Vec<CompressSeq>);
+
+/// Shared match-scan for dict-window / fallback scaffold matchers: iterates
+/// `frame[block_start..block_end]`, inserting hashes into the (pre-built)
+/// `table` and appending literals/sequences. The caller supplies the table —
+/// the fallback path uses a shared, window-seeded table while the dict-window
+/// path seeds it with dictionary-prefix positions beforehand.
+fn scan_block_sequences(
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
+    table: &mut HashTable,
+    params: &CParams,
+) -> Result<SeqOutput, Error> {
+    let window_size = 1usize << params.window_log;
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    let mut pending_start = block_start;
+    let mut pos = block_start;
+    while pos < block_end {
+        let hash = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
+        let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
+        let match_found = longest_match(
+            frame,
+            table,
+            pos,
+            window_size,
+            min_match,
+            params.hash_log,
+            params.min_match,
+        );
+        table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
+        if let Some(m) = match_found {
+            let length = (m.length as usize).min(block_end - pos);
+            literals.extend_from_slice(&frame[pending_start..pos]);
+            sequences.push(CompressSeq::plain(
+                u32::try_from(pos - pending_start).map_err(|_| Error::InvalidBlock)?,
+                m.offset,
+                u32::try_from(length).map_err(|_| Error::InvalidBlock)?,
+            )?);
+            pos += length;
+            pending_start = pos;
+        } else {
+            pos += 1;
+        }
+    }
+    if pending_start < block_end {
+        literals.extend_from_slice(&frame[pending_start..block_end]);
+    }
+    Ok((literals, sequences))
+}
 
 /// Maximum regenerated size of a single block (C reference:
 /// `MIN(maxBlockSize, 1 << windowLog)`). `config_max` is the caller-provided
@@ -243,41 +294,7 @@ fn dict_window_sequences(
         }
         t
     });
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
-    let mut pending_start = block_start;
-    let mut pos = block_start;
-    while pos < block_end {
-        let hash = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
-        let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
-        let match_found = longest_match(
-            frame,
-            table,
-            pos,
-            window_size,
-            min_match,
-            params.hash_log,
-            params.min_match,
-        );
-        table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
-        if let Some(m) = match_found {
-            let length = (m.length as usize).min(block_end - pos);
-            literals.extend_from_slice(&frame[pending_start..pos]);
-            sequences.push(CompressSeq::plain(
-                u32::try_from(pos - pending_start).map_err(|_| Error::InvalidBlock)?,
-                m.offset,
-                u32::try_from(length).map_err(|_| Error::InvalidBlock)?,
-            )?);
-            pos += length;
-            pending_start = pos;
-        } else {
-            pos += 1;
-        }
-    }
-    if pending_start < block_end {
-        literals.extend_from_slice(&frame[pending_start..block_end]);
-    }
-    Ok((literals, sequences))
+    scan_block_sequences(frame, block_start, block_end, table, &params)
 }
 
 /// BtOpt/BtUltra/BtUltra2 dispatch (frame-persistent finder state).
@@ -370,54 +387,10 @@ pub(crate) fn build_sequences(
     if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
         return Ok(result);
     }
-    let window_size = 1usize << params.window_log;
     let table = shared
         .fallback_table
         .get_or_insert_with(|| HashTable::new(params.hash_log));
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
-    let mut pending_start = block_start;
-    let mut pos = block_start;
-    while pos < block_end {
-        let hash = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
-        let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
-        let match_found = longest_match(
-            frame,
-            table,
-            pos,
-            window_size,
-            min_match,
-            params.hash_log,
-            params.min_match,
-        );
-        table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
-        if let Some(m) = match_found {
-            // Cap the match at the block end (the block boundary ends the sequence).
-            let length = (m.length as usize).min(block_end - pos);
-            literals.extend_from_slice(&frame[pending_start..pos]);
-            sequences.push(CompressSeq::plain(
-                u32::try_from(pos - pending_start).map_err(|_| Error::InvalidBlock)?,
-                m.offset,
-                u32::try_from(length).map_err(|_| Error::InvalidBlock)?,
-            )?);
-            pos += length;
-            pending_start = pos;
-        } else {
-            pos += 1;
-        }
-    }
-    if pending_start < block_end {
-        literals.extend_from_slice(&frame[pending_start..block_end]);
-    }
-    Ok((literals, sequences))
-}
-
-fn histogram(symbols: &[u8]) -> [u32; 256] {
-    let mut counts = [0u32; 256];
-    for &s in symbols {
-        counts[usize::from(s)] += 1;
-    }
-    counts
+    scan_block_sequences(frame, block_start, block_end, table, &params)
 }
 
 /// Encodes a compressed block body: literals section (tree header + stream) +

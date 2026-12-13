@@ -15,6 +15,7 @@ mod frame;
 pub(crate) mod fse;
 mod greedy;
 pub(crate) mod hash_table;
+mod histogram;
 pub(crate) mod huffman;
 mod lazy;
 mod lazy2;
@@ -23,6 +24,7 @@ mod lazy2;
     reason = "gear hash infrastructure is scaffold; no enablement until 5.6.1.3 — see docs/5.6.1.1-gear-hash.md"
 )]
 pub(crate) mod ldm;
+pub(crate) mod match_common;
 pub(crate) mod match_finding;
 pub(crate) mod params;
 #[cfg(test)]

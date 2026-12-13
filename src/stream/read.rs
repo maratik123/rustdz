@@ -401,6 +401,7 @@ pub struct Encoder<'a, R> {
     magicbytes: bool,
     include_contentsize: bool,
     include_dictid: bool,
+    enable_ldm: Option<bool>,
     pledged_src_size: Option<u64>,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -451,6 +452,7 @@ impl<R: BufRead> Encoder<'static, R> {
             magicbytes: true,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             pledged_src_size: None,
             pending: Vec::new(),
             pending_offset: 0,
@@ -485,6 +487,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             magicbytes: true,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             pledged_src_size: None,
             pending: Vec::new(),
             pending_offset: 0,
@@ -512,8 +515,8 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// Sets the given zstd compression parameter.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format` (magicbytes) and `DictIdFlag`. Other
-    /// variants return `Unsupported`.
+    /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag` and
+    /// `EnableLongDistanceMatching`. Other variants return `Unsupported`.
     ///
     /// # Errors
     ///
@@ -539,6 +542,9 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                 self.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
             }
             CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
+            CParameter::EnableLongDistanceMatching(enabled) => {
+                self.enable_ldm = Some(enabled);
+            }
             _ => return Err(unsupported()),
         }
         Ok(())
@@ -584,6 +590,19 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// Returns an error if the buffer cannot be allocated.
     pub const fn include_contentsize(&mut self, include_contentsize: bool) -> io::Result<()> {
         self.include_contentsize = include_contentsize;
+        Ok(())
+    }
+
+    /// Enables or disables long-distance matching.
+    ///
+    /// This overrides the internal default heuristic (which enables LDM for
+    /// BtOpt-and-stronger strategies with window log >= 27).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) -> io::Result<()> {
+        self.enable_ldm = Some(long_distance_matching);
         Ok(())
     }
 
@@ -652,6 +671,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     content_size,
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
+                    enable_ldm: self.enable_ldm,
                 },
             )
             .map_err(map_error_code)?;
@@ -1123,6 +1143,47 @@ mod tests {
         let mut enc = Encoder::new(io::Cursor::new(b"x"), 3).unwrap();
         let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(
+            enc.set_parameter(CParameter::EnableLongDistanceMatching(false))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn read_encoder_long_distance_matching_ok() {
+        let data: Vec<u8> = (0..2048usize)
+            .map(|i| u8::try_from(i / 37).unwrap())
+            .collect();
+        let mut enc = Encoder::new(io::Cursor::new(data.clone()), 15).unwrap();
+        enc.long_distance_matching(true).unwrap();
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            let n = enc.flush(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        let mut dec = Decoder::with_buffer(io::Cursor::new(out)).unwrap();
+        let mut decompressed = Vec::new();
+        Read::read_to_end(&mut dec, &mut decompressed).unwrap();
+        assert_eq!(decompressed, data);
+
+        let mut enc2 = Encoder::new(io::Cursor::new(data.clone()), 3).unwrap();
+        enc2.long_distance_matching(false).unwrap();
+        let mut out2 = Vec::new();
+        loop {
+            let n = enc2.flush(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out2.extend_from_slice(&buf[..n]);
+        }
+        let mut dec2 = Decoder::with_buffer(io::Cursor::new(out2)).unwrap();
+        let mut decompressed2 = Vec::new();
+        Read::read_to_end(&mut dec2, &mut decompressed2).unwrap();
+        assert_eq!(decompressed2, data);
     }
 
     #[test]

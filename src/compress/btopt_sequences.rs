@@ -103,7 +103,7 @@ pub(crate) fn btopt_sequences(
     opt_level: i32,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let mut shared = BtOptShared::new(params);
-    btopt_sequences_frame(data, 0, data.len(), params, opt_level, &mut shared)
+    btopt_sequences_frame(data, 0, data.len(), params, opt_level, &mut shared, None)
 }
 
 /// Frame-persistent BtOpt/BtUltra variant: the finder (hash/chain tables,
@@ -117,6 +117,7 @@ pub(crate) fn btopt_sequences_frame(
     params: &CParams,
     opt_level: i32,
     shared: &mut BtOptShared,
+    enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     btopt_sequences_frame_inner(
         data,
@@ -125,7 +126,7 @@ pub(crate) fn btopt_sequences_frame(
         params,
         opt_level,
         shared,
-        false,
+        enable_ldm,
     )
 }
 
@@ -136,10 +137,17 @@ fn btopt_sequences_frame_inner(
     params: &CParams,
     opt_level: i32,
     shared: &mut BtOptShared,
-    _btultra2: bool,
+    enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let mut opt = PriceTable::new();
-    let ldm_store = ldm_store_for(data, block_start, block_end, params, &mut shared.ldm_state)?;
+    let ldm_store = ldm_store_for(
+        data,
+        block_start,
+        block_end,
+        params,
+        &mut shared.ldm_state,
+        enable_ldm,
+    )?;
     run_opt(
         data,
         block_start,
@@ -166,7 +174,7 @@ pub(crate) fn btultra2_sequences(
     params: &CParams,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     let mut shared = BtOptShared::new(params);
-    btultra2_sequences_frame(data, 0, data.len(), params, &mut shared)
+    btultra2_sequences_frame(data, 0, data.len(), params, &mut shared, None)
 }
 
 /// Frame-persistent `BtUltra2` variant. The stats-seeding pass runs only when
@@ -178,10 +186,18 @@ pub(crate) fn btultra2_sequences_frame(
     block_end: usize,
     params: &CParams,
     shared: &mut BtOptShared,
+    enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     const PREDEF_THRESHOLD: usize = 8;
     let mut opt = PriceTable::new();
-    let ldm_store = ldm_store_for(data, block_start, block_end, params, &mut shared.ldm_state)?;
+    let ldm_store = ldm_store_for(
+        data,
+        block_start,
+        block_end,
+        params,
+        &mut shared.ldm_state,
+        enable_ldm,
+    )?;
     let frame_fresh = shared.state.is_fresh() && ldm_store.is_none() && block_start == 0;
     if frame_fresh && (block_end - block_start) > PREDEF_THRESHOLD {
         // mirror ZSTD_initStats_ultra: seed the entropy stats with a throwaway
@@ -227,8 +243,11 @@ fn ldm_store_for(
     block_end: usize,
     params: &CParams,
     ldm_state: &mut LdState,
+    enable_ldm: Option<bool>,
 ) -> Result<Option<RawSeqStore>, Error> {
-    if !resolve_enable_ldm(params.strategy, params.window_log) {
+    let enabled =
+        enable_ldm.unwrap_or_else(|| resolve_enable_ldm(params.strategy, params.window_log));
+    if !enabled {
         return Ok(None);
     }
     let ldm_params = LdmParams::new(params);
@@ -933,10 +952,10 @@ mod tests {
         let params = two_block_params(Strategy::BtOpt);
         let data = w27_two_block_data();
         let mut shared = BtOptShared::new(&params);
-        let _ = btopt_sequences_frame(&data, 0, 1024, &params, 0, &mut shared)
+        let _ = btopt_sequences_frame(&data, 0, 1024, &params, 0, &mut shared, None)
             .expect("block 0 should succeed");
         let (_literals, sequences) =
-            btopt_sequences_frame(&data, 1024, 2048, &params, 0, &mut shared)
+            btopt_sequences_frame(&data, 1024, 2048, &params, 0, &mut shared, None)
                 .expect("block 1 should succeed");
         assert!(
             !sequences.is_empty(),
@@ -953,10 +972,10 @@ mod tests {
         let params = two_block_params(Strategy::BtUltra);
         let data = w27_two_block_data();
         let mut shared = BtOptShared::new(&params);
-        let _ = btopt_sequences_frame(&data, 0, 1024, &params, 2, &mut shared)
+        let _ = btopt_sequences_frame(&data, 0, 1024, &params, 2, &mut shared, None)
             .expect("block 0 should succeed");
         let (_literals, sequences) =
-            btopt_sequences_frame(&data, 1024, 2048, &params, 2, &mut shared)
+            btopt_sequences_frame(&data, 1024, 2048, &params, 2, &mut shared, None)
                 .expect("block 1 should succeed");
         assert!(
             !sequences.is_empty(),
@@ -973,10 +992,10 @@ mod tests {
         let params = two_block_params(Strategy::BtUltra2);
         let data = w27_two_block_data();
         let mut shared = BtOptShared::new(&params);
-        let _ = btultra2_sequences_frame(&data, 0, 1024, &params, &mut shared)
+        let _ = btultra2_sequences_frame(&data, 0, 1024, &params, &mut shared, None)
             .expect("block 0 should succeed");
         let (_literals, sequences) =
-            btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared)
+            btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared, None)
                 .expect("block 1 should succeed");
         assert!(
             !sequences.is_empty(),
@@ -1015,10 +1034,12 @@ mod tests {
         for b in 0..256 {
             let s = b * block_size;
             let e = (s + block_size).min(data.len());
-            btopt_sequences_frame(&data, s, e, &params, 0, &mut shared).expect("replay block");
+            btopt_sequences_frame(&data, s, e, &params, 0, &mut shared, None)
+                .expect("replay block");
         }
         let (literals, sequences) =
-            btopt_sequences_frame(&data, start, end, &params, 0, &mut shared).expect("block 256");
+            btopt_sequences_frame(&data, start, end, &params, 0, &mut shared, None)
+                .expect("block 256");
         let stored: u32 = sequences.iter().map(|s| s.literals_length).sum();
         let trailing = literals.len() - stored as usize;
         assert_eq!(sequences.len(), 32, "32 sequences");
@@ -1030,5 +1051,67 @@ mod tests {
             trailing, 4,
             "4 trailing literal bytes (single-threaded C), got {trailing}"
         );
+    }
+
+    #[test]
+    fn ldm_override_controls_store() {
+        // Default off (BtOpt, window 20): explicit true enables LDM.
+        let params = CParams {
+            window_log: 20,
+            ..w17_params()
+        };
+        let data: Vec<u8> = (0..4096usize).map(|i| (i / 37) as u8).collect();
+        let mut shared = BtOptShared::new(&params);
+        let store = ldm_store_for(
+            &data,
+            0,
+            data.len(),
+            &params,
+            &mut shared.ldm_state,
+            Some(true),
+        )
+        .expect("ldm_store_for");
+        assert!(store.is_some(), "explicit enable must build an LDM store");
+        let store = ldm_store_for(
+            &data,
+            0,
+            data.len(),
+            &params,
+            &mut shared.ldm_state,
+            Some(false),
+        )
+        .expect("ldm_store_for");
+        assert!(store.is_none(), "explicit disable must skip the LDM store");
+
+        // Default on (BtUltra2, window 31): explicit false disables LDM.
+        let params_on = CParams {
+            strategy: Strategy::BtUltra2,
+            window_log: 31,
+            ..w17_params()
+        };
+        let mut shared = BtOptShared::new(&params_on);
+        let store = ldm_store_for(
+            &data,
+            0,
+            data.len(),
+            &params_on,
+            &mut shared.ldm_state,
+            Some(false),
+        )
+        .expect("ldm_store_for");
+        assert!(
+            store.is_none(),
+            "explicit disable must skip a default-enabled LDM"
+        );
+        let store = ldm_store_for(
+            &data,
+            0,
+            data.len(),
+            &params_on,
+            &mut shared.ldm_state,
+            None,
+        )
+        .expect("ldm_store_for");
+        assert!(store.is_some(), "internal default must build an LDM store");
     }
 }

@@ -45,6 +45,7 @@ pub struct Encoder<'a, W> {
     pledged_src_size: Option<u64>,
     include_contentsize: bool,
     include_dictid: bool,
+    enable_ldm: Option<bool>,
     finished: bool,
     pending: Vec<u8>,
     pending_offset: usize,
@@ -279,6 +280,7 @@ fn new_state<W: Write>(
         pledged_src_size: None,
         include_contentsize: true,
         include_dictid: true,
+        enable_ldm: None,
         finished: false,
         pending: Vec::new(),
         pending_offset: 0,
@@ -300,6 +302,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             pledged_src_size: None,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             finished: false,
             pending: Vec::new(),
             pending_offset: 0,
@@ -438,8 +441,8 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Sets the given zstd compression parameter.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag` and `Format`. Other variants return `Unsupported`
-    /// (Phase 4+).
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag` and `EnableLongDistanceMatching`.
+    /// Other variants return `Unsupported` (Phase 4+).
     ///
     /// # Errors
     ///
@@ -465,6 +468,9 @@ impl<'a, W: Write> Encoder<'a, W> {
                 self.magicbytes = matches!(format, FrameFormat::One);
             }
             CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
+            CParameter::EnableLongDistanceMatching(enabled) => {
+                self.enable_ldm = Some(enabled);
+            }
             _ => return Err(unsupported()),
         }
         Ok(())
@@ -529,13 +535,15 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables or disables long-distance matching.
     ///
-    /// Scaffold — long-distance matching is not wired up (Phase 4).
+    /// This overrides the internal default heuristic (which enables LDM for
+    /// BtOpt-and-stronger strategies with window log >= 27).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn long_distance_matching(&mut self, _long_distance_matching: bool) -> io::Result<()> {
-        Err(unsupported())
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) -> io::Result<()> {
+        self.enable_ldm = Some(long_distance_matching);
+        Ok(())
     }
 
     /// Sets the target size for compressed blocks.
@@ -619,6 +627,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     content_size,
                     dictionary: self.dictionary.clone(),
                     include_dictid: self.include_dictid,
+                    enable_ldm: self.enable_ldm,
                 },
             )
             .map_err(map_error_code)?;
@@ -984,6 +993,36 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         // DictIdFlag is implemented (stores the flag and omits the dict id).
         assert!(enc.set_parameter(CParameter::DictIdFlag(false)).is_ok());
+        assert!(
+            enc.set_parameter(CParameter::EnableLongDistanceMatching(true))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn encoder_long_distance_matching_ok() {
+        let mut enc = Encoder::new(Vec::new(), 15).unwrap();
+        enc.long_distance_matching(true).unwrap();
+        let data: Vec<u8> = (0..2048usize)
+            .map(|i| u8::try_from(i / 37).unwrap())
+            .collect();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let out = enc.get_ref().clone();
+        let mut dec = Decoder::with_writer(Vec::new());
+        dec.write_all(&out).unwrap();
+        let buf = dec.finish().unwrap();
+        assert_eq!(buf, data);
+
+        let mut enc2 = Encoder::new(Vec::new(), 3).unwrap();
+        enc2.long_distance_matching(false).unwrap();
+        enc2.write_all(&data).unwrap();
+        enc2.flush().unwrap();
+        let out2 = enc2.get_ref().clone();
+        let mut dec2 = Decoder::with_writer(Vec::new());
+        dec2.write_all(&out2).unwrap();
+        let buf2 = dec2.finish().unwrap();
+        assert_eq!(buf2, data);
     }
 
     #[test]
@@ -1686,6 +1725,7 @@ mod tests {
                 content_size: None,
                 dictionary: Some(DictState::RawOwned(dict.to_vec())),
                 include_dictid: true,
+                enable_ldm: None,
             },
         )
         .unwrap();

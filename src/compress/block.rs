@@ -29,6 +29,9 @@ use crate::error::Error;
 /// caller does not provide a `maxBlockSize` config value.
 pub(crate) const DEFAULT_MAX_BLOCK_SIZE: usize = 131_072usize;
 
+/// Lit bytes + encoded sequences produced by a matcher.
+pub(crate) type SeqOutput = (Vec<u8>, Vec<CompressSeq>);
+
 /// Maximum regenerated size of a single block (C reference:
 /// `MIN(maxBlockSize, 1 << windowLog)`). `config_max` is the caller-provided
 /// `maxBlockSize` (C reference resolves 0 to the default of 128 KiB).
@@ -198,6 +201,8 @@ pub(crate) struct FrameShared {
     pub(crate) fse: FseEntropy,
     pub(crate) prefix_len: usize,
     btopt: Option<BtOptShared>,
+    /// Explicit LDM override (`None` = internal default heuristic).
+    pub(crate) enable_ldm: Option<bool>,
 }
 
 impl FrameShared {
@@ -209,6 +214,7 @@ impl FrameShared {
             fse: FseEntropy::default(),
             prefix_len: 0,
             btopt: None,
+            enable_ldm: None,
         }
     }
 }
@@ -222,7 +228,7 @@ fn dict_window_sequences(
     block_end: usize,
     params: CParams,
     shared: &mut FrameShared,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+) -> Result<SeqOutput, Error> {
     let window_size = 1usize << params.window_log;
     let table = shared.fallback_table.get_or_insert_with(|| {
         let mut t = HashTable::new(params.hash_log);
@@ -274,6 +280,47 @@ fn dict_window_sequences(
     Ok((literals, sequences))
 }
 
+/// BtOpt/BtUltra/BtUltra2 dispatch (frame-persistent finder state).
+fn btopt_branch(
+    params: &CParams,
+    shared: &mut FrameShared,
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
+) -> Result<Option<SeqOutput>, Error> {
+    if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
+        let opt_level = if params.strategy == Strategy::BtUltra {
+            2
+        } else {
+            0
+        };
+        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        return btopt_sequences_frame(
+            frame,
+            block_start,
+            block_end,
+            params,
+            opt_level,
+            shared_btopt,
+            shared.enable_ldm,
+        )
+        .map(Some);
+    }
+    if params.strategy == Strategy::BtUltra2 {
+        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        return btultra2_sequences_frame(
+            frame,
+            block_start,
+            block_end,
+            params,
+            shared_btopt,
+            shared.enable_ldm,
+        )
+        .map(Some);
+    }
+    Ok(None)
+}
+
 /// Builds the matching-finding sequences and literals for the block
 /// `frame[block_start..block_end]`. Matches may point back into earlier blocks
 /// of the same frame (absolute positions).
@@ -284,7 +331,7 @@ pub(crate) fn build_sequences(
     params: CParams,
     shared: &mut FrameShared,
     max_block_size: usize,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+) -> Result<SeqOutput, Error> {
     let block = &frame[block_start..block_end];
     // With a dictionary prefix, the strategy matchers in this core have no
     // dict-window support, so use the window-aware scaffold matcher with prefix
@@ -320,29 +367,8 @@ pub(crate) fn build_sequences(
     if params.strategy == Strategy::BtLazy2 {
         return btlazy2_sequences(block, &params);
     }
-    if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
-        let opt_level = if params.strategy == Strategy::BtUltra {
-            2
-        } else {
-            0
-        };
-        let shared_btopt = shared
-            .btopt
-            .get_or_insert_with(|| BtOptShared::new(&params));
-        return btopt_sequences_frame(
-            frame,
-            block_start,
-            block_end,
-            &params,
-            opt_level,
-            shared_btopt,
-        );
-    }
-    if params.strategy == Strategy::BtUltra2 {
-        let shared_btopt = shared
-            .btopt
-            .get_or_insert_with(|| BtOptShared::new(&params));
-        return btultra2_sequences_frame(frame, block_start, block_end, &params, shared_btopt);
+    if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
+        return Ok(result);
     }
     let window_size = 1usize << params.window_log;
     let table = shared

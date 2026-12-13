@@ -23,6 +23,7 @@ pub struct Compressor<'a> {
     magicbytes: bool,
     include_contentsize: bool,
     include_dictid: bool,
+    enable_ldm: Option<bool>,
     pledged_src_size: Option<u64>,
     _marker: PhantomData<&'a [u8]>,
 }
@@ -49,6 +50,7 @@ impl Default for Compressor<'static> {
             magicbytes: true,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             pledged_src_size: None,
             _marker: PhantomData,
         }
@@ -72,6 +74,7 @@ impl Compressor<'static> {
             magicbytes: true,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -96,6 +99,7 @@ impl<'a> Compressor<'a> {
             magicbytes: true,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -119,6 +123,7 @@ impl<'a> Compressor<'a> {
             magicbytes: true,
             include_contentsize: true,
             include_dictid: true,
+            enable_ldm: None,
             pledged_src_size: None,
             _marker: PhantomData,
         })
@@ -201,6 +206,7 @@ impl<'a> Compressor<'a> {
             },
             dictionary: self.dictionary.clone(),
             include_dictid: self.include_dictid,
+            enable_ldm: self.enable_ldm,
         }
     }
 
@@ -279,6 +285,7 @@ impl<'a> Compressor<'a> {
             },
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
+            enable_ldm: self.enable_ldm,
         };
         encode_frame_into_buf(
             source,
@@ -312,6 +319,7 @@ impl<'a> Compressor<'a> {
             },
             dictionary: Some(DictState::RawBorrowed(prefix)),
             include_dictid: self.include_dictid,
+            enable_ldm: self.enable_ldm,
         };
         encode_frame_with_settings(
             data,
@@ -326,8 +334,8 @@ impl<'a> Compressor<'a> {
     /// Sets a compression parameter for this compressor.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format` and `DictIdFlag`. Other variants return
-    /// `Unsupported`.
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag` and `EnableLongDistanceMatching`.
+    /// Other variants return `Unsupported`.
     ///
     /// # Errors
     ///
@@ -355,6 +363,9 @@ impl<'a> Compressor<'a> {
                 self.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
             }
             crate::parameters::CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
+            crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
+                self.enable_ldm = Some(enabled);
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -442,16 +453,15 @@ impl<'a> Compressor<'a> {
 
     /// Enables or disables long-distance matching.
     ///
-    /// Scaffold — long-distance matching is not wired up.
+    /// This overrides the internal default heuristic (which enables LDM for
+    /// BtOpt-and-stronger strategies with window log >= 27).
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn long_distance_matching(&mut self, _long_distance_matching: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "long_distance_matching not implemented",
-        ))
+    /// Returns an error if the buffer cannot be allocated.
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) -> io::Result<()> {
+        self.enable_ldm = Some(long_distance_matching);
+        Ok(())
     }
 
     /// Sets the target size for compressed blocks.
@@ -632,12 +642,12 @@ mod tests {
             .set_parameter(crate::parameters::CParameter::NbWorkers(4))
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-        let err = c
-            .set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
-                true,
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
+                true
             ))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+            .is_ok()
+        );
     }
 
     #[test]
@@ -709,10 +719,43 @@ mod tests {
     }
 
     #[test]
-    fn long_distance_matching_unsupported() {
-        let mut c = Compressor::new(3).unwrap();
-        let err = c.long_distance_matching(true).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    fn long_distance_matching_ok_and_roundtrips() {
+        // Level 15 uses BtUltra2 strategy with a default window log of 22
+        // (LDM off by default); forcing LDM on must still emit a valid frame.
+        let mut c = Compressor::new(15).unwrap();
+        c.long_distance_matching(true).unwrap();
+        let mut data = Vec::new();
+        for i in 0..4096usize / 64 {
+            data.extend_from_slice(
+                format!("line {i:06}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+            );
+        }
+        data.truncate(4096);
+        let frame = c.compress(&data).unwrap();
+        assert!(frame.len() > 4);
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(&frame, &mut out, None, None, None)
+            .unwrap();
+        assert_eq!(out, data);
+        let mut c2 = Compressor::new(15).unwrap();
+        c2.long_distance_matching(false).unwrap();
+        let frame2 = c2.compress(&data).unwrap();
+        assert!(frame2.len() > 4);
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(&frame2, &mut out, None, None, None)
+            .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn set_parameter_enable_long_distance_matching_ok() {
+        let mut c = Compressor::new(15).unwrap();
+        c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
+            true,
+        ))
+        .unwrap();
+        let frame = c.compress(&vec![0xAB; 1024usize]).unwrap();
+        assert!(frame.len() > 4);
     }
 
     #[test]

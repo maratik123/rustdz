@@ -224,6 +224,8 @@ pub(crate) struct FrameSettings<'a> {
     pub block_size_max: usize,
     /// Store the dictionary ID in the header (default true).
     pub include_dictid: bool,
+    /// Explicit override for long-distance matching (`None` = internal default).
+    pub enable_ldm: Option<bool>,
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
@@ -287,6 +289,7 @@ pub(crate) fn encode_frame_with_window(
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,
+            enable_ldm: None,
         },
     )
 }
@@ -328,6 +331,7 @@ fn encode_frame_core(
     // frame, as in the C reference's frame-level match state.
     let mut shared = FrameShared::new();
     shared.prefix_len = prefix_len;
+    shared.enable_ldm = settings.enable_ldm;
     while !rest.is_empty() {
         let block_size = optimal_block_size(rest, block_size_max, params.strategy.order(), savings);
         let last_block = rest.len() == block_size;
@@ -486,6 +490,7 @@ mod tests {
             content_size: Some(11),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
+            enable_ldm: None,
         };
         let data = b"hello world";
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
@@ -526,6 +531,7 @@ mod tests {
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::RawBorrowed(dict)),
             include_dictid: true,
+            enable_ldm: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -544,6 +550,7 @@ mod tests {
                 content_size: Some(data.len() as u64),
                 dictionary: None,
                 include_dictid: true,
+                enable_ldm: None,
             },
         )
         .unwrap();
@@ -564,6 +571,7 @@ mod tests {
             content_size: Some(data.len() as u64),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
+            enable_ldm: None,
         };
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
@@ -582,6 +590,7 @@ mod tests {
                 content_size: Some(data.len() as u64),
                 dictionary: None,
                 include_dictid: true,
+                enable_ldm: None,
             },
         )
         .unwrap();
@@ -657,6 +666,7 @@ mod tests {
             dictionary: None,
             block_size_max: 65_536,
             include_dictid: true,
+            enable_ldm: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
         let mut out = Vec::new();
@@ -686,6 +696,7 @@ mod tests {
             magicbytes: true,
             dictionary: None,
             include_dictid: true,
+            enable_ldm: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -702,6 +713,7 @@ mod tests {
             magicbytes: true,
             dictionary: None,
             include_dictid: true,
+            enable_ldm: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
@@ -718,6 +730,7 @@ mod tests {
             magicbytes: true,
             dictionary: None,
             include_dictid: true,
+            enable_ldm: None,
         };
         let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;

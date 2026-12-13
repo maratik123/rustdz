@@ -438,7 +438,7 @@ pub(crate) fn parse_ncount_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::search;
+    use crate::test_util::{low_bits_for, search};
     use std::assert_matches;
 
     fn encode_fse(decoder: &FseDecoder, symbols: &[u8]) -> Vec<u8> {
@@ -449,12 +449,7 @@ mod tests {
             search(table, symbols, &mut states, 0),
             "no valid state chain"
         );
-        let mut low_bits = vec![0u32; symbols.len()];
-        for i in 0..symbols.len().saturating_sub(1) {
-            let cell = &table[states[i]];
-            let diff = i32::try_from(states[i + 1]).unwrap() - i32::from(cell.new_state);
-            low_bits[i] = u32::try_from(diff).unwrap();
-        }
+        let low_bits = low_bits_for(&decoder.table, &states);
         let mut container: u64 = 0;
         let mut bit_pos = 0u32;
         for i in (0..symbols.len()).rev() {

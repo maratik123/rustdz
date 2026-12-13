@@ -15,7 +15,7 @@
 //! Sequences carry raw C `offBase` values (1..3 for repcodes, `offset + 3`
 //! for plain offsets).
 
-use crate::common::{count_match, read_le32};
+use crate::common::{count_match, highbit32, read_le32};
 use crate::error::Error;
 
 use super::hash_table::hash_ptr;
@@ -40,6 +40,12 @@ pub(crate) const fn offbase_is_offset(offbase: u32) -> bool {
 }
 pub(crate) const fn offbase_to_offset(offbase: u32) -> u32 {
     offbase - REP_NUM
+}
+
+/// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.
+pub(crate) fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> Result<i32, Error> {
+    let len_i = i32::try_from(len).map_err(|_| Error::InvalidBlock)?;
+    Ok(len_i * factor - i32::try_from(highbit32(offbase)).unwrap_or(0) + base)
 }
 
 /// Catches an offset-based match backward up to `anchor`, keeping the rep

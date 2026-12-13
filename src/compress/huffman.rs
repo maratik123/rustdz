@@ -177,6 +177,19 @@ fn huf_sort(nodes: &mut [Node], counts: &[u32; 256], max_symbol_value: usize) ->
 }
 
 /// `HUF_buildTree`: builds the unlimited-depth Huffman tree; returns the last non-null rank index.
+/// Picks the cheaper of the two pending left/right branches, advancing it.
+fn pick_next(nodes: &[Node], low_s: &mut i32, low_n: &mut i32) -> i32 {
+    if node_count(nodes, *low_s) < node_count(nodes, *low_n) {
+        let v = *low_s;
+        *low_s -= 1;
+        v
+    } else {
+        let v = *low_n;
+        *low_n += 1;
+        v
+    }
+}
+
 fn huf_build_tree(nodes: &mut [Node], max_symbol_value: u32) -> Result<i32, Error> {
     let mut non_null_rank = max_symbol_value.cast_signed();
     while node_at(nodes, non_null_rank).count == 0 {
@@ -206,24 +219,8 @@ fn huf_build_tree(nodes: &mut [Node], max_symbol_value: u32) -> Result<i32, Erro
 
     let mut node_nb = initial_node;
     while node_nb <= node_root {
-        let n1 = if node_count(nodes, low_s) < node_count(nodes, low_n) {
-            let v = low_s;
-            low_s -= 1;
-            v
-        } else {
-            let v = low_n;
-            low_n += 1;
-            v
-        };
-        let n2 = if node_count(nodes, low_s) < node_count(nodes, low_n) {
-            let v = low_s;
-            low_s -= 1;
-            v
-        } else {
-            let v = low_n;
-            low_n += 1;
-            v
-        };
+        let n1 = pick_next(nodes, &mut low_s, &mut low_n);
+        let n2 = pick_next(nodes, &mut low_s, &mut low_n);
         if n1 < -1 || n2 < -1 {
             return Err(Error::InvalidHuffmanTable);
         }

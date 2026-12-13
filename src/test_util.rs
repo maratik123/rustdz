@@ -1,7 +1,9 @@
 //! Shared helpers for unit tests. Not public API; only compiled under `#[cfg(test)]`.
 
 use crate::compress::sequences::CompressSeq;
+use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
 use crate::decompress::fse::Cell;
+use crate::dict::{DictState, EncoderDictionary};
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
@@ -122,19 +124,24 @@ pub(crate) fn direct_tree(weights: &[u8]) -> Vec<u8> {
 }
 
 /// Encodes `symbols` with the weights as a single (non-FSE) stream.
-pub(crate) fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
+/// Shared max-bit computation for the C-style Huffman encoder (test helpers).
+pub(crate) fn max_bits_for_codes(weights: &[u8]) -> u8 {
     let mut sum = 0u32;
     for &w in weights {
         if w > 0 {
             sum += 1u32 << (w - 1);
         }
     }
-    let max_bits = u8::try_from(if sum.is_power_of_two() {
+    u8::try_from(if sum.is_power_of_two() {
         sum.trailing_zeros()
     } else {
         sum.ilog2() + 1
     })
-    .unwrap();
+    .unwrap()
+}
+
+/// Shared code assignment: assigns `u_start`-based codes in weight order.
+pub(crate) fn assign_codes(weights: &[u8], max_bits: u8) -> Vec<u32> {
     let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
     order.sort_by_key(|&i| weights[i]);
     let mut codes = vec![0u32; weights.len()];
@@ -146,6 +153,12 @@ pub(crate) fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
         codes[i] = u32::try_from(u_start).unwrap() >> (max_bits - nb_bits);
         u_start += length;
     }
+    codes
+}
+
+pub(crate) fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
+    let max_bits = max_bits_for_codes(weights);
+    let codes = assign_codes(weights, max_bits);
     let mut bits: Vec<u8> = Vec::new();
     for &sym in symbols.iter().rev() {
         let w = weights[sym as usize];
@@ -266,4 +279,81 @@ pub(crate) fn assert_stored_literals(sequences: &[CompressSeq], litbytes: &str) 
         hex_decode(litbytes).len(),
         "stored literals byte count"
     );
+}
+
+/// Shared 4-stream layout: 3 u16 lengths (first three segments) + 4 segments.
+pub(crate) fn encode_4stream(weights: &[u8], segments: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let encoded: Vec<Vec<u8>> = segments
+        .iter()
+        .map(|seg| encode_stream(weights, seg))
+        .collect();
+    let mut lengths = [0u16; 3];
+    for (i, e) in encoded.iter().enumerate().take(3) {
+        lengths[i] = u16::try_from(e.len()).unwrap();
+    }
+    out.extend_from_slice(&lengths[0].to_le_bytes());
+    out.extend_from_slice(&lengths[1].to_le_bytes());
+    out.extend_from_slice(&lengths[2].to_le_bytes());
+    for e in &encoded {
+        out.extend_from_slice(e);
+    }
+    out
+}
+
+/// Shared low-bit computation for the FSE test encoder: the delta between the
+/// next state and the current cell's new state.
+pub(crate) fn low_bits_for(table: &[Cell], states: &[usize]) -> Vec<u32> {
+    let mut low_bits = vec![0u32; states.len()];
+    for i in 0..states.len().saturating_sub(1) {
+        let cell = &table[states[i]];
+        let diff = i32::try_from(states[i + 1]).unwrap() - i32::from(cell.new_state);
+        low_bits[i] = u32::try_from(diff).unwrap();
+    }
+    low_bits
+}
+
+/// Frame settings with a prepared dictionary (magic bytes, content size, dict id).
+pub(crate) fn prepared_dict_settings<'a>(
+    dict: &'a EncoderDictionary<'a>,
+    data: &[u8],
+) -> FrameSettings<'a> {
+    FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: Some(true),
+        content_size: Some(data.len() as u64),
+        dictionary: Some(DictState::Prepared(dict)),
+        include_dictid: true,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+    }
+}
+
+/// Frame settings with a raw borrowed dictionary.
+pub(crate) fn raw_dict_settings<'a>(dict: &'a [u8], data: &[u8]) -> FrameSettings<'a> {
+    FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: Some(true),
+        content_size: Some(data.len() as u64),
+        dictionary: Some(DictState::RawBorrowed(dict)),
+        include_dictid: true,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+    }
+}
+
+/// Frame settings without a dictionary (magic bytes, content size, dict id flag on).
+pub(crate) fn no_dict_settings(data: &[u8]) -> FrameSettings<'static> {
+    FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: Some(true),
+        content_size: Some(data.len() as u64),
+        dictionary: None,
+        include_dictid: true,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+    }
 }

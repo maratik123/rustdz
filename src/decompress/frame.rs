@@ -454,7 +454,7 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{direct_tree, encode_stream};
+    use crate::test_util::{direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings};
     use std::assert_matches;
 
     fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
@@ -571,32 +571,17 @@ mod tests {
 
     #[test]
     fn frame_with_dict_id_matches_and_mismatches() {
-        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-        use crate::compress::{FrameSettings, encode_frame_with_settings};
-        use crate::dict::{DictState, EncoderDictionary};
+        use crate::compress::encode_frame_with_settings;
+        use crate::dict::EncoderDictionary;
         let bytes = crate::dict::valid_full_dict(
             0xCAFE_BABE,
             b"some full-dictionary content shared by the data",
         );
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let data = b"hello world";
-        let frame = encode_frame_with_settings(
-            data,
-            false,
-            3,
-            0,
-            &FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: Some(true),
-                content_size: Some(data.len() as u64),
-                dictionary: Some(DictState::Prepared(&dict)),
-                include_dictid: true,
-                enable_ldm: None,
-                target_cblock_size: None,
-                strategy: None,
-            },
-        )
-        .unwrap();
+        let frame =
+            encode_frame_with_settings(data, false, 3, 0, &prepared_dict_settings(&dict, data))
+                .unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0xCAFE_BABE));
@@ -614,27 +599,10 @@ mod tests {
 
     #[test]
     fn raw_dict_frame_has_no_dict_id_check() {
-        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-        use crate::compress::{FrameSettings, encode_frame_with_settings};
-        use crate::dict::DictState;
+        use crate::compress::encode_frame_with_settings;
         let data = b"hello world";
-        let frame = encode_frame_with_settings(
-            data,
-            false,
-            3,
-            0,
-            &FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: Some(true),
-                content_size: Some(data.len() as u64),
-                dictionary: Some(DictState::RawBorrowed(b"raw")),
-                include_dictid: true,
-                enable_ldm: None,
-                target_cblock_size: None,
-                strategy: None,
-            },
-        )
-        .unwrap();
+        let frame = encode_frame_with_settings(data, false, 3, 0, &raw_dict_settings(b"raw", data))
+            .unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
@@ -646,21 +614,11 @@ mod tests {
 
     #[test]
     fn raw_dict_roundtrip_through_decompress_all() {
-        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::compress::encode_frame_with_settings;
         use crate::dict::DictState;
         let dict = b"some dictionary context that appears in the data too";
         let data = b"some dictionary context that appears in the data too";
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: Some(DictState::RawBorrowed(dict)),
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
+        let settings = raw_dict_settings(dict, data);
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
@@ -679,8 +637,7 @@ mod tests {
 
     #[test]
     fn prepared_dict_roundtrip_through_decompress_all() {
-        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::compress::encode_frame_with_settings;
         use crate::dict::{DictState, EncoderDictionary};
         let bytes = crate::dict::valid_full_dict(
             0xCAFE_BABE,
@@ -688,16 +645,7 @@ mod tests {
         );
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: Some(DictState::Prepared(&dict)),
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
+        let settings = prepared_dict_settings(&dict, data);
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
@@ -711,8 +659,7 @@ mod tests {
 
     #[test]
     fn prepared_dict_with_wrong_dict_id_errors() {
-        use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        use crate::compress::encode_frame_with_settings;
         use crate::dict::{DictState, EncoderDictionary};
         let bytes = crate::dict::valid_full_dict(
             0xCAFE_BABE,
@@ -723,16 +670,7 @@ mod tests {
         wrong_bytes[4..8].copy_from_slice(&0x0000_0001u32.to_le_bytes());
         let wrong = EncoderDictionary::try_copy(&wrong_bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: Some(DictState::Prepared(&dict)),
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
+        let settings = prepared_dict_settings(&dict, data);
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let out = decompress_all_with_dict(
             &frame,

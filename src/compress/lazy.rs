@@ -17,7 +17,7 @@
 use crate::error::Error;
 
 use super::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2, gain,
     offbase_is_offset, offbase_to_offset,
 };
 use super::match_common::{
@@ -25,13 +25,6 @@ use super::match_common::{
 };
 use super::params::CParams;
 use super::sequences::CompressSeq;
-use crate::common::highbit32;
-
-/// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.
-fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> Result<i32, Error> {
-    let len_i = i32::try_from(len).map_err(|_| Error::InvalidBlock)?;
-    Ok(len_i * factor - i32::try_from(highbit32(offbase)).unwrap_or(0) + base)
-}
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
 /// Returns `(literals, sequences)` where literals include the final pending
@@ -62,17 +55,7 @@ pub(crate) fn lazy_sequences(
 
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
-    let mut state = ColumnState {
-        data,
-        hash_log: params.hash_log,
-        chain_log: params.chain_log,
-        window_log: params.window_log,
-        search_log: params.search_log,
-        hash_table: vec![0usize; 1usize << params.hash_log],
-        chain_table: vec![0usize; 1usize << params.chain_log],
-        next_to_update: 0,
-        lazy_skipping: false,
-    };
+    let mut state = ColumnState::new(data, params);
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE

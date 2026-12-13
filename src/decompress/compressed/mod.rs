@@ -218,7 +218,7 @@ pub fn decode_rle_literals(src: &[u8], size: u32) -> Result<(Vec<u8>, &[u8]), Er
 mod tests {
     use super::*;
     use crate::decompress::fse::FseDecoder;
-    use crate::test_util::{direct_tree, encode_stream, search};
+    use crate::test_util::{direct_tree, encode_4stream, encode_stream, low_bits_for, search};
     use std::assert_matches;
 
     fn header_raw_5bit(size: u32) -> Vec<u8> {
@@ -466,12 +466,7 @@ mod tests {
             search(table, symbols, &mut states, 0),
             "no valid state chain"
         );
-        let mut low_bits = vec![0u32; symbols.len()];
-        for i in 0..symbols.len().saturating_sub(1) {
-            let cell = &table[states[i]];
-            let diff = i32::try_from(states[i + 1]).unwrap() - i32::from(cell.new_state);
-            low_bits[i] = u32::try_from(diff).unwrap();
-        }
+        let low_bits = low_bits_for(&decoder.table, &states);
         let mut bits: Vec<u8> = Vec::new();
         for i in (0..symbols.len()).rev() {
             let cell = &table[states[i]];
@@ -545,25 +540,6 @@ mod tests {
             decode_compressed_literals(&src, 2, compressed_size, 0).unwrap();
         assert_eq!(literals, vec![0, 1]);
         assert_eq!(rest, &[0xAA, 0xBB]);
-    }
-
-    fn encode_4stream(weights: &[u8], segments: &[&[u8]]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let encoded: Vec<Vec<u8>> = segments
-            .iter()
-            .map(|seg| encode_stream(weights, seg))
-            .collect();
-        let mut lengths = [0u16; 3];
-        for (i, e) in encoded.iter().enumerate().take(3) {
-            lengths[i] = u16::try_from(e.len()).unwrap();
-        }
-        out.extend_from_slice(&lengths[0].to_le_bytes());
-        out.extend_from_slice(&lengths[1].to_le_bytes());
-        out.extend_from_slice(&lengths[2].to_le_bytes());
-        for e in &encoded {
-            out.extend_from_slice(e);
-        }
-        out
     }
 
     #[test]

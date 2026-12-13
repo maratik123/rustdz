@@ -399,6 +399,7 @@ pub fn decode_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{assign_codes, encode_4stream, max_bits_for_codes};
     use std::assert_matches;
 
     struct MockReader {
@@ -547,29 +548,8 @@ mod tests {
     // --- test-only C-style encoder ---
 
     fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
-        let mut sum = 0u32;
-        for &w in weights {
-            if w > 0 {
-                sum += 1u32 << (w - 1);
-            }
-        }
-        let max_bits = u8::try_from(if sum.is_power_of_two() {
-            sum.trailing_zeros()
-        } else {
-            sum.ilog2() + 1
-        })
-        .unwrap();
-        let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
-        order.sort_by_key(|&i| weights[i]);
-        let mut codes = vec![0u32; weights.len()];
-        let mut u_start = 0usize;
-        for &i in &order {
-            let w = weights[i];
-            let nb_bits = max_bits + 1 - w;
-            let length = 1usize << (w - 1);
-            codes[i] = u32::try_from(u_start).unwrap() >> (max_bits - nb_bits);
-            u_start += length;
-        }
+        let max_bits = max_bits_for_codes(weights);
+        let codes = assign_codes(weights, max_bits);
         let mut container: u64 = 0;
         let mut bit_pos = 0u32;
         for &sym in symbols.iter().rev() {
@@ -641,25 +621,6 @@ mod tests {
     }
 
     // --- 4-stream tests ---
-
-    fn encode_4stream(weights: &[u8], segments: &[&[u8]]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let encoded: Vec<Vec<u8>> = segments
-            .iter()
-            .map(|seg| encode_stream(weights, seg))
-            .collect();
-        let mut lengths = [0u16; 3];
-        for (i, e) in encoded.iter().enumerate().take(3) {
-            lengths[i] = u16::try_from(e.len()).unwrap();
-        }
-        out.extend_from_slice(&lengths[0].to_le_bytes());
-        out.extend_from_slice(&lengths[1].to_le_bytes());
-        out.extend_from_slice(&lengths[2].to_le_bytes());
-        for e in &encoded {
-            out.extend_from_slice(e);
-        }
-        out
-    }
 
     #[test]
     fn four_stream_decodes_with_jump_table() {

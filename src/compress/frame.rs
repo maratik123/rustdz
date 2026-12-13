@@ -472,6 +472,7 @@ mod tests {
     use crate::decompress::frame::decompress_frame_with_dict;
     use crate::dict::EncoderDictionary;
     use crate::format::header::parse::parse_header;
+    use crate::test_util::{no_dict_settings, prepared_dict_settings, raw_dict_settings};
     use std::assert_matches;
 
     #[test]
@@ -587,39 +588,15 @@ mod tests {
         // side is pending (4.2.8b); here we only verify the compress-side output.
         let dict = b"some dictionary context that appears in the data too";
         let data = b"some dictionary context that appears in the data too";
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: Some(DictState::RawBorrowed(dict)),
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
+        let settings = raw_dict_settings(dict, data);
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
         // The data is identical to the dictionary prefix, so the frame should be
         // much smaller than the raw block encoding (3-byte header + data).
-        let no_dict = encode_frame_with_settings(
-            data,
-            false,
-            3,
-            0,
-            &FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: Some(true),
-                content_size: Some(data.len() as u64),
-                dictionary: None,
-                include_dictid: true,
-                enable_ldm: None,
-                target_cblock_size: None,
-                strategy: None,
-            },
-        )
-        .unwrap();
+        let no_dict =
+            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data)).unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -631,39 +608,15 @@ mod tests {
         );
         let dict = EncoderDictionary::try_new(&bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: Some(DictState::Prepared(&dict)),
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
+        let settings = prepared_dict_settings(&dict, data);
         let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x7777_7777));
         // Compress-side only (4.2.8b decompress core pending): the frame parses
         // and is smaller than a no-dictionary frame (dict content matched).
-        let no_dict = encode_frame_with_settings(
-            data,
-            false,
-            3,
-            0,
-            &FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-                magicbytes: Some(true),
-                content_size: Some(data.len() as u64),
-                dictionary: None,
-                include_dictid: true,
-                enable_ldm: None,
-                target_cblock_size: None,
-                strategy: None,
-            },
-        )
-        .unwrap();
+        let no_dict =
+            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data)).unwrap();
         assert!(frame.len() < no_dict.len());
     }
 

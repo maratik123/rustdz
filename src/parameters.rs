@@ -1,7 +1,13 @@
 //! Parameter types for the stream `Encoder`/`Decoder`, mirroring zstd-rs
 //! (`zstd_safe::CParameter` / `zstd_safe::DParameter`).
+//!
+//! Experimental API note: the `Format` variant (`FrameFormat`) is exposed unconditionally in
+//! rustdz. zstd-rs gates this behind an `experimental` feature; rustdz keeps it always
+//! available (documented, not a behavior divergence).
 
-/// Compression strategies, matching the C reference `ZSTD_strategy`.
+/// Compression strategies, matching the C reference `ZSTD_strategy`. In zstd-rs this is
+/// exposed as the C FFI enum and gated behind `experimental`; rustdz exposes it
+/// unconditionally as a dedicated enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strategy {
     /// `ZSTD_fast`.
@@ -24,7 +30,8 @@ pub enum Strategy {
     BtUltra2,
 }
 
-/// Frame format toggle, mirroring `zstd_safe::FrameFormat`.
+/// Frame format toggle, mirroring `zstd_safe::FrameFormat`. Experimental/unstable API
+/// (always available in rustdz; zstd-rs gates behind an `experimental` feature).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameFormat {
     /// Regular zstd format (4-byte magic prefix).
@@ -53,7 +60,7 @@ pub enum CParameter {
     MinMatch(u32),
     /// Target length.
     TargetLength(u32),
-    /// Compression strategy.
+    /// Compression strategy (experimental/unstable exposure in zstd-rs; always available in rustdz).
     Strategy(Strategy),
     /// Whether long-distance matching is enabled.
     EnableLongDistanceMatching(bool),
@@ -77,7 +84,8 @@ pub enum CParameter {
     JobSize(u32),
     /// Overlap size in log.
     OverlapSizeLog(u32),
-    /// Frame format toggle.
+    /// Frame format toggle. Experimental (always available in rustdz; zstd-rs gates behind
+    /// an `experimental` feature).
     Format(FrameFormat),
 }
 
@@ -87,7 +95,8 @@ pub enum CParameter {
 pub enum DParameter {
     /// Maximum allowed back-reference distance (log of the window size).
     WindowLogMax(u32),
-    /// Frame format toggle.
+    /// Frame format toggle. Experimental (always available in rustdz; zstd-rs gates behind
+    /// an `experimental` feature).
     Format(FrameFormat),
 }
 

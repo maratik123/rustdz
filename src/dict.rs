@@ -246,6 +246,8 @@ impl<'a> EncoderDictionary<'a> {
     /// Creates a prepared dictionary for compression, referencing `dictionary`
     /// without copying it.
     ///
+    /// Experimental API (always available; zstd-rs gates behind an `experimental` feature).
+    ///
     /// # Panics
     ///
     /// If zstd cannot load the dictionary - for instance, it starts with the
@@ -263,6 +265,8 @@ impl<'a> EncoderDictionary<'a> {
 
     /// Creates a prepared dictionary for compression, referencing `dictionary`
     /// without copying it, or an error if zstd cannot load it.
+    ///
+    /// Experimental API (always available; zstd-rs gates behind an `experimental` feature).
     ///
     /// # Errors
     ///
@@ -361,6 +365,8 @@ impl<'a> DecoderDictionary<'a> {
     /// Creates a prepared dictionary for decompression, referencing `dict`
     /// without copying it.
     ///
+    /// Experimental API (always available; zstd-rs gates behind an `experimental` feature).
+    ///
     /// # Panics
     ///
     /// If zstd cannot load the dictionary. Use [`DecoderDictionary::try_new`]
@@ -376,6 +382,8 @@ impl<'a> DecoderDictionary<'a> {
 
     /// Creates a prepared dictionary for decompression, referencing `dict`
     /// without copying it, or an error if zstd cannot load it.
+    ///
+    /// Experimental API (always available; zstd-rs gates behind an `experimental` feature).
     ///
     /// # Errors
     ///

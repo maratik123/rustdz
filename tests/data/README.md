@@ -46,7 +46,7 @@ with `gcc -O2`, and writes frames into `tests/data/parity/`.
 Matrix (per docs/3.1.7-parity-fixtures.md):
 
 - Levels 0/1/10/22 (default 3) at `W17` (128 KB); multi-block input at `L3`
-  with `W14`/`W17`/`W23`; `L3 × W23` on ~1 MiB large input; `L3 × W17` on
+  with `W13`/`W14`/`W17`/`W23`; `L3 × W23` on ~1 MiB large input; `L3 × W17` on
   empty and single-block input; text payload at `L0/L1/L10/L22`; `L3` (default
   window log) on ~2 MiB text input.
 
@@ -136,9 +136,7 @@ path (task 3.4.7.1).
 
 - Input: 300 KiB deterministic (`fill_deterministic`, block 4096, splitmix64 seed `0x5EED`), level 3, `window_log` 13.
 - Frame: `tests/data/parity/multi-block-l3-w13.zst` (4860 bytes).
-- Regenerate: build the generator as described in `scripts/generate-goldens.sh`
-  (copies the C source into `target/ref-build/`, amalgamates, `gcc -O2`) and
-  run with the same `fill_deterministic` recipe, level 3, window_log 13.
+- Regenerate: `./scripts/generate-goldens.sh` (regenerates the W13 fixture by the same recipe).
   Deterministic: same C source + same compiler/flags => byte-identical frame.
 - Test: `tests/golden_l1_saved_offset.rs` (roundtrip + upper-bound decode via public API) and `src/compress/parity_fixtures.rs` (`l1_saved_offset_fixture_byte_exact`, lib unit test: byte-exact re-encode).
 - Note: the L1 scenario is latent — this fixture verifies no byte-exact regression, not a crash-free probe of the fallback path (that is covered by the unit tests).

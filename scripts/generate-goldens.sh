@@ -148,6 +148,7 @@ int main(int argc, char **argv) {
     const char *outdir = argc > 1 ? argv[1] : "tests/data/parity";
 
     /* Matrix per docs/3.1.7-parity-fixtures.md */
+    if (gen_one(outdir, "multi-block-l3-w13.zst", 3, 3, 13)) return 1;
     if (gen_one(outdir, "multi-block-l3-w14.zst", 3, 3, 14)) return 1;
     if (gen_one(outdir, "multi-block-l3-w17.zst", 3, 3, 17)) return 1;
     if (gen_one(outdir, "multi-block-l3-w23.zst", 3, 3, 23)) return 1;

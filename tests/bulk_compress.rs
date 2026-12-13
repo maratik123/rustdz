@@ -1,7 +1,9 @@
 //! Bulk compressor tests (Phase 3, subtasks 3.2.2 and 3.2.3).
 
+use rustdz::Error;
 use rustdz::bulk::{Compressor, compress, compress_to_buffer, decompress};
 use rustdz::compression_level_range;
+use std::assert_matches;
 
 #[test]
 fn compress_roundtrip() {
@@ -25,7 +27,7 @@ fn compress_to_buffer_too_small_errors() {
     let data = b"hello world, this is a small compressed payload";
     let mut dest = [0u8; 4];
     let err = compress_to_buffer(data, &mut dest, 3).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::DestinationTooSmall);
 }
 
 #[test]
@@ -66,20 +68,19 @@ fn compressor_compress_to_buffer_too_small_errors() {
     let mut c = Compressor::new(3).unwrap();
     let mut dest = [0u8; 4];
     let err = c.compress_to_buffer(b"payload", &mut dest).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::DestinationTooSmall);
 }
 
 #[test]
 fn invalid_level_rejected_at_new() {
     let err = Compressor::new(23).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(err.to_string().contains("invalid compression level"));
+    assert_matches!(err, Error::InvalidLevel(23));
 }
 
 #[test]
 fn invalid_level_rejected_in_compress() {
     let err = compress(b"data", 23).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_matches!(err, Error::InvalidLevel(23));
 }
 
 #[test]
@@ -95,7 +96,7 @@ fn level_bounds_accepted() {
 fn set_compression_level_validates() {
     let mut c = Compressor::new(3).unwrap();
     let err = c.set_compression_level(-131_073).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_matches!(err, Error::InvalidLevel(-131_073));
     // Invalid level leaves the compressor usable at the previous level.
     let data = b"still usable";
     let frame = c.compress(data).unwrap();
@@ -134,14 +135,14 @@ fn compressor_set_dictionary_roundtrip() {
 #[test]
 fn with_dictionary_invalid_level_rejected() {
     let err = Compressor::with_dictionary(23, b"dict").unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_matches!(err, Error::InvalidLevel(23));
 }
 
 #[test]
 fn set_dictionary_invalid_level_rejected() {
     let mut c = Compressor::new(3).unwrap();
     let err = c.set_dictionary(23, b"dict").unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_matches!(err, Error::InvalidLevel(23));
     // The rejected level leaves the previous dictionary unset.
     let data = b"still usable";
     let frame = c.compress(data).unwrap();
@@ -154,7 +155,7 @@ fn set_dictionary_rejects_corrupt_full_dict() {
     let err = c
         .set_dictionary(3, &0xEC30_A437u32.to_le_bytes())
         .unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidDictionary);
 }
 
 #[test]
@@ -173,7 +174,7 @@ fn decompress_to_buffer_too_small_errors() {
     let frame = compress(data, 3).unwrap();
     let mut dest = [0u8; 4];
     let err = rustdz::bulk::decompress_to_buffer(&frame, &mut dest).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::DestinationTooSmall);
 }
 
 #[test]
@@ -181,17 +182,13 @@ fn decompress_with_insufficient_capacity_errors() {
     let data = b"this needs more than half capacity";
     let frame = compress(data, 3).unwrap();
     let err = decompress(&frame, data.len() / 2).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    let msg = err.to_string();
-    assert!(msg.contains(&data.len().to_string()), "{msg}");
+    assert_matches!(err, Error::DestinationTooSmall);
 }
 
 #[test]
 fn decompress_invalid_data_errors() {
     let err = decompress(&[0xFF, 0xFF, 0xFF, 0xFF], 64).unwrap_err();
-    assert!(
-        err.kind() == std::io::ErrorKind::InvalidData || err.kind() == std::io::ErrorKind::Other
-    );
+    assert_matches!(err, Error::InvalidMagic | Error::InvalidHeader);
 }
 
 #[test]

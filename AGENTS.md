@@ -39,7 +39,7 @@ Work TDD: write/port the failing test first, then implement.
 - No C/FFI in rustdz itself — pure Rust only.
 - zstd-rs is a read-only reference for API shape and behavior; port its tests rather than copying code.
 - `unsafe` is forbidden (`forbid(unsafe_code)`); no exceptions.
-- No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are `std::io::Error` (as in zstd-rs).
+- No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Public errors are the crate's own `Error` enum (`rustdz::Error`) — returned from every public function except `std::io::Read`/`std::io::Write` trait methods (those keep `io::Error`). Public functions returning a closure callback signature take `Result<T, Error>`. `From<Error> for io::Error` exists at the trait boundary (see `src/error.rs`); `From<io::Error> for Error` exists for io-taking functions.
 - `unreachable!(...)` is allowed only with a reason string explaining why the case cannot occur.
 - `todo!(...)` is allowed only with a reason string referencing the `docs/` file of the pending fix (e.g. `todo!("docs/x.y-problem.md — pending fix")`).
 - Exception: the zstd-rs compatibility layer (1.3) may contain panic-versions when the original library panics (e.g. `EncoderDictionary::new`/`copy`). Document with a `# Panics` section; use `#[allow(clippy::panic, clippy::expect_used)]` with a reason comment.

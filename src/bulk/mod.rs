@@ -6,8 +6,7 @@ pub mod decompressor;
 pub use compressor::Compressor;
 pub use decompressor::Decompressor;
 
-use std::io;
-
+use crate::error::Error;
 use crate::write_buf::WriteBuf;
 
 /// Compresses a single block of data to the given destination buffer.
@@ -22,7 +21,7 @@ pub fn compress_to_buffer<C: WriteBuf + ?Sized>(
     source: &[u8],
     destination: &mut C,
     level: i32,
-) -> io::Result<usize> {
+) -> Result<usize, Error> {
     Compressor::new(level)?.compress_to_buffer(source, destination)
 }
 
@@ -31,7 +30,7 @@ pub fn compress_to_buffer<C: WriteBuf + ?Sized>(
 /// # Errors
 ///
 /// Returns an error if the level is invalid or the data cannot be encoded.
-pub fn compress(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
+pub fn compress(data: &[u8], level: i32) -> Result<Vec<u8>, Error> {
     Compressor::new(level)?.compress(data)
 }
 
@@ -43,7 +42,7 @@ pub fn compress(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
 pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(
     source: &[u8],
     destination: &mut C,
-) -> io::Result<usize> {
+) -> Result<usize, Error> {
     Decompressor::new()?.decompress_to_buffer(source, destination)
 }
 
@@ -54,7 +53,7 @@ pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(
 /// # Errors
 ///
 /// Returns an error if the data exceeds `capacity` or is invalid.
-pub fn decompress(data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
+pub fn decompress(data: &[u8], capacity: usize) -> Result<Vec<u8>, Error> {
     Decompressor::new()?.decompress(data, capacity)
 }
 
@@ -120,7 +119,7 @@ mod tests {
 
         let mut tiny = BoundedWriter::new(1);
         let err = compress_to_buffer(data, &mut tiny, 3).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "destination buffer is too small");
     }
 
     #[test]

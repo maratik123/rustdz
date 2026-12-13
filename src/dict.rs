@@ -6,14 +6,13 @@
 //!
 use std::io;
 
+use crate::error::Error;
+
 const ZSTD_MAGIC_DICTIONARY: u32 = 0xEC30_A437;
 
 /// Error mirroring zstd-rs `invalid_dictionary()`.
-fn invalid_dictionary() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "zstd could not load the dictionary",
-    )
+const fn invalid_dictionary() -> Error {
+    Error::InvalidDictionary
 }
 
 /// Parsed result of a validated dictionary.
@@ -26,7 +25,7 @@ struct DictInfo {
 /// no magic -> rawContent (always accepted); magic -> fullDict (validated by
 /// parsing the header: Huffman literals table, three FSE `NCount` headers
 /// (offcode / matchLength / litLength) and the 12-byte repStartValue).
-fn validate(dict: &[u8]) -> io::Result<DictInfo> {
+fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
     if dict.len() >= 4
         && u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]) == ZSTD_MAGIC_DICTIONARY
     {
@@ -50,7 +49,7 @@ fn validate(dict: &[u8]) -> io::Result<DictInfo> {
 /// Parses the entropy header of a full dictionary (magic + dictID excluded),
 /// mirroring C `ZSTD_loadDEntropy`. Returns the error if the header is corrupt
 /// or truncated.
-fn validate_full_header(table: &[u8]) -> io::Result<()> {
+fn validate_full_header(table: &[u8]) -> Result<(), Error> {
     use crate::decompress::compressed::fse_decode::parse_huffman_tree;
     use crate::decompress::fse::parse_ncount_body;
 
@@ -227,7 +226,7 @@ impl EncoderDictionary<'static> {
     /// # Errors
     ///
     /// Returns an error if zstd cannot load the dictionary.
-    pub fn try_copy(dictionary: &[u8], level: i32) -> io::Result<Self> {
+    pub fn try_copy(dictionary: &[u8], level: i32) -> Result<Self, Error> {
         let info = validate(dictionary)?;
         Ok(Self {
             cdict: CDict {
@@ -271,7 +270,7 @@ impl<'a> EncoderDictionary<'a> {
     /// # Errors
     ///
     /// Returns an error if zstd cannot load the dictionary.
-    pub fn try_new(dictionary: &'a [u8], level: i32) -> io::Result<Self> {
+    pub fn try_new(dictionary: &'a [u8], level: i32) -> Result<Self, Error> {
         let info = validate(dictionary)?;
         Ok(Self {
             cdict: CDict {
@@ -347,7 +346,7 @@ impl DecoderDictionary<'static> {
     /// # Errors
     ///
     /// Returns an error if zstd cannot load the dictionary.
-    pub fn try_copy(dictionary: &[u8]) -> io::Result<Self> {
+    pub fn try_copy(dictionary: &[u8]) -> Result<Self, Error> {
         let info = validate(dictionary)?;
         Ok(Self {
             ddict: DDict {
@@ -388,7 +387,7 @@ impl<'a> DecoderDictionary<'a> {
     /// # Errors
     ///
     /// Returns an error if zstd cannot load the dictionary.
-    pub fn try_new(dict: &'a [u8]) -> io::Result<Self> {
+    pub fn try_new(dict: &'a [u8]) -> Result<Self, Error> {
         let info = validate(dict)?;
         Ok(Self {
             ddict: DDict {
@@ -440,24 +439,18 @@ pub fn from_continuous(
     sample_data: &[u8],
     sample_sizes: &[usize],
     max_size: usize,
-) -> io::Result<Vec<u8>> {
+) -> Result<Vec<u8>, Error> {
     if sample_sizes.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "sample sizes don't add up",
-        ));
+        return Err(Error::InvalidArgument("sample sizes don't add up"));
     }
     let mut total = 0usize;
     for &s in sample_sizes {
-        total = total.checked_add(s).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "sample sizes don't add up")
-        })?;
+        total = total
+            .checked_add(s)
+            .ok_or(Error::InvalidArgument("sample sizes don't add up"))?;
     }
     if total != sample_data.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "sample sizes don't add up",
-        ));
+        return Err(Error::InvalidArgument("sample sizes don't add up"));
     }
 
     let mut samples = Vec::with_capacity(sample_sizes.len());
@@ -468,7 +461,10 @@ pub fn from_continuous(
     }
 
     // Allocate the dict buffer capacity up front (OutOfMemory propagates).
-    let _buffer = vec_with_capacity(max_size)?;
+    let mut buffer: Vec<u8> = Vec::new();
+    buffer
+        .try_reserve_exact(max_size)
+        .map_err(Error::OutOfMemory)?;
 
     let mut stats = TrainingStats::new();
     stats.collect_samples(samples.iter().copied());
@@ -487,7 +483,6 @@ pub fn from_continuous(
 // --- Dictionary content + assembly (Phase 4.1.3.3) ---
 
 use crate::compress::hash_table::hash_ptr;
-use crate::io_map::vec_with_capacity;
 use xxhash_rust::xxh64::xxh64;
 
 /// Mirrors C `ZSTD_highbit32` (0 for value 0).
@@ -600,24 +595,26 @@ fn build_content(data: &[u8], max_size: usize) -> Vec<u8> {
 /// `samples` are contiguous slices; `max_size` is the buffer capacity.
 /// Returns the full dictionary bytes (magic + dictID + entropy tables +
 /// padding + content) or an error.
-fn assemble_dict(stats: &TrainingStats, samples: &[&[u8]], max_size: usize) -> io::Result<Vec<u8>> {
+fn assemble_dict(
+    stats: &TrainingStats,
+    samples: &[&[u8]],
+    max_size: usize,
+) -> Result<Vec<u8>, Error> {
     let data: Vec<u8> = samples.iter().flat_map(|s| s.iter().copied()).collect();
 
     // Checks (mirroring ZDICT_finalizeDictionary + fastcover).
     let total = data.len();
     if total < MIN_SAMPLES_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(Error::InvalidArgument(
             "not enough source to create dictionary",
         ));
     }
     if max_size < ZDICT_DICTSIZE_MIN {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+        return Err(Error::InvalidArgument(
             "requested dictionary size is too small",
         ));
     }
-    let dict_buffer_capacity = max_size;
+    let dictbuffer_capacity = max_size;
 
     // Entropy tables.
     let max_size_u32 = u32::try_from(max_size).unwrap_or(u32::MAX);
@@ -627,7 +624,7 @@ fn assemble_dict(stats: &TrainingStats, samples: &[&[u8]], max_size: usize) -> i
     write_entropy_tables(stats, offcode_max_u8, &mut header)?;
 
     // Content learner.
-    let content = build_content(&data, dict_buffer_capacity);
+    let content = build_content(&data, dictbuffer_capacity);
 
     // dictID over content (C: compliantID).
     let random_id = xxh64(&content, 0);
@@ -643,17 +640,16 @@ fn assemble_dict(stats: &TrainingStats, samples: &[&[u8]], max_size: usize) -> i
     let h_size = full_header_bytes.len();
 
     // Shrink content if it doesn't fit.
-    let content_size_cap = dict_buffer_capacity.saturating_sub(h_size);
+    let content_size_cap = dictbuffer_capacity.saturating_sub(h_size);
     let content_size = content.len().min(content_size_cap);
     let content = content[..content_size].to_vec();
 
     // Padding.
     let min_content_size = MIN_CONTENT_SIZE;
     let padding_size = if content_size < min_content_size {
-        if h_size + min_content_size > dict_buffer_capacity {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "dictBufferCapacity too small to fit max repcode",
+        if h_size + min_content_size > dictbuffer_capacity {
+            return Err(Error::InvalidArgument(
+                "dict buffer capacity too small to fit max repcode",
             ));
         }
         min_content_size - content_size
@@ -688,7 +684,7 @@ fn assemble_dict(stats: &TrainingStats, samples: &[&[u8]], max_size: usize) -> i
 ///
 /// Returns an error if the samples are too large to copy together, the
 /// allocation fails, or [`from_continuous`] fails.
-pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> io::Result<Vec<u8>> {
+pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> Result<Vec<u8>, Error> {
     // Pre-allocate the entire required size. The samples may overlap (the
     // same slice given several times), so their total can exceed memory.
     let total_length = samples
@@ -696,14 +692,13 @@ pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> io::Resul
         .try_fold(0usize, |total, sample| {
             total.checked_add(sample.as_ref().len())
         })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                "the samples are too large to copy together",
-            )
-        })?;
+        .ok_or(Error::InvalidArgument(
+            "the samples are too large to copy together",
+        ))?;
 
-    let mut data = vec_with_capacity(total_length)?;
+    let mut data: Vec<u8> = Vec::new();
+    data.try_reserve_exact(total_length)
+        .map_err(Error::OutOfMemory)?;
 
     // Copy every sample to a big chunk of memory
     data.extend(
@@ -734,7 +729,7 @@ pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> io::Resul
 ///
 /// Returns an error if iterating through the samples fails, reading a sample
 /// fails, or [`from_continuous`] fails.
-pub fn from_sample_iterator<I, R>(samples: I, max_size: usize) -> io::Result<Vec<u8>>
+pub fn from_sample_iterator<I, R>(samples: I, max_size: usize) -> Result<Vec<u8>, Error>
 where
     I: IntoIterator<Item = io::Result<R>>,
     R: io::Read,
@@ -743,8 +738,8 @@ where
     let mut sizes = Vec::new();
 
     for sample in samples {
-        let mut sample = sample?;
-        let len = sample.read_to_end(&mut data)?;
+        let mut sample = sample.map_err(Error::from)?;
+        let len = sample.read_to_end(&mut data).map_err(Error::from)?;
         sizes.push(len);
     }
 
@@ -763,7 +758,7 @@ where
 ///
 /// Returns an error if opening a file fails, reading it fails, or
 /// [`from_continuous`] fails.
-pub fn from_files<I, P>(filenames: I, max_size: usize) -> io::Result<Vec<u8>>
+pub fn from_files<I, P>(filenames: I, max_size: usize) -> Result<Vec<u8>, Error>
 where
     P: AsRef<std::path::Path>,
     I: IntoIterator<Item = P>,
@@ -827,7 +822,7 @@ mod tests {
         let Err(err) = validate(&dict) else {
             panic!("short header should be rejected");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(matches!(err, Error::InvalidDictionary));
         assert_eq!(err.to_string(), "zstd could not load the dictionary");
     }
 
@@ -967,7 +962,7 @@ mod tests {
         let Err(err) = EncoderDictionary::try_copy(&dict, 3) else {
             panic!("corrupt header must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(matches!(err, Error::InvalidDictionary));
     }
 
     #[test]
@@ -976,7 +971,7 @@ mod tests {
         let Err(err) = DecoderDictionary::try_new(&dict) else {
             panic!("corrupt header must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(matches!(err, Error::InvalidDictionary));
     }
 
     #[test]
@@ -985,7 +980,7 @@ mod tests {
         let Err(err) = DecoderDictionary::try_copy(&dict) else {
             panic!("corrupt header must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(matches!(err, Error::InvalidDictionary));
     }
 
     #[test]
@@ -1021,7 +1016,10 @@ mod tests {
         let Err(err) = from_continuous(&data, &sizes, 256) else {
             panic!("mismatched sizes must error");
         };
-        assert_eq!(err.to_string(), "sample sizes don't add up");
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: sample sizes don't add up"
+        );
     }
 
     #[test]
@@ -1031,7 +1029,10 @@ mod tests {
         let Err(err) = from_continuous(&data, &sizes, 128) else {
             panic!("max_size below minimum must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: requested dictionary size is too small"
+        );
     }
 
     #[test]
@@ -1041,7 +1042,10 @@ mod tests {
         let Err(err) = from_continuous(&data, &sizes, 256) else {
             panic!("too-small sample set must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: not enough source to create dictionary"
+        );
     }
 
     #[test]
@@ -1051,7 +1055,10 @@ mod tests {
         let Err(err) = from_continuous(&data, &sizes, 256) else {
             panic!("overflowing sizes must error");
         };
-        assert_eq!(err.to_string(), "sample sizes don't add up");
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: sample sizes don't add up"
+        );
     }
 
     #[test]
@@ -1061,7 +1068,7 @@ mod tests {
         let Err(err) = from_continuous(&data, &sizes, usize::MAX) else {
             panic!("huge max_size must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::OutOfMemory);
+        assert!(matches!(err, Error::OutOfMemory(_)));
     }
 
     #[test]
@@ -1079,7 +1086,10 @@ mod tests {
         let Err(err) = from_samples(&[&small[..]], 256) else {
             panic!("tiny samples must error");
         };
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: not enough source to create dictionary"
+        );
     }
 
     #[test]
@@ -1102,7 +1112,7 @@ mod tests {
         let Err(err) = from_sample_iterator(items, 512) else {
             panic!("error item must propagate");
         };
-        assert_eq!(err.to_string(), "open failed");
+        assert_eq!(err.to_string(), "I/O error: open failed");
     }
 
     #[test]
@@ -1283,7 +1293,7 @@ fn write_entropy_tables(
     stats: &TrainingStats,
     offcode_max: u8,
     out: &mut Vec<u8>,
-) -> io::Result<usize> {
+) -> Result<usize, Error> {
     if usize::from(offcode_max) > MAX_OFFCODE {
         return Err(invalid_dictionary());
     }

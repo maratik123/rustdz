@@ -711,7 +711,7 @@ fn encode_sequences_body(
     let total_size = stream.close_stream()?;
     let bytes = stream.bytes();
     if bytes.len() < total_size {
-        return Err(Error::Unsupported);
+        return Err(Error::DestinationTooSmall);
     }
     out.extend_from_slice(&bytes[..total_size]);
     Ok(total_size)

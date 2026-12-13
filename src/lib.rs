@@ -38,7 +38,6 @@
 #![deny(missing_docs)]
 
 pub mod error;
-mod io_map;
 pub mod write_buf;
 
 pub mod bulk;

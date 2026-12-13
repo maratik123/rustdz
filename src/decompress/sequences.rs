@@ -156,7 +156,7 @@ fn build_decoder(mode: u8, rest: &mut &[u8], config: &DecoderConfig) -> Result<F
                 &config.bits[..n],
             )
         }
-        _ => Err(Error::Unsupported),
+        _ => Err(Error::InvalidHuffmanTable),
     }
 }
 

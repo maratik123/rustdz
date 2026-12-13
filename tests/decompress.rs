@@ -9,6 +9,7 @@ use std::assert_matches;
 use std::io::{Cursor, Read};
 
 use common::{compressed_frame, raw_frame, raw_frame_with_header, rle_frame, skippable_frame};
+use rustdz::Error;
 use rustdz::bulk::decompress;
 use rustdz::bulk::decompressor::Decompressor;
 use rustdz::stream::read::Decoder;
@@ -53,7 +54,7 @@ fn bulk_checksum_mismatch_errors() {
     let mut d = Decompressor::new().unwrap();
     assert_matches!(
         d.decompress(&frame, 12),
-        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("checksum mismatch")
+        Err(ref e) if matches!(e, Error::ChecksumMismatch) && e.to_string().contains("checksum mismatch")
     );
 }
 
@@ -73,7 +74,7 @@ fn bulk_invalid_magic_errors() {
     let mut d = Decompressor::new().unwrap();
     assert_matches!(
         d.decompress(&frame, 5),
-        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData
+        Err(ref e) if matches!(e, Error::InvalidMagic | Error::InvalidHeader | Error::InvalidBlock)
     );
 }
 
@@ -84,7 +85,7 @@ fn bulk_truncated_frame_errors() {
     let mut d = Decompressor::new().unwrap();
     assert_matches!(
         d.decompress(truncated, 11),
-        Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData && (e.to_string().contains("truncated") || e.to_string().contains("unexpected end") || e.to_string().contains("invalid"))
+        Err(ref e) if e.to_string().contains("unexpected end") || e.to_string().contains("invalid")
     );
 }
 
@@ -215,10 +216,7 @@ fn bulk_decompress_capacity_below_content_size_errors() {
     let frame = raw_frame(b"hello world", false);
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(&frame, 5).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    let msg = err.to_string();
-    assert!(msg.contains("11"), "{msg}");
-    assert!(msg.contains('5'), "{msg}");
+    assert_matches!(err, Error::DestinationTooSmall);
 }
 
 #[test]
@@ -228,7 +226,7 @@ fn bulk_decompress_to_buffer_insufficient_buffer_errors() {
     // fixed-length slice destination: undersized must error
     let mut dest = [0u8; 5];
     let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidContentSize | Error::DestinationTooSmall);
     // growable Vec destination: grows, must succeed
     let mut vdest = vec![0u8; 5];
     let n = d.decompress_to_buffer(&frame, &mut vdest).unwrap();
@@ -314,7 +312,7 @@ fn bulk_bad_block_type_errors() {
     let frame = raw_frame_with_header(1u32 | (3u32 << 1) | (1u32 << 3), b"x");
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(&frame, 1).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidBlock);
 }
 
 #[test]
@@ -323,7 +321,7 @@ fn bulk_bad_block_size_errors() {
     let frame = raw_frame_with_header(1u32 | (2_000u32 << 3), b"x");
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(&frame, 2_000).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidBlock);
 }
 
 #[test]
@@ -332,7 +330,7 @@ fn bulk_bad_descriptor_reserved_bit_errors() {
     frame[4] |= 0x08; // reserved descriptor bit
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(&frame, 5).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidHeader | Error::InvalidBlock);
 }
 
 #[test]
@@ -342,7 +340,7 @@ fn bulk_bad_descriptor_dict_code_errors() {
     frame[4] = 0x20 | 0x03;
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(&frame, 5).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidHeader | Error::InvalidBlock);
 }
 
 #[test]
@@ -352,7 +350,10 @@ fn bulk_truncated_mid_block_errors() {
     let truncated = &frame[..frame.len() - 1];
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(truncated, 11).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(
+        err,
+        Error::UnexpectedEof | Error::InvalidHeader | Error::InvalidBlock
+    );
 }
 
 #[test]
@@ -371,7 +372,7 @@ fn bulk_trailing_garbage_after_frame_errors() {
     data.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
     let mut d = Decompressor::new().unwrap();
     let err = d.decompress(&data, 5).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidMagic | Error::InvalidHeader);
 }
 
 #[test]
@@ -433,5 +434,5 @@ fn stream_read_to_end_leaves_no_padding_on_error() {
 #[test]
 fn bulk_decompress_impossible_capacity_errors() {
     let err = decompress(&[0u8], usize::MAX).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::OutOfMemory);
+    assert_matches!(err, Error::OutOfMemory(_));
 }

@@ -3,9 +3,9 @@
 use std::io;
 
 use crate::decompress::frame::decompress_all as decompress_all_data;
+use crate::error::Error;
 use crate::format::header::parse::parse_header;
 use crate::format::magic::check_magic;
-use crate::io_map::map_error_code;
 
 /// Decompresses a frame and returns the decompressed size, if recorded.
 #[must_use]
@@ -22,11 +22,11 @@ pub fn decompressed_size(data: &[u8]) -> Option<u64> {
 /// # Errors
 ///
 /// Returns an error if the data is invalid.
-pub fn decode_all<R: io::Read>(source: R) -> io::Result<Vec<u8>> {
+pub fn decode_all<R: io::Read>(source: R) -> Result<Vec<u8>, Error> {
     let mut input = Vec::new();
     let mut source = source;
-    source.read_to_end(&mut input)?;
-    let out = decompress_all_data(&input, false).map_err(map_error_code)?;
+    source.read_to_end(&mut input).map_err(Error::from)?;
+    let out = decompress_all_data(&input, false)?;
     Ok(out)
 }
 
@@ -35,16 +35,16 @@ pub fn decode_all<R: io::Read>(source: R) -> io::Result<Vec<u8>> {
 /// # Errors
 ///
 /// Returns an error if the data is invalid or the destination write fails.
-pub fn copy_decode<R, W>(source: R, mut destination: W) -> io::Result<()>
+pub fn copy_decode<R, W>(source: R, mut destination: W) -> Result<(), Error>
 where
     R: io::Read,
     W: io::Write,
 {
     let mut input = Vec::new();
     let mut source = source;
-    source.read_to_end(&mut input)?;
-    let out = decompress_all_data(&input, false).map_err(map_error_code)?;
-    destination.write_all(&out)?;
+    source.read_to_end(&mut input).map_err(Error::from)?;
+    let out = decompress_all_data(&input, false)?;
+    destination.write_all(&out).map_err(Error::from)?;
     Ok(())
 }
 
@@ -55,7 +55,7 @@ where
 /// # Errors
 ///
 /// Returns an error if the data cannot be read or compressed.
-pub fn encode_all<R: io::Read>(source: R, level: i32) -> io::Result<Vec<u8>> {
+pub fn encode_all<R: io::Read>(source: R, level: i32) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
     copy_encode(source, &mut result, level)?;
     Ok(result)
@@ -68,14 +68,14 @@ pub fn encode_all<R: io::Read>(source: R, level: i32) -> io::Result<Vec<u8>> {
 /// # Errors
 ///
 /// Returns an error if the data cannot be read or compressed or if writing fails.
-pub fn copy_encode<R, W>(source: R, destination: W, level: i32) -> io::Result<()>
+pub fn copy_encode<R, W>(source: R, destination: W, level: i32) -> Result<(), Error>
 where
     R: io::Read,
     W: io::Write,
 {
     let mut encoder = crate::stream::write::Encoder::new(destination, level)?;
     let mut source = source;
-    io::copy(&mut source, &mut encoder)?;
+    io::copy(&mut source, &mut encoder).map_err(Error::from)?;
     encoder.finish()?;
     Ok(())
 }
@@ -87,7 +87,7 @@ where
 /// # Errors
 ///
 /// Returns an error if the data cannot be read or compressed.
-pub fn compress_sized<R: io::Read>(source: R, level: i32, size: u64) -> io::Result<Vec<u8>> {
+pub fn compress_sized<R: io::Read>(source: R, level: i32, size: u64) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
     compress_sized_into(source, &mut result, level, size)?;
     Ok(result)
@@ -105,14 +105,14 @@ pub fn compress_sized_into<R, W>(
     destination: W,
     level: i32,
     size: u64,
-) -> io::Result<()>
+) -> Result<(), Error>
 where
     R: io::Read,
     W: io::Write,
 {
     let mut encoder = crate::stream::write::Encoder::new(destination, level)?;
     encoder.set_pledged_src_size(Some(size))?;
-    io::copy(&mut source, &mut encoder)?;
+    io::copy(&mut source, &mut encoder).map_err(Error::from)?;
     encoder.finish()?;
     Ok(())
 }
@@ -122,7 +122,7 @@ where
 /// # Errors
 ///
 /// Returns an error if the file cannot be opened or read or the data cannot be compressed.
-pub fn compress_file<P: AsRef<std::path::Path>>(path: P, level: i32) -> io::Result<Vec<u8>> {
+pub fn compress_file<P: AsRef<std::path::Path>>(path: P, level: i32) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
     compress_file_into(path, &mut result, level)?;
     Ok(result)
@@ -133,13 +133,13 @@ pub fn compress_file<P: AsRef<std::path::Path>>(path: P, level: i32) -> io::Resu
 /// # Errors
 ///
 /// Returns an error if the file cannot be opened or read or the data cannot be compressed or if writing fails.
-pub fn compress_file_into<P, W>(path: P, destination: W, level: i32) -> io::Result<()>
+pub fn compress_file_into<P, W>(path: P, destination: W, level: i32) -> Result<(), Error>
 where
     P: AsRef<std::path::Path>,
     W: io::Write,
 {
-    let file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
+    let file = std::fs::File::open(path).map_err(Error::from)?;
+    let size = file.metadata().map_err(Error::from)?.len();
     let source = io::BufReader::with_capacity(128 * 1024, file);
     compress_sized_into(source, destination, level, size)
 }

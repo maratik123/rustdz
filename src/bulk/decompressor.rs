@@ -1,11 +1,10 @@
 //! Bulk decompressor.
 
-use std::io;
 use std::marker::PhantomData;
 
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
-use crate::io_map::{map_error_code, vec_with_capacity};
+use crate::error::Error;
 use crate::write_buf::WriteBuf;
 
 /// A bulk decompressor.
@@ -33,7 +32,7 @@ impl Decompressor<'static> {
     /// # Errors
     ///
     /// Returns an error if the decompressor cannot be created.
-    pub fn new() -> io::Result<Self> {
+    pub fn new() -> Result<Self, Error> {
         Ok(Self::default())
     }
 
@@ -42,7 +41,7 @@ impl Decompressor<'static> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_dictionary(dictionary: &[u8]) -> io::Result<Self> {
+    pub fn with_dictionary(dictionary: &[u8]) -> Result<Self, Error> {
         validate_raw_dict(dictionary)?;
         Ok(Self {
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
@@ -61,7 +60,7 @@ impl<'a> Decompressor<'a> {
     /// Returns an error if zstd cannot use the prepared dictionary.
     pub const fn with_prepared_dictionary<'b>(
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> io::Result<Self>
+    ) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -78,7 +77,7 @@ impl<'a> Decompressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn set_dictionary(&mut self, dictionary: &'a [u8]) -> io::Result<()> {
+    pub fn set_dictionary(&mut self, dictionary: &'a [u8]) -> Result<(), Error> {
         validate_raw_dict(dictionary)?;
         self.dictionary = Some(DictState::RawOwned(dictionary.to_vec()));
         Ok(())
@@ -92,7 +91,7 @@ impl<'a> Decompressor<'a> {
     pub fn set_prepared_dictionary<'b>(
         &mut self,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> io::Result<()>
+    ) -> Result<(), Error>
     where
         'b: 'a,
     {
@@ -115,20 +114,14 @@ impl<'a> Decompressor<'a> {
         &mut self,
         source: &[u8],
         destination: &mut C,
-    ) -> io::Result<usize> {
+    ) -> Result<usize, Error> {
         // Fail fast on an undersized destination when the exact size is known
         // (all frames record their content size); otherwise fall back to the
         // eager decode.
         if let Some(exact) = total_decompressed_size(source, self.magicbytes)
             && exact > destination.capacity() as u64
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "destination buffer is too small: {exact} bytes needed, {} given",
-                    destination.capacity()
-                ),
-            ));
+            return Err(Error::DestinationTooSmall);
         }
         let out = decompress_all_with_dict(
             source,
@@ -136,9 +129,8 @@ impl<'a> Decompressor<'a> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
-        )
-        .map_err(map_error_code)?;
-        destination.write_bytes(0, &out).map_err(map_error_code)?;
+        )?;
+        destination.write_bytes(0, &out)?;
         Ok(out.len())
     }
 
@@ -149,41 +141,35 @@ impl<'a> Decompressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the data exceeds `capacity` or is invalid.
-    pub fn decompress(&mut self, data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
+    pub fn decompress(&mut self, data: &[u8], capacity: usize) -> Result<Vec<u8>, Error> {
         // Fail fast when the exact size is known and exceeds capacity;
         // otherwise decode and check capacity. The output buffer is
         // allocated up front (or the allocation fails), so an impossible
         // capacity errors before any decoding.
         let exact = total_decompressed_size(data, self.magicbytes);
         let needed = match exact {
-            Some(n) if n > capacity as u64 => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("destination buffer is too small: {n} bytes needed, {capacity} given"),
-                ));
-            }
+            Some(n) if n > capacity as u64 => return Err(Error::DestinationTooSmall),
             Some(n) => usize::try_from(n).map_err(|_| {
-                io::Error::new(io::ErrorKind::OutOfMemory, "decompressed size is too large")
+                Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::OutOfMemory,
+                    "decompressed size is too large",
+                ))
             })?,
             None => capacity,
         };
-        let _out = vec_with_capacity(needed)?;
+        let mut out_vec: Vec<u8> = Vec::new();
+        out_vec
+            .try_reserve_exact(needed)
+            .map_err(Error::OutOfMemory)?;
         let out = decompress_all_with_dict(
             data,
             false,
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
-        )
-        .map_err(map_error_code)?;
+        )?;
         if out.len() > capacity {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "destination buffer is too small: {} bytes needed, {capacity} given",
-                    out.len()
-                ),
-            ));
+            return Err(Error::DestinationTooSmall);
         }
         Ok(out)
     }
@@ -192,19 +178,19 @@ impl<'a> Decompressor<'a> {
     ///
     /// Applied parameters: `WindowLogMax` (stored; decompression is eager and
     /// enforces the bound at decompress time) and `Format` (magicbytes expectation).
-    /// Other variants return `Unsupported`.
+    /// All variants are applied.
     ///
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range or not implemented.
-    pub fn set_parameter(&mut self, parameter: crate::parameters::DParameter) -> io::Result<()> {
+    pub const fn set_parameter(
+        &mut self,
+        parameter: crate::parameters::DParameter,
+    ) -> Result<(), Error> {
         match parameter {
             crate::parameters::DParameter::WindowLogMax(log) => {
                 if log > 31 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid window log max: {log}"),
-                    ));
+                    return Err(Error::InvalidArgument("invalid window log max"));
                 }
                 self.window_log_max = Some(log);
             }
@@ -234,7 +220,7 @@ impl<'a> Decompressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the log distance is out of range.
-    pub fn window_log_max(&mut self, log_distance: u32) -> io::Result<()> {
+    pub const fn window_log_max(&mut self, log_distance: u32) -> Result<(), Error> {
         self.set_parameter(crate::parameters::DParameter::WindowLogMax(log_distance))
     }
 
@@ -247,7 +233,7 @@ impl<'a> Decompressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range or not implemented.
-    pub fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
         self.set_parameter(crate::parameters::DParameter::Format(
             if include_magicbytes {
                 crate::parameters::FrameFormat::One
@@ -258,7 +244,7 @@ impl<'a> Decompressor<'a> {
     }
 }
 
-fn validate_raw_dict(dictionary: &[u8]) -> io::Result<()> {
+fn validate_raw_dict(dictionary: &[u8]) -> Result<(), Error> {
     // Reuse the encoder-dict validation path: raw content is accepted, a
     // corrupt full-dict header is rejected.
     EncoderDictionary::try_new(dictionary, 0)?;
@@ -456,8 +442,7 @@ mod tests {
         let mut d = Decompressor::new().unwrap();
         let mut dest = [0u8; 5];
         let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("too small"));
+        assert_eq!(err.to_string(), "destination buffer is too small");
     }
 
     #[test]
@@ -480,7 +465,7 @@ mod tests {
         let err = d
             .set_parameter(crate::parameters::DParameter::WindowLogMax(32))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "invalid argument: invalid window log max");
     }
 
     #[test]
@@ -507,7 +492,7 @@ mod tests {
         let mut d2 = Decompressor::new().unwrap();
         d2.window_log_max(9).unwrap();
         let err = d2.decompress(&frame, 11).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "invalid frame header");
     }
 
     #[test]
@@ -524,8 +509,7 @@ mod tests {
         let frame = raw_frame(b"hello world", false);
         let mut d = Decompressor::new().unwrap();
         let err = d.decompress(&frame, 5).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("too small"));
+        assert_eq!(err.to_string(), "destination buffer is too small");
     }
 
     #[test]

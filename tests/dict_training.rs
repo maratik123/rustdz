@@ -1,7 +1,8 @@
 //! Integration tests for the free training functions (Phase 4.3.4a).
 
+use rustdz::Error;
+use std::assert_matches;
 use std::io::Cursor;
-use std::io::ErrorKind;
 
 // C `ZSTD_MAGIC_DICTIONARY` = 0xEC30A437, stored little-endian.
 const MAGIC: u32 = 0xEC30_A437;
@@ -56,7 +57,7 @@ fn from_sample_iterator_returns_valid_dict() {
 fn from_continuous_mismatched_sizes_errors() {
     let data = training_sample(0, 100);
     let err = rustdz::dict::from_continuous(&data, &[10, 10], 1024).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidArgument(_));
 }
 
 #[test]
@@ -64,21 +65,21 @@ fn from_continuous_overflowing_sizes_errors() {
     // Sizes only add up by wrapping around (zstd-rs regression).
     let data = vec![0u8; 100];
     let err = rustdz::dict::from_continuous(&data, &[usize::MAX - 99, 200], 1024).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidArgument(_));
 }
 
 #[test]
 fn from_continuous_huge_max_size_errors() {
     let sample = training_sample(0, 512);
     let err = rustdz::dict::from_continuous(&sample, &[sample.len()], usize::MAX).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::OutOfMemory);
+    assert_matches!(err, Error::OutOfMemory(_));
 }
 
 #[test]
 fn from_samples_huge_max_size_errors() {
     let sample = training_sample(0, 512);
     let err = rustdz::dict::from_samples(&[&sample[..]], usize::MAX).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::OutOfMemory);
+    assert_matches!(err, Error::OutOfMemory(_));
 }
 
 #[test]

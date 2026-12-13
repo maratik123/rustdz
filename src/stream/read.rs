@@ -8,7 +8,7 @@ use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::compression_level_range;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
-use crate::io_map::{map_error_code, unsupported};
+use crate::error::Error;
 use crate::parameters::{CParameter, DParameter};
 
 /// Input buffer size used by `Decoder::new`.
@@ -17,16 +17,13 @@ const IN_BUFFER_SIZE: usize = 128 * 1024;
 /// Recommended output buffer size.
 const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
 
-fn validate_raw_dictionary(dictionary: &[u8]) -> io::Result<()> {
+fn validate_raw_dictionary(dictionary: &[u8]) -> Result<(), Error> {
     EncoderDictionary::try_new(dictionary, 0).map(|_| ())
 }
 
-fn validate_level(level: i32) -> io::Result<()> {
+fn validate_level(level: i32) -> Result<(), Error> {
     if !compression_level_range().contains(&level) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid compression level: {level}"),
-        ));
+        return Err(Error::InvalidLevel(level));
     }
     Ok(())
 }
@@ -57,7 +54,7 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
     /// # Errors
     ///
     /// Returns an error if the decoder cannot be created.
-    pub fn new(reader: R) -> io::Result<Self> {
+    pub fn new(reader: R) -> Result<Self, Error> {
         Self::try_new(reader).map_err(|(_, error)| error)
     }
 
@@ -66,7 +63,7 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
     /// # Errors
     ///
     /// Returns an error if the decoder cannot be created.
-    pub fn try_new(reader: R) -> Result<Self, (R, io::Error)> {
+    pub fn try_new(reader: R) -> Result<Self, (R, Error)> {
         let reader = BufReader::with_capacity(IN_BUFFER_SIZE, reader);
         Ok(Self {
             reader,
@@ -88,7 +85,7 @@ impl<R: BufRead> Decoder<'static, R> {
     /// # Errors
     ///
     /// Returns an error if the decoder cannot be created.
-    pub fn with_buffer(reader: R) -> io::Result<Self> {
+    pub fn with_buffer(reader: R) -> Result<Self, Error> {
         Self::try_with_buffer(reader).map_err(|(_, error)| error)
     }
 
@@ -97,7 +94,7 @@ impl<R: BufRead> Decoder<'static, R> {
     /// # Errors
     ///
     /// Returns an error if the decoder cannot be created.
-    pub const fn try_with_buffer(reader: R) -> Result<Self, (R, io::Error)> {
+    pub const fn try_with_buffer(reader: R) -> Result<Self, (R, Error)> {
         Ok(Self {
             reader,
             single_frame: false,
@@ -116,7 +113,7 @@ impl<R: BufRead> Decoder<'static, R> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_dictionary(reader: R, dictionary: &[u8]) -> io::Result<Self> {
+    pub fn with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, Error> {
         Self::try_with_dictionary(reader, dictionary).map_err(|(_, error)| error)
     }
 
@@ -125,7 +122,7 @@ impl<R: BufRead> Decoder<'static, R> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn try_with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, (R, io::Error)> {
+    pub fn try_with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, (R, Error)> {
         if let Err(error) = validate_raw_dictionary(dictionary) {
             return Err((reader, error));
         }
@@ -163,7 +160,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     pub fn with_prepared_dictionary<'b>(
         reader: R,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> io::Result<Self>
+    ) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -180,7 +177,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     pub const fn try_with_prepared_dictionary<'b>(
         reader: R,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> Result<Self, (R, io::Error)>
+    ) -> Result<Self, (R, Error)>
     where
         'b: 'a,
     {
@@ -204,7 +201,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> io::Result<Self>
+    pub fn with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -218,7 +215,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn try_with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> Result<Self, (R, io::Error)>
+    pub fn try_with_ref_prefix<'b>(reader: R, ref_prefix: &'b [u8]) -> Result<Self, (R, Error)>
     where
         'b: 'a,
     {
@@ -262,14 +259,11 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range.
-    pub fn set_parameter(&mut self, parameter: DParameter) -> io::Result<()> {
+    pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
         match parameter {
             DParameter::WindowLogMax(log) => {
                 if log > 31 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid window log max: {log}"),
-                    ));
+                    return Err(Error::InvalidArgument("invalid window log max"));
                 }
                 self.window_log_max = Some(log);
             }
@@ -287,7 +281,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the log distance is out of range.
-    pub fn window_log_max(&mut self, log_distance: u32) -> io::Result<()> {
+    pub const fn window_log_max(&mut self, log_distance: u32) -> Result<(), Error> {
         self.set_parameter(DParameter::WindowLogMax(log_distance))
     }
 
@@ -300,7 +294,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range.
-    pub fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
         self.set_parameter(DParameter::Format(if include_magicbytes {
             crate::parameters::FrameFormat::One
         } else {
@@ -321,17 +315,14 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the remaining input cannot be consumed.
-    pub fn finish_frame(&mut self) -> io::Result<()> {
+    pub const fn finish_frame(&mut self) -> Result<(), Error> {
         if self.output.is_none() {
             // No frame has been started yet (no reads have happened): nothing
             // to consume, matching the reference's no-op case.
             return Ok(());
         }
         if !self.frame_complete {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame is not finished",
-            ));
+            return Err(Error::InvalidState);
         }
         Ok(())
     }
@@ -360,7 +351,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
                 self.window_log_max,
                 self.magicbytes,
             )
-            .map_err(map_error_code)?;
+            .map_err(io::Error::from)?;
             self.output = Some(out);
             self.pos = 0;
         }
@@ -431,7 +422,7 @@ impl<R: Read> Encoder<'static, BufReader<R>> {
     /// # Errors
     ///
     /// Returns an error if the level is invalid or the dictionary cannot be loaded.
-    pub fn new(reader: R, level: i32) -> io::Result<Self> {
+    pub fn new(reader: R, level: i32) -> Result<Self, Error> {
         let buffer_size = IN_BUFFER_SIZE;
         Self::with_buffer(BufReader::with_capacity(buffer_size, reader), level)
     }
@@ -443,7 +434,7 @@ impl<R: BufRead> Encoder<'static, R> {
     /// # Errors
     ///
     /// Returns an error if the level is invalid or the dictionary cannot be loaded.
-    pub fn with_buffer(reader: R, level: i32) -> io::Result<Self> {
+    pub fn with_buffer(reader: R, level: i32) -> Result<Self, Error> {
         Self::with_dictionary(reader, level, &[])
     }
 
@@ -452,7 +443,7 @@ impl<R: BufRead> Encoder<'static, R> {
     /// # Errors
     ///
     /// Returns an error if the level is invalid or the dictionary cannot be loaded.
-    pub fn with_dictionary(reader: R, level: i32, dictionary: &[u8]) -> io::Result<Self> {
+    pub fn with_dictionary(reader: R, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
         validate_level(level)?;
         validate_raw_dictionary(dictionary)?;
         Ok(Self {
@@ -491,7 +482,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     pub fn with_prepared_dictionary<'b>(
         reader: R,
         dictionary: &'a EncoderDictionary<'b>,
-    ) -> io::Result<Self>
+    ) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -537,12 +528,12 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
     /// `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
-    /// Other variants return `Unsupported`.
+    /// Other variants return `InvalidArgument`.
     ///
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range or not implemented.
-    pub fn set_parameter(&mut self, parameter: CParameter) -> io::Result<()> {
+    pub fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
         match parameter {
             CParameter::CompressionLevel(level) => {
                 validate_level(level)?;
@@ -550,10 +541,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             }
             CParameter::WindowLog(log) => {
                 if log > 31 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid window log: {log}"),
-                    ));
+                    return Err(Error::InvalidArgument("invalid window log"));
                 }
                 self.window_log = log;
             }
@@ -570,7 +558,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                 self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
             CParameter::Strategy(strategy) => self.strategy = Some(strategy),
-            _ => return Err(unsupported()),
+            _ => return Err(Error::InvalidArgument("parameter not implemented")),
         }
         Ok(())
     }
@@ -583,7 +571,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
         self.pledged_src_size = size;
         Ok(())
     }
@@ -593,7 +581,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_checksum(&mut self, include_checksum: bool) -> io::Result<()> {
+    pub const fn include_checksum(&mut self, include_checksum: bool) -> Result<(), Error> {
         self.checksum = include_checksum;
         Ok(())
     }
@@ -603,7 +591,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_dictid(&mut self, include_dictid: bool) -> io::Result<()> {
+    pub const fn include_dictid(&mut self, include_dictid: bool) -> Result<(), Error> {
         self.include_dictid = include_dictid;
         Ok(())
     }
@@ -613,7 +601,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> io::Result<()> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
         self.include_contentsize = include_contentsize;
         Ok(())
     }
@@ -626,7 +614,10 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) -> io::Result<()> {
+    pub const fn long_distance_matching(
+        &mut self,
+        long_distance_matching: bool,
+    ) -> Result<(), Error> {
         self.enable_ldm = Some(long_distance_matching);
         Ok(())
     }
@@ -636,7 +627,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
         self.magicbytes = include_magicbytes;
         Ok(())
     }
@@ -648,7 +639,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> io::Result<()> {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> Result<(), Error> {
         self.target_cblock_size = target_size;
         Ok(())
     }
@@ -662,7 +653,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     ///
     /// Returns an error if the level is outside the accepted range or the
     /// window size is not representable.
-    pub const fn window_log(&mut self, log_distance: u32) -> io::Result<()> {
+    pub const fn window_log(&mut self, log_distance: u32) -> Result<(), Error> {
         self.window_log = log_distance;
         Ok(())
     }
@@ -676,7 +667,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the input cannot be read or the frame cannot be emitted.
-    pub fn flush(&mut self, out: &mut [u8]) -> io::Result<usize> {
+    pub fn flush(&mut self, out: &mut [u8]) -> Result<usize, Error> {
         if !self.encoded {
             // Eager read-all: read the whole input and encode it once.
             let mut input = Vec::new();
@@ -684,12 +675,8 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             if let Some(pledged) = self.pledged_src_size
                 && pledged != input.len() as u64
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "pledged size {pledged} does not match actual input size {}",
-                        input.len()
-                    ),
+                return Err(Error::InvalidArgument(
+                    "pledged size does not match actual input size",
                 ));
             }
             let content_size = if self.include_contentsize {
@@ -712,8 +699,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     target_cblock_size: self.target_cblock_size,
                     strategy: self.strategy,
                 },
-            )
-            .map_err(map_error_code)?;
+            )?;
             self.pending_offset = 0;
             self.encoded = true;
         }
@@ -1142,7 +1128,7 @@ mod tests {
     fn read_decoder_window_log_max_rejects_too_large() {
         let mut d = Decoder::new(io::Cursor::new(Vec::new())).unwrap();
         let err = d.window_log_max(32).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "invalid argument: invalid window log max");
     }
 
     #[test]
@@ -1263,7 +1249,10 @@ mod tests {
     fn read_encoder_set_parameter_unsupported_variant_errors() {
         let mut enc = Encoder::new(io::Cursor::new(b"x"), 3).unwrap();
         let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: parameter not implemented"
+        );
         assert!(
             enc.set_parameter(CParameter::EnableLongDistanceMatching(false))
                 .is_ok()

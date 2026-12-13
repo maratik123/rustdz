@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
-use crate::io_map::{map_error_code, unsupported, vec_with_capacity};
+use crate::error::Error;
 use crate::parameters::{CParameter, DParameter, FrameFormat};
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
@@ -54,8 +54,12 @@ pub struct Encoder<'a, W> {
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
-fn reserved_buffer() -> io::Result<Vec<u8>> {
-    vec_with_capacity(RESERVED_BUFFER_SIZE)
+fn reserved_buffer() -> Result<Vec<u8>, Error> {
+    let mut buffer: Vec<u8> = Vec::new();
+    buffer
+        .try_reserve_exact(RESERVED_BUFFER_SIZE)
+        .map_err(Error::OutOfMemory)?;
+    Ok(buffer)
 }
 
 /// A writer-side decoder.
@@ -86,8 +90,11 @@ pub struct Decoder<'a, W> {
 ///
 /// [`auto_finish()`]: Encoder::auto_finish
 /// [`Encoder`]: Encoder
-pub struct AutoFinishEncoder<'a, W, F: FnMut(io::Result<W>) = Box<dyn Send + FnMut(io::Result<W>)>>
-where
+pub struct AutoFinishEncoder<
+    'a,
+    W,
+    F: FnMut(Result<W, Error>) = Box<dyn Send + FnMut(Result<W, Error>)>,
+> where
     W: Write,
 {
     // We wrap this in an option to take it during drop.
@@ -105,8 +112,11 @@ where
 ///
 /// [`auto_flush()`]: Decoder::auto_flush
 /// [`Decoder`]: Decoder
-pub struct AutoFlushDecoder<'a, W, F: FnMut(io::Result<()>) = Box<dyn Send + FnMut(io::Result<()>)>>
-where
+pub struct AutoFlushDecoder<
+    'a,
+    W,
+    F: FnMut(Result<(), Error>) = Box<dyn Send + FnMut(Result<(), Error>)>,
+> where
     W: Write,
 {
     // We wrap this in an option to take it during drop.
@@ -114,7 +124,7 @@ where
     on_flush: Option<F>,
 }
 
-impl<W: Write, F: FnMut(io::Result<W>)> AutoFinishEncoder<'_, W, F> {
+impl<W: Write, F: FnMut(Result<W, Error>)> AutoFinishEncoder<'_, W, F> {
     /// Acquires a reference to the underlying writer.
     pub fn get_ref(&self) -> &W {
         match self.encoder {
@@ -132,7 +142,7 @@ impl<W: Write, F: FnMut(io::Result<W>)> AutoFinishEncoder<'_, W, F> {
     }
 }
 
-impl<W: Write, F: FnMut(io::Result<()>)> AutoFlushDecoder<'_, W, F> {
+impl<W: Write, F: FnMut(Result<(), Error>)> AutoFlushDecoder<'_, W, F> {
     /// Acquires a reference to the underlying writer.
     pub fn get_ref(&self) -> &W {
         match self.decoder {
@@ -150,7 +160,7 @@ impl<W: Write, F: FnMut(io::Result<()>)> AutoFlushDecoder<'_, W, F> {
     }
 }
 
-impl<W: Write, F: FnMut(io::Result<W>)> Drop for AutoFinishEncoder<'_, W, F> {
+impl<W: Write, F: FnMut(Result<W, Error>)> Drop for AutoFinishEncoder<'_, W, F> {
     fn drop(&mut self) {
         let Some(encoder) = self.encoder.take() else {
             return;
@@ -165,7 +175,7 @@ impl<W: Write, F: FnMut(io::Result<W>)> Drop for AutoFinishEncoder<'_, W, F> {
     }
 }
 
-impl<W: Write, F: FnMut(io::Result<W>)> Write for AutoFinishEncoder<'_, W, F> {
+impl<W: Write, F: FnMut(Result<W, Error>)> Write for AutoFinishEncoder<'_, W, F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self.encoder {
             Some(ref mut e) => e.write(buf),
@@ -181,14 +191,14 @@ impl<W: Write, F: FnMut(io::Result<W>)> Write for AutoFinishEncoder<'_, W, F> {
     }
 }
 
-impl<W: Write, F: FnMut(io::Result<()>)> Drop for AutoFlushDecoder<'_, W, F> {
+impl<W: Write, F: FnMut(Result<(), Error>)> Drop for AutoFlushDecoder<'_, W, F> {
     fn drop(&mut self) {
         let Some(mut decoder) = self.decoder.take() else {
             return;
         };
         let on_flush = self.on_flush.take();
         run_on_drop(move || {
-            let result = decoder.flush();
+            let result = decoder.flush().map_err(Error::from);
             if let Some(mut on_flush) = on_flush {
                 on_flush(result);
             }
@@ -196,7 +206,7 @@ impl<W: Write, F: FnMut(io::Result<()>)> Drop for AutoFlushDecoder<'_, W, F> {
     }
 }
 
-impl<W: Write, F: FnMut(io::Result<()>)> Write for AutoFlushDecoder<'_, W, F> {
+impl<W: Write, F: FnMut(Result<(), Error>)> Write for AutoFlushDecoder<'_, W, F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self.decoder {
             Some(ref mut d) => d.write(buf),
@@ -220,7 +230,7 @@ impl<W: Write> Encoder<'static, W> {
     /// # Errors
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
-    pub fn new(writer: W, level: i32) -> io::Result<Self> {
+    pub fn new(writer: W, level: i32) -> Result<Self, Error> {
         Self::with_dictionary(writer, level, &[])
     }
 
@@ -231,7 +241,7 @@ impl<W: Write> Encoder<'static, W> {
     /// # Errors
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
-    pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> io::Result<Self> {
+    pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
         new_state(
             writer,
             level,
@@ -244,7 +254,7 @@ impl<W: Write> Encoder<'static, W> {
     /// # Errors
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
-    pub fn with_prefix<P>(writer: W, level: i32, prefix: P) -> io::Result<Self>
+    pub fn with_prefix<P>(writer: W, level: i32, prefix: P) -> Result<Self, Error>
     where
         P: std::ops::Deref + Send + Sync + 'static,
         P::Target: AsRef<[u8]>,
@@ -257,12 +267,9 @@ impl<W: Write> Encoder<'static, W> {
     }
 }
 
-fn validate_level(level: i32) -> io::Result<()> {
+fn validate_level(level: i32) -> Result<(), Error> {
     if !crate::compression_level_range().contains(&level) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid compression level: {level}"),
-        ));
+        return Err(Error::InvalidLevel(level));
     }
     Ok(())
 }
@@ -271,7 +278,7 @@ fn new_state<W: Write>(
     writer: W,
     level: i32,
     dictionary: Option<DictState<'_>>,
-) -> io::Result<Encoder<'_, W>> {
+) -> Result<Encoder<'_, W>, Error> {
     Ok(Encoder {
         writer,
         level,
@@ -325,7 +332,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     pub fn with_prepared_dictionary<'b>(
         writer: W,
         dictionary: &'a EncoderDictionary<'b>,
-    ) -> io::Result<Self>
+    ) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -342,7 +349,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
-    pub fn with_ref_prefix<'b>(writer: W, level: i32, ref_prefix: &'b [u8]) -> io::Result<Self>
+    pub fn with_ref_prefix<'b>(writer: W, level: i32, ref_prefix: &'b [u8]) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -368,7 +375,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Calls the given callback with the result from `finish()`. This runs during drop,
     /// so it's important that the provided callback doesn't panic. It is not called if
     /// the wrapped writer panicked.
-    pub const fn on_finish<F: FnMut(io::Result<W>)>(self, f: F) -> AutoFinishEncoder<'a, W, F> {
+    pub const fn on_finish<F: FnMut(Result<W, Error>)>(self, f: F) -> AutoFinishEncoder<'a, W, F> {
         AutoFinishEncoder {
             encoder: Some(self),
             on_finish: Some(f),
@@ -391,7 +398,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated,
     /// or an error from the underlying writer.
-    pub fn finish(self) -> io::Result<W> {
+    pub fn finish(self) -> Result<W, Error> {
         self.try_finish().map_err(|(_, err)| err)
     }
 
@@ -411,7 +418,11 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated,
     /// or an error from the underlying writer.
-    pub fn try_finish(mut self) -> Result<W, (Self, io::Error)> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "Err variant carries the Encoder back to the caller (documented try_* pattern); intentional"
+    )]
+    pub fn try_finish(mut self) -> Result<W, (Self, Error)> {
         match self.do_finish() {
             Ok(()) => {
                 let Encoder { writer, .. } = self;
@@ -430,7 +441,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an error if the stream is already finished, or if the final
     /// frame write fails.
-    pub fn do_finish(&mut self) -> io::Result<()> {
+    pub fn do_finish(&mut self) -> Result<(), Error> {
         if self.finished {
             return Ok(());
         }
@@ -450,12 +461,12 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`,
     /// `TargetCBlockSize` and `Strategy`.
-    /// Other variants return `Unsupported` (Phase 4+).
+    /// Other variants return `InvalidArgument`.
     ///
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range or not implemented.
-    pub fn set_parameter(&mut self, parameter: CParameter) -> io::Result<()> {
+    pub fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
         match parameter {
             CParameter::CompressionLevel(level) => {
                 validate_level(level)?;
@@ -463,10 +474,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             }
             CParameter::WindowLog(log) => {
                 if log > 31 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid window log: {log}"),
-                    ));
+                    return Err(Error::InvalidArgument("invalid window log"));
                 }
                 self.window_log = log;
             }
@@ -483,7 +491,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                 self.target_cblock_size = if size == 0 { None } else { Some(size) };
             }
             CParameter::Strategy(strategy) => self.strategy = Some(strategy),
-            _ => return Err(unsupported()),
+            _ => return Err(Error::InvalidArgument("parameter not implemented")),
         }
         Ok(())
     }
@@ -496,7 +504,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
         self.pledged_src_size = size;
         Ok(())
     }
@@ -506,7 +514,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_checksum(&mut self, include_checksum: bool) -> io::Result<()> {
+    pub const fn include_checksum(&mut self, include_checksum: bool) -> Result<(), Error> {
         self.checksum = include_checksum;
         Ok(())
     }
@@ -515,11 +523,17 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Scaffold — worker threads are not wired up (Phase 4).
     ///
+    /// # Panics
+    ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn multithread(&mut self, _n_workers: u32) -> io::Result<()> {
-        Err(unsupported())
+    /// Never returns an error; see `# Panics`.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `todo!()` until worker threads land (docs/roadmap.md, Phase 4).
+    pub fn multithread(&mut self, _n_workers: u32) -> Result<(), Error> {
+        todo!("docs/roadmap.md — multithread not implemented (Phase 4)")
     }
 
     /// Enables or disables storing of the dict id.
@@ -527,7 +541,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_dictid(&mut self, include_dictid: bool) -> io::Result<()> {
+    pub const fn include_dictid(&mut self, include_dictid: bool) -> Result<(), Error> {
         self.include_dictid = include_dictid;
         Ok(())
     }
@@ -540,7 +554,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> io::Result<()> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
         self.include_contentsize = include_contentsize;
         Ok(())
     }
@@ -553,7 +567,10 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) -> io::Result<()> {
+    pub const fn long_distance_matching(
+        &mut self,
+        long_distance_matching: bool,
+    ) -> Result<(), Error> {
         self.enable_ldm = Some(long_distance_matching);
         Ok(())
     }
@@ -565,7 +582,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> io::Result<()> {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> Result<(), Error> {
         self.target_cblock_size = target_size;
         Ok(())
     }
@@ -579,7 +596,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an error if the level is outside the accepted range or the
     /// window size is not representable.
-    pub const fn window_log(&mut self, log_distance: u32) -> io::Result<()> {
+    pub const fn window_log(&mut self, log_distance: u32) -> Result<(), Error> {
         self.window_log = log_distance;
         Ok(())
     }
@@ -589,7 +606,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
         self.magicbytes = include_magicbytes;
         Ok(())
     }
@@ -598,7 +615,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 impl<W: Write> Write for Encoder<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.finished {
-            return Err(unsupported());
+            return Err(Error::InvalidState.into());
         }
         if !self.pending.is_empty() {
             return Err(io::Error::other("encoder is finished"));
@@ -609,20 +626,17 @@ impl<W: Write> Write for Encoder<'_, W> {
 
     fn flush(&mut self) -> io::Result<()> {
         if self.finished {
-            return Err(unsupported());
+            return Err(Error::InvalidState.into());
         }
         if self.pending.is_empty() {
             let data = std::mem::take(&mut self.buffer);
             if let Some(pledged) = self.pledged_src_size
                 && pledged != data.len() as u64
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "pledged size {pledged} does not match actual input size {}",
-                        data.len()
-                    ),
-                ));
+                return Err(Error::InvalidArgument(
+                    "pledged size does not match actual input size",
+                )
+                .into());
             }
             let content_size = if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(data.len() as u64))
@@ -645,7 +659,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     strategy: self.strategy,
                 },
             )
-            .map_err(map_error_code)?;
+            .map_err(io::Error::from)?;
             self.pending_offset = 0;
         }
         while self.pending_offset < self.pending.len() {
@@ -672,7 +686,7 @@ impl<W: Write> Decoder<'static, W> {
     /// # Errors
     ///
     /// Returns an error if the underlying writer setup fails.
-    pub const fn new(writer: W) -> io::Result<Self> {
+    pub const fn new(writer: W) -> Result<Self, Error> {
         Ok(Self {
             writer,
             dictionary: None,
@@ -690,7 +704,7 @@ impl<W: Write> Decoder<'static, W> {
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_dictionary(writer: W, dictionary: &[u8]) -> io::Result<Self> {
+    pub fn with_dictionary(writer: W, dictionary: &[u8]) -> Result<Self, Error> {
         DecoderDictionary::try_copy(dictionary)?;
         Ok(Self {
             writer,
@@ -728,7 +742,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     pub const fn with_prepared_dictionary<'b>(
         writer: W,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> io::Result<Self>
+    ) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -764,7 +778,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the final decompression write fails.
-    pub fn finish(mut self) -> io::Result<W> {
+    pub fn finish(mut self) -> Result<W, Error> {
         self.do_finish()?;
         Ok(self.into_inner())
     }
@@ -776,7 +790,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the final decompression write fails.
-    pub fn do_finish(&mut self) -> io::Result<()> {
+    pub fn do_finish(&mut self) -> Result<(), Error> {
         if self.finished {
             return Ok(());
         }
@@ -804,7 +818,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// Calls the given callback with the result from `flush()`. This runs during drop,
     /// so it's important that the provided callback doesn't panic. It is not called if
     /// the wrapped writer panicked.
-    pub const fn on_flush<F: FnMut(io::Result<()>)>(self, f: F) -> AutoFlushDecoder<'a, W, F> {
+    pub const fn on_flush<F: FnMut(Result<(), Error>)>(self, f: F) -> AutoFlushDecoder<'a, W, F> {
         AutoFlushDecoder {
             decoder: Some(self),
             on_flush: Some(f),
@@ -819,14 +833,11 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range.
-    pub fn set_parameter(&mut self, parameter: DParameter) -> io::Result<()> {
+    pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
         match parameter {
             DParameter::WindowLogMax(log) => {
                 if log > 31 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid window log max: {log}"),
-                    ));
+                    return Err(Error::InvalidArgument("invalid window log max"));
                 }
                 self.window_log_max = Some(log);
             }
@@ -845,7 +856,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the stream cannot be finished.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
         self.pledged_src_size = size;
         Ok(())
     }
@@ -857,7 +868,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the log distance is out of range.
-    pub fn window_log_max(&mut self, log_distance: u32) -> io::Result<()> {
+    pub const fn window_log_max(&mut self, log_distance: u32) -> Result<(), Error> {
         self.set_parameter(DParameter::WindowLogMax(log_distance))
     }
 
@@ -870,7 +881,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range.
-    pub fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
         self.set_parameter(DParameter::Format(if include_magicbytes {
             FrameFormat::One
         } else {
@@ -882,7 +893,7 @@ impl<'a, W: Write> Decoder<'a, W> {
 impl<W: Write> Write for Decoder<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.finished {
-            return Err(io::Error::other("decoder is finished"));
+            return Err(Error::InvalidState.into());
         }
         self.input.extend_from_slice(buf);
         Ok(buf.len())
@@ -899,17 +910,13 @@ impl<W: Write> Write for Decoder<'_, W> {
             self.window_log_max,
             self.magicbytes,
         )
-        .map_err(map_error_code)?;
+        .map_err(io::Error::from)?;
         if let Some(pledged) = self.pledged_src_size
             && pledged != out.len() as u64
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "pledged size {pledged} does not match decompressed size {}",
-                    out.len()
-                ),
-            ));
+            return Err(
+                Error::InvalidArgument("pledged size does not match decompressed size").into(),
+            );
         }
         self.writer.write_all(&out)?;
         self.writer.flush()?;
@@ -920,6 +927,8 @@ impl<W: Write> Write for Decoder<'_, W> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::parameters::{CParameter, DParameter, FrameFormat};
 
@@ -954,14 +963,14 @@ mod tests {
         let err = enc
             .set_parameter(CParameter::CompressionLevel(100))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "invalid compression level: 100");
     }
 
     #[test]
     fn encoder_set_parameter_window_log_rejects_too_large() {
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
         let err = enc.set_parameter(CParameter::WindowLog(32)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "invalid argument: invalid window log");
     }
 
     #[test]
@@ -1030,7 +1039,10 @@ mod tests {
     fn encoder_set_parameter_unsupported_variants_error() {
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
         let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: parameter not implemented"
+        );
         // DictIdFlag is implemented (stores the flag and omits the dict id).
         assert!(enc.set_parameter(CParameter::DictIdFlag(false)).is_ok());
         assert!(
@@ -1076,7 +1088,7 @@ mod tests {
     fn decoder_set_parameter_window_log_max_rejects_too_large() {
         let mut dec = Decoder::with_writer(Vec::new());
         let err = dec.set_parameter(DParameter::WindowLogMax(32)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "invalid argument: invalid window log max");
     }
 
     #[test]
@@ -1260,7 +1272,7 @@ mod tests {
         enc.write_all(b"y").unwrap();
         enc.do_finish().unwrap();
         let err = enc.write(b"z").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -1513,11 +1525,7 @@ mod tests {
         z.get_mut()
             .set_ops(iter::repeat(PartialOp::Err(io::ErrorKind::WouldBlock)));
         let (z, err) = z.try_finish().unwrap_err();
-        assert_eq!(
-            err.kind(),
-            io::ErrorKind::WouldBlock,
-            "expected WouldBlock error"
-        );
+        assert_matches!(err, Error::Io(ref e) if e.kind() == io::ErrorKind::WouldBlock);
         z
     }
 
@@ -1554,7 +1562,7 @@ mod tests {
         z.do_finish().unwrap();
         assert_eq!(
             z.write(b"x").unwrap_err().kind(),
-            io::ErrorKind::Unsupported
+            io::ErrorKind::InvalidInput
         );
     }
 
@@ -1707,9 +1715,9 @@ mod tests {
             let buf = PartialWrite::new(Vec::new(), ops);
             let mut encoder = Encoder::new(buf, 1).unwrap();
             encoder.write_all(&input).unwrap();
-            assert_eq!(
-                encoder.do_finish().unwrap_err().kind(),
-                io::ErrorKind::WouldBlock
+            assert_matches!(
+                encoder.do_finish(),
+                Err(Error::Io(ref e)) if e.kind() == io::ErrorKind::WouldBlock
             );
             encoder
         };

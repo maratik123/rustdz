@@ -1,7 +1,9 @@
 //! Bulk dict round-trip integration tests through the public API.
 
+use rustdz::Error;
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
+use std::assert_matches;
 
 fn train_dict(seed: u8, max_size: usize) -> Vec<u8> {
     let mut samples = Vec::new();
@@ -63,7 +65,7 @@ fn dict_id_mismatch_errors() {
     let frame = c.compress(data).unwrap();
     let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
     let err = d.decompress(&frame, data.len()).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidHeader);
 }
 
 #[test]
@@ -99,5 +101,5 @@ fn set_dictionary_rejects_invalid_full_dict() {
     let mut c = Compressor::new(3).unwrap();
     let corrupt = 0xEC30_A437u32.to_le_bytes();
     let err = c.set_dictionary(3, &corrupt).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidDictionary);
 }

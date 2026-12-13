@@ -590,7 +590,9 @@ impl BitCStream {
     /// Mirrors C `BIT_initCStream`.
     pub(crate) fn new(capacity: usize) -> Result<Self, Error> {
         if capacity <= size_of::<u64>() {
-            return Err(Error::Unsupported);
+            return Err(Error::InvalidArgument(
+                "buffer capacity does not fit a 64-bit container",
+            ));
         }
         Ok(Self {
             out: vec![0u8; capacity],
@@ -646,13 +648,13 @@ impl BitCStream {
 
     /// Mirrors C `BIT_closeCStream`, returning the stream size in bytes.
     ///
-    /// Mirrors C overflow semantics: returns `Error::Unsupported` when the stream
-    /// would not fit into the caller's buffer.
+    /// Mirrors C overflow semantics: returns `Error::DestinationTooSmall` when the
+    /// stream would not fit into the caller's buffer.
     pub(crate) fn close_stream(&mut self) -> Result<usize, Error> {
         self.add_bits(1, 1); // endMark
         self.flush_bits();
         if self.ptr >= self.end_ptr {
-            return Err(Error::Unsupported);
+            return Err(Error::DestinationTooSmall);
         }
         Ok(self.ptr + usize::from(self.bit_pos > 0))
     }

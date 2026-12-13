@@ -1,14 +1,13 @@
 //! Bulk compressor.
 
 use std::fmt;
-use std::io;
 use std::marker::PhantomData;
 
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary};
-use crate::io_map::map_error_code;
+use crate::error::Error;
 
 /// A bulk compressor.
 #[expect(
@@ -68,7 +67,7 @@ impl Compressor<'static> {
     ///
     /// Returns an error if the level is outside the accepted range
     /// ([`crate::compression_level_range()`]).
-    pub fn new(level: i32) -> io::Result<Self> {
+    pub fn new(level: i32) -> Result<Self, Error> {
         validate_level(level)?;
         Ok(Self {
             level,
@@ -94,7 +93,7 @@ impl<'a> Compressor<'a> {
     ///
     /// Returns an error if the level is outside the accepted range or the
     /// dictionary cannot be used.
-    pub fn with_dictionary(level: i32, dictionary: &'a [u8]) -> io::Result<Self> {
+    pub fn with_dictionary(level: i32, dictionary: &'a [u8]) -> Result<Self, Error> {
         validate_level(level)?;
         validate_raw_dict(dictionary)?;
         Ok(Self {
@@ -118,7 +117,9 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the level is outside the accepted range.
-    pub fn with_prepared_dictionary<'b>(dictionary: &'a EncoderDictionary<'b>) -> io::Result<Self>
+    pub fn with_prepared_dictionary<'b>(
+        dictionary: &'a EncoderDictionary<'b>,
+    ) -> Result<Self, Error>
     where
         'b: 'a,
     {
@@ -150,7 +151,7 @@ impl<'a> Compressor<'a> {
     ///
     /// Returns an error if the level is outside the accepted range
     /// ([`crate::compression_level_range()`]).
-    pub fn set_compression_level(&mut self, level: i32) -> io::Result<()> {
+    pub fn set_compression_level(&mut self, level: i32) -> Result<(), Error> {
         validate_level(level)?;
         self.level = level;
         self.dictionary = None;
@@ -162,12 +163,9 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the window log is outside [10, 31] (`ZSTD_WINDOWLOG_MIN`/`MAX`).
-    pub fn window_log(&mut self, window_log: u32) -> io::Result<()> {
+    pub fn window_log(&mut self, window_log: u32) -> Result<(), Error> {
         if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&window_log) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid window log: {window_log}"),
-            ));
+            return Err(Error::InvalidArgument("invalid window log"));
         }
         self.window_log = Some(window_log);
         Ok(())
@@ -179,7 +177,7 @@ impl<'a> Compressor<'a> {
     ///
     /// Returns an error if the level is outside the accepted range or the
     /// dictionary cannot be used.
-    pub fn set_dictionary(&mut self, level: i32, dictionary: &'a [u8]) -> io::Result<()> {
+    pub fn set_dictionary(&mut self, level: i32, dictionary: &'a [u8]) -> Result<(), Error> {
         validate_level(level)?;
         validate_raw_dict(dictionary)?;
         self.level = level;
@@ -195,7 +193,7 @@ impl<'a> Compressor<'a> {
     pub fn set_prepared_dictionary<'b>(
         &mut self,
         dictionary: &'a EncoderDictionary<'b>,
-    ) -> io::Result<()>
+    ) -> Result<(), Error>
     where
         'b: 'a,
     {
@@ -231,7 +229,7 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the data cannot be encoded.
-    pub fn compress(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_pledged_size(data.len() as u64)?;
         encode_frame_with_settings(
             data,
@@ -240,7 +238,6 @@ impl<'a> Compressor<'a> {
             self.window_log.unwrap_or(0),
             &self.settings_for(data.len() as u64),
         )
-        .map_err(map_error_code)
     }
 
     /// Compresses a single block of data to the given destination buffer.
@@ -255,7 +252,7 @@ impl<'a> Compressor<'a> {
         &mut self,
         source: &[u8],
         destination: &mut C,
-    ) -> io::Result<usize> {
+    ) -> Result<usize, Error> {
         self.check_pledged_size(source.len() as u64)?;
         encode_frame_into_buf(
             source,
@@ -265,7 +262,6 @@ impl<'a> Compressor<'a> {
             &self.settings_for(source.len() as u64),
             destination,
         )
-        .map_err(map_error_code)
     }
 
     /// Compresses a block of data with `prefix` as its single-use dictionary,
@@ -284,7 +280,7 @@ impl<'a> Compressor<'a> {
         source: &[u8],
         destination: &mut C,
         prefix: &[u8],
-    ) -> io::Result<usize> {
+    ) -> Result<usize, Error> {
         self.check_pledged_size(source.len() as u64)?;
         let data_len = source.len() as u64;
         let settings = FrameSettings {
@@ -309,7 +305,6 @@ impl<'a> Compressor<'a> {
             &settings,
             destination,
         )
-        .map_err(map_error_code)
     }
 
     /// Compresses a block of data with `prefix` as its single-use dictionary,
@@ -320,7 +315,7 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the data cannot be encoded.
-    pub fn compress_with_prefix(&mut self, data: &[u8], prefix: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn compress_with_prefix(&mut self, data: &[u8], prefix: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_pledged_size(data.len() as u64)?;
         let data_len = data.len() as u64;
         let settings = FrameSettings {
@@ -344,19 +339,18 @@ impl<'a> Compressor<'a> {
             self.window_log.unwrap_or(0),
             &settings,
         )
-        .map_err(map_error_code)
     }
 
     /// Sets a compression parameter for this compressor.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
-    /// Other variants return `Unsupported`.
+    /// Other variants return `InvalidArgument`.
     ///
     /// # Errors
     ///
     /// Returns an error if the parameter is out of range or not implemented.
-    pub fn set_parameter(&mut self, parameter: crate::parameters::CParameter) -> io::Result<()> {
+    pub fn set_parameter(&mut self, parameter: crate::parameters::CParameter) -> Result<(), Error> {
         match parameter {
             crate::parameters::CParameter::CompressionLevel(level) => {
                 validate_level(level)?;
@@ -364,10 +358,7 @@ impl<'a> Compressor<'a> {
             }
             crate::parameters::CParameter::WindowLog(log) => {
                 if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&log) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid window log: {log}"),
-                    ));
+                    return Err(Error::InvalidArgument("invalid window log"));
                 }
                 self.window_log = Some(log);
             }
@@ -387,10 +378,7 @@ impl<'a> Compressor<'a> {
             }
             crate::parameters::CParameter::Strategy(strategy) => self.strategy = Some(strategy),
             _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "parameter not implemented",
-                ));
+                return Err(Error::InvalidArgument("parameter not implemented"));
             }
         }
         Ok(())
@@ -407,20 +395,19 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the size is invalid.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> io::Result<()> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
         self.pledged_src_size = size;
         Ok(())
     }
 
     /// Errors if a pledged size was set and the actual size differs
     /// (bulk analog of the stream-side size mismatch error).
-    fn check_pledged_size(&self, len: u64) -> io::Result<()> {
+    const fn check_pledged_size(&self, len: u64) -> Result<(), Error> {
         if let Some(pledged) = self.pledged_src_size
             && pledged != len
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("pledged size {pledged} does not match actual size {len}"),
+            return Err(Error::InvalidArgument(
+                "pledged size does not match actual size",
             ));
         }
         Ok(())
@@ -432,23 +419,26 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_checksum(&mut self, include_checksum: bool) -> io::Result<()> {
+    pub const fn include_checksum(&mut self, include_checksum: bool) -> Result<(), Error> {
         self.checksum = include_checksum;
         Ok(())
     }
 
     /// Enables multithreaded compression.
     ///
-    /// Scaffold — worker threads are not wired up.
+    /// Scaffold — worker threads are not wired up (Phase 4).
+    ///
+    /// # Panics
     ///
     /// # Errors
     ///
-    /// Always returns an error (not implemented).
-    pub fn multithread(&mut self, _n_workers: u32) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "multithread not implemented",
-        ))
+    /// Never returns an error; see `# Panics`.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `todo!()` until worker threads land (docs/roadmap.md, Phase 4).
+    pub fn multithread(&mut self, _n_workers: u32) -> Result<(), Error> {
+        todo!("docs/roadmap.md — multithread not implemented (Phase 4)")
     }
 
     /// Enables or disables storing of the dict id.
@@ -456,7 +446,7 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_dictid(&mut self, include_dictid: bool) -> io::Result<()> {
+    pub const fn include_dictid(&mut self, include_dictid: bool) -> Result<(), Error> {
         self.include_dictid = include_dictid;
         Ok(())
     }
@@ -466,7 +456,7 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> io::Result<()> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
         self.include_contentsize = include_contentsize;
         Ok(())
     }
@@ -479,7 +469,10 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) -> io::Result<()> {
+    pub const fn long_distance_matching(
+        &mut self,
+        long_distance_matching: bool,
+    ) -> Result<(), Error> {
         self.enable_ldm = Some(long_distance_matching);
         Ok(())
     }
@@ -493,7 +486,7 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> io::Result<()> {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> Result<(), Error> {
         self.target_cblock_size = target_size;
         Ok(())
     }
@@ -503,25 +496,22 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> io::Result<()> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
         self.magicbytes = include_magicbytes;
         Ok(())
     }
 }
 
-fn validate_raw_dict(dictionary: &[u8]) -> io::Result<()> {
+fn validate_raw_dict(dictionary: &[u8]) -> Result<(), Error> {
     // Reuse the encoder-dict validation path: raw content is accepted, a
     // corrupt full-dict header is rejected.
     EncoderDictionary::try_new(dictionary, 0)?;
     Ok(())
 }
 
-fn validate_level(level: i32) -> io::Result<()> {
+fn validate_level(level: i32) -> Result<(), Error> {
     if !crate::compression_level_range().contains(&level) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid compression level: {level}"),
-        ));
+        return Err(Error::InvalidLevel(level));
     }
     Ok(())
 }
@@ -530,6 +520,7 @@ fn validate_level(level: i32) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::format::header::parse::parse_header;
+    use std::assert_matches;
 
     #[test]
     fn raw_dict_frame_has_no_dict_id() {
@@ -657,7 +648,11 @@ mod tests {
         let err = c
             .set_parameter(crate::parameters::CParameter::NbWorkers(4))
             .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_matches!(err, Error::InvalidArgument(_));
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: parameter not implemented"
+        );
         assert!(
             c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
                 true
@@ -925,10 +920,12 @@ mod tests {
     }
 
     #[test]
-    fn multithread_unsupported() {
+    fn multithread_panics_until_implemented() {
         let mut c = Compressor::new(3).unwrap();
-        let err = c.multithread(4).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = c.multithread(4);
+        }));
+        assert!(result.is_err());
     }
 
     #[test]

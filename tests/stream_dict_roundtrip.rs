@@ -3,6 +3,8 @@
 //! Ported in spirit from bulk dict round-trip behavior, but exercised through
 //! the public stream API (`stream::write::Encoder` / `stream::read::Decoder`).
 
+use rustdz::Error;
+use std::assert_matches;
 use std::cell::RefCell;
 use std::io::{Read, Write};
 
@@ -98,7 +100,7 @@ fn try_with_dictionary_returns_reader_and_err_on_invalid_dict() {
     let result = Decoder::try_with_dictionary(&compressed[..], &corrupt);
     assert!(result.is_err());
     let (reader, err) = result.err().expect("invalid dict should fail");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_matches!(err, Error::InvalidDictionary);
     assert_eq!(reader, &compressed[..]);
 }
 

@@ -1,5 +1,7 @@
 //! Public error type.
 
+use std::io;
+
 /// Errors returned by rustdz.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -45,17 +47,37 @@ pub enum Error {
     /// Destination buffer is too small.
     #[error("destination buffer is too small")]
     DestinationTooSmall,
-    /// Operation is not supported.
-    #[error("not implemented")]
-    Unsupported,
+    /// Invalid parameter or argument.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
+    /// Operation is not allowed in the current state (e.g. write after finish).
+    #[error("invalid state")]
+    InvalidState,
+    /// Dictionary header is invalid.
+    #[error("zstd could not load the dictionary")]
+    InvalidDictionary,
+    /// I/O error.
+    #[error("I/O error: {0}")]
+    Io(#[source] io::Error),
 }
 
-impl From<Error> for std::io::Error {
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Maps an internal `Error` to `std::io::Error`.
+///
+/// Only used at the `std::io::Read`/`std::io::Write` trait boundary; the
+/// public API reports `rustdz::Error` directly.
+impl From<Error> for io::Error {
     fn from(e: Error) -> Self {
         let kind = match e {
-            Error::OutOfMemory(_) => std::io::ErrorKind::OutOfMemory,
-            Error::Unsupported => std::io::ErrorKind::Unsupported,
-            _ => std::io::ErrorKind::InvalidData,
+            Error::OutOfMemory(_) => io::ErrorKind::OutOfMemory,
+            Error::Io(ref e) => e.kind(),
+            Error::InvalidArgument(_) | Error::InvalidState => io::ErrorKind::InvalidInput,
+            _ => io::ErrorKind::InvalidData,
         };
         Self::new(kind, e)
     }
@@ -81,31 +103,31 @@ mod tests {
             (Error::ChecksumMismatch, "checksum mismatch"),
         ];
         for (e, msg) in cases {
-            let io = std::io::Error::from(e);
-            assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+            let io = io::Error::from(e);
+            assert_eq!(io.kind(), io::ErrorKind::InvalidData);
             assert_eq!(io.to_string(), msg);
         }
     }
 
     #[test]
     fn conversion_variants_keep_source() {
-        let io = std::io::Error::from(Error::InvalidHeaderConversion(try_from_err()));
-        assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+        let io = io::Error::from(Error::InvalidHeaderConversion(try_from_err()));
+        assert_eq!(io.kind(), io::ErrorKind::InvalidData);
         assert!(io.to_string().contains("invalid frame header"));
         assert!(io.source().is_some());
 
-        let io = std::io::Error::from(Error::ContentSizeOutOfRange(try_from_err()));
-        assert_eq!(io.kind(), std::io::ErrorKind::InvalidData);
+        let io = io::Error::from(Error::ContentSizeOutOfRange(try_from_err()));
+        assert_eq!(io.kind(), io::ErrorKind::InvalidData);
         assert!(io.to_string().contains("content size out of range"));
         assert!(io.source().is_some());
     }
 
     #[test]
     fn maps_out_of_memory() {
-        let io = std::io::Error::from(Error::OutOfMemory(
+        let io = io::Error::from(Error::OutOfMemory(
             Vec::<u8>::new().try_reserve_exact(usize::MAX).unwrap_err(),
         ));
-        assert_eq!(io.kind(), std::io::ErrorKind::OutOfMemory);
+        assert_eq!(io.kind(), io::ErrorKind::OutOfMemory);
         assert!(io.to_string().contains("out of memory"));
         assert!(io.source().is_some());
     }
@@ -117,15 +139,36 @@ mod tests {
         let e = Error::ContentSizeOutOfRange(try_from_err());
         assert_matches!(e, Error::ContentSizeOutOfRange(_));
     }
-}
-
-#[cfg(test)]
-mod unsupported_tests {
-    use super::*;
 
     #[test]
-    fn unsupported_maps_to_unsupported() {
-        let io = std::io::Error::from(Error::Unsupported);
-        assert_eq!(io.kind(), std::io::ErrorKind::Unsupported);
+    fn invalid_argument_maps_to_invalid_input() {
+        let io = io::Error::from(Error::InvalidArgument("bad parameter"));
+        assert_eq!(io.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(io.to_string(), "invalid argument: bad parameter");
+    }
+
+    #[test]
+    fn invalid_state_maps_to_invalid_input() {
+        let io = io::Error::from(Error::InvalidState);
+        assert_eq!(io.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(io.to_string(), "invalid state");
+    }
+
+    #[test]
+    fn io_variant_keeps_kind_and_source() {
+        let io = io::Error::from(Error::Io(io::Error::new(io::ErrorKind::WouldBlock, "busy")));
+        assert_eq!(io.kind(), io::ErrorKind::WouldBlock);
+        assert!(io.source().is_some());
+
+        let nested = Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "pipe"));
+        let io = io::Error::from(nested);
+        assert_eq!(io.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn io_error_converts_via_from() {
+        let err = Error::from(io::Error::new(io::ErrorKind::NotFound, "missing"));
+        let io = io::Error::from(err);
+        assert_eq!(io.kind(), io::ErrorKind::NotFound);
     }
 }

@@ -58,13 +58,7 @@ pub enum Error {
     InvalidDictionary,
     /// I/O error.
     #[error("I/O error: {0}")]
-    Io(#[source] io::Error),
-}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
+    Io(#[from] io::Error),
 }
 
 /// Maps an internal `Error` to `std::io::Error`.

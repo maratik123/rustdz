@@ -149,12 +149,7 @@ impl<'a> Decompressor<'a> {
         let exact = total_decompressed_size(data, self.magicbytes);
         let needed = match exact {
             Some(n) if n > capacity as u64 => return Err(Error::DestinationTooSmall),
-            Some(n) => usize::try_from(n).map_err(|_| {
-                Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::OutOfMemory,
-                    "decompressed size is too large",
-                ))
-            })?,
+            Some(n) => usize::try_from(n).map_err(|_| Error::DestinationTooSmall)?,
             None => capacity,
         };
         let mut out_vec: Vec<u8> = Vec::new();

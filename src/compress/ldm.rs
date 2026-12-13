@@ -339,15 +339,9 @@ pub(crate) fn gear_init(params: &LdmParams) -> RollingHashState {
     }
 }
 
-pub(crate) fn gear_reset(state: &mut RollingHashState, data: &[u8], min_match_length: usize) {
+pub(crate) const fn gear_reset(state: &mut RollingHashState, data: &[u8], min_match_length: usize) {
     let mut hash = state.rolling;
     let mut n = 0usize;
-    while n + 3 < min_match_length {
-        for _ in 0..4 {
-            hash = (hash << 1).wrapping_add(GEAR_TAB[data[n] as usize]);
-            n += 1;
-        }
-    }
     while n < min_match_length {
         hash = (hash << 1).wrapping_add(GEAR_TAB[data[n] as usize]);
         n += 1;
@@ -355,7 +349,7 @@ pub(crate) fn gear_reset(state: &mut RollingHashState, data: &[u8], min_match_le
     state.rolling = hash;
 }
 
-pub(crate) fn gear_feed(
+pub(crate) const fn gear_feed(
     state: &mut RollingHashState,
     data: &[u8],
     splits: &mut [usize],
@@ -364,24 +358,6 @@ pub(crate) fn gear_feed(
     let mut hash = state.rolling;
     let mask = state.stop_mask;
     let mut n = 0usize;
-    while n + 3 < data.len() {
-        for _ in 0..4 {
-            if *num_splits == LDM_BATCH_SIZE {
-                state.rolling = hash;
-                return n;
-            }
-            hash = (hash << 1).wrapping_add(GEAR_TAB[data[n] as usize]);
-            n += 1;
-            if (hash & mask) == 0 {
-                splits[*num_splits] = n;
-                *num_splits += 1;
-                if *num_splits == LDM_BATCH_SIZE {
-                    state.rolling = hash;
-                    return n;
-                }
-            }
-        }
-    }
     while n < data.len() {
         if *num_splits == LDM_BATCH_SIZE {
             state.rolling = hash;

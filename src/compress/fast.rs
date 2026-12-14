@@ -202,8 +202,7 @@ pub(crate) fn fast_sequences(
                 let backward =
                     usize::from(match0_start >= 1 && data[ip0_start - 1] == data[match0_start - 1]);
                 let ip0_e = ip0_start - backward;
-                let total =
-                    backward + 4 + count_match(data, ip0_start + 4, match0_start + 4, iend);
+                let total = backward + 4 + count_match(data, ip0_start + 4, match0_start + 4, iend);
                 let lit_len = ip0_e - state.anchor;
                 literals.extend_from_slice(&data[state.anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;

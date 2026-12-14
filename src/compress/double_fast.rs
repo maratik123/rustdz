@@ -238,12 +238,8 @@ pub(crate) fn double_fast_sequences(
             if state.offset_1 > 0
                 && read_le32(data, ip + 1 - state.offset_1 as usize) == read_le32(data, ip + 1)
             {
-                let m_length = count_match(
-                    data,
-                    ip + 1 + 4,
-                    ip + 1 + 4 - state.offset_1 as usize,
-                    iend,
-                ) + 4;
+                let m_length =
+                    count_match(data, ip + 1 + 4, ip + 1 + 4 - state.offset_1 as usize, iend) + 4;
                 ip += 1;
                 state.store_seq(&mut sequences, &mut literals, ip, 1, m_length)?; // REPCODE1_TO_OFFBASE = 1
                 state.anchor = ip + m_length;

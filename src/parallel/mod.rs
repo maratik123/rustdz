@@ -33,6 +33,20 @@ impl BlockExecutor for SequentialExecutor {
     }
 }
 
+/// Executor that submits jobs to the global rayon thread pool.
+#[cfg(feature = "rayon")]
+pub struct RayonExecutor;
+
+#[cfg(feature = "rayon")]
+impl BlockExecutor for RayonExecutor {
+    fn execute<F>(&self, job: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        rayon::spawn(job);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,5 +73,17 @@ mod tests {
             *seen_clone.lock().expect("lock") = Some(std::thread::current().id());
         });
         assert_eq!(*seen.lock().expect("lock"), Some(main));
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn rayon_executor_runs_job() {
+        let executor = RayonExecutor;
+        let (tx, rx) = std::sync::mpsc::channel();
+        executor.execute(move || {
+            tx.send(()).expect("send");
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("rayon job must run");
     }
 }

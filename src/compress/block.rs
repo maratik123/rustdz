@@ -127,8 +127,11 @@ pub(crate) const RLE_MAX_LENGTH: usize = 25;
 /// Minimum compression required to emit a compressed block (C reference:
 /// `ZSTD_minGain`, non-btultra: `srcSize >> 6 + 2`; BtUltra/BtUltra2: `srcSize >> (strat-1) + 2`).
 pub(crate) const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
-    let order = strategy.order();
-    let minlog = if order >= 8 { order - 1 } else { 6 };
+    let minlog = match strategy {
+        Strategy::BtUltra => 7,
+        Strategy::BtUltra2 => 8,
+        _ => 6,
+    };
     (src_size >> minlog) + 2
 }
 
@@ -401,13 +404,7 @@ fn encode_sequences_tail(
         long_length_pos: 0,
     };
     let mut next = FseEntropy::default();
-    encode_sequences_section(
-        &mut store,
-        prev,
-        &mut next,
-        u32::from(params.strategy.order()),
-        out,
-    )?;
+    encode_sequences_section(&mut store, prev, &mut next, params.strategy, out)?;
     Ok(next)
 }
 
@@ -505,14 +502,13 @@ fn huf_compress(
 ) -> Result<HufOutcome, Error> {
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
-    let order = usize::from(params.strategy.order());
     let lh_size = 3 + usize::from(src_size >= 1024) + usize::from(src_size >= 16_384);
 
     let mut repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
     let prev_table = prev_huf.map(|p| &p.table);
 
-    let prefer_repeat = order < 4 && src_size <= 1024;
-    let optimal_depth = order >= 8;
+    let prefer_repeat = params.strategy < Strategy::Lazy && src_size <= 1024;
+    let optimal_depth = params.strategy >= Strategy::BtUltra;
     let suspect_uncompressible = sequences.is_empty() || src_size / sequences.len() >= 20;
     let num_sym = |count: &[u32; 256]| count.iter().copied().max().unwrap_or(0);
 
@@ -640,10 +636,13 @@ pub(crate) fn encode_compressed_body(
     }
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
-    let order = usize::from(params.strategy.order());
-
     // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).
-    let shift = 9usize.saturating_sub(order).min(3);
+    let shift = match params.strategy {
+        Strategy::BtOpt => 2,
+        Strategy::BtUltra => 1,
+        Strategy::BtUltra2 => 0,
+        _ => 3,
+    };
     let repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
     let mintc = if repeat == RepeatMode::Valid {
         6

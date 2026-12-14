@@ -580,7 +580,6 @@ mod tests {
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
-        let strategy_order = params.strategy.order();
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
         let mut rep_dec = (1u32, 4u32, 8u32);
@@ -589,7 +588,7 @@ mod tests {
         let mut base = 0usize;
         while base < n {
             let rest = &data[base..];
-            let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
+            let block_size = optimal_block_size(rest, block_size_max, params.strategy, savings);
             let block_end = base + block_size;
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
@@ -674,7 +673,6 @@ mod tests {
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
-        let strategy_order = params.strategy.order();
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
         let mut rep_dec = (1u32, 4u32, 8u32);
@@ -685,7 +683,7 @@ mod tests {
         let mut raw_fallback_repcodes: Vec<(usize, usize, usize)> = Vec::new();
         while base < n {
             let rest = &data[base..];
-            let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
+            let block_size = optimal_block_size(rest, block_size_max, params.strategy, savings);
             let block_end = base + block_size;
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
@@ -763,7 +761,6 @@ mod tests {
         let data = text_data(n);
         let params = params_for_level_with_window(3, n, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
-        let strategy_order = params.strategy.order();
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
         let mut savings = 0isize;
@@ -771,7 +768,7 @@ mod tests {
         let mut base = 0usize;
         while base < n {
             let rest = &data[base..];
-            let block_size = optimal_block_size(rest, block_size_max, strategy_order, savings);
+            let block_size = optimal_block_size(rest, block_size_max, params.strategy, savings);
             let block_end = base + block_size;
             let (literals, sequences) = super::double_fast_sequences(
                 &data,

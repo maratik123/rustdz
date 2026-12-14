@@ -32,25 +32,6 @@ pub enum Strategy {
     BtUltra2,
 }
 
-impl Strategy {
-    /// Sort key for strategy comparisons (higher = stronger), mirroring the C reference
-    /// `ZSTD_strategy` order (Fast=1 .. BtUltra2=9). Used as the numeric value in C-derived
-    /// parameter logic; not part of the public API surface.
-    pub(crate) const fn order(self) -> u8 {
-        match self {
-            Self::Fast => 1,
-            Self::DFast => 2,
-            Self::Greedy => 3,
-            Self::Lazy => 4,
-            Self::Lazy2 => 5,
-            Self::BtLazy2 => 6,
-            Self::BtOpt => 7,
-            Self::BtUltra => 8,
-            Self::BtUltra2 => 9,
-        }
-    }
-}
-
 /// Frame format toggle, mirroring `zstd_safe::FrameFormat`. Experimental/unstable API
 /// (always available in rustdz; zstd-rs gates behind an `experimental` feature).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +136,5 @@ mod tests {
         let mut set = HashSet::new();
         set.insert(s);
         assert!(set.contains(&Strategy::BtOpt));
-        assert_eq!(Strategy::BtUltra.order(), 8);
     }
 }

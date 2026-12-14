@@ -60,7 +60,7 @@ fn nb_seq_header_bytes(nb_seq: usize) -> usize {
 fn estimate_literals_section(
     literals: &[u8],
     prev_huf: Option<&PrevHufTable>,
-    strategy_order: u32,
+    strategy: Strategy,
 ) -> usize {
     let lit_size = literals.len();
     let header = 3usize + usize::from(lit_size >= 1024) + usize::from(lit_size >= 16384);
@@ -101,7 +101,7 @@ fn estimate_literals_section(
     }
 
     // Build Huffman Tree
-    let optimal_depth = strategy_order >= 8;
+    let optimal_depth = strategy >= Strategy::BtUltra;
     let huff_log = optimal_huff_log(&counts, max_symbol_value, lit_size, 11, optimal_depth);
     let Ok(table) = build_huf_table(&counts, huff_log) else {
         return lit_size; // C: return litSize on error
@@ -153,7 +153,7 @@ fn estimate_section(
     default_log: u32,
     bits_table: &[u8],
     default_allowed_limit: Option<usize>,
-    strategy: u32,
+    strategy: Strategy,
     nb_seq: usize,
     fse_tables_size: &mut usize,
     section_size: &mut usize,
@@ -209,7 +209,7 @@ fn estimate_section(
 /// Port of C `ZSTD_buildBlockEntropyStats_sequences` +
 /// `ZSTD_estimateBlockSize_sequences`. Returns the estimated sequences
 /// section size (header + table bytes + content, mirroring C's `writeEntropy=1`).
-fn estimate_sequences(seqs: &[CompressSeq], strategy: u32) -> Result<usize, Error> {
+fn estimate_sequences(seqs: &[CompressSeq], strategy: Strategy) -> Result<usize, Error> {
     let nb_seq = seqs.len();
     if nb_seq == 0 {
         // C: dummy stats (all types basic, zero size); estimate is the header only.
@@ -286,9 +286,8 @@ fn estimate_chunk(
     params: &CParams,
     prev_huf: Option<&PrevHufTable>,
 ) -> usize {
-    let lit = estimate_literals_section(literals, prev_huf, u32::from(params.strategy.order()));
-    let strategy = u32::from(params.strategy.order());
-    let seq = estimate_sequences(seqs, strategy).unwrap_or(seqs.len() * 10);
+    let lit = estimate_literals_section(literals, prev_huf, params.strategy);
+    let seq = estimate_sequences(seqs, params.strategy).unwrap_or(seqs.len() * 10);
     3 + lit + seq
 }
 

@@ -14,6 +14,7 @@ use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
+use crate::parameters::Strategy;
 use crate::write_buf::WriteBuf;
 
 use super::block::{
@@ -166,8 +167,8 @@ fn split_block(block_start: &[u8], block_size: usize, level: usize) -> usize {
     }
 }
 
-/// C reference: `splitLevels` (indexed by strategy order 1..=9).
-const SPLIT_LEVELS: [u32; 10] = [0, 0, 1, 2, 2, 3, 3, 4, 4, 4];
+/// C reference: `splitLevels` (strategy index 0..=8: Fast..BtUltra2).
+const SPLIT_LEVELS: [u32; 9] = [0, 1, 2, 2, 3, 3, 4, 4, 4];
 
 /// Picks the size of the next block (C reference: `ZSTD_optimalBlockSize`).
 ///
@@ -177,7 +178,7 @@ const SPLIT_LEVELS: [u32; 10] = [0, 0, 1, 2, 2, 3, 3, 4, 4, 4];
 pub(crate) fn optimal_block_size(
     src: &[u8],
     block_size_max: usize,
-    strategy_order: u8,
+    strategy: Strategy,
     savings: isize,
 ) -> usize {
     let src_size = src.len();
@@ -187,7 +188,7 @@ pub(crate) fn optimal_block_size(
     if savings < MIN_SAVINGS_FOR_SPLIT {
         return MAX_FULL_BLOCK;
     }
-    let split_level = SPLIT_LEVELS[usize::from(strategy_order)];
+    let split_level = SPLIT_LEVELS[strategy as usize];
     split_block(&src[..MAX_FULL_BLOCK], MAX_FULL_BLOCK, split_level as usize)
 }
 
@@ -229,7 +230,7 @@ pub(crate) struct FrameSettings<'a> {
     /// each block's raw size is capped at this budget).
     pub target_cblock_size: Option<u32>,
     /// Explicit strategy override (`None` = level heuristic).
-    pub strategy: Option<crate::parameters::Strategy>,
+    pub strategy: Option<Strategy>,
 }
 
 /// `header_magicbytes`: the effective emit-magic flag (`None` => present).
@@ -354,8 +355,7 @@ fn encode_frame_core(
         .map(|t| t as usize);
     while !rest.is_empty() {
         let block_size = {
-            let optimal =
-                optimal_block_size(rest, block_size_max, params.strategy.order(), savings);
+            let optimal = optimal_block_size(rest, block_size_max, params.strategy, savings);
             target.map_or(optimal, |t| optimal.min(t)).min(rest.len())
         };
         let last_block = rest.len() == block_size;
@@ -709,15 +709,24 @@ mod tests {
     #[test]
     fn optimal_block_size_min_when_small() {
         let data = vec![0xABu8; 5_000];
-        assert_eq!(optimal_block_size(&data, 131_072, 3, 0), 5_000);
-        assert_eq!(optimal_block_size(&data, 4_096, 3, 0), 4_096);
+        assert_eq!(
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 0),
+            5_000
+        );
+        assert_eq!(optimal_block_size(&data, 4_096, Strategy::Greedy, 0), 4_096);
     }
 
     #[test]
     fn optimal_block_size_full_when_savings_low() {
         let data = vec![0xABu8; 300_000];
-        assert_eq!(optimal_block_size(&data, 131_072, 3, 0), 131_072);
-        assert_eq!(optimal_block_size(&data, 131_072, 3, 2), 131_072);
+        assert_eq!(
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 0),
+            131_072
+        );
+        assert_eq!(
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 2),
+            131_072
+        );
     }
 
     #[test]
@@ -746,7 +755,7 @@ mod tests {
         for b in &mut data[65_536..] {
             *b = 0xCDu8;
         }
-        let size = optimal_block_size(&data, 131_072, 3, 100);
+        let size = optimal_block_size(&data, 131_072, Strategy::Greedy, 100);
         assert!(size <= 131_072);
     }
 

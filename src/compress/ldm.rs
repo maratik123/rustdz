@@ -613,20 +613,19 @@ pub(crate) fn resolve_enable_ldm(strategy: Strategy, window_log: u32) -> bool {
 // mirrors C `ZSTD_ldm_adjustParameters` (`zstd_ldm.c`) with unset params.
 impl LdmParams {
     pub(crate) fn new(c_params: &CParams) -> Self {
-        let strategy = c_params.strategy;
-        let order = u32::from(strategy.order());
         // C derives hashRateLog from strategy when unset: [fast..rate7]..[btultra2..rate4]
-        let hash_rate_log = 7 - order / 3;
+        let hash_rate_log = 7 - (c_params.strategy as u32 + 1) / 3;
         let hash_log = if c_params.window_log <= hash_rate_log {
             6 // ZSTD_HASHLOG_MIN
         } else {
             (c_params.window_log - hash_rate_log).clamp(6, 30)
         };
         let mut min_match_length = 64; // LDM_MIN_MATCH_LENGTH
-        if strategy >= Strategy::BtUltra {
+        if c_params.strategy >= Strategy::BtUltra {
             min_match_length /= 2;
         }
-        let bucket_size_log = order.clamp(4, 8).min(hash_log);
+        let bucket_size_log =
+            hash_log.min(c_params.strategy.clamp(Strategy::Lazy, Strategy::BtUltra) as u32 + 1);
         Self {
             enable_ldm: resolve_enable_ldm(c_params.strategy, c_params.window_log),
             hash_log,

@@ -15,6 +15,7 @@ use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_DEFAULT_NORM,
 };
 use crate::error::Error;
+use crate::parameters::Strategy;
 
 pub(crate) const ZSTD_REP_NUM: u32 = 3;
 pub(crate) const MINMATCH: u32 = 3;
@@ -315,7 +316,7 @@ pub(crate) fn select_encoding_type(
     default_norm: &[i16],
     default_log: u32,
     default_allowed: bool,
-    strategy: u32,
+    strategy: Strategy,
 ) -> Result<SymbolEncodingType, Error> {
     if most_frequent == nb_seq {
         *repeat_mode = RepeatMode::None;
@@ -324,14 +325,14 @@ pub(crate) fn select_encoding_type(
         }
         return Ok(SymbolEncodingType::Rle);
     }
-    if strategy < 4
+    if strategy < Strategy::Lazy
     /* ZSTD_lazy */
     {
         if default_allowed {
             const STATIC_FSE_NB_SEQ_MAX: usize = 1000;
             const BASE_LOG: usize = 3;
-            let mult = 10i32 - i32::try_from(strategy).map_err(|_| Error::InvalidBlock)?;
-            let mult = usize::try_from(mult).map_err(|_| Error::InvalidBlock)?;
+            let order = strategy as u32 + 1;
+            let mult = 10usize - usize::try_from(order).map_err(|_| Error::InvalidBlock)?;
             let dynamic_fse_nb_seq_min = ((1usize << default_log) * mult) >> BASE_LOG;
             if *repeat_mode == RepeatMode::Valid && nb_seq < STATIC_FSE_NB_SEQ_MAX {
                 return Ok(SymbolEncodingType::Repeat);
@@ -456,7 +457,7 @@ fn build_sequences_statistics(
     nb_seq: usize,
     prev: &FseEntropy,
     next: &mut FseEntropy,
-    strategy: u32,
+    strategy: Strategy,
     out: &mut Vec<u8>,
 ) -> Result<
     (
@@ -705,7 +706,7 @@ pub(crate) fn encode_sequences_section(
     // note: `store` is mutated via `seq_to_codes` below
     prev: &FseEntropy,
     next: &mut FseEntropy,
-    strategy: u32,
+    strategy: Strategy,
     out: &mut Vec<u8>,
 ) -> Result<(usize, usize), Error> {
     let nb_seq = store.nb_seq();

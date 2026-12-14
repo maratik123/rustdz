@@ -356,14 +356,9 @@ pub(crate) fn build_sequences(
             shared_fast,
         );
     }
-    let block = &frame[block_start..block_end];
-    // With a dictionary prefix, the strategy matchers in this core have no
-    // dict-window support, so use the window-aware scaffold matcher with prefix
-    // positions seeded into the table.
-    if shared.prefix_len > 0 {
-        return dict_window_sequences(frame, block_start, block_end, params, shared);
-    }
     if params.strategy == Strategy::DFast {
+        // DFast seeds its own history tables for the prefix (C
+        // ZSTD_fillDoubleHashTableForCCtx) when `prefix_len > 0`.
         let shared_dfast = shared
             .dfast
             .get_or_insert_with(|| DoubleFastShared::new(params.hash_log, params.chain_log));
@@ -374,7 +369,15 @@ pub(crate) fn build_sequences(
             &params,
             shared_dfast,
             max_block_size,
+            shared.prefix_len,
         );
+    }
+    let block = &frame[block_start..block_end];
+    // With a dictionary prefix, the strategy matchers in this core have no
+    // dict-window support, so use the window-aware scaffold matcher with prefix
+    // positions seeded into the table.
+    if shared.prefix_len > 0 {
+        return dict_window_sequences(frame, block_start, block_end, params, shared);
     }
     if params.strategy == Strategy::Greedy {
         return greedy_sequences(block, &params);

@@ -38,6 +38,7 @@ pub(crate) struct DoubleFastShared {
     offset_3: u32,
     offset_saved1: u32,
     offset_saved2: u32,
+    initialized: bool,
 }
 
 impl DoubleFastShared {
@@ -58,6 +59,7 @@ impl DoubleFastShared {
             offset_3: 8, // repStartValue[2]
             offset_saved1: 0,
             offset_saved2: 0,
+            initialized: false,
         }
     }
 }
@@ -164,6 +166,7 @@ pub(crate) fn double_fast_sequences(
     params: &CParams,
     shared: &mut DoubleFastShared,
     max_block_size: usize,
+    prefix_len: usize,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     if block_end <= block_start {
         return Ok((Vec::new(), Vec::new()));
@@ -173,6 +176,32 @@ pub(crate) fn double_fast_sequences(
     let hlog_small = params.chain_log;
     let mls = params.min_match;
     let window_size = 1usize << params.window_log;
+
+    // Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
+    // mirror the C reference worker path: rep=[0,0,0] (ZSTD_invalidateRepCodes),
+    // forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
+    // deterministicRefPrefix=0 (prefix treated as raw content). Only the
+    // no-prefix case keeps the repStartValue seeding from `new`.
+    if !shared.initialized {
+        if prefix_len > 0 {
+            shared.offset_1 = 0;
+            shared.offset_2 = 0;
+            shared.offset_3 = 0;
+            // Seed the hash tables with prefix positions (C fill loop,
+            // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
+            // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
+            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+            let mut ip = 0usize;
+            while ip + 2 <= fi_end {
+                let lg = hash_long(data, ip, hlog_long);
+                let ls = hash_small(data, ip, hlog_small, mls);
+                shared.hash_long[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+                shared.hash_small[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+                ip += 3;
+            }
+        }
+        shared.initialized = true;
+    }
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
@@ -435,9 +464,16 @@ mod tests {
         let data = repeat_data(n);
         let params = params_for_level_with_window(3, n, 13).unwrap();
         let mut shared = clamped_shared(&params, 5000, 3000);
-        let _ =
-            super::double_fast_sequences(&data, 0, data.len(), &params, &mut shared, 131_072usize)
-                .unwrap();
+        let _ = super::double_fast_sequences(
+            &data,
+            0,
+            data.len(),
+            &params,
+            &mut shared,
+            131_072usize,
+            0usize,
+        )
+        .unwrap();
         // After _cleanup rotation: saved1 (5000) must have been rotated into
         // saved2, replacing the clamped offset_2 (3000).
         assert_eq!(shared.offset_saved1, 5000, "saved offset_1 must survive");
@@ -459,8 +495,16 @@ mod tests {
         let mut shared = clamped_shared(&params, 5000, 3000);
         // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
         // finds a match (this block is raw-fallback-safe: we don't care about compression).
-        let _ = super::double_fast_sequences(&data, 0, 4096, &params, &mut shared, 131_072usize)
-            .unwrap();
+        let _ = super::double_fast_sequences(
+            &data,
+            0,
+            4096,
+            &params,
+            &mut shared,
+            131_072usize,
+            0usize,
+        )
+        .unwrap();
         assert!(
             shared.offset_saved1 > 0,
             "block 1 must have saved its clamped offset_1 (test scenario invalid)"
@@ -477,6 +521,7 @@ mod tests {
             &params,
             &mut block2_shared,
             131_072usize,
+            0usize,
         )
         .unwrap();
         assert_eq!(
@@ -593,6 +638,7 @@ mod tests {
                 &params,
                 &mut shared,
                 block_size_max,
+                0usize,
             )
             .unwrap();
             let (savings_delta, compressed) = block_savings_delta(
@@ -688,6 +734,7 @@ mod tests {
                 &params,
                 &mut shared,
                 block_size_max,
+                0usize,
             )
             .unwrap();
             let (savings_delta, compressed) = block_savings_delta(
@@ -773,6 +820,7 @@ mod tests {
                 &params,
                 &mut shared,
                 block_size_max,
+                0usize,
             )
             .unwrap();
             let mut body = Vec::new();
@@ -815,9 +863,16 @@ mod tests_orig {
         let buf = crate::compress::parity_fixtures::fill_deterministic(n);
         let params = params_for_level_with_window(3, n, 17).unwrap();
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
-        let (lit, seq) =
-            super::double_fast_sequences(&buf, 0, buf.len(), &params, &mut shared, 131_072usize)
-                .unwrap();
+        let (lit, seq) = super::double_fast_sequences(
+            &buf,
+            0,
+            buf.len(),
+            &params,
+            &mut shared,
+            131_072usize,
+            0usize,
+        )
+        .unwrap();
         assert_eq!(params.strategy, Strategy::DFast);
         // Mirrors C `ZSTD_compressBlock_doubleFast_noDict_generic` output on
         // the identical splitmix64-derived block (see zstd_double_fast.c).

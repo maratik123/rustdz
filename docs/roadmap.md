@@ -72,6 +72,7 @@ DoD: все заглушки 1.3 реализованы (или осознанн
 - [x] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
 - [ ] 6.8 — ZSTDMT single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md), [6.8.3b-multi-job-mt.md](6.8.3b-multi-job-mt.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
   - [x] 6.8.1 — generate-mt.sh + фикстуры tests/data/mt/ ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md))
+  - [x] 6.8.2 — fprintf-проба C-референса в target/mt-probe/ ([6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md))
 
 DoD: async/parallel фичи работают аддитивно; sync и async обёртки поверх
 одного ядра; никаких блокирующих вызовов в poll_*.

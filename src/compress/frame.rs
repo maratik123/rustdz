@@ -326,6 +326,11 @@ fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
 }
 
 /// Core frame encoding: computes the header, blocks, and content to write.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "signature mirrors C frame worker inputs; core kept for fidelity"
+)]
 fn encode_frame_core(
     data: &[u8],
     with_checksum: bool,
@@ -383,7 +388,11 @@ fn encode_frame_core(
     // fhSize: the frame header bytes emitted on the first chunk call of the
     // job (tracked for savings bookkeeping; assembly happens outside).
     let fh_size = if job_first {
-        (if header_magicbytes(settings) { MAGIC.len() } else { 0 }) + header_buf_len(&header)?
+        (if header_magicbytes(settings) {
+            MAGIC.len()
+        } else {
+            0
+        }) + header_buf_len(&header)?
     } else {
         0
     };
@@ -423,7 +432,10 @@ fn encode_frame_core(
             }
             let remaining_in_sub = sub_end - sub_start;
             let optimal = optimal_block_size(
-                &data[sub_start..sub_end], block_size_max, params.strategy, savings,
+                &data[sub_start..sub_end],
+                block_size_max,
+                params.strategy,
+                savings,
             );
             let block_size = target
                 .map_or(optimal, |t| optimal.min(t))
@@ -500,8 +512,17 @@ pub(crate) fn encode_frame_with_settings(
     settings: &FrameSettings<'_>,
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
-    let (header, blocks) =
-        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true, true)?;
+    let (header, blocks) = encode_frame_core(
+        data,
+        with_checksum,
+        level,
+        window_log,
+        settings,
+        cancel,
+        None,
+        true,
+        true,
+    )?;
     let mut out = vec![0u8; crate::compress_bound(data.len())];
     let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
     out.truncate(n);
@@ -513,7 +534,7 @@ pub(crate) fn encode_frame_with_settings(
 /// caller writes the frame header and checksum around them.
 ///
 /// `sub_chunk_size` mirrors the C reference worker: each job chunk is encoded
-/// in 512 KiB sub-chunks (4 * ZSTD_BLOCKSIZE_MAX), with a flush block (Last_Block = 0)
+/// in 512 KiB sub-chunks (4 * `ZSTD_BLOCKSIZE_MAX`), with a flush block (`Last_Block = 0`)
 /// at every sub-chunk boundary (and at the end of non-last jobs).
 ///
 /// `job_first` selects whether the job is the first job (its first chunk call
@@ -525,6 +546,10 @@ pub(crate) fn encode_frame_with_settings(
 /// limited to the within-window prefix range), deterministicRefPrefix=0
 /// (prefix treated as raw content, no magic/dictID header emitted). The
 /// repcodes and window bounds are handled inside the Fast matcher.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "job-blocks contract mirrors C worker inputs"
+)]
 pub(crate) fn encode_job_blocks(
     data: &[u8],
     prefix: &[u8],
@@ -547,7 +572,15 @@ pub(crate) fn encode_job_blocks(
         strategy: None,
     };
     let (_header, blocks) = encode_frame_core(
-        data, false, level, window_log, &settings, cancel, sub_chunk_size, job_last, job_first,
+        data,
+        false,
+        level,
+        window_log,
+        &settings,
+        cancel,
+        sub_chunk_size,
+        job_last,
+        job_first,
     )?;
     let mut out = Vec::new();
     for block in blocks {
@@ -569,8 +602,17 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     destination: &mut C,
     cancel: &CancelFlag,
 ) -> Result<usize, Error> {
-    let (header, blocks) =
-        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true, true)?;
+    let (header, blocks) = encode_frame_core(
+        data,
+        with_checksum,
+        level,
+        window_log,
+        settings,
+        cancel,
+        None,
+        true,
+        true,
+    )?;
     assemble_frame(&header, &blocks, settings, data, destination)
 }
 

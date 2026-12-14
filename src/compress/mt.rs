@@ -13,12 +13,12 @@
 //! targetPrefixSize`, non-LDM), each job re-encodes its chunk with the tail
 //! `overlapSize = windowSize >> (9 - overlapLog_default)` bytes of the
 //! previous job as the prefix window, and every job emits a flush block
-//! (Last_Block = 0) except the last one, which emits a frame-ending block
-//! (Last_Block = 1). The frame header is written once for the full chunk;
+//! (`Last_Block = 0`) except the last one, which emits a frame-ending block
+//! (`Last_Block = 1`). The frame header is written once for the full chunk;
 //! checksum/disabled for these fixtures (checksumFlag default is 0).
 //!
 //! Each job's chunk is encoded in 512 KiB sub-chunks (C reference worker:
-//! 4 * ZSTD_BLOCKSIZE_MAX), producing a flush block at each sub-chunk boundary.
+//! 4 * `ZSTD_BLOCKSIZE_MAX`), producing a flush block at each sub-chunk boundary.
 
 use crate::cancel::CancelFlag;
 use crate::error::Error;
@@ -123,7 +123,7 @@ pub(crate) const fn mt_overlap_size(window_log: i32, strategy: Strategy) -> usiz
     1usize << ov_log.cast_unsigned()
 }
 
-/// C reference worker frame chunk size (4 * ZSTD_BLOCKSIZE_MAX): sub-chunk
+/// C reference worker frame chunk size (4 * `ZSTD_BLOCKSIZE_MAX`): sub-chunk
 /// granularity for a job's block writes.
 #[cfg_attr(
     not(test),
@@ -244,7 +244,9 @@ fn multi_job_compress(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compress::parity_fixtures::{fill_text2, fill_deterministic, fill_deterministic_with};
+    use crate::compress::parity_fixtures::{
+        fill_deterministic, fill_deterministic_with, fill_text2,
+    };
     use rand_core::SeedableRng;
     use rand_xoshiro::SplitMix64;
 
@@ -345,48 +347,5 @@ mod tests {
         assert_eq!(mt_overlap_log_default(Strategy::BtUltra2), 9);
         assert_eq!(mt_overlap_size(17, Strategy::Fast), 1 << (17 - 3));
         assert_eq!(mt_overlap_size(17, Strategy::BtUltra2), 1 << 17);
-    }
-}
-
-#[cfg(test)]
-mod debug_tests {
-    use super::*;
-    use crate::compress::parity_fixtures::{fill_deterministic_with};
-    use rand_core::SeedableRng;
-    use rand_xoshiro::SplitMix64;
-
-    #[test]
-    fn debug_multi_job_l3() {
-        let mut rng = SplitMix64::seed_from_u64(0x5EED);
-        let _small = fill_deterministic_with(&mut rng, 100 * 1024);
-        let _single = fill_deterministic_with(&mut rng, 512 * 1024);
-        let data = fill_deterministic_with(&mut rng, 1536 * 1024);
-        let golden = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/mt/mt-multi-job-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 17, 3, CancelFlag::NEVER).unwrap();
-        std::fs::write("/tmp/opencode/ours.bin", &ours).unwrap();
-        std::fs::write("/tmp/opencode/golden.bin", &golden).unwrap();
-        println!("ours len: {}, golden len: {}", ours.len(), golden.len());
-        for i in 0..ours.len().min(golden.len()) {
-            if ours[i] != golden[i] {
-                println!("first diff at {}: ours={:02x} golden={:02x}", i, ours[i], golden[i]);
-                break;
-            }
-        }
-        // Dump job sizes by inspecting our job outputs
-        let total = data.len();
-        let params = params_for_level_with_window(3, total, 17).unwrap();
-        println!("strategy={:?} window_log={}", params.strategy, params.window_log);
-        let overlap = mt_overlap_size(params.window_log as i32, params.strategy);
-        println!("overlap_size={}", overlap);
-        let job_size = mt_job_size(params.window_log as i32).max(overlap);
-        println!("job_size={}", job_size);
-        for job_i in 0..2 {
-            let offset = job_i * job_size;
-            let end = (offset + job_size).min(total);
-            let chunk = &data[offset..end];
-            let prefix = if job_i == 0 { &[][..] } else { &data[offset-overlap..offset] };
-            let blocks = encode_job_blocks(chunk, prefix, 3, 17, Some(524288), job_i == 1, job_i == 0, CancelFlag::NEVER).unwrap();
-            println!("job {}: chunk.len={} prefix.len={} bytes={}", job_i, chunk.len(), prefix.len(), blocks.len());
-        }
     }
 }

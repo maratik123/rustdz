@@ -51,7 +51,7 @@ pub(crate) fn fill_text2(n: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(n);
     let mut counter = 0usize;
     while buf.len() < n {
-        let line = format!("line {:06}: the quick brown fox jumps over the lazy dog\n", counter);
+        let line = format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n");
         counter += 1;
         let rem = n - buf.len();
         if line.len() > rem {

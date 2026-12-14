@@ -171,10 +171,7 @@ pub(crate) fn fast_sequences(
             state.table_set(hash0, u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?);
 
             // Check repcode at ip2.
-            if rep_offset1 > 0
-                && ip2 >= rep_offset1 as usize
-                && read_le32(data, ip2) == rval
-            {
+            if rep_offset1 > 0 && ip2 >= rep_offset1 as usize && read_le32(data, ip2) == rval {
                 let ip0_start = ip2;
                 let match0_start = ip0_start - rep_offset1 as usize;
                 let backward =
@@ -197,7 +194,18 @@ pub(crate) fn fast_sequences(
                 anchor = anchor_next;
                 if anchor <= ilimit {
                     fill_positions(state, data, hlog, mls, current0, anchor)?;
-                    drain_repcodes(state, data, hlog, mls, ilimit, iend, &mut sequences, &mut rep_offset1, &mut rep_offset2, &mut anchor)?;
+                    drain_repcodes(
+                        state,
+                        data,
+                        hlog,
+                        mls,
+                        ilimit,
+                        iend,
+                        &mut sequences,
+                        &mut rep_offset1,
+                        &mut rep_offset2,
+                        &mut anchor,
+                    )?;
                 }
                 ip0 = anchor;
                 continue 'restart;
@@ -236,7 +244,18 @@ pub(crate) fn fast_sequences(
                 anchor = anchor_next;
                 if anchor <= ilimit {
                     fill_positions(state, data, hlog, mls, current0, anchor)?;
-                    drain_repcodes(state, data, hlog, mls, ilimit, iend, &mut sequences, &mut rep_offset1, &mut rep_offset2, &mut anchor)?;
+                    drain_repcodes(
+                        state,
+                        data,
+                        hlog,
+                        mls,
+                        ilimit,
+                        iend,
+                        &mut sequences,
+                        &mut rep_offset1,
+                        &mut rep_offset2,
+                        &mut anchor,
+                    )?;
                 }
                 ip0 = anchor;
                 continue 'restart;
@@ -290,7 +309,18 @@ pub(crate) fn fast_sequences(
                 anchor = anchor_next;
                 if anchor <= ilimit {
                     fill_positions(state, data, hlog, mls, current0, anchor)?;
-                    drain_repcodes(state, data, hlog, mls, ilimit, iend, &mut sequences, &mut rep_offset1, &mut rep_offset2, &mut anchor)?;
+                    drain_repcodes(
+                        state,
+                        data,
+                        hlog,
+                        mls,
+                        ilimit,
+                        iend,
+                        &mut sequences,
+                        &mut rep_offset1,
+                        &mut rep_offset2,
+                        &mut anchor,
+                    )?;
                 }
                 ip0 = anchor;
                 continue 'restart;
@@ -325,10 +355,21 @@ pub(crate) fn fast_sequences(
     }
 
     // C `_cleanup`: restore possibly-invalid repcodes and save for next block.
-    offset_saved2 =
-        if offset_saved1 != 0 && rep_offset1 != 0 { offset_saved1 } else { offset_saved2 };
-    state.rep_offset1 = if rep_offset1 != 0 { rep_offset1 } else { offset_saved1 };
-    state.rep_offset2 = if rep_offset2 != 0 { rep_offset2 } else { offset_saved2 };
+    offset_saved2 = if offset_saved1 != 0 && rep_offset1 != 0 {
+        offset_saved1
+    } else {
+        offset_saved2
+    };
+    state.rep_offset1 = if rep_offset1 != 0 {
+        rep_offset1
+    } else {
+        offset_saved1
+    };
+    state.rep_offset2 = if rep_offset2 != 0 {
+        rep_offset2
+    } else {
+        offset_saved2
+    };
 
     Ok((literals, sequences))
 }
@@ -359,6 +400,10 @@ fn fill_positions(
 
 /// Immediate repcode drain (faithful to the C `_match` arm). Advances
 /// `anchor` to the end of the last drained sequence.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "direct mirror of C repcode drain"
+)]
 fn drain_repcodes(
     state: &mut FastState,
     data: &[u8],

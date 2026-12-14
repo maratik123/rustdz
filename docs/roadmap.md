@@ -58,7 +58,20 @@ DoD: compress/decompress with dictionary.
 
 DoD: все заглушки 1.3 реализованы (или осознанно отложены); public API rustdz совпадает с zstd-rs.
 
-## Phase 6: Tests and DoD
+## Phase 6: Async, concurrency and cancellation
+
+([Phase 6](6-async-parallel.md))
+
+- [ ] Sans-I/O ядро + токен отмены (Error::Cancelled, проверки каждые 128 КБ).
+- [ ] BlockExecutor (SequentialExecutor, RayonExecutor).
+- [ ] Ring Buffer + JobSlot + Drop-отмена.
+- [ ] Async обёртки (futures-io, pin-project-lite) и sync обёртки поверх той же очереди.
+- [ ] Матричная проверка в checks.sh.
+
+DoD: async/parallel фичи работают аддитивно; sync и async обёртки поверх
+одного ядра; никаких блокирующих вызовов в poll_*.
+
+## Phase 7: Tests and DoD
 
 - [ ] Port every test that passes via the zstd-rs API that is not yet ported in earlier phases.
 - [ ] Port every Zstandard test that is not yet ported in earlier phases (e.g. C golden fixtures already ported in 2.2.5/2.2.6 are excluded).

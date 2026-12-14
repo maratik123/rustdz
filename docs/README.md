@@ -2,7 +2,8 @@
 
 - `plan.md` — goals, structure, status.
 - `conventions.md` — lints, product-code rules, verification.
-- `roadmap.md` — phased plan (Phase 1–6).
+- `6-async-parallel.md` — Phase 6: Cargo features, Sans-I/O + cancellation, BlockExecutor, ring buffer, async обёртки.
+- `roadmap.md` — phased plan (Phase 1–7).
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
 
 ## Status
@@ -17,7 +18,8 @@
   enforcement is the responsibility of consumers of the library (Phase 5, see 5.7).
 
 - Phase 5 (Feature parity with zstd-rs): done — 5.4 parity audit, 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility). See `docs/5-parity.md`.
-- Phase 6 (Tests and DoD): not started — see `docs/roadmap.md`.
+- Phase 6 (Async, concurrency and cancellation): not started — see `docs/6-async-parallel.md`.
+- Phase 7 (Tests and DoD): not started — see `docs/roadmap.md`.
 
 ## Workflow
 

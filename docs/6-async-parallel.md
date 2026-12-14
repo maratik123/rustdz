@@ -34,7 +34,7 @@ rayon = { version = "1.10", optional = true }
 - [x] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
 - [x] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
 - [x] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
-- [ ] 6.8 — ZSTDMT single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3-mt-core-pipeline.md](6.8.3-mt-core-pipeline.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
+- [ ] 6.8 — ZSTDMT single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md), [6.8.3b-multi-job-mt.md](6.8.3b-multi-job-mt.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
 
 ## Архитектура (решения зафиксированы)
 

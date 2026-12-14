@@ -331,8 +331,8 @@ pub(crate) fn select_encoding_type(
         if default_allowed {
             const STATIC_FSE_NB_SEQ_MAX: usize = 1000;
             const BASE_LOG: usize = 3;
-            let order = strategy as u32 + 1;
-            let mult = 10usize - usize::try_from(order).map_err(|_| Error::InvalidBlock)?;
+            let mult =
+                9usize - usize::try_from(strategy as u32).map_err(|_| Error::InvalidBlock)?;
             let dynamic_fse_nb_seq_min = ((1usize << default_log) * mult) >> BASE_LOG;
             if *repeat_mode == RepeatMode::Valid && nb_seq < STATIC_FSE_NB_SEQ_MAX {
                 return Ok(SymbolEncodingType::Repeat);

@@ -75,11 +75,10 @@ pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
 /// 72) is returned, as C does.
 #[must_use]
 pub const fn compress_bound(size: usize) -> usize {
-    const ZSTD_MAX_INPUT_SIZE: usize = if usize::BITS == 64 {
-        0xFF00_FF00_FF00_FF00
-    } else {
-        0xFF00_FF00
-    };
+    #[cfg(target_pointer_width = "64")]
+    const ZSTD_MAX_INPUT_SIZE: usize = 0xFF00_FF00_FF00_FF00;
+    #[cfg(target_pointer_width = "32")]
+    const ZSTD_MAX_INPUT_SIZE: usize = 0xFF00_FF00;
     if size >= ZSTD_MAX_INPUT_SIZE {
         return usize::MAX.wrapping_sub(71);
     }

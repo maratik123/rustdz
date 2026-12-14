@@ -338,15 +338,18 @@ pub(crate) fn build_sequences(
     shared: &mut FrameShared,
     max_block_size: usize,
 ) -> Result<SeqOutput, Error> {
+    if params.strategy == Strategy::Fast {
+        // Fast path seeds its own history table for the prefix (C
+        // ZSTD_fillHashTableForCCtx) when `prefix_len > 0`; other strategies
+        // fall back to the scaffold matcher.
+        return fast_sequences(frame, block_start, block_end, shared.prefix_len, &params);
+    }
     let block = &frame[block_start..block_end];
     // With a dictionary prefix, the strategy matchers in this core have no
     // dict-window support, so use the window-aware scaffold matcher with prefix
     // positions seeded into the table.
     if shared.prefix_len > 0 {
         return dict_window_sequences(frame, block_start, block_end, params, shared);
-    }
-    if params.strategy == Strategy::Fast {
-        return fast_sequences(block, &params);
     }
     if params.strategy == Strategy::DFast {
         let shared_dfast = shared

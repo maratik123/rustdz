@@ -23,124 +23,96 @@ fn match_found(data: &[u8], current: usize, match_idx: usize, prefix_start: usiz
     match_idx >= prefix_start && read_le32(data, current) == read_le32(data, match_idx)
 }
 
-struct FastState<'a> {
-    data: &'a [u8],
+/// Frame-persistent state for the Fast matcher (mirrors C `matchState`). The
+/// hash table is created per job and kept across blocks so matches may point
+/// back into the prefix or into previous blocks of the job.
+pub(crate) struct FastState {
     table: Vec<u32>,
-    anchor: usize,
     rep_offset1: u32,
     rep_offset2: u32,
+    initialized: bool,
+    seeded: bool,
 }
 
-impl FastState<'_> {
+impl FastState {
+    fn new(hash_log: u32) -> Self {
+        Self {
+            table: vec![0u32; 1usize << hash_log],
+            rep_offset1: 0,
+            rep_offset2: 0,
+            initialized: false,
+            seeded: false,
+        }
+    }
+
     fn table_set(&mut self, hash: u32, pos: u32) {
         self.table[hash as usize] = pos;
     }
-
-    /// Fills the table at `current0 + 2` and at `ip0 - 2` (faithful to the C
-    /// `_match` arm).
-    fn fill_positions(
-        &mut self,
-        hlog: u32,
-        mls: u32,
-        iend: usize,
-        current0: usize,
-        ip0: usize,
-    ) -> Result<(), Error> {
-        let fill_pos = current0 + 2;
-        if fill_pos < iend {
-            self.table_set(
-                hash_at(self.data, fill_pos, hlog, mls),
-                u32::try_from(fill_pos).map_err(|_| Error::InvalidBlock)?,
-            );
-        }
-        if ip0 >= 2 {
-            self.table_set(
-                hash_at(self.data, ip0 - 2, hlog, mls),
-                u32::try_from(ip0 - 2).map_err(|_| Error::InvalidBlock)?,
-            );
-        }
-        Ok(())
-    }
-
-    /// Immediate repcode drain (faithful to the C `_match` arm). Advances
-    /// `anchor` to the end of the last drained sequence.
-    fn drain_repcodes(
-        &mut self,
-        hlog: u32,
-        mls: u32,
-        ilimit: usize,
-        iend: usize,
-        sequences: &mut Vec<CompressSeq>,
-    ) -> Result<(), Error> {
-        if self.rep_offset2 == 0 {
-            return Ok(());
-        }
-        let mut ip0 = self.anchor;
-        while ip0 <= ilimit
-            && read_le32(self.data, ip0)
-                == read_le32(self.data, ip0.saturating_sub(self.rep_offset2 as usize))
-        {
-            let r_length = count_match(
-                self.data,
-                ip0 + 4,
-                ip0 + 4 - self.rep_offset2 as usize,
-                iend,
-            ) + 4;
-            std::mem::swap(&mut self.rep_offset2, &mut self.rep_offset1);
-            self.table_set(
-                hash_at(self.data, ip0, hlog, mls),
-                u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?,
-            );
-            ip0 += r_length;
-            sequences.push(CompressSeq {
-                literals_length: 0,
-                off_base: 1, // REPCODE1_TO_OFFBASE
-                match_length: u32::try_from(r_length).map_err(|_| Error::InvalidBlock)?,
-            });
-            self.anchor = ip0;
-        }
-        Ok(())
-    }
 }
 
-/// Runs the fast matchfinder on one block and returns `(literals, sequences)`.
+/// Runs the fast matchfinder over `frame[block_start..block_end]` (absolute
+/// indices, `frame` may carry a prefix that serves as history). With
+/// `prefix_len > 0` the prefix positions are seeded into the hash table as
+/// history (mirroring `ZSTD_fillHashTableForCCtx`) and the C repcodes are
+/// invalidated (`rep=[0,0]`). Literal content is returned as the byte slice
+/// `frame[anchor..block_end]` (relative content; absolute positions are used
+/// internally for offsets).
 #[expect(
     clippy::too_many_lines,
     reason = "mirrors the C fast loop structure; splitting would obscure the branch shape"
 )]
 pub(crate) fn fast_sequences(
-    data: &[u8],
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
+    prefix_len: usize,
     params: &CParams,
+    state: &mut FastState,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let src_size = data.len();
-    if src_size <= HASH_READ_SIZE {
-        return Ok((data.to_vec(), Vec::new()));
-    }
+    let data = frame;
 
     let hlog = params.hash_log;
     let mls = params.min_match;
     let window_size = 1usize << params.window_log;
 
-    let iend = src_size;
-    let ilimit = iend - HASH_READ_SIZE;
+    // Job-level initialization (once per job — the C match state is persisted
+    // across blocks of a job).
+    if !state.initialized {
+        if prefix_len == 0 {
+            state.rep_offset1 = 1; // repStartValue[0]
+            state.rep_offset2 = 4; // repStartValue[1]
+        } else {
+            // Seed the hash table with prefix positions (C fill loop,
+            // `ip + 3 < iend + 2`, dtlm=fast → extras skipped). Prefix-end is
+            // `prefix_len - HASH_READ_SIZE` as `end - HASH_READ_SIZE`.
+            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+            let mut ip = 0usize;
+            while ip + 3 < fi_end + 2 {
+                let h = hash_at(data, ip, hlog, mls);
+                state.table_set(h, u32::try_from(ip).map_err(|_| Error::InvalidBlock)?);
+                ip += 3;
+            }
+            state.seeded = true;
+        }
+        state.initialized = true;
+    }
+
+    let iend = block_end;
+    let ilimit = iend.saturating_sub(HASH_READ_SIZE);
     let prefix_start = iend.saturating_sub(window_size);
 
     let step_size = params.target_length as usize + usize::from(params.target_length == 0) + 1;
 
-    // The C fast path does NOT pre-fill the hash table for a regular block;
-    // the table is filled incrementally inside the match arm (current0+2
-    // and ip0-2). Start empty.
-    let mut state = FastState {
-        data,
-        table: vec![0u32; 1usize << hlog],
-        anchor: 0,
-        rep_offset1: 1, // repStartValue[0]
-        rep_offset2: 4, // repStartValue[1]
-    };
+    let mut rep_offset1 = state.rep_offset1;
+    let mut rep_offset2 = state.rep_offset2;
+    let mut offset_saved1 = 0u32;
+    let mut offset_saved2 = 0u32;
+
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
+    let mut anchor = block_start;
 
-    let mut ip0 = 0usize;
+    let mut ip0 = block_start;
     if ip0 == prefix_start {
         ip0 += 1;
     }
@@ -148,14 +120,13 @@ pub(crate) fn fast_sequences(
         let curr = ip0;
         let window_low = curr.saturating_sub(window_size);
         let max_rep = curr.saturating_sub(window_low);
-        // repStartValue rep offsets are out of the prefix; invalidate them
-        // (the C saves them in offsetSaved1/2 which are only needed for the
-        // cross-block rep history, which we do not propagate).
-        if state.rep_offset2 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-            state.rep_offset2 = 0;
+        if rep_offset2 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+            offset_saved2 = rep_offset2;
+            rep_offset2 = 0;
         }
-        if state.rep_offset1 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-            state.rep_offset1 = 0;
+        if rep_offset1 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+            offset_saved1 = rep_offset1;
+            rep_offset1 = 0;
         }
     }
 
@@ -183,8 +154,8 @@ pub(crate) fn fast_sequences(
             // Load the repcode match for ip2 (unconditional in C). With
             // rep_offset1 == 0 it reads ip2 itself; the repcode check below
             // is gated on rep_offset1 > 0 anyway.
-            let rval = if state.rep_offset1 > 0 {
-                read_le32(data, ip2 - state.rep_offset1 as usize)
+            let rval = if rep_offset1 > 0 {
+                read_le32(data, ip2 - rep_offset1 as usize)
             } else {
                 0
             };
@@ -193,18 +164,18 @@ pub(crate) fn fast_sequences(
             state.table_set(hash0, u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?);
 
             // Check repcode at ip2.
-            if state.rep_offset1 > 0
-                && ip2 >= state.rep_offset1 as usize
+            if rep_offset1 > 0
+                && ip2 >= rep_offset1 as usize
                 && read_le32(data, ip2) == rval
             {
                 let ip0_start = ip2;
-                let match0_start = ip0_start - state.rep_offset1 as usize;
+                let match0_start = ip0_start - rep_offset1 as usize;
                 let backward =
                     usize::from(match0_start >= 1 && data[ip0_start - 1] == data[match0_start - 1]);
                 let ip0_e = ip0_start - backward;
                 let total = backward + 4 + count_match(data, ip0_start + 4, match0_start + 4, iend);
-                let lit_len = ip0_e - state.anchor;
-                literals.extend_from_slice(&data[state.anchor..ip0_e]);
+                let lit_len = ip0_e - anchor;
+                literals.extend_from_slice(&data[anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
                 let lit_len_u32 = u32::try_from(lit_len).map_err(|_| Error::InvalidBlock)?;
                 sequences.push(CompressSeq {
@@ -214,14 +185,14 @@ pub(crate) fn fast_sequences(
                 });
                 // Write next hash table entry (it's already calculated).
                 state.table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
-                let anchor =
+                let anchor_next =
                     ip0_start + 4 + count_match(data, ip0_start + 4, match0_start + 4, iend);
-                state.anchor = anchor;
+                anchor = anchor_next;
                 if anchor <= ilimit {
-                    state.fill_positions(hlog, mls, iend, current0, anchor)?;
-                    state.drain_repcodes(hlog, mls, ilimit, iend, &mut sequences)?;
+                    fill_positions(state, data, hlog, mls, current0, anchor)?;
+                    drain_repcodes(state, data, hlog, mls, ilimit, iend, &mut sequences, &mut rep_offset1, &mut rep_offset2, &mut anchor)?;
                 }
-                ip0 = state.anchor;
+                ip0 = anchor;
                 continue 'restart;
             }
 
@@ -231,12 +202,12 @@ pub(crate) fn fast_sequences(
                 state.table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
                 let raw_offset = u32::try_from(ip0.saturating_sub(match_idx))
                     .map_err(|_| Error::InvalidBlock)?;
-                state.rep_offset2 = state.rep_offset1;
-                state.rep_offset1 = raw_offset;
+                rep_offset2 = rep_offset1;
+                rep_offset1 = raw_offset;
                 // Backward extension.
                 let mut ip0_e = ip0;
                 let mut match0_e = match_idx;
-                while ip0_e > state.anchor
+                while ip0_e > anchor
                     && match0_e > prefix_start
                     && data[ip0_e - 1] == data[match0_e - 1]
                 {
@@ -245,8 +216,8 @@ pub(crate) fn fast_sequences(
                 }
                 let backward = ip0 - ip0_e;
                 let total = backward + 4 + count_match(data, ip0 + 4, match_idx + 4, iend);
-                let lit_len = ip0_e - state.anchor;
-                literals.extend_from_slice(&data[state.anchor..ip0_e]);
+                let lit_len = ip0_e - anchor;
+                literals.extend_from_slice(&data[anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
                 let lit_len_u32 = u32::try_from(lit_len).map_err(|_| Error::InvalidBlock)?;
                 sequences.push(CompressSeq {
@@ -254,14 +225,13 @@ pub(crate) fn fast_sequences(
                     off_base: raw_offset.saturating_add(3), // OFFSET_TO_OFFBASE
                     match_length: total_u32,
                 });
-                // _match
-                let anchor = ip0_e + total;
-                state.anchor = anchor;
+                let anchor_next = ip0_e + total;
+                anchor = anchor_next;
                 if anchor <= ilimit {
-                    state.fill_positions(hlog, mls, iend, current0, anchor)?;
-                    state.drain_repcodes(hlog, mls, ilimit, iend, &mut sequences)?;
+                    fill_positions(state, data, hlog, mls, current0, anchor)?;
+                    drain_repcodes(state, data, hlog, mls, ilimit, iend, &mut sequences, &mut rep_offset1, &mut rep_offset2, &mut anchor)?;
                 }
-                ip0 = state.anchor;
+                ip0 = anchor;
                 continue 'restart;
             }
 
@@ -287,11 +257,11 @@ pub(crate) fn fast_sequences(
                 }
                 let raw_offset = u32::try_from(ip0.saturating_sub(match_idx))
                     .map_err(|_| Error::InvalidBlock)?;
-                state.rep_offset2 = state.rep_offset1;
-                state.rep_offset1 = raw_offset;
+                rep_offset2 = rep_offset1;
+                rep_offset1 = raw_offset;
                 let mut ip0_e = ip0;
                 let mut match0_e = match_idx;
-                while ip0_e > state.anchor
+                while ip0_e > anchor
                     && match0_e > prefix_start
                     && data[ip0_e - 1] == data[match0_e - 1]
                 {
@@ -300,8 +270,8 @@ pub(crate) fn fast_sequences(
                 }
                 let backward = ip0 - ip0_e;
                 let total = backward + 4 + count_match(data, ip0 + 4, match_idx + 4, iend);
-                let lit_len = ip0_e - state.anchor;
-                literals.extend_from_slice(&data[state.anchor..ip0_e]);
+                let lit_len = ip0_e - anchor;
+                literals.extend_from_slice(&data[anchor..ip0_e]);
                 let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
                 let lit_len_u32 = u32::try_from(lit_len).map_err(|_| Error::InvalidBlock)?;
                 sequences.push(CompressSeq {
@@ -309,13 +279,13 @@ pub(crate) fn fast_sequences(
                     off_base: raw_offset.saturating_add(3), // OFFSET_TO_OFFBASE
                     match_length: total_u32,
                 });
-                let anchor = ip0_e + total;
-                state.anchor = anchor;
+                let anchor_next = ip0_e + total;
+                anchor = anchor_next;
                 if anchor <= ilimit {
-                    state.fill_positions(hlog, mls, iend, current0, anchor)?;
-                    state.drain_repcodes(hlog, mls, ilimit, iend, &mut sequences)?;
+                    fill_positions(state, data, hlog, mls, current0, anchor)?;
+                    drain_repcodes(state, data, hlog, mls, ilimit, iend, &mut sequences, &mut rep_offset1, &mut rep_offset2, &mut anchor)?;
                 }
-                ip0 = state.anchor;
+                ip0 = anchor;
                 continue 'restart;
             }
 
@@ -343,8 +313,77 @@ pub(crate) fn fast_sequences(
         break 'restart;
     }
 
-    if state.anchor < iend {
-        literals.extend_from_slice(&data[state.anchor..iend]);
+    if anchor < iend {
+        literals.extend_from_slice(&data[anchor..iend]);
     }
+
+    // C `_cleanup`: restore possibly-invalid repcodes and save for next block.
+    offset_saved2 =
+        if offset_saved1 != 0 && rep_offset1 != 0 { offset_saved1 } else { offset_saved2 };
+    state.rep_offset1 = if rep_offset1 != 0 { rep_offset1 } else { offset_saved1 };
+    state.rep_offset2 = if rep_offset2 != 0 { rep_offset2 } else { offset_saved2 };
+
     Ok((literals, sequences))
+}
+
+/// Fills the table at `current0 + 2` and at `ip0 - 2` (faithful to the C
+/// `_match` arm).
+fn fill_positions(
+    state: &mut FastState,
+    data: &[u8],
+    hlog: u32,
+    mls: u32,
+    current0: usize,
+    ip0: usize,
+) -> Result<(), Error> {
+    let fill_pos = current0 + 2;
+    state.table_set(
+        hash_at(data, fill_pos, hlog, mls),
+        u32::try_from(fill_pos).map_err(|_| Error::InvalidBlock)?,
+    );
+    if ip0 >= 2 {
+        state.table_set(
+            hash_at(data, ip0 - 2, hlog, mls),
+            u32::try_from(ip0 - 2).map_err(|_| Error::InvalidBlock)?,
+        );
+    }
+    Ok(())
+}
+
+/// Immediate repcode drain (faithful to the C `_match` arm). Advances
+/// `anchor` to the end of the last drained sequence.
+fn drain_repcodes(
+    state: &mut FastState,
+    data: &[u8],
+    hlog: u32,
+    mls: u32,
+    ilimit: usize,
+    iend: usize,
+    sequences: &mut Vec<CompressSeq>,
+    rep_offset1: &mut u32,
+    rep_offset2: &mut u32,
+    anchor: &mut usize,
+) -> Result<(), Error> {
+    if *rep_offset2 == 0 {
+        return Ok(());
+    }
+    let mut ip0 = *anchor;
+    while ip0 <= ilimit
+        && read_le32(data, ip0) == read_le32(data, ip0.saturating_sub(*rep_offset2 as usize))
+    {
+        let r_length = count_match(data, ip0 + 4, ip0 + 4 - *rep_offset2 as usize, iend) + 4;
+        std::mem::swap(rep_offset2, rep_offset1);
+        state.table_set(
+            hash_at(data, ip0, hlog, mls),
+            u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?,
+        );
+        ip0 += r_length;
+        sequences.push(CompressSeq {
+            literals_length: 0,
+            off_base: 1, // REPCODE1_TO_OFFBASE
+            match_length: u32::try_from(r_length).map_err(|_| Error::InvalidBlock)?,
+        });
+        *anchor = ip0;
+    }
+    Ok(())
 }

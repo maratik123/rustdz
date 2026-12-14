@@ -66,21 +66,6 @@ pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit:
     ins - p_start
 }
 
-/// Number of bytes of match at `ins` starting at `match_pos`, capped at `iend`.
-/// Equivalent to the C `ZSTD_count` (byte loops; same accounting).
-pub(crate) const fn count_match_simple(
-    data: &[u8],
-    ins: usize,
-    match_pos: usize,
-    iend: usize,
-) -> usize {
-    let mut n = 0usize;
-    while ins + n < iend && match_pos + n < data.len() && data[ins + n] == data[match_pos + n] {
-        n += 1;
-    }
-    n
-}
-
 /// Highest set bit position (C: `ZSTD_highbit32`; 0 for value 0).
 pub(crate) const fn highbit32(val: u32) -> u32 {
     if val == 0 { 0 } else { val.ilog2() }

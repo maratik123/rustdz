@@ -140,3 +140,52 @@ path (task 3.4.7.1).
   Deterministic: same C source + same compiler/flags => byte-identical frame.
 - Test: `tests/golden_l1_saved_offset.rs` (roundtrip + upper-bound decode via public API) and `src/compress/parity_fixtures.rs` (`l1_saved_offset_fixture_byte_exact`, lib unit test: byte-exact re-encode).
 - Note: the L1 scenario is latent — this fixture verifies no byte-exact regression, not a crash-free probe of the fallback path (that is covered by the unit tests).
+
+## MT parity fixtures (`mt/`)
+
+Golden `.zst` frames produced by the C reference implementation
+(`zstd-rs/zstd-safe/zstd-sys/zstd`, built with `-DZSTD_MULTITHREAD`,
+single worker `ZSTD_c_nbWorkers=1` — byte-exact against nbWorkers=4),
+used by byte-exact multi-frame MT parity tests (Phase 6.8). Generation
+is deterministic: same C source + same compiler/flags => byte-identical frames.
+
+Requirements: git, gcc, python3. `zstd-rs/` is gitignored (not tracked);
+the script copies it into `target/ref-build-mt/` (also gitignored).
+
+Reproduce / regenerate:
+
+```sh
+./scripts/generate-mt.sh
+```
+
+The script copies the C source into `target/ref-build-mt/`, amalgamates
+`zstd-in.c` via `build/single_file_libs/combine.py`, compiles a generator
+with `gcc -O2 -DZSTD_MULTITHREAD -pthread`, verifies that
+`ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, nb_workers)` does not return
+an error (aborts loudly if ZSTDMT is not compiled in), and writes frames
+into `tests/data/mt/`.
+
+Matrix (per docs/6.8.1-generate-mt-fixtures.md):
+
+- `mt-empty-l3-w17-t1.zst` — empty input, level=3, windowLog=17, nbWorkers=1
+- `mt-small-l3-w17-t1.zst` — 100 KiB (< 1 jobSize), level=3, windowLog=17, nbWorkers=1
+- `mt-single-job-l3-w17-t1.zst` — 512 KiB (1 jobSize at W17), level=3, windowLog=17, nbWorkers=1
+- `mt-multi-job-l3-w17-t1.zst` — 1.5 MiB, level=3, windowLog=17 (3 jobSize by 512 KiB), nbWorkers=1
+- `mt-text-l3-2mb-t1.zst` — 2 MiB (fill_text2), level=3, default windowLog, nbWorkers=1
+- `mt-multi-job-l1-w17-t1.zst` — 1.5 MiB, level=1, windowLog=17, nbWorkers=1
+- `mt-multi-job-l19-w17-t1.zst` — 1.5 MiB, level=19, windowLog=17, nbWorkers=1
+
+Input generation (all deterministic, seeded splitmix64, seed `0x5EED`):
+
+- **empty**: zero bytes.
+- **text payload** (2 MiB): `fill_text2` — repeating line
+  `line {counter:06}: the quick brown fox jumps over the lazy dog\n`, truncated.
+- **deterministic** (100 KiB / 512 KiB / 1.5 MiB): 4 KiB seeded-PRNG block
+  repeated, with a per-block counter in the last 4 bytes of each block.
+
+Byte-exactness check: the script also generates `mt-multi-job-l3-w17` with
+nbWorkers=4 into `target/mt-t4/` and `cmp -s`-compares it against the
+nbWorkers=1 fixture; a mismatch aborts the script.
+
+Files are self-contained frames (magic + payload); every fixture is < 1 MB
+(all are far below, since pseudo-random-counter data compresses well).

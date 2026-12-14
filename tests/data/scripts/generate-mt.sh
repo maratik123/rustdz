@@ -172,9 +172,12 @@ TMP="$ROOT/target/mt-t4"
 rm -rf "$TMP"
 mkdir -p "$TMP"
 "$BUILD/gen" "$TMP" 4
-cmp -s "$TMP/mt-multi-job-l3-w17-t1.zst" "$OUT/mt-multi-job-l3-w17-t1.zst" \
-    && echo "mt-multi-job: nbWorkers=4 byte-identical to nbWorkers=1" \
-    || { echo "error: mt-multi-job differs between 1 and 4 workers" >&2; exit 1; }
+if cmp -s "$TMP/mt-multi-job-l3-w17-t1.zst" "$OUT/mt-multi-job-l3-w17-t1.zst"; then
+    echo "mt-multi-job: nbWorkers=4 byte-identical to nbWorkers=1"
+else
+    echo "error: mt-multi-job differs between 1 and 4 workers" >&2
+    exit 1
+fi
 
 # Report sizes
 find "$OUT" -name '*.zst' -type f -size +1M -print | grep . && {

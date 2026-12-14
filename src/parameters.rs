@@ -11,7 +11,7 @@ use crate::error::Error;
 /// exposed as the C FFI enum and gated behind `experimental`; rustdz exposes it
 /// unconditionally as a dedicated enum.
 ///
-/// IMPORTANT: this enum is **0-based** in rustdz (Fast = 0 … BtUltra2 = 8), whereas the C
+/// IMPORTANT: this enum is **0-based** in rustdz (Fast = 0 … `BtUltra2` = 8), whereas the C
 /// reference `ZSTD_strategy` is **1-based** (`ZSTD_fast = 1` … `ZSTD_btultra2 = 9`). When
 /// comparing against the C implementation (e.g. `ZSTD_compressionLevel` → strategy mapping),
 /// add 1 to the rustdz discriminant.

@@ -302,6 +302,10 @@ fn btopt_branch(
             shared_btopt.seed_prefix(frame, shared.prefix_len, params);
         }
     }
+    if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra || params.strategy == Strategy::BtUltra2 {
+        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        shared_btopt.enforce_window_low_limit(params, block_start);
+    }
     if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
         let opt_level = if params.strategy == Strategy::BtUltra {
             2
@@ -640,10 +644,6 @@ fn huf_compress(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors ZSTD_compressLiterals argument set"
-)]
 pub(crate) fn encode_compressed_body(
     data: &[u8],
     literals: &[u8],

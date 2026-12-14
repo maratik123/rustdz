@@ -72,6 +72,9 @@ pub(crate) struct BtOptFinder {
     hash_table3: Vec<u32>,
     next_to_update: usize,  // C referential: data index + WINDOW_START_INDEX
     next_to_update3: usize, // C referential, HC3 table fill cursor
+    /// Window low limit (C referential: content index + WINDOW_START_INDEX),
+    /// monotonically raised per block (C `window->lowLimit`).
+    window_low_limit: usize,
 }
 
 /// Per-iteration state for the byte-comparison step shared by the two
@@ -207,7 +210,13 @@ impl BtOptFinder {
             hash_table3,
             next_to_update: WINDOW_START_INDEX,
             next_to_update3: WINDOW_START_INDEX,
+            window_low_limit: WINDOW_START_INDEX,
         }
+    }
+
+    /// C referential next tree position to insert (data index + WINDOW_START_INDEX).
+    pub(crate) const fn next_to_update(&self) -> usize {
+        self.next_to_update
     }
 
     /// Data-relative next tree position to insert (0 = first byte).
@@ -219,6 +228,10 @@ impl BtOptFinder {
     /// Mirrors the C dict-load path's final `ms->nextToUpdate = (iend - base)`.
     pub(crate) const fn set_next_to_update_c_referential(&mut self, value: usize) {
         self.next_to_update = value;
+    }
+
+    pub(crate) const fn set_window_low_limit(&mut self, value: usize) {
+        self.window_low_limit = value;
     }
 
     const fn bt_mask(&self) -> usize {
@@ -263,7 +276,7 @@ impl BtOptFinder {
         let mut common_smaller = 0usize;
         let mut common_larger = 0usize;
         // windowLow is based on target (fill-to-target requirement)
-        let window_low = get_lowest_match_index(target_c, WINDOW_START_INDEX, self.window_log);
+        let window_low = get_lowest_match_index(target_c, self.window_low_limit, self.window_log);
         // C referential: curr+8+1
         let mut match_end_idx = pos_c as u32 + 8 + 1;
         let mut best_length = 8usize;
@@ -379,7 +392,7 @@ impl BtOptFinder {
         let h = hash_ptr(&data[ip_idx..], self.hash_log, mls) as usize;
         let mut match_index = self.hash_table[h] as usize;
         let bt_low = curr.saturating_sub(bt_mask);
-        let window_low = get_lowest_match_index(curr, WINDOW_START_INDEX, self.window_log);
+        let window_low = get_lowest_match_index(curr, self.window_low_limit, self.window_log);
         let match_low = if window_low == 0 { 1 } else { window_low };
         let smaller_ptr = 2 * (curr & bt_mask);
         let larger_ptr = smaller_ptr + 1;

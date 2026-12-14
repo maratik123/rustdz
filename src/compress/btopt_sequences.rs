@@ -79,6 +79,9 @@ pub(crate) struct BtOptShared {
     pub(crate) ldm_state: LdState,
     /// Job-init seeding done (prefix tree fill + rep invalidation).
     pub(crate) seeded: bool,
+    /// Window low limit (C referential: content index + 2), monotonically raised
+    /// per block (C `window->lowLimit`, `ZSTD_window_enforceMaxDist`).
+    pub(crate) window_low_limit: usize,
 }
 
 impl BtOptShared {
@@ -91,7 +94,28 @@ impl BtOptShared {
             // starts at frame_start, so base is -2 (window-relative offsets = raw + 2).
             ldm_state: LdState::new(-2, &LdmParams::new(params)),
             seeded: false,
+            window_low_limit: 2,
         }
+    }
+
+    /// Enforces `ZSTD_window_enforceMaxDist`: if the window exceeds `maxDist`,
+    /// raises `window_low_limit` (C referential: content index + 2). Also applies
+    /// the frame-loop clamp `next_to_update = max(next_to_update, low_limit)`
+    /// (`ZSTD_compress_frameChunk`).
+    pub(crate) fn enforce_window_low_limit(&mut self, params: &CParams, block_start: usize) {
+        let block_start_c = block_start + 2;
+        let max_dist = 1usize << params.window_log;
+        if block_start_c > max_dist {
+            let new_low = block_start_c - max_dist;
+            if self.window_low_limit < new_low {
+                self.window_low_limit = new_low;
+            }
+        }
+        if self.finder.next_to_update() < self.window_low_limit {
+            let low = self.window_low_limit;
+            self.finder.set_next_to_update_c_referential(low);
+        }
+        self.finder.set_window_low_limit(self.window_low_limit);
     }
 
     /// Job-level prefix seeding for non-first MT jobs: mirrors the C reference
@@ -211,6 +235,12 @@ pub(crate) fn btultra2_sequences_frame(
     enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     const PREDEF_THRESHOLD: usize = 8;
+    let curr = block_start + 2;
+    let next = shared.finder.next_to_update();
+    if curr > next + 384 {
+        let skip = curr.saturating_sub(next + 384).min(192);
+        shared.finder.set_next_to_update_c_referential(curr - skip);
+    }
     let mut opt = PriceTable::new();
     let ldm_store = ldm_store_for(
         data,
@@ -327,8 +357,8 @@ fn run_opt(
     let mut literals = Vec::new();
 
     // Mirror C: ip starts at istart (== prefixStart == base + dictLimit) and
-    // only advances by one when ip == prefixStart — i.e. only when the block
-    // start equals the window base (block 0 of a fresh frame).
+    // only advances by one when ip == prefixStart (i.e. when the block start
+    // equals the window base — block 0 of a fresh frame).
     let mut ip = if block_start == 0 {
         block_start + 1
     } else {

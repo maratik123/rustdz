@@ -31,7 +31,7 @@ pub(crate) const fn nb_common_bytes(diff: u64) -> usize {
 /// `iLimit` (or `iend` for the repcode paths).
 pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit: usize) -> usize {
     let p_start = ins;
-    let p_loop_limit = p_in_limit.saturating_sub(size_of::<usize>() - 1);
+    let p_loop_limit = p_in_limit.saturating_sub(size_of::<u64>() - 1);
     let mut ins = ins;
     let mut mpos = match_pos;
     if ins < p_loop_limit {

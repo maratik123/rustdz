@@ -1,5 +1,7 @@
 //! Block executor abstraction for parallel/async wrappers (Phase 6.3).
 
+pub(crate) mod queue;
+
 use std::sync::Arc;
 
 /// Shared handle to a block executor — the type `Encoder`/`AsyncEncoder`
@@ -14,9 +16,7 @@ pub type SharedExecutor = Arc<dyn BlockExecutor>;
 pub trait BlockExecutor: Send + Sync {
     /// Run `job`. Must not block the caller beyond what the executor semantics
     /// require (`SequentialExecutor` runs it synchronously).
-    fn execute<F>(&self, job: F)
-    where
-        F: FnOnce() + Send + 'static;
+    fn execute(&self, job: Box<dyn FnOnce() + Send + Sync + 'static>);
 }
 
 /// Executor that runs every job synchronously on the current thread.
@@ -25,10 +25,7 @@ pub trait BlockExecutor: Send + Sync {
 pub struct SequentialExecutor;
 
 impl BlockExecutor for SequentialExecutor {
-    fn execute<F>(&self, job: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
+    fn execute(&self, job: Box<dyn FnOnce() + Send + Sync + 'static>) {
         job();
     }
 }
@@ -39,10 +36,7 @@ pub struct RayonExecutor;
 
 #[cfg(feature = "rayon")]
 impl BlockExecutor for RayonExecutor {
-    fn execute<F>(&self, job: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
+    fn execute(&self, job: Box<dyn FnOnce() + Send + Sync + 'static>) {
         rayon::spawn(job);
     }
 }
@@ -57,9 +51,9 @@ mod tests {
         let executor = SequentialExecutor;
         let ran = Arc::new(Mutex::new(false));
         let ran_clone = Arc::clone(&ran);
-        executor.execute(move || {
+        executor.execute(Box::new(move || {
             *ran_clone.lock().expect("lock") = true;
-        });
+        }));
         assert!(*ran.lock().expect("lock"));
     }
 
@@ -69,9 +63,9 @@ mod tests {
         let main = std::thread::current().id();
         let seen = Arc::new(Mutex::new(None::<std::thread::ThreadId>));
         let seen_clone = Arc::clone(&seen);
-        executor.execute(move || {
+        executor.execute(Box::new(move || {
             *seen_clone.lock().expect("lock") = Some(std::thread::current().id());
-        });
+        }));
         assert_eq!(*seen.lock().expect("lock"), Some(main));
     }
 
@@ -80,9 +74,9 @@ mod tests {
     fn rayon_executor_runs_job() {
         let executor = RayonExecutor;
         let (tx, rx) = std::sync::mpsc::channel();
-        executor.execute(move || {
+        executor.execute(Box::new(move || {
             tx.send(()).expect("send");
-        });
+        }));
         rx.recv_timeout(std::time::Duration::from_secs(5))
             .expect("rayon job must run");
     }

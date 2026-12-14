@@ -30,7 +30,7 @@ rayon = { version = "1.10", optional = true }
 - [x] 6.2 — Sans-I/O + CancelFlag cancellation ([6.2-sans-io-cancellation.md](6.2-sans-io-cancellation.md))
 - [x] 6.3 — BlockExecutor + SequentialExecutor ([6.3-block-executor.md](6.3-block-executor.md))
 - [x] 6.3.1 — RayonExecutor ([6.3.1-rayon-executor.md](6.3.1-rayon-executor.md))
-- [ ] 6.4 — JobSlot ring buffer + Drop cancellation ([6.4-job-slot-ring-buffer.md](6.4-job-slot-ring-buffer.md))
+- [x] 6.4 — JobSlot ring buffer + Drop cancellation ([6.4-job-slot-ring-buffer.md](6.4-job-slot-ring-buffer.md))
 - [ ] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
 - [ ] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
 - [ ] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))

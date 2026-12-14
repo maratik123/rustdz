@@ -102,7 +102,7 @@ impl BtOptShared {
     /// raises `window_low_limit` (C referential: content index + 2). Also applies
     /// the frame-loop clamp `next_to_update = max(next_to_update, low_limit)`
     /// (`ZSTD_compress_frameChunk`).
-    pub(crate) fn enforce_window_low_limit(&mut self, params: &CParams, block_start: usize) {
+    pub(crate) const fn enforce_window_low_limit(&mut self, params: &CParams, block_start: usize) {
         let block_start_c = block_start + 2;
         let max_dist = 1usize << params.window_log;
         if block_start_c > max_dist {
@@ -211,9 +211,10 @@ fn btopt_sequences_frame_inner(
 /// `BtUltra2` (`ZSTD_compressBlock_btultra2`): same opt parser as `BtUltra`
 /// (optLevel 2), preceded by a stats-seeding pass (`ZSTD_initStats_ultra`)
 /// when the frame is fresh (stats empty, no ldm, no dictionary, start of
-/// frame, srcSize > 8). The seeding pass regenerates the entropy stats and
-/// is discarded; only the entropy stats survive into the real pass, which
-/// rebuilds its history from scratch (`resetSeqStore` + dropped tables).
+/// frame, srcSize > 8). The seeding pass keeps entropy stats in the shared
+/// state and the finder history; the window referential is shifted
+/// (`base -= srcSize`) so the real pass re-fills from the block start and
+/// forgets the seed pass's stale entries (filtered by `windowLow`).
 #[cfg(test)]
 pub(crate) fn btultra2_sequences(
     data: &[u8],
@@ -235,7 +236,7 @@ pub(crate) fn btultra2_sequences_frame(
     enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     const PREDEF_THRESHOLD: usize = 8;
-    let curr = block_start + 2;
+    let curr = block_start + 2 + shared.finder.base_shift();
     let next = shared.finder.next_to_update();
     if curr > next + 384 {
         let skip = curr.saturating_sub(next + 384).min(192);
@@ -253,9 +254,13 @@ pub(crate) fn btultra2_sequences_frame(
     let frame_fresh = shared.state.is_fresh() && ldm_store.is_none() && block_start == 0;
     if frame_fresh && (block_end - block_start) > PREDEF_THRESHOLD {
         // mirror ZSTD_initStats_ultra: seed the entropy stats with a throwaway
-        // pass, keeping only the stats, then drop the finder history.
+        // pass, keeping the state and the finder, then apply the four window
+        // mutations (base -= srcSize; dictLimit += srcSize; lowLimit =
+        // dictLimit; nextToUpdate = dictLimit). The seed pass's own sequence
+        // store is discarded (run_opt returns it and it is dropped here).
         let mut tmp_rep = shared.rep;
         let seed_store = ldm_store.clone();
+        let src_size = block_end - block_start;
         let _ = run_opt(
             data,
             block_start,
@@ -268,8 +273,9 @@ pub(crate) fn btultra2_sequences_frame(
             &mut tmp_rep,
             seed_store,
         )?;
-        // the real pass forgets the first-scan history, keeping only stats
-        shared.finder = BtOptFinder::new(params);
+        shared.finder.apply_init_stats_mutations(src_size);
+        // window.lowLimit = window.dictLimit (C referential).
+        shared.window_low_limit = shared.finder.base_shift() + 2;
     }
     run_opt(
         data,

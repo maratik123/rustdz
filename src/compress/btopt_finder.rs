@@ -72,9 +72,15 @@ pub(crate) struct BtOptFinder {
     hash_table3: Vec<u32>,
     next_to_update: usize,  // C referential: data index + WINDOW_START_INDEX
     next_to_update3: usize, // C referential, HC3 table fill cursor
-    /// Window low limit (C referential: content index + WINDOW_START_INDEX),
+    /// Window low limit (C referential: content index + `WINDOW_START_INDEX` + `base_shift`),
     /// monotonically raised per block (C `window->lowLimit`).
     window_low_limit: usize,
+    /// Window base shift accumulated via `ZSTD_initStats_ultra` (C
+    /// `window->base -= srcSize`). All C-referential values in this finder
+    /// (table entries, `next_to_update`, `window_low_limit`) include this
+    /// cumulative offset; tree entries from before the shift are stale but
+    /// filtered by `window_low_limit` (mirrors "forget the history").
+    base_shift: usize,
 }
 
 /// Per-iteration state for the byte-comparison step shared by the two
@@ -211,10 +217,26 @@ impl BtOptFinder {
             next_to_update: WINDOW_START_INDEX,
             next_to_update3: WINDOW_START_INDEX,
             window_low_limit: WINDOW_START_INDEX,
+            base_shift: 0,
         }
     }
 
-    /// C referential next tree position to insert (data index + WINDOW_START_INDEX).
+    pub(crate) const fn base_shift(&self) -> usize {
+        self.base_shift
+    }
+
+    /// Mirrors the four `ZSTD_initStats_ultra` window mutations for a seed pass
+    /// over `src_size` bytes (`window->base -= srcSize`; `dictLimit += srcSize`;
+    /// `lowLimit = dictLimit`; `nextToUpdate = dictLimit`). Entropy stats and the
+    /// finder history are kept; the seed pass's own sequence store is discarded.
+    pub(crate) const fn apply_init_stats_mutations(&mut self, src_size: usize) {
+        self.base_shift += src_size;
+        let limit = WINDOW_START_INDEX + src_size;
+        self.window_low_limit = limit;
+        self.next_to_update = limit;
+    }
+
+    /// C referential next tree position to insert (data index + `WINDOW_START_INDEX`).
     pub(crate) const fn next_to_update(&self) -> usize {
         self.next_to_update
     }
@@ -270,7 +292,7 @@ impl BtOptFinder {
     ) -> usize {
         let bt_mask = self.bt_mask();
         let bt_low = pos_c.saturating_sub(bt_mask);
-        let data_idx = pos_c - WINDOW_START_INDEX;
+        let data_idx = pos_c - WINDOW_START_INDEX - self.base_shift;
         let h = hash_ptr(&data[data_idx..], self.hash_log, mls) as usize;
         let mut match_index = self.hash_table[h] as usize;
         let mut common_smaller = 0usize;
@@ -293,7 +315,7 @@ impl BtOptFinder {
             nb_compares -= 1;
             let next_ptr = 2 * (match_index & bt_mask);
             let mut match_length = common_smaller.min(common_larger);
-            let match_idx = match_index - WINDOW_START_INDEX;
+            let match_idx = match_index - WINDOW_START_INDEX - self.base_shift;
             match_length += count_match(
                 data,
                 data_idx + match_length,
@@ -354,7 +376,7 @@ impl BtOptFinder {
     /// Mirrors C `ZSTD_updateTree_internal` (noDict). Fills the tree up to
     /// (not including) `target` (data-relative).
     pub(crate) fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u32) {
-        let target_c = target + WINDOW_START_INDEX;
+        let target_c = target + WINDOW_START_INDEX + self.base_shift;
         let mut idx = self.next_to_update;
         while idx < target_c {
             let forward = self.insert_bt1(data, idx, target_c, i_limit, mls);
@@ -386,7 +408,7 @@ impl BtOptFinder {
         mls: u32,
     ) -> (Vec<FoundMatch>, usize) {
         let bt_mask = self.bt_mask();
-        let curr = ip_idx + WINDOW_START_INDEX;
+        let curr = ip_idx + WINDOW_START_INDEX + self.base_shift;
         let min_match = if mls == 3 { 3 } else { 4 };
         let sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
         let h = hash_ptr(&data[ip_idx..], self.hash_log, mls) as usize;
@@ -417,7 +439,7 @@ impl BtOptFinder {
                 let rep_index = curr.saturating_sub(rep_offset as usize);
                 // intentional unsigned semantics: repOffset-1 < curr-dictLimit
                 let rep_len = if (rep_offset.wrapping_sub(1) as usize)
-                    < curr.saturating_sub(WINDOW_START_INDEX)
+                    < curr.saturating_sub(WINDOW_START_INDEX + self.base_shift)
                     && rep_index >= window_low
                     && read_min_match(data, ip_idx, min_match)
                         == read_min_match(
@@ -452,8 +474,19 @@ impl BtOptFinder {
         // HC3 match finder (mls == 3)
         if mls == 3 && best_length < 3 {
             let mut idx = self.next_to_update3;
+            // Fill entries stale from before the base shift (ZSTD_initStats_ultra)
+            // would reference positions before the window start — skip them;
+            // C's hashTable3 stale entries are filtered by `match_low` anyway.
+            let min_idx = WINDOW_START_INDEX + self.base_shift;
+            if idx < min_idx {
+                idx = min_idx;
+            }
             while idx < curr {
-                let h3 = hash_ptr(&data[idx - WINDOW_START_INDEX..], self.hash_log3, 3) as usize;
+                let h3 = hash_ptr(
+                    &data[idx - WINDOW_START_INDEX - self.base_shift..],
+                    self.hash_log3,
+                    3,
+                ) as usize;
                 self.hash_table3[h3] = idx as u32;
                 idx += 1;
             }
@@ -461,7 +494,7 @@ impl BtOptFinder {
             let h3 = hash_ptr(&data[ip_idx..], self.hash_log3, 3) as usize;
             let match_index3 = self.hash_table3[h3] as usize;
             if match_index3 >= match_low && curr - match_index3 < (1 << 18) {
-                let match_idx = match_index3 - WINDOW_START_INDEX;
+                let match_idx = match_index3 - WINDOW_START_INDEX - self.base_shift;
                 let mlen = count_match(data, ip_idx, match_idx, i_limit);
                 if mlen >= 3 {
                     best_length = mlen;
@@ -491,7 +524,7 @@ impl BtOptFinder {
             nb_compares -= 1;
             let next_ptr = 2 * (match_index & bt_mask);
             let mut match_length = common_smaller.min(common_larger);
-            let match_idx = match_index - WINDOW_START_INDEX;
+            let match_idx = match_index - WINDOW_START_INDEX - self.base_shift;
             match_length += count_match(
                 data,
                 ip_idx + match_length,
@@ -569,7 +602,7 @@ impl BtOptFinder {
         length_to_beat: u32,
         mls: u32,
     ) -> Vec<FoundMatch> {
-        let curr = ip_idx + WINDOW_START_INDEX;
+        let curr = ip_idx + WINDOW_START_INDEX + self.base_shift;
         if curr < self.next_to_update {
             return Vec::new(); // skipped area
         }

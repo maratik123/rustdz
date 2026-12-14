@@ -49,6 +49,8 @@ pub mod decompress;
 
 pub mod dict;
 pub mod format;
+#[cfg(feature = "parallel")]
+pub mod parallel;
 pub mod parameters;
 pub mod stream;
 

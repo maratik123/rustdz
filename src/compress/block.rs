@@ -296,6 +296,12 @@ fn btopt_branch(
     block_start: usize,
     block_end: usize,
 ) -> Result<Option<SeqOutput>, Error> {
+    if shared.prefix_len > 0 {
+        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        if !shared_btopt.seeded {
+            shared_btopt.seed_prefix(frame, shared.prefix_len, params);
+        }
+    }
     if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
         let opt_level = if params.strategy == Strategy::BtUltra {
             2
@@ -373,9 +379,11 @@ pub(crate) fn build_sequences(
         );
     }
     let block = &frame[block_start..block_end];
-    // With a dictionary prefix, the strategy matchers in this core have no
-    // dict-window support, so use the window-aware scaffold matcher with prefix
-    // positions seeded into the table.
+    if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
+        return Ok(result);
+    }
+    // With a dictionary prefix, the scaffold matcher seeds prefix positions into
+    // its shared table (C fill loop).
     if shared.prefix_len > 0 {
         return dict_window_sequences(frame, block_start, block_end, params, shared);
     }
@@ -390,9 +398,6 @@ pub(crate) fn build_sequences(
     }
     if params.strategy == Strategy::BtLazy2 {
         return btlazy2_sequences(block, &params);
-    }
-    if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
-        return Ok(result);
     }
     let table = shared
         .fallback_table

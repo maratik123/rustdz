@@ -429,10 +429,6 @@ fn encode_frame_core(
                 .map_or(optimal, |t| optimal.min(t))
                 .min(remaining_in_sub);
             let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
-            #[cfg(test)]
-            if std::env::var("MT_DEBUG").is_ok() {
-                eprintln!("  -> block base={} size={} last={} savings={}", sub_start, block_size, is_last_block, savings);
-            }
             let block = encode_block(
                 window,
                 prefix_len + sub_start..prefix_len + sub_start + block_size,

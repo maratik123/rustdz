@@ -216,6 +216,11 @@ impl BtOptFinder {
         self.next_to_update.saturating_sub(WINDOW_START_INDEX)
     }
 
+    /// Mirrors the C dict-load path's final `ms->nextToUpdate = (iend - base)`.
+    pub(crate) const fn set_next_to_update_c_referential(&mut self, value: usize) {
+        self.next_to_update = value;
+    }
+
     const fn bt_mask(&self) -> usize {
         (1usize << (self.chain_log - 1)) - 1
     }
@@ -335,7 +340,7 @@ impl BtOptFinder {
 
     /// Mirrors C `ZSTD_updateTree_internal` (noDict). Fills the tree up to
     /// (not including) `target` (data-relative).
-    fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u32) {
+    pub(crate) fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u32) {
         let target_c = target + WINDOW_START_INDEX;
         let mut idx = self.next_to_update;
         while idx < target_c {

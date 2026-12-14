@@ -77,6 +77,8 @@ pub(crate) struct BtOptShared {
     pub(crate) state: OptPriceState,
     pub(crate) rep: [u32; 3],
     pub(crate) ldm_state: LdState,
+    /// Job-init seeding done (prefix tree fill + rep invalidation).
+    pub(crate) seeded: bool,
 }
 
 impl BtOptShared {
@@ -88,7 +90,27 @@ impl BtOptShared {
             // Window base = frame_start - ZSTD_WINDOW_START_INDEX; the frame slice
             // starts at frame_start, so base is -2 (window-relative offsets = raw + 2).
             ldm_state: LdState::new(-2, &LdmParams::new(params)),
+            seeded: false,
         }
+    }
+
+    /// Job-level prefix seeding for non-first MT jobs: mirrors the C reference
+    /// `ZSTD_loadDictionaryContent` dict-fill path. Invalidates repcodes
+    /// (`rep=[0,0]`) and fills the binary tree with the prefix positions
+    /// (`ZSTD_updateTree(ms, iend-HASH_READ_SIZE, iend)`), `dictMode=noDict`
+    /// (forceMaxWindow: loadedDictEnd = 0). The prefix is not emitted as content.
+    pub(crate) fn seed_prefix(&mut self, frame: &[u8], prefix_len: usize, params: &CParams) {
+        const HASH_READ_SIZE: usize = 8;
+        self.rep = [0, 0, 0];
+        self.seeded = true;
+        if prefix_len <= HASH_READ_SIZE {
+            return;
+        }
+        let fill_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+        let mls = params.min_match.clamp(3, 6);
+        self.finder.update_tree(frame, fill_end, prefix_len, mls);
+        // Dict-load path: after `ZSTD_updateTree`, nextToUpdate is reset to (iend - base).
+        self.finder.set_next_to_update_c_referential(prefix_len + 2);
     }
 }
 
@@ -292,7 +314,7 @@ fn run_opt(
     let min_match = if params.min_match == 3 { 3 } else { 4 };
     let sufficient_len = params.target_length.min((ZSTD_OPT_NUM - 1) as u32);
 
-    state.rescale_freqs(data, opt_level);
+    state.rescale_freqs(&data[block_start..block_end], opt_level);
     state.set_base_prices(opt_level);
 
     let mut opt_ldm = OptLdm::new();

@@ -45,6 +45,24 @@ pub(crate) fn fill_deterministic_with(rng: &mut SplitMix64, n: usize) -> Vec<u8>
     buf
 }
 
+/// Mirrors the MT generator's `fill_text2` (tests/data/scripts/generate-mt.sh):
+/// whole "line NNNNNN: ..." lines from snprintf, truncated mid-line at the tail.
+pub(crate) fn fill_text2(n: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(n);
+    let mut counter = 0usize;
+    while buf.len() < n {
+        let line = format!("line {:06}: the quick brown fox jumps over the lazy dog\n", counter);
+        counter += 1;
+        let rem = n - buf.len();
+        if line.len() > rem {
+            buf.extend_from_slice(&line.as_bytes()[..rem]);
+            break;
+        }
+        buf.extend_from_slice(line.as_bytes());
+    }
+    buf
+}
+
 fn fill_text(n: usize) -> Vec<u8> {
     // Mirrors the C generator (tests/data/scripts/generate-goldens.sh): full lines are
     // written with snprintf; a truncated final line writes rem-1 bytes then a

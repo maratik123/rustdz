@@ -326,6 +326,8 @@ fn encode_frame_core(
     window_log: u32,
     settings: &FrameSettings<'_>,
     cancel: &CancelFlag,
+    sub_chunk_size: Option<usize>,
+    job_last: bool,
 ) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -371,11 +373,24 @@ fn encode_frame_core(
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let block_size = {
-            let optimal = optimal_block_size(rest, block_size_max, params.strategy, savings);
-            target.map_or(optimal, |t| optimal.min(t)).min(rest.len())
+        // Multi-job jobs are encoded in 512 KiB sub-chunks (C reference worker:
+        // 4 * ZSTD_BLOCKSIZE_MAX). Blocks are capped at the end of the current
+        // sub-chunk so a flush block (Last_Block = 0) lands at every boundary,
+        // except at the end of the last job's last sub-chunk.
+        let cap = match sub_chunk_size {
+            Some(s) => rest.len().min(s - (base % s)),
+            None => rest.len(),
         };
-        let last_block = rest.len() == block_size;
+        let block_size = {
+            let optimal = optimal_block_size(&rest[..cap], block_size_max, params.strategy, savings);
+            target.map_or(optimal, |t| optimal.min(t)).min(cap)
+        };
+        let done = base + block_size;
+        let last_block = done == total && job_last;
+        #[cfg(test)]
+        if std::env::var("MT_DEBUG").is_ok() {
+            eprintln!("  -> block base={} size={} last={} cap={} rest_len={} savings={}", base, block_size, last_block, cap, rest.len(), savings);
+        }
         let block = encode_block(
             window,
             prefix_len + base..prefix_len + base + block_size,
@@ -462,10 +477,47 @@ pub(crate) fn encode_frame_with_settings(
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
     let (header, blocks) =
-        encode_frame_core(data, with_checksum, level, window_log, settings, cancel)?;
+        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true)?;
     let mut out = vec![0u8; crate::compress_bound(data.len())];
     let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
     out.truncate(n);
+    Ok(out)
+}
+
+/// Encodes the blocks of a single MT job (non-first jobs carry a raw overlap
+/// prefix and no frame header). Returns the concatenated block bytes; the
+/// caller writes the frame header and checksum around them.
+///
+/// `sub_chunk_size` mirrors the C reference worker: each job chunk is encoded
+/// in 512 KiB sub-chunks (4 * ZSTD_BLOCKSIZE_MAX), with a flush block (Last_Block = 0)
+/// at every sub-chunk boundary (and at the end of non-last jobs).
+pub(crate) fn encode_job_blocks(
+    data: &[u8],
+    prefix: &[u8],
+    level: i32,
+    window_log: u32,
+    sub_chunk_size: Option<usize>,
+    job_last: bool,
+    cancel: &CancelFlag,
+) -> Result<Vec<u8>, Error> {
+    let settings = FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: None,
+        content_size: None,
+        dictionary: Some(DictState::RawBorrowed(prefix)),
+        include_dictid: true,
+        enable_ldm: Some(false),
+        target_cblock_size: None,
+        dict_id: None,
+        strategy: None,
+    };
+    let (_header, blocks) = encode_frame_core(
+        data, false, level, window_log, &settings, cancel, sub_chunk_size, job_last,
+    )?;
+    let mut out = Vec::new();
+    for block in blocks {
+        out.extend_from_slice(&block);
+    }
     Ok(out)
 }
 
@@ -483,7 +535,7 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     cancel: &CancelFlag,
 ) -> Result<usize, Error> {
     let (header, blocks) =
-        encode_frame_core(data, with_checksum, level, window_log, settings, cancel)?;
+        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true)?;
     assemble_frame(&header, &blocks, settings, data, destination)
 }
 

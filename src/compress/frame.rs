@@ -523,6 +523,12 @@ pub(crate) fn encode_frame_with_settings(
 /// `job_first` selects whether the job is the first job (its first chunk call
 /// writes the frame header, tracked for the savings bookkeeping) or a later
 /// job (header bytes are discarded; no shared state).
+///
+/// Non-first jobs mirror the C reference: repcode invalidation (rep=[0,0]),
+/// forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics, matches
+/// limited to the within-window prefix range), deterministicRefPrefix=0
+/// (prefix treated as raw content, no magic/dictID header emitted). The
+/// repcodes and window bounds are handled inside the Fast matcher.
 pub(crate) fn encode_job_blocks(
     data: &[u8],
     prefix: &[u8],

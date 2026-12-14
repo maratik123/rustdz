@@ -76,7 +76,11 @@ pub(crate) fn fast_sequences(
     let window_size = 1usize << params.window_log;
 
     // Job-level initialization (once per job — the C match state is persisted
-    // across blocks of a job).
+    // across blocks of a job). Non-first MT jobs (prefix loaded) go through
+    // the C reference worker path: rep=[0,0] (ZSTD_invalidateRepCodes),
+    // forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
+    // deterministicRefPrefix=0 (prefix treated as raw content). Only the
+    // no-prefix case seeds repcode starts (repStartValue).
     if !state.initialized {
         if prefix_len == 0 {
             state.rep_offset1 = 1; // repStartValue[0]
@@ -99,6 +103,8 @@ pub(crate) fn fast_sequences(
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
+    // forceMaxWindow=true (non-first jobs): loadedDictEnd == 0, so the lowest
+    // valid match index is the within-window floor (not an ext-dict limit).
     let prefix_start = iend.saturating_sub(window_size);
 
     let step_size = params.target_length as usize + usize::from(params.target_length == 0) + 1;
@@ -118,6 +124,7 @@ pub(crate) fn fast_sequences(
     }
     {
         let curr = ip0;
+        // Same within-window limit as prefix_start (forceMaxWindow semantics).
         let window_low = curr.saturating_sub(window_size);
         let max_rep = curr.saturating_sub(window_low);
         if rep_offset2 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {

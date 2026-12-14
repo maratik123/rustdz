@@ -8,7 +8,7 @@
 use super::btlazy2::btlazy2_sequences;
 use super::btopt_sequences::{BtOptShared, btopt_sequences_frame, btultra2_sequences_frame};
 use super::double_fast::{DoubleFastShared, double_fast_sequences};
-use super::fast::fast_sequences;
+use super::fast::{FastState, fast_sequences};
 use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
 use super::histogram::histogram;
@@ -235,6 +235,7 @@ pub(crate) struct EncodedLiteralSection {
 /// previous block within the window.
 pub(crate) struct FrameShared {
     dfast: Option<DoubleFastShared>,
+    fast: Option<FastState>,
     fallback_table: Option<HashTable>,
     pub(crate) prev_huf: Option<PrevHufTable>,
     /// Previous-block FSE entropy state (mirrors C `nextCBlock`/`prevCBlock`).
@@ -249,6 +250,7 @@ impl FrameShared {
     pub(crate) fn new() -> Self {
         Self {
             dfast: None,
+            fast: None,
             fallback_table: None,
             prev_huf: None,
             fse: FseEntropy::default(),
@@ -342,7 +344,17 @@ pub(crate) fn build_sequences(
         // Fast path seeds its own history table for the prefix (C
         // ZSTD_fillHashTableForCCtx) when `prefix_len > 0`; other strategies
         // fall back to the scaffold matcher.
-        return fast_sequences(frame, block_start, block_end, shared.prefix_len, &params);
+        let shared_fast = shared
+            .fast
+            .get_or_insert_with(|| FastState::new(params.hash_log));
+        return fast_sequences(
+            frame,
+            block_start,
+            block_end,
+            shared.prefix_len,
+            &params,
+            shared_fast,
+        );
     }
     let block = &frame[block_start..block_end];
     // With a dictionary prefix, the strategy matchers in this core have no

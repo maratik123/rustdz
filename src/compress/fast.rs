@@ -35,7 +35,7 @@ pub(crate) struct FastState {
 }
 
 impl FastState {
-    fn new(hash_log: u32) -> Self {
+    pub(crate) fn new(hash_log: u32) -> Self {
         Self {
             table: vec![0u32; 1usize << hash_log],
             rep_offset1: 0,

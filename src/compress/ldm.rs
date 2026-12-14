@@ -600,31 +600,33 @@ pub(crate) fn opt_ldm_process_match_candidate(
 }
 
 use super::btopt_price::Match;
-use super::params::{CParams, Strategy};
+use super::params::CParams;
 use crate::common::count_match;
 use crate::error::Error;
+use crate::parameters::Strategy;
 
 // mirrors C `ZSTD_resolveEnableLdm` (`zstd_compress.c`).
-pub(crate) const fn resolve_enable_ldm(strategy: Strategy, window_log: u32) -> bool {
-    strategy.order() >= Strategy::BtOpt.order() && window_log >= 27
+pub(crate) fn resolve_enable_ldm(strategy: Strategy, window_log: u32) -> bool {
+    strategy >= Strategy::BtOpt && window_log >= 27
 }
 
 // mirrors C `ZSTD_ldm_adjustParameters` (`zstd_ldm.c`) with unset params.
 impl LdmParams {
     pub(crate) fn new(c_params: &CParams) -> Self {
-        let strategy = u32::from(c_params.strategy.order());
+        let strategy = c_params.strategy;
+        let order = u32::from(strategy.order());
         // C derives hashRateLog from strategy when unset: [fast..rate7]..[btultra2..rate4]
-        let hash_rate_log = 7 - strategy / 3;
+        let hash_rate_log = 7 - order / 3;
         let hash_log = if c_params.window_log <= hash_rate_log {
             6 // ZSTD_HASHLOG_MIN
         } else {
             (c_params.window_log - hash_rate_log).clamp(6, 30)
         };
         let mut min_match_length = 64; // LDM_MIN_MATCH_LENGTH
-        if strategy >= u32::from(Strategy::BtUltra.order()) {
+        if strategy >= Strategy::BtUltra {
             min_match_length /= 2;
         }
-        let bucket_size_log = strategy.clamp(4, 8).min(hash_log);
+        let bucket_size_log = order.clamp(4, 8).min(hash_log);
         Self {
             enable_ldm: resolve_enable_ldm(c_params.strategy, c_params.window_log),
             hash_log,
@@ -1281,8 +1283,9 @@ mod tests {
 
 #[cfg(test)]
 mod enablement_tests {
-    use super::super::params::{CParams, Strategy};
+    use super::super::params::CParams;
     use super::*;
+    use crate::parameters::Strategy;
 
     fn params_for(strategy: Strategy, window_log: u32) -> CParams {
         CParams {

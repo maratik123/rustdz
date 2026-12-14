@@ -5,38 +5,8 @@
 use crate::DEFAULT_COMPRESSION_LEVEL;
 use crate::common::highbit32;
 use crate::error::Error;
+use crate::parameters::Strategy;
 use crate::parameters::validate_level;
-
-/// Compression strategies, matching the C reference `ZSTD_strategy` order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Strategy {
-    Fast,
-    DFast,
-    Greedy,
-    Lazy,
-    Lazy2,
-    BtLazy2,
-    BtOpt,
-    BtUltra,
-    BtUltra2,
-}
-
-impl Strategy {
-    /// Sort key for strategy comparisons (higher = stronger).
-    pub(crate) const fn order(self) -> u8 {
-        match self {
-            Self::Fast => 1,
-            Self::DFast => 2,
-            Self::Greedy => 3,
-            Self::Lazy => 4,
-            Self::Lazy2 => 5,
-            Self::BtLazy2 => 6,
-            Self::BtOpt => 7,
-            Self::BtUltra => 8,
-            Self::BtUltra2 => 9,
-        }
-    }
-}
 
 /// Mirrors the C reference `ZSTD_compressionParameters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,8 +165,6 @@ const MINMATCH_MIN: u32 = 3;
 const MINMATCH_MAX: u32 = 7;
 const TARGETLENGTH_MIN: u32 = 0;
 const TARGETLENGTH_MAX: u32 = 131_072;
-const STRATEGY_MIN: u32 = 1;
-const STRATEGY_MAX: u32 = 9;
 
 const ZSTD_CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
 
@@ -209,45 +177,11 @@ fn clamp_params(mut c_params: CParams) -> CParams {
     c_params.target_length = c_params
         .target_length
         .clamp(TARGETLENGTH_MIN, TARGETLENGTH_MAX);
-    let strategy = u32::from(c_params.strategy.order());
-    let strategy = strategy.clamp(STRATEGY_MIN, STRATEGY_MAX);
-    c_params.strategy = Strategy::from_order(strategy);
     c_params
 }
 
-impl Strategy {
-    /// Maps the public `parameters::Strategy` enum onto the internal one (same order).
-    pub(crate) const fn from_public(s: crate::parameters::Strategy) -> Self {
-        match s {
-            crate::parameters::Strategy::Fast => Self::Fast,
-            crate::parameters::Strategy::DFast => Self::DFast,
-            crate::parameters::Strategy::Greedy => Self::Greedy,
-            crate::parameters::Strategy::Lazy => Self::Lazy,
-            crate::parameters::Strategy::Lazy2 => Self::Lazy2,
-            crate::parameters::Strategy::BtLazy2 => Self::BtLazy2,
-            crate::parameters::Strategy::BtOpt => Self::BtOpt,
-            crate::parameters::Strategy::BtUltra => Self::BtUltra,
-            crate::parameters::Strategy::BtUltra2 => Self::BtUltra2,
-        }
-    }
-
-    const fn from_order(order: u32) -> Self {
-        match order {
-            1 => Self::Fast,
-            2 => Self::DFast,
-            3 => Self::Greedy,
-            4 => Self::Lazy,
-            5 => Self::Lazy2,
-            6 => Self::BtLazy2,
-            7 => Self::BtOpt,
-            8 => Self::BtUltra,
-            _ => Self::BtUltra2,
-        }
-    }
-}
-
 fn cycle_log(hash_log: u32, strategy: Strategy) -> u32 {
-    let bt_scale = u32::from(strategy.order() >= Strategy::BtLazy2.order());
+    let bt_scale = u32::from(strategy >= Strategy::BtLazy2);
     hash_log - bt_scale
 }
 
@@ -330,8 +264,8 @@ fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
 }
 
 /// True when the strategy supports the row match finder.
-const fn row_match_finder_supported(strategy: Strategy) -> bool {
-    (strategy.order() >= Strategy::Greedy.order()) && (strategy.order() <= Strategy::Lazy2.order())
+fn row_match_finder_supported(strategy: Strategy) -> bool {
+    strategy >= Strategy::Greedy && strategy <= Strategy::Lazy2
 }
 
 /// Faithful port of the C `ZSTD_getCParams_internal` + `ZSTD_adjustCParams_internal`

@@ -571,9 +571,9 @@ impl BtOptFinder {
 
 #[cfg(test)]
 mod tests {
-    use super::super::params::Strategy;
     use super::super::parity_fixtures::fill_deterministic;
     use super::*;
+    use crate::parameters::Strategy;
 
     /// Block size used by the W17 fixture (128 KiB).
     const BLOCK_BYTES: usize = 131_072;

@@ -677,9 +677,9 @@ fn emit_sequences(
 
 #[cfg(test)]
 mod tests {
-    use super::super::params::Strategy;
     use super::super::parity_fixtures::fill_deterministic;
     use super::*;
+    use crate::parameters::Strategy;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
     };

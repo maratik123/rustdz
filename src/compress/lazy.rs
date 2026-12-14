@@ -175,7 +175,7 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::compress::params::Strategy::Lazy,
+            strategy: crate::parameters::Strategy::Lazy,
         };
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
@@ -198,7 +198,7 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::compress::params::Strategy::Lazy,
+            strategy: crate::parameters::Strategy::Lazy,
         };
         let data = b"abcdefghij";
         let (literals, sequences) = lazy_sequences(data, &params).expect("lazy should succeed");

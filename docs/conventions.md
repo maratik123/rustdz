@@ -2,6 +2,10 @@
 
 Detailed rules for the project. See `docs/plan.md` for goals and structure.
 
+## Faithful port
+
+"Faithful port" of the C reference implementation means **preserving the visible behavior** of the C code (parameter values, table, strategy decisions, resulting frames) — not reproducing the C code literally. Pure Rust is allowed to eliminate branches that types make impossible, and to drop clamping of values a type guarantees valid (e.g. clamping a strategy enum that holds only 1..=9 variants). Port the C behavior, not C's weak typing.
+
 ## Product code
 
 - Public API: only the entry points consumers actually call plus the types (recursively, including fields) they return. Everything else is private; no `pub` on helpers, fields, or modules consumers don't need.

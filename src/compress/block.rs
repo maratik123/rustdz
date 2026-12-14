@@ -19,12 +19,13 @@ use super::huffman::{
 use super::lazy::lazy_sequences;
 use super::lazy2::lazy2_sequences;
 use super::match_finding::longest_match;
-use super::params::{CParams, Strategy};
+use super::params::CParams;
 use super::sequences::{
     CompressSeq, FseEntropy, LongLengthType, RepeatMode as FseRepeatMode, SeqStore,
     encode_sequences_section,
 };
 use crate::error::Error;
+use crate::parameters::Strategy;
 
 /// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
 /// caller does not provide a `maxBlockSize` config value.
@@ -123,25 +124,10 @@ pub(crate) const MIN_PRESKIP_SIZE: usize = 2 + 3 + 1 + 1;
 /// (C reference: `rleMaxLength`).
 pub(crate) const RLE_MAX_LENGTH: usize = 25;
 
-/// Sort key mirroring the C reference `ZSTD_strategy` order (Fast=1 .. BtUltra2=9).
-const fn strategy_order(strategy: Strategy) -> u8 {
-    match strategy {
-        Strategy::Fast => 1,
-        Strategy::DFast => 2,
-        Strategy::Greedy => 3,
-        Strategy::Lazy => 4,
-        Strategy::Lazy2 => 5,
-        Strategy::BtLazy2 => 6,
-        Strategy::BtOpt => 7,
-        Strategy::BtUltra => 8,
-        Strategy::BtUltra2 => 9,
-    }
-}
-
 /// Minimum compression required to emit a compressed block (C reference:
 /// `ZSTD_minGain`, non-btultra: `srcSize >> 6 + 2`; BtUltra/BtUltra2: `srcSize >> (strat-1) + 2`).
 pub(crate) const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
-    let order = strategy_order(strategy);
+    let order = strategy.order();
     let minlog = if order >= 8 { order - 1 } else { 6 };
     (src_size >> minlog) + 2
 }
@@ -419,7 +405,7 @@ fn encode_sequences_tail(
         &mut store,
         prev,
         &mut next,
-        u32::from(strategy_order(params.strategy)),
+        u32::from(params.strategy.order()),
         out,
     )?;
     Ok(next)
@@ -519,7 +505,7 @@ fn huf_compress(
 ) -> Result<HufOutcome, Error> {
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
-    let order = usize::from(strategy_order(params.strategy));
+    let order = usize::from(params.strategy.order());
     let lh_size = 3 + usize::from(src_size >= 1024) + usize::from(src_size >= 16_384);
 
     let mut repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
@@ -654,7 +640,7 @@ pub(crate) fn encode_compressed_body(
     }
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
-    let order = usize::from(strategy_order(params.strategy));
+    let order = usize::from(params.strategy.order());
 
     // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).
     let shift = 9usize.saturating_sub(order).min(3);

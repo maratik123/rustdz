@@ -813,7 +813,8 @@ mod tests {
 
 #[cfg(test)]
 mod tests_orig {
-    use crate::compress::params::{Strategy, params_for_level_with_window};
+    use crate::compress::params::params_for_level_with_window;
+    use crate::parameters::Strategy;
 
     #[test]
     fn seq_count_fixture_like() {

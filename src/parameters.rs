@@ -10,7 +10,7 @@ use crate::error::Error;
 /// Compression strategies, matching the C reference `ZSTD_strategy`. In zstd-rs this is
 /// exposed as the C FFI enum and gated behind `experimental`; rustdz exposes it
 /// unconditionally as a dedicated enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Strategy {
     /// `ZSTD_fast`.
     Fast,
@@ -30,6 +30,25 @@ pub enum Strategy {
     BtUltra,
     /// `ZSTD_btultra2`.
     BtUltra2,
+}
+
+impl Strategy {
+    /// Sort key for strategy comparisons (higher = stronger), mirroring the C reference
+    /// `ZSTD_strategy` order (Fast=1 .. BtUltra2=9). Used as the numeric value in C-derived
+    /// parameter logic; not part of the public API surface.
+    pub(crate) const fn order(self) -> u8 {
+        match self {
+            Self::Fast => 1,
+            Self::DFast => 2,
+            Self::Greedy => 3,
+            Self::Lazy => 4,
+            Self::Lazy2 => 5,
+            Self::BtLazy2 => 6,
+            Self::BtOpt => 7,
+            Self::BtUltra => 8,
+            Self::BtUltra2 => 9,
+        }
+    }
 }
 
 /// Frame format toggle, mirroring `zstd_safe::FrameFormat`. Experimental/unstable API
@@ -124,5 +143,18 @@ mod tests {
         let d = DParameter::WindowLogMax(12);
         assert_eq!(d, DParameter::WindowLogMax(12));
         assert_ne!(d, DParameter::Format(FrameFormat::One));
+    }
+
+    #[test]
+    fn strategy_is_ordered_and_hashable() {
+        use std::collections::HashSet;
+        let s = Strategy::BtOpt;
+        assert!(Strategy::Fast < Strategy::BtUltra2);
+        assert!(Strategy::Greedy < Strategy::Lazy2);
+        assert!(Strategy::BtUltra2 > Strategy::BtUltra);
+        let mut set = HashSet::new();
+        set.insert(s);
+        assert!(set.contains(&Strategy::BtOpt));
+        assert_eq!(Strategy::BtUltra.order(), 8);
     }
 }

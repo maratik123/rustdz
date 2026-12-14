@@ -483,7 +483,7 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::compress::params::Strategy::BtLazy2,
+            strategy: crate::parameters::Strategy::BtLazy2,
         };
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
@@ -507,7 +507,7 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::compress::params::Strategy::BtLazy2,
+            strategy: crate::parameters::Strategy::BtLazy2,
         };
         let data = b"abcdefghij";
         let (literals, sequences) =

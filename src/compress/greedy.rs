@@ -404,7 +404,7 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::compress::params::Strategy::Greedy,
+            strategy: crate::parameters::Strategy::Greedy,
         };
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
@@ -430,7 +430,7 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::compress::params::Strategy::Greedy,
+            strategy: crate::parameters::Strategy::Greedy,
         };
         let data = b"abcdefghij";
         let (literals, sequences) = greedy_sequences(data, &params).expect("greedy should succeed");

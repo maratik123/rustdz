@@ -317,7 +317,7 @@ fn encode_frame_core(
 ) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
     let mut params = params_for_level_with_window(level, data.len(), window_log)?;
     if let Some(strategy) = settings.strategy {
-        params.strategy = crate::compress::params::Strategy::from_public(strategy);
+        params.strategy = strategy;
     }
     let prefix = dict_prefix(settings);
     let mut full = Vec::new();

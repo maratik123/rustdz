@@ -17,7 +17,7 @@ use super::huffman::{
     build_table as build_huf_table, estimate_compressed_size, optimal_huff_log, validate_c_table,
     write_header,
 };
-use super::params::{CParams, Strategy};
+use super::params::CParams;
 use super::sequences::RepeatMode as FseRepeatMode;
 use super::sequences::{
     CompressSeq, DEFAULTMAXOF, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML, ML_DEFAULT_LOG,
@@ -29,14 +29,15 @@ use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_BITS, OF_DEFAULT_NORM,
 };
 use crate::error::Error;
+use crate::parameters::Strategy;
 
 /// Minimum sequences per half of a block (C reference: `MIN_SEQUENCES_BLOCK_SPLITTING`).
 const MIN_SEQUENCES_BLOCK_SPLITTING: usize = 300;
 /// Maximum number of splits within one block (C reference: `ZSTD_MAX_NB_BLOCK_SPLITS`).
 const MAX_NB_BLOCK_SPLITS: usize = 196;
 
-pub(crate) const fn splitter_enabled(params: &CParams) -> bool {
-    params.strategy.order() >= Strategy::BtOpt.order() && params.window_log >= 17
+pub(crate) fn splitter_enabled(params: &CParams) -> bool {
+    params.strategy >= Strategy::BtOpt && params.window_log >= 17
 }
 
 fn count_seq_store_literals_bytes(seqs: &[CompressSeq]) -> usize {

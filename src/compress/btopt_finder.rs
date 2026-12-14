@@ -234,6 +234,7 @@ impl BtOptFinder {
         let limit = WINDOW_START_INDEX + src_size;
         self.window_low_limit = limit;
         self.next_to_update = limit;
+        self.next_to_update3 = limit;
     }
 
     /// C referential next tree position to insert (data index + `WINDOW_START_INDEX`).
@@ -250,6 +251,7 @@ impl BtOptFinder {
     /// Mirrors the C dict-load path's final `ms->nextToUpdate = (iend - base)`.
     pub(crate) const fn set_next_to_update_c_referential(&mut self, value: usize) {
         self.next_to_update = value;
+        self.next_to_update3 = value;
     }
 
     pub(crate) const fn set_window_low_limit(&mut self, value: usize) {

@@ -2,9 +2,9 @@
 
 Статус: not started
 
-Цель: заложить архитектурный каркас для async-обёрток, многопоточности (parallel)
-и отмены долгих операций, без раздвоения кода (один конечный автомат Sans-I/O)
-и без блокирующих вызовов внутри `poll_*`. Фочи аддитивны, не конфликтуют при
+Цель: заложить архитектурный каркас для async-обёрток, многопоточности и
+отмены долгих операций — без раздвоения кода (один Sans-I/O автомат) и без
+блокирующих вызовов внутри `poll_*`. Фочи аддитивны и не конфликтуют при
 одновременном включении.
 
 ## Cargo feature matrix
@@ -24,119 +24,41 @@ atomic-waker = { version = "1.1", optional = true }
 rayon = { version = "1.10", optional = true }
 ```
 
-- `default` — только `std`, без зависимостей.
-- `async` — Sans-I/O ядро + async-стримы (1 поток), без привязки к рантайму
-  (строгий `#[cfg(feature = "async")]`).
-- `parallel` — `BlockExecutor` + кольцевой буфер + отмена; бэкенд независим
-  от rayon/ОС.
-- `rayon` — готовый бэкенд над `parallel`.
-- Матрица проверок в `checks.sh`: `--no-default-features`, `async`, `parallel`,
-  `async,rayon`.
+## Subtasks
 
-## Шаг 1. Sans-I/O ядро + токен отмены
+- [ ] 6.1 — Cargo features + checks.sh matrix ([6.1-cargo-features.md](6.1-cargo-features.md))
+- [ ] 6.2 — Sans-I/O + CancelFlag cancellation ([6.2-sans-io-cancellation.md](6.2-sans-io-cancellation.md))
+- [ ] 6.3 — BlockExecutor + SequentialExecutor ([6.3-block-executor.md](6.3-block-executor.md))
+- [ ] 6.3.1 — RayonExecutor ([6.3.1-rayon-executor.md](6.3.1-rayon-executor.md))
+- [ ] 6.4 — JobSlot ring buffer + Drop cancellation ([6.4-job-slot-ring-buffer.md](6.4-job-slot-ring-buffer.md))
+- [ ] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
+- [ ] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
+- [ ] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
 
-- Добавить в ядро лёгкую проверку отмены: передавайте
-  `&AtomicBool` (или `impl Fn() -> bool`) в `compress_chunk` /
-  `decompress_chunk`, или храните внутри `CompressorContext`.
-  В однопоточном режиме компилятор оптимизирует проверку в константу `false`.
-- Точки проверки отмены:
-  - в начале `compress_chunk` / `decompress_chunk`;
-  - на границе блоков zstd (каждые 128 КБ). При срабатывании —
-    `Err(Error::Cancelled)`.
-- Требуется новый вариант `Error::Cancelled` (добавить в `src/error.rs`).
-- Изолировать I/O: синхронные `Encoder<W: Write>` / `Decoder<R: Read>` —
-  только тонкие обёртки над Sans-I/O автоматом.
+## Архитектура (решения зафиксированы)
 
-## Шаг 2. Абстракция исполнителя (BlockExecutor)
+- Sans-I/O ядро остаётся на месте в `src/compress/` и `src/bulk/` — чисто
+  архитектурное выделение, без переименования/переноса файлов.
+- Токен отмены: `CancelFlag` — zero-cost newtype over
+  `core::sync::atomic::AtomicBool` (`#[repr(transparent)] pub struct CancelFlag`).
+  Варианты `NEVER` (статика) и `Arc<AtomicBool>` клонируются воркерам.
+  Метод `cancel.is_cancelled()` инкапсулирует memory ordering.
+- `Error::Cancelled` — новый публичный вариант; маппится в
+  `io::Error::new(io::ErrorKind::Interrupted, err)`.
+- Публичный тип `CancelToken` НЕ вводится: отмена выражается Drop самой
+  обёртки (внутренний `Arc<AtomicBool>` очереди). Опционально:
+  `AsyncEncoder::cancel(&self)` и `AsyncEncoder::with_cancel_flag(inner, flag)`.
+- I/O-обёртки тонкие: `Encoder<W: Write>` / `Decoder<R: Read>` над ядром;
+  async-пары `AsyncEncoder<W: futures_io::AsyncWrite>` /
+  `AsyncDecoder<R: futures_io::AsyncRead>` — зеркально.
+- `parallel` — трейт `BlockExecutor` + кольцевой буфер; sync и async обёртки
+  используют ту же очередь.
+- `AsyncEncoder`/`Encoder` принимают `Arc<dyn BlockExecutor>`; дефолт —
+  `SequentialExecutor` (100% обратная совместимость). `RayonExecutor` — под
+  `#[cfg(feature = "rayon")]`, метод `with_rayon(writer)`.
+- Sync-продюсер паркуется на ожидании свободного слота; async-продюсер не
+  паркуется — возвращает `Poll::Pending`.
 
-Под `#[cfg(feature = "parallel")]`:
+## Order of implementation
 
-```rust
-pub trait BlockExecutor: Send + Sync {
-    fn execute<F>(&self, job: F)
-    where F: FnOnce() + Send + 'static;
-}
-```
-
-Встроенные бэкенды:
-- `SequentialExecutor` — вызывает `job()` синхронно в текущем потоке; дефолт.
-- `RayonExecutor` (под `#[cfg(feature = "rayon")]`) — `rayon::spawn(job)`.
-
-Трейт независим от rayon и ОС — позволяет в будущем подключить Web Workers
-(WASM).
-
-## Шаг 3. Ring Buffer + Cancellation (JobSlot)
-
-Кольцевой буфер размера `N = num_threads * 2` заменяет `std::sync::mpsc`.
-Решает: упорядочивание чанков, backpressure, неблокирующее ожидание.
-
-```rust
-struct JobSlot {
-    state: AtomicU8,   // 0 = FREE, 1 = IN_PROGRESS, 2 = READY
-    data: Mutex<Option<Result<CompressedChunk, Error>>>,
-    ready_waker: AtomicWaker,
-    sync_waiter: Mutex<Option<std::thread::Thread>>,
-}
-```
-
-- Структура очереди хранит `head`/`tail` (разница ≤ N), `free_slot_waker: AtomicWaker`
-  и `free_slot_sync: Mutex<Option<Thread>>` — для пробуждения продюсера,
-  когда потребитель освободил слот (READY → FREE).
-- Жизненный цикл задачи:
-  1. Продюсер кладёт входной буфер (и опционально overlap-словарь) в свободный слот,
-     `state = IN_PROGRESS`, отправляет замыкание в `BlockExecutor`.
-  2. Воркер: проверяет `cancel_flag.load(Acquire)` → если true, выходит;
-     сжимает чанк (периодически проверяя cancel_flag); кладёт `Result` в
-     `slot.data`, `state = READY` (`Release`), вызывает `ready_waker.wake()` и
-     `unpark()` для `sync_waiter` (если есть).
-- Отмена: управляющая структура очереди хранит `cancel_flag: Arc<AtomicBool>`;
-  в `impl Drop` — `store(true, Release)`; незапущенные и выполняющиеся задачи
-  завершаются досрочно.
-
-## Шаг 4. Async обёртки (futures-io)
-
-Под `#[cfg(feature = "async")]`. pin-project-lite для `AsyncWrite`/`AsyncRead`.
-
-`AsyncEncoder::poll_write`:
-- Накапливаем байты в чанк размера `job_size`.
-- Когда чанк заполнен:
-  - если свободного слота нет — регистрируем `free_slot_waker.register(cx.waker())`;
-    сначала пытаемся дренировать готовые слоты из `tail` во внутренний `AsyncWrite`
-    (через `ready!(this.inner.poll_write(...))`); если место не освободилось —
-    `Poll::Pending`.
-  - если слот свободен — отправляем задачу в `BlockExecutor`.
-
-`AsyncEncoder::poll_close`:
-- Отправляем остаток в последний слот.
-- В цикле опрашиваем слоты от `tail` до `head`: IN_PROGRESS →
-  `ready_waker.register(cx.waker())` + `Poll::Pending`; READY → пишем в inner.
-- Дописываем zstd-эпилог фрейма и `ready!(this.inner.poll_close(cx))`.
-
-## Шаг 5. Синхронные обёртки поверх той же очереди
-
-Синхронный параллельный `Encoder<W: Write>` использует тот же кольцевой буфер.
-Вместо AtomicWaker/Poll::Pending — записывает `std::thread::current()` в
-`sync_waiter` и вызывает `std::thread::park()` (цикл с проверкой атомика state
-от ложных пробуждений).
-
-## Порядок внедрения и тестирования
-
-1. **Этап 1** — Sans-I/O + токен отмены (`Error::Cancelled`, проверки на 128 КБ).
-   Прогнать существующие тесты.
-2. **Этап 2** — async для однопоточного режима (`--features async`). Тесты через
-   `futures::executor::block_on` и `tokio` (через `tokio_util::compat`).
-3. **Этап 3** — `BlockExecutor` + `JobSlot` кольцевой буфер
-   (`--features parallel,rayon`). Проверить синхронный параллельный режим, замерить
-   отсутствие утечек и работу `Drop` (отмены) на больших файлах.
-4. **Этап 4** — матричная проверка в `checks.sh`
-   (`cargo check --no-default-features`, `--features async`, `--features parallel`,
-   `--features async,rayon`); убедиться, что внутри `poll_*` нет блокирующих
-   вызовов.
-
-## Требования к коду
-
-- Без раздвоения: одна логика чанков/отмены используется sync и async обёртками.
-- Никаких блокирующих вызовов внутри `poll_*`.
-- `#[cfg(feature = ...)]` строго; `std` — обязателен для async/parallel (обе фичи
-  зависят от `std`).
-- Тесты-матрицы покрываются `--features async,parallel,rayon`.
+6.1 → 6.2 → 6.3 → 6.3.1 → 6.4 → 6.5 → 6.6 → 6.7

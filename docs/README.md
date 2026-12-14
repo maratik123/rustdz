@@ -2,7 +2,7 @@
 
 - `plan.md` — goals, structure, status.
 - `conventions.md` — lints, product-code rules, verification.
-- `6-async-parallel.md` — Phase 6: Cargo features, Sans-I/O + cancellation, BlockExecutor, ring buffer, async обёртки.
+- `6-async-parallel.md` — Phase 6: Cargo features, Sans-I/O + cancellation, BlockExecutor, ring buffer, async обёртки. Подпункты: `6.1-cargo-features.md`, `6.2-sans-io-cancellation.md`, `6.3-block-executor.md`, `6.3.1-rayon-executor.md`, `6.4-job-slot-ring-buffer.md`, `6.5-async-wrappers.md`, `6.6-sync-parallel-wrappers.md`, `6.7-verification.md`.
 - `roadmap.md` — phased plan (Phase 1–7).
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
 

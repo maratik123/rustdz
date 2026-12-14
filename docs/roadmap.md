@@ -62,11 +62,14 @@ DoD: все заглушки 1.3 реализованы (или осознанн
 
 ([Phase 6](6-async-parallel.md))
 
-- [ ] Sans-I/O ядро + токен отмены (Error::Cancelled, проверки каждые 128 КБ).
-- [ ] BlockExecutor (SequentialExecutor, RayonExecutor).
-- [ ] Ring Buffer + JobSlot + Drop-отмена.
-- [ ] Async обёртки (futures-io, pin-project-lite) и sync обёртки поверх той же очереди.
-- [ ] Матричная проверка в checks.sh.
+- [ ] 6.1 — Cargo features + checks.sh matrix ([6.1-cargo-features.md](6.1-cargo-features.md))
+- [ ] 6.2 — Sans-I/O + CancelFlag cancellation ([6.2-sans-io-cancellation.md](6.2-sans-io-cancellation.md))
+- [ ] 6.3 — BlockExecutor + SequentialExecutor ([6.3-block-executor.md](6.3-block-executor.md))
+- [ ] 6.3.1 — RayonExecutor ([6.3.1-rayon-executor.md](6.3.1-rayon-executor.md))
+- [ ] 6.4 — JobSlot ring buffer + Drop cancellation ([6.4-job-slot-ring-buffer.md](6.4-job-slot-ring-buffer.md))
+- [ ] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
+- [ ] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
+- [ ] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
 
 DoD: async/parallel фичи работают аддитивно; sync и async обёртки поверх
 одного ядра; никаких блокирующих вызовов в poll_*.

@@ -233,6 +233,7 @@ fn multi_job_compress(
             window_log.cast_unsigned(),
             Some(SUB_CHUNK_SIZE),
             i == n_jobs - 1,
+            i == 0,
             cancel,
         )?;
         out.extend_from_slice(&blocks);
@@ -365,7 +366,6 @@ mod debug_tests {
         std::fs::write("/tmp/opencode/ours.bin", &ours).unwrap();
         std::fs::write("/tmp/opencode/golden.bin", &golden).unwrap();
         println!("ours len: {}, golden len: {}", ours.len(), golden.len());
-        let mut n = 0;
         for i in 0..ours.len().min(golden.len()) {
             if ours[i] != golden[i] {
                 println!("first diff at {}: ours={:02x} golden={:02x}", i, ours[i], golden[i]);
@@ -380,13 +380,12 @@ mod debug_tests {
         println!("overlap_size={}", overlap);
         let job_size = mt_job_size(params.window_log as i32).max(overlap);
         println!("job_size={}", job_size);
-        let _ = n;
         for job_i in 0..2 {
             let offset = job_i * job_size;
             let end = (offset + job_size).min(total);
             let chunk = &data[offset..end];
             let prefix = if job_i == 0 { &[][..] } else { &data[offset-overlap..offset] };
-            let blocks = crate::compress::frame::encode_job_blocks(chunk, prefix, 3, 17, Some(524288), job_i == 1, CancelFlag::NEVER).unwrap();
+            let blocks = encode_job_blocks(chunk, prefix, 3, 17, Some(524288), job_i == 1, job_i == 0, CancelFlag::NEVER).unwrap();
             println!("job {}: chunk.len={} prefix.len={} bytes={}", job_i, chunk.len(), prefix.len(), blocks.len());
         }
     }

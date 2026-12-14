@@ -318,6 +318,13 @@ pub(crate) fn encode_frame_with_window(
     )
 }
 
+/// Number of bytes `write_header` emits for `header` (used for fhSize bookkeeping).
+fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
+    let mut tmp = Vec::new();
+    write_header(header, &mut tmp)?;
+    Ok(tmp.len())
+}
+
 /// Core frame encoding: computes the header, blocks, and content to write.
 fn encode_frame_core(
     data: &[u8],
@@ -328,6 +335,7 @@ fn encode_frame_core(
     cancel: &CancelFlag,
     sub_chunk_size: Option<usize>,
     job_last: bool,
+    job_first: bool,
 ) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -353,70 +361,9 @@ fn encode_frame_core(
     let block_size_max = max_block_size(&params, config_max);
     let window_size = 1u64 << params.window_log;
 
-    // Frame loop (C reference: ZSTD_compress_frameChunk): serial blocks of
-    // at most `optimal_block_size`, accumulating savings to gate pre-splitting.
-    let mut blocks = Vec::new();
-    let mut rest = data;
-    let mut base = 0usize;
-    let mut first_block = true;
-    let mut savings = 0isize;
-    // Match-finding state (tables, repcodes) persists across the blocks of a
-    // frame, as in the C reference's frame-level match state.
-    let mut shared = FrameShared::new();
-    shared.prefix_len = prefix_len;
-    shared.enable_ldm = settings.enable_ldm;
-    let target = settings
-        .target_cblock_size
-        .filter(|&t| t > 0)
-        .map(|t| t as usize);
-    while !rest.is_empty() {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        // Multi-job jobs are encoded in 512 KiB sub-chunks (C reference worker:
-        // 4 * ZSTD_BLOCKSIZE_MAX). Blocks are capped at the end of the current
-        // sub-chunk so a flush block (Last_Block = 0) lands at every boundary,
-        // except at the end of the last job's last sub-chunk.
-        let cap = match sub_chunk_size {
-            Some(s) => rest.len().min(s - (base % s)),
-            None => rest.len(),
-        };
-        let block_size = {
-            let optimal = optimal_block_size(&rest[..cap], block_size_max, params.strategy, savings);
-            target.map_or(optimal, |t| optimal.min(t)).min(cap)
-        };
-        let done = base + block_size;
-        let last_block = done == total && job_last;
-        #[cfg(test)]
-        if std::env::var("MT_DEBUG").is_ok() {
-            eprintln!("  -> block base={} size={} last={} cap={} rest_len={} savings={}", base, block_size, last_block, cap, rest.len(), savings);
-        }
-        let block = encode_block(
-            window,
-            prefix_len + base..prefix_len + base + block_size,
-            last_block,
-            first_block,
-            params,
-            &mut shared,
-            block_size_max,
-        )?;
-        savings += block_size.cast_signed() - block.len().cast_signed();
-        first_block = false;
-        blocks.push(block);
-        rest = &rest[block_size..];
-        base += block_size;
-    }
-    // C reference: an empty frame emits a single last empty raw block
-    // (ZSTD_writeEpilogue).
-    if blocks.is_empty() {
-        blocks.push(encode_raw_block(&[], true));
-    }
-
-    // C reference rule (ZSTD_writeFrameHeader): single-segment requires the
-    // content-size flag AND the window covering the pledged size.
+    // C reference: single-segment frames always encode the content size; the
+    // content size doubles as the window size.
     let single_segment = settings.content_size.is_some() && window_size >= total as u64;
-    // Single-segment frames always encode the content size (it doubles as the
-    // window size); other frames honor the caller-provided `content_size`.
     let content_size = if single_segment {
         Some(total as u64)
     } else {
@@ -433,6 +380,87 @@ fn encode_frame_core(
         content_size,
         dict_id: dict_id_for(settings),
     };
+    // fhSize: the frame header bytes emitted on the first chunk call of the
+    // job (tracked for savings bookkeeping; assembly happens outside).
+    let fh_size = if job_first {
+        (if header_magicbytes(settings) { MAGIC.len() } else { 0 }) + header_buf_len(&header)?
+    } else {
+        0
+    };
+
+    // Frame loop (C reference: ZSTD_compress_frameChunk): serial blocks of
+    // at most `optimal_block_size`, accumulating savings to gate pre-splitting.
+    // In MT mode the loop is run per 524288-byte sub-chunk (C worker:
+    // `chunkSize`), fixing `savings = consumedSrcSize - producedCSize` at
+    // each sub-chunk start and flushing a block at every boundary.
+    let mut blocks = Vec::new();
+    let mut base = 0usize;
+    let mut first_block = true;
+    let mut produced = 0isize;
+    let mut consumed = 0isize;
+    // Match-finding state (tables, repcodes) persists across the blocks of a
+    // job, as in the C reference's frame-level match state.
+    let mut shared = FrameShared::new();
+    shared.prefix_len = prefix_len;
+    shared.enable_ldm = settings.enable_ldm;
+    let target = settings
+        .target_cblock_size
+        .filter(|&t| t > 0)
+        .map(|t| t as usize);
+    let sub_size = sub_chunk_size.unwrap_or(usize::MAX);
+    while base < total {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let sub_end = (base + sub_size).min(total);
+        let is_last_sub = sub_end == total;
+        let mut savings = consumed - produced;
+        let mut sub_start = base;
+        let mut sub_block_bytes = 0isize;
+        while sub_start < sub_end {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let remaining_in_sub = sub_end - sub_start;
+            let optimal = optimal_block_size(
+                &data[sub_start..sub_end], block_size_max, params.strategy, savings,
+            );
+            let block_size = target
+                .map_or(optimal, |t| optimal.min(t))
+                .min(remaining_in_sub);
+            let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
+            #[cfg(test)]
+            if std::env::var("MT_DEBUG").is_ok() {
+                eprintln!("  -> block base={} size={} last={} savings={}", sub_start, block_size, is_last_block, savings);
+            }
+            let block = encode_block(
+                window,
+                prefix_len + sub_start..prefix_len + sub_start + block_size,
+                is_last_block,
+                first_block,
+                params,
+                &mut shared,
+                block_size_max,
+            )?;
+            savings += block_size.cast_signed() - block.len().cast_signed();
+            sub_block_bytes += block.len().cast_signed();
+            first_block = false;
+            blocks.push(block);
+            sub_start += block_size;
+        }
+        consumed += (sub_end - base).cast_signed();
+        let mut sub_produced = sub_block_bytes;
+        if base == 0 && job_first {
+            sub_produced += fh_size.cast_signed();
+        }
+        produced += sub_produced;
+        base = sub_end;
+    }
+    // C reference: an empty frame emits a single last empty raw block
+    // (ZSTD_writeEpilogue).
+    if blocks.is_empty() {
+        blocks.push(encode_raw_block(&[], true));
+    }
 
     Ok((header, blocks))
 }
@@ -477,7 +505,7 @@ pub(crate) fn encode_frame_with_settings(
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
     let (header, blocks) =
-        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true)?;
+        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true, true)?;
     let mut out = vec![0u8; crate::compress_bound(data.len())];
     let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
     out.truncate(n);
@@ -491,6 +519,10 @@ pub(crate) fn encode_frame_with_settings(
 /// `sub_chunk_size` mirrors the C reference worker: each job chunk is encoded
 /// in 512 KiB sub-chunks (4 * ZSTD_BLOCKSIZE_MAX), with a flush block (Last_Block = 0)
 /// at every sub-chunk boundary (and at the end of non-last jobs).
+///
+/// `job_first` selects whether the job is the first job (its first chunk call
+/// writes the frame header, tracked for the savings bookkeeping) or a later
+/// job (header bytes are discarded; no shared state).
 pub(crate) fn encode_job_blocks(
     data: &[u8],
     prefix: &[u8],
@@ -498,6 +530,7 @@ pub(crate) fn encode_job_blocks(
     window_log: u32,
     sub_chunk_size: Option<usize>,
     job_last: bool,
+    job_first: bool,
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
     let settings = FrameSettings {
@@ -512,7 +545,7 @@ pub(crate) fn encode_job_blocks(
         strategy: None,
     };
     let (_header, blocks) = encode_frame_core(
-        data, false, level, window_log, &settings, cancel, sub_chunk_size, job_last,
+        data, false, level, window_log, &settings, cancel, sub_chunk_size, job_last, job_first,
     )?;
     let mut out = Vec::new();
     for block in blocks {
@@ -535,7 +568,7 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     cancel: &CancelFlag,
 ) -> Result<usize, Error> {
     let (header, blocks) =
-        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true)?;
+        encode_frame_core(data, with_checksum, level, window_log, settings, cancel, None, true, true)?;
     assemble_frame(&header, &blocks, settings, data, destination)
 }
 

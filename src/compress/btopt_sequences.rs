@@ -251,7 +251,15 @@ pub(crate) fn btultra2_sequences_frame(
         &mut shared.ldm_state,
         enable_ldm,
     )?;
-    let frame_fresh = shared.state.is_fresh() && ldm_store.is_none() && block_start == 0;
+    // Mirror C ZSTD_compressBlock_btultra2: first block, no ldm, no dictionary,
+    // start of frame (curr == window.dictLimit), and a srcSize large enough to
+    // employ default stats. `curr == dictLimit` ⟺ block_start == 0 && base_shift == 0;
+    // dictLimit == lowLimit ⟺ window_low_limit == 2 (no prefix/load yet).
+    let frame_fresh = shared.state.is_fresh()
+        && ldm_store.is_none()
+        && block_start == 0
+        && shared.finder.base_shift() == 0
+        && shared.window_low_limit == 2;
     if frame_fresh && (block_end - block_start) > PREDEF_THRESHOLD {
         // mirror ZSTD_initStats_ultra: seed the entropy stats with a throwaway
         // pass, keeping the state and the finder, then apply the four window

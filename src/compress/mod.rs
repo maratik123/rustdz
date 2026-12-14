@@ -26,6 +26,7 @@ mod lazy2;
 pub(crate) mod ldm;
 pub(crate) mod match_common;
 pub(crate) mod match_finding;
+mod mt;
 pub(crate) mod params;
 #[cfg(test)]
 mod parity_fixtures;

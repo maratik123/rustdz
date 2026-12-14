@@ -19,7 +19,7 @@ pub(crate) fn fill_deterministic(n: usize) -> Vec<u8> {
 /// Mirrors the generator's shared-RNG behavior: each deterministic fixture
 /// advances the PRNG by one 4 KiB block of 512 u64s, starting from however
 /// many deterministic fixtures ran before it.
-fn fill_deterministic_with(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
+pub(crate) fn fill_deterministic_with(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
     let mut block = [0u8; 4096];
     for i in (0..4096).step_by(8) {
         let v = rng.next_u64();

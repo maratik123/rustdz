@@ -3,13 +3,26 @@
 use std::io::{self, Write};
 
 use crate::cancel::CancelFlag;
+#[cfg(not(feature = "parallel"))]
 use crate::compress::encode_frame_with_settings;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
+#[cfg(feature = "rayon")]
+use crate::parallel::RayonExecutor;
+#[cfg(feature = "parallel")]
+use crate::parallel::{BlockExecutor, SequentialExecutor};
 use crate::parameters::{CParameter, DParameter, FrameFormat, validate_level};
+#[cfg(feature = "parallel")]
+use crate::stream::check_pledged_size;
+#[cfg(feature = "parallel")]
+use crate::stream::sync_parallel::{self, JOB_SIZE, ParallelState};
+#[cfg(not(feature = "parallel"))]
 use crate::stream::{check_pledged_size, content_size_for, frame_settings};
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
+#[cfg(not(feature = "parallel"))]
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
 
 /// Runs the work that a wrapper does when it is dropped.
@@ -49,6 +62,7 @@ macro_rules! do_finish {
 pub struct Encoder<'a, W> {
     writer: W,
     level: i32,
+    #[cfg(not(feature = "parallel"))]
     buffer: Vec<u8>,
     dictionary: Option<DictState<'a>>,
     checksum: bool,
@@ -61,11 +75,16 @@ pub struct Encoder<'a, W> {
     target_cblock_size: Option<u32>,
     strategy: Option<crate::parameters::Strategy>,
     finished: bool,
+    #[cfg(not(feature = "parallel"))]
     pending: Vec<u8>,
+    #[cfg(not(feature = "parallel"))]
     pending_offset: usize,
+    #[cfg(feature = "parallel")]
+    parallel: Option<ParallelState>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
+#[cfg(not(feature = "parallel"))]
 fn reserved_buffer() -> Result<Vec<u8>, Error> {
     let mut buffer: Vec<u8> = Vec::new();
     buffer
@@ -254,11 +273,22 @@ impl<W: Write> Encoder<'static, W> {
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
     pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
-        new_state(
-            writer,
-            level,
-            Some(DictState::RawOwned(dictionary.to_vec())),
-        )
+        #[cfg(feature = "parallel")]
+        {
+            Ok(new_state(
+                writer,
+                level,
+                Some(DictState::RawOwned(dictionary.to_vec())),
+            ))
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            new_state(
+                writer,
+                level,
+                Some(DictState::RawOwned(dictionary.to_vec())),
+            )
+        }
     }
 
     /// Creates a new encoder with a prefix it owns, as single-use dictionary.
@@ -271,14 +301,26 @@ impl<W: Write> Encoder<'static, W> {
         P: std::ops::Deref + Send + Sync + 'static,
         P::Target: AsRef<[u8]>,
     {
-        new_state(
-            writer,
-            level,
-            Some(DictState::RawOwned(prefix.as_ref().to_vec())),
-        )
+        #[cfg(feature = "parallel")]
+        {
+            Ok(new_state(
+                writer,
+                level,
+                Some(DictState::RawOwned(prefix.as_ref().to_vec())),
+            ))
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            new_state(
+                writer,
+                level,
+                Some(DictState::RawOwned(prefix.as_ref().to_vec())),
+            )
+        }
     }
 }
 
+#[cfg(not(feature = "parallel"))]
 fn new_state<W: Write>(
     writer: W,
     level: i32,
@@ -305,12 +347,39 @@ fn new_state<W: Write>(
     })
 }
 
+#[cfg(feature = "parallel")]
+fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>) -> Encoder<'_, W> {
+    let dictionary_bytes = sync_parallel::dict_bytes_and_id(dictionary.clone());
+    Encoder {
+        writer,
+        level,
+        dictionary,
+        parallel: Some(ParallelState::new(
+            Arc::new(SequentialExecutor),
+            Arc::new(CancelFlag::new()),
+            dictionary_bytes,
+        )),
+        checksum: false,
+        window_log: 0,
+        magicbytes: true,
+        pledged_src_size: None,
+        include_contentsize: true,
+        include_dictid: true,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+        finished: false,
+        phantom: std::marker::PhantomData,
+    }
+}
+
 impl<'a, W: Write> Encoder<'a, W> {
     /// Creates a new encoder from a prepared writer.
     pub const fn with_writer(writer: W) -> Self {
         Self {
             writer,
             level: 0,
+            #[cfg(not(feature = "parallel"))]
             buffer: Vec::new(),
             dictionary: None,
             checksum: false,
@@ -323,8 +392,12 @@ impl<'a, W: Write> Encoder<'a, W> {
             target_cblock_size: None,
             strategy: None,
             finished: false,
+            #[cfg(not(feature = "parallel"))]
             pending: Vec::new(),
+            #[cfg(not(feature = "parallel"))]
             pending_offset: 0,
+            #[cfg(feature = "parallel")]
+            parallel: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -342,11 +415,22 @@ impl<'a, W: Write> Encoder<'a, W> {
         'b: 'a,
     {
         validate_level(dictionary.level())?;
-        new_state(
-            writer,
-            dictionary.level(),
-            Some(DictState::Prepared(dictionary)),
-        )
+        #[cfg(feature = "parallel")]
+        {
+            Ok(new_state(
+                writer,
+                dictionary.level(),
+                Some(DictState::Prepared(dictionary)),
+            ))
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            new_state(
+                writer,
+                dictionary.level(),
+                Some(DictState::Prepared(dictionary)),
+            )
+        }
     }
 
     /// Creates a new encoder, using a ref prefix.
@@ -358,11 +442,92 @@ impl<'a, W: Write> Encoder<'a, W> {
     where
         'b: 'a,
     {
-        new_state(
+        #[cfg(feature = "parallel")]
+        {
+            Ok(new_state(
+                writer,
+                level,
+                Some(DictState::RawOwned(ref_prefix.to_vec())),
+            ))
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            new_state(
+                writer,
+                level,
+                Some(DictState::RawOwned(ref_prefix.to_vec())),
+            )
+        }
+    }
+
+    /// Creates a new encoder with a caller-provided executor.
+    ///
+    /// Requires the `parallel` feature. Output is dispatched as chunked frames
+    /// through the shared ring-buffer queue (an executor that returns inline
+    /// is the fast path).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if allocation fails.
+    #[cfg(feature = "parallel")]
+    pub fn with_executor(writer: W, executor: Arc<dyn BlockExecutor>) -> Result<Self, Error> {
+        Ok(Self::build_parallel(
+            writer,
+            0,
+            None,
+            Some(executor),
+            &Arc::new(CancelFlag::new()),
+        ))
+    }
+
+    /// Creates a new encoder using the Rayon thread pool.
+    ///
+    /// Requires the `rayon` feature.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if allocation fails.
+    #[cfg(feature = "rayon")]
+    pub fn with_rayon(writer: W) -> Result<Self, Error> {
+        Ok(Self::build_parallel(
+            writer,
+            0,
+            None,
+            Some(Arc::new(RayonExecutor)),
+            &Arc::new(CancelFlag::new()),
+        ))
+    }
+
+    /// Returns a wrapper around `self` that is intended to finish the stream on drop.
+    ///
+    /// The wrapper finishes the stream (and invokes `finish()`) when it is dropped.
+    #[cfg(feature = "parallel")]
+    fn build_parallel(
+        writer: W,
+        level: i32,
+        dictionary: Option<(Vec<u8>, Option<u32>)>,
+        executor: Option<Arc<dyn BlockExecutor>>,
+        cancel: &Arc<CancelFlag>,
+    ) -> Self {
+        let executor = executor.unwrap_or_else(|| Arc::new(SequentialExecutor));
+        let parallel = ParallelState::new(executor, Arc::clone(cancel), dictionary);
+        Encoder {
             writer,
             level,
-            Some(DictState::RawOwned(ref_prefix.to_vec())),
-        )
+            dictionary: None,
+            checksum: false,
+            window_log: 0,
+            magicbytes: true,
+            pledged_src_size: None,
+            include_contentsize: true,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+            finished: false,
+            parallel: Some(parallel),
+            phantom: std::marker::PhantomData,
+        }
     }
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
@@ -447,7 +612,84 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Returns an error if the stream is already finished, or if the final
     /// frame write fails.
     pub fn do_finish(&mut self) -> Result<(), Error> {
+        #[cfg(feature = "parallel")]
+        return self.do_finish_parallel();
+        #[cfg(not(feature = "parallel"))]
         do_finish!(self)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn do_finish_parallel(&mut self) -> Result<(), Error> {
+        if self.finished {
+            return Ok(());
+        }
+        if self.parallel.is_none() {
+            self.finished = true;
+            return Ok(());
+        }
+        let Some(state) = self.parallel.as_mut() else {
+            return Err(Error::InvalidState);
+        };
+        // Retry of an earlier failed write: resume from the kept offset.
+        if let Some((ref frame, mut offset)) = state.pending_frame {
+            let frame = frame.clone();
+            match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                Ok(()) => {
+                    state.pending_frame = None;
+                    self.finished = true;
+                    return Ok(());
+                }
+                Err(e) => {
+                    state.pending_frame = Some((frame, offset));
+                    return Err(Error::from(e));
+                }
+            }
+        }
+        check_pledged_size(self.pledged_src_size, state.buffered.len())?;
+        // Encode the final chunk even when empty, so an empty stream still
+        // emits a (possibly empty) frame.
+        let chunk = std::mem::take(&mut state.buffered);
+        let total = chunk.len();
+        let settings = sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
+            magicbytes: self.magicbytes,
+            include_contentsize: self.include_contentsize,
+            pledged: self.pledged_src_size,
+            len: total,
+            dictionary_bytes: state.dictionary_bytes.clone(),
+            include_dictid: self.include_dictid,
+            enable_ldm: self.enable_ldm,
+            target_cblock_size: self.target_cblock_size,
+            strategy: self.strategy,
+        });
+        let idx = sync_parallel::dispatch_chunk(
+            &state.queue,
+            &state.cancel,
+            chunk.clone(),
+            self.checksum,
+            self.level,
+            self.window_log,
+            settings,
+        );
+        state.dispatched.push(idx);
+        match sync_parallel::drain_ready(
+            &state.queue,
+            &mut state.dispatched,
+            &mut self.writer,
+            &mut state.pending_frame,
+        ) {
+            Ok(()) => {
+                self.finished = true;
+                Ok(())
+            }
+            Err(e) => {
+                if state.pending_frame.is_none() {
+                    // Worker failed to encode: the chunk was never encoded,
+                    // so restore the source bytes.
+                    state.buffered = chunk;
+                }
+                Err(Error::from(e))
+            }
+        }
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -614,57 +856,201 @@ impl<'a, W: Write> Encoder<'a, W> {
 
 impl<W: Write> Write for Encoder<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.finished {
-            return Err(Error::InvalidState.into());
+        #[cfg(feature = "parallel")]
+        {
+            if self.finished {
+                return Err(Error::InvalidState.into());
+            }
+            if self.parallel.is_none() {
+                let bytes = sync_parallel::dict_bytes_and_id(self.dictionary.clone());
+                self.parallel = Some(ParallelState::new(
+                    Arc::new(SequentialExecutor),
+                    Arc::new(CancelFlag::new()),
+                    bytes,
+                ));
+            }
+            let Some(state) = self.parallel.as_mut() else {
+                return Err(io::Error::other("encoder internal state missing"));
+            };
+            if state.pending_frame.is_some() {
+                return Err(io::Error::other("encoder is finished"));
+            }
+            let mut consumed = 0usize;
+            let mut buf = buf;
+            while !buf.is_empty() {
+                let room = JOB_SIZE - state.buffered.len();
+                if buf.len() <= room {
+                    state.buffered.extend_from_slice(buf);
+                    consumed += buf.len();
+                    return Ok(consumed);
+                }
+                state.buffered.extend_from_slice(&buf[..room]);
+                consumed += room;
+                buf = &buf[room..];
+                let chunk = std::mem::take(&mut state.buffered);
+                let len = chunk.len();
+                let settings =
+                    sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
+                        magicbytes: self.magicbytes,
+                        include_contentsize: self.include_contentsize,
+                        pledged: self.pledged_src_size,
+                        len,
+                        dictionary_bytes: state.dictionary_bytes.clone(),
+                        include_dictid: self.include_dictid,
+                        enable_ldm: self.enable_ldm,
+                        target_cblock_size: self.target_cblock_size,
+                        strategy: self.strategy,
+                    });
+                let idx = sync_parallel::dispatch_chunk(
+                    &state.queue,
+                    &state.cancel,
+                    chunk.clone(),
+                    self.checksum,
+                    self.level,
+                    self.window_log,
+                    settings,
+                );
+                state.dispatched.push(idx);
+                if let Err(e) = sync_parallel::drain_ready(
+                    &state.queue,
+                    &mut state.dispatched,
+                    &mut self.writer,
+                    &mut state.pending_frame,
+                ) {
+                    if state.pending_frame.is_none() {
+                        // Worker failed to encode: the chunk was never encoded.
+                        state.buffered = chunk;
+                    }
+                    return Err(e);
+                }
+            }
+            Ok(consumed)
         }
-        if !self.pending.is_empty() {
-            return Err(io::Error::other("encoder is finished"));
+        #[cfg(not(feature = "parallel"))]
+        {
+            if self.finished {
+                return Err(Error::InvalidState.into());
+            }
+            if !self.pending.is_empty() {
+                return Err(io::Error::other("encoder is finished"));
+            }
+            self.buffer.extend_from_slice(buf);
+            Ok(buf.len())
         }
-        self.buffer.extend_from_slice(buf);
-        Ok(buf.len())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "parallel/non-parallel branches in one impl; splitting would duplicate the retry protocol"
+    )]
     fn flush(&mut self) -> io::Result<()> {
         if self.finished {
             return Err(Error::InvalidState.into());
         }
-        if self.pending.is_empty() {
-            let data = std::mem::take(&mut self.buffer);
-            check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
-            let content_size =
-                content_size_for(self.include_contentsize, self.pledged_src_size, data.len());
-            self.pending = encode_frame_with_settings(
-                &data,
+        #[cfg(feature = "parallel")]
+        {
+            if self.parallel.is_none() {
+                return Ok(());
+            }
+            let Some(state) = self.parallel.as_mut() else {
+                return Err(io::Error::other("encoder internal state missing"));
+            };
+            // Retry of an earlier failed write: resume from the kept offset.
+            if let Some((ref frame, mut offset)) = state.pending_frame {
+                let frame = frame.clone();
+                match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                    Ok(()) => {
+                        state.pending_frame = None;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        state.pending_frame = Some((frame, offset));
+                        return Err(e);
+                    }
+                }
+            }
+            check_pledged_size(self.pledged_src_size, state.buffered.len())
+                .map_err(io::Error::from)?;
+            // Encode the remainder (even when empty) and drain it.
+            let chunk = std::mem::take(&mut state.buffered);
+            let len = chunk.len();
+            let settings = sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
+                magicbytes: self.magicbytes,
+                include_contentsize: self.include_contentsize,
+                pledged: self.pledged_src_size,
+                len,
+                dictionary_bytes: state.dictionary_bytes.clone(),
+                include_dictid: self.include_dictid,
+                enable_ldm: self.enable_ldm,
+                target_cblock_size: self.target_cblock_size,
+                strategy: self.strategy,
+            });
+            let idx = sync_parallel::dispatch_chunk(
+                &state.queue,
+                &state.cancel,
+                chunk.clone(),
                 self.checksum,
                 self.level,
                 self.window_log,
-                &frame_settings(
-                    self.magicbytes,
-                    content_size,
-                    self.dictionary.clone(),
-                    self.include_dictid,
-                    self.enable_ldm,
-                    self.target_cblock_size,
-                    self.strategy,
-                ),
-                CancelFlag::NEVER,
-            )
-            .map_err(io::Error::from)?;
-            self.pending_offset = 0;
-        }
-        while self.pending_offset < self.pending.len() {
-            let n = self.writer.write(&self.pending[self.pending_offset..])?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "writer returned zero bytes",
-                ));
+                settings,
+            );
+            state.dispatched.push(idx);
+            match sync_parallel::drain_ready(
+                &state.queue,
+                &mut state.dispatched,
+                &mut self.writer,
+                &mut state.pending_frame,
+            ) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    if state.pending_frame.is_none() {
+                        // Worker failed to encode: the chunk was never encoded.
+                        state.buffered = chunk;
+                    }
+                    Err(e)
+                }
             }
-            self.pending_offset += n;
         }
-        self.pending.clear();
-        self.pending_offset = 0;
-        Ok(())
+        #[cfg(not(feature = "parallel"))]
+        {
+            if self.pending.is_empty() {
+                let data = std::mem::take(&mut self.buffer);
+                check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
+                let content_size =
+                    content_size_for(self.include_contentsize, self.pledged_src_size, data.len());
+                self.pending = encode_frame_with_settings(
+                    &data,
+                    self.checksum,
+                    self.level,
+                    self.window_log,
+                    &frame_settings(
+                        self.magicbytes,
+                        content_size,
+                        self.dictionary.clone(),
+                        self.include_dictid,
+                        self.enable_ldm,
+                        self.target_cblock_size,
+                        self.strategy,
+                    ),
+                    CancelFlag::NEVER,
+                )
+                .map_err(io::Error::from)?;
+                self.pending_offset = 0;
+            }
+            while self.pending_offset < self.pending.len() {
+                let n = self.writer.write(&self.pending[self.pending_offset..])?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "writer returned zero bytes",
+                    ));
+                }
+                self.pending_offset += n;
+            }
+            self.pending.clear();
+            self.pending_offset = 0;
+            Ok(())
+        }
     }
 }
 
@@ -916,7 +1302,7 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
-    use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
+    use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};
     use crate::parameters::{CParameter, DParameter, FrameFormat};
 
     fn encode_frame(data: &[u8]) -> Vec<u8> {
@@ -1775,6 +2161,7 @@ mod tests {
                 enable_ldm: None,
                 target_cblock_size: None,
                 strategy: None,
+                dict_id: None,
             },
             CancelFlag::NEVER,
         )

@@ -871,6 +871,7 @@ mod magicless_tests {
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
+            dict_id: None,
         };
         let frame =
             encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();

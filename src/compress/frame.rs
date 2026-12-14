@@ -220,6 +220,9 @@ pub(crate) struct FrameSettings<'a> {
     pub content_size: Option<u64>,
     /// Dictionary state for this frame.
     pub dictionary: Option<DictState<'a>>,
+    /// Explicit dictionary ID to emit in the header. Set when the caller
+    /// carries the prepared-dictionary ID across a `'static` dispatch closure.
+    pub dict_id: Option<u32>,
     /// Raw `maxBlockSize` config value; 0 selects the C reference default
     /// (`ZSTD_resolveMaxBlockSize`).
     pub block_size_max: usize,
@@ -276,6 +279,9 @@ const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<u32> {
     if !settings.include_dictid {
         return None;
     }
+    if let Some(id) = settings.dict_id {
+        return Some(id);
+    }
     match &settings.dictionary {
         Some(DictState::Prepared(d)) if d.full_magic() => Some(d.dict_id()),
         Some(DictState::DecoderPrepared(d)) if d.full_magic() => Some(d.dict_id()),
@@ -305,6 +311,7 @@ pub(crate) fn encode_frame_with_window(
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         },
         cancel,
@@ -500,6 +507,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let frame =
@@ -573,6 +581,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let data = b"hello world";
@@ -729,6 +738,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let result = encode_frame_with_settings(&data, false, 3, 0, &settings, &flag);
@@ -749,6 +759,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let frame =
@@ -773,6 +784,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: Some(1024),
+            dict_id: None,
             strategy: None,
         };
         let frame =
@@ -847,6 +859,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let frame =
@@ -881,6 +894,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let frame =
@@ -901,6 +915,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let frame =
@@ -921,6 +936,7 @@ mod tests {
             include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
+            dict_id: None,
             strategy: None,
         };
         let frame =

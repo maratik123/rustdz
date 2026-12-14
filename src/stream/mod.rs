@@ -43,6 +43,7 @@ pub(crate) const fn frame_settings(
         magicbytes: Some(magicbytes),
         content_size,
         dictionary,
+        dict_id: None,
         include_dictid,
         enable_ldm,
         target_cblock_size,
@@ -53,6 +54,8 @@ pub(crate) const fn frame_settings(
 #[cfg(feature = "async")]
 pub mod async_io;
 pub mod read;
+#[cfg(feature = "parallel")]
+pub(crate) mod sync_parallel;
 pub mod write;
 
 pub mod functions;

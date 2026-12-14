@@ -1,0 +1,224 @@
+//! Parallel-path machinery for the sync `Encoder<W: std::io::Write>` (Phase 6.6).
+//!
+//! The sync wrapper keeps the existing `Encoder` signature — this module owns
+//! the ring-buffer-backed chunking that runs internally when the `parallel`
+//! feature is enabled. Output is a concatenation of per-chunk frames (same
+//! chunking strategy as the async wrapper). The default executor
+//! (`SequentialExecutor`) completes jobs inline, so the fast path behaves like
+//! the single-thread path (no parking).
+
+use std::io::{self, Write};
+use std::sync::Arc;
+
+use crate::cancel::CancelFlag;
+use crate::compress::{FrameSettings, encode_frame_with_settings};
+use crate::dict::DictState;
+use crate::parallel::queue::RingBuffer;
+use crate::stream::{content_size_for, frame_settings};
+
+/// Input bytes dispatched per job.
+pub(crate) const JOB_SIZE: usize = 128 * 1024;
+
+/// Dictionary snapshot taken at construction time: owned bytes so job
+/// closures can be `'static`/`Send` even when the encoder borrows the
+/// dictionary (`with_ref_prefix` / `with_prepared_dictionary`). Returns the
+/// `(bytes, dict_id)` pair the frame should emit.
+pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Vec<u8>, Option<u32>)> {
+    let d = dict?;
+    Some(match d {
+        DictState::RawBorrowed(s) => (s.to_vec(), None),
+        DictState::RawOwned(v) => (v, None),
+        DictState::Prepared(p) => (p.bytes().to_vec(), Some(p.dict_id())),
+        DictState::DecoderPrepared(_) => {
+            unreachable!("sync Encoder cannot hold a DecoderPrepared dictionary")
+        }
+    })
+}
+
+/// Everything needed to build frame settings for a chunk dispatched through
+/// the queue. Carried in a struct so the helper stays under the argument limit.
+pub(crate) struct OwnedFrameInput {
+    pub magicbytes: bool,
+    pub include_contentsize: bool,
+    pub pledged: Option<u64>,
+    pub len: usize,
+    pub dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+    pub include_dictid: bool,
+    pub enable_ldm: Option<bool>,
+    pub target_cblock_size: Option<u32>,
+    pub strategy: Option<crate::parameters::Strategy>,
+}
+
+/// Builds `FrameSettings<'static>` for a chunk: the dictionary is cloned into
+/// an owned `DictState` so the dispatched closure can be `'static`.
+pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'static> {
+    let (bytes, dict_id) = input.dictionary_bytes.clone().unwrap_or_default();
+    let mut settings = frame_settings(
+        input.magicbytes,
+        content_size_for(input.include_contentsize, input.pledged, input.len),
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(DictState::RawOwned(bytes))
+        },
+        input.include_dictid,
+        input.enable_ldm,
+        input.target_cblock_size,
+        input.strategy,
+    );
+    settings.dict_id = dict_id;
+    settings
+}
+
+/// Shared state for the parallel path: the ring queue plus the bookkeeping
+/// for dispatched slots.
+pub(crate) struct ParallelState {
+    pub(crate) queue: RingBuffer,
+    pub(crate) cancel: Arc<CancelFlag>,
+    pub(crate) dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+    pub(crate) dispatched: Vec<usize>,
+    pub(crate) buffered: Vec<u8>,
+    /// Frame bytes + write offset when a write failed mid-frame. A retry must
+    /// continue from the kept offset instead of re-writing the frame (mirrors
+    /// the non-parallel `pending`/`pending_offset` guard).
+    pub(crate) pending_frame: Option<(Vec<u8>, usize)>,
+}
+
+impl ParallelState {
+    pub(crate) fn new(
+        executor: Arc<dyn crate::parallel::BlockExecutor>,
+        cancel: Arc<CancelFlag>,
+        dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+    ) -> Self {
+        Self {
+            queue: RingBuffer::with_cancel_flag(executor, Arc::clone(&cancel)),
+            cancel,
+            dictionary_bytes,
+            dispatched: Vec::new(),
+            buffered: Vec::new(),
+            pending_frame: None,
+        }
+    }
+}
+
+/// Dispatch `chunk` through the ring buffer on a claimed slot; returns the slot
+/// index (caller pushes it to `dispatched`). Blocks until a free slot is
+/// claimed — the fast path (`SequentialExecutor`) claims inline.
+pub(crate) fn dispatch_chunk(
+    queue: &RingBuffer,
+    cancel: &Arc<CancelFlag>,
+    chunk: Vec<u8>,
+    checksum: bool,
+    level: i32,
+    window_log: u32,
+    settings: FrameSettings<'static>,
+) -> usize {
+    let idx = queue.wait_free_slot_sync();
+    let cancel = Arc::clone(cancel);
+    queue.dispatch(idx, move || {
+        encode_frame_with_settings(&chunk, checksum, level, window_log, &settings, &cancel)
+    });
+    idx
+}
+
+/// Write `frame` (from `offset`) into `writer`; on error, return the error and
+/// keep the offset so a retry continues from the written point.
+pub(crate) fn write_frame<W: Write>(
+    writer: &mut W,
+    frame: &[u8],
+    offset: &mut usize,
+) -> io::Result<()> {
+    while *offset < frame.len() {
+        let n = writer.write(&frame[*offset..])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "writer returned zero bytes",
+            ));
+        }
+        *offset += n;
+    }
+    Ok(())
+}
+
+/// Drain all dispatched slots (oldest first) into the inner writer, releasing
+/// each slot afterwards. Blocks on the first dispatched slot until it is
+/// READY — the fast path is inline. On a mid-frame write failure the frame
+/// and the write offset are kept in `pending_frame` so the caller can retry
+/// the same frame; on a worker failure the frame is lost (`pending_frame` is
+/// cleared) and the caller restores the source bytes instead.
+pub(crate) fn drain_ready<W: Write>(
+    queue: &RingBuffer,
+    dispatched: &mut Vec<usize>,
+    writer: &mut W,
+    pending_frame: &mut Option<(Vec<u8>, usize)>,
+) -> io::Result<()> {
+    while let Some(&idx) = dispatched.first() {
+        let frame = match queue.wait_ready_sync(idx) {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                queue.release_slot(idx);
+                dispatched.retain(|i| *i != idx);
+                *pending_frame = None;
+                return Err(e.into());
+            }
+        };
+        let mut offset = 0usize;
+        let write_result = write_frame(writer, &frame, &mut offset);
+        queue.release_slot(idx);
+        dispatched.retain(|i| *i != idx);
+        match write_result {
+            Ok(()) => {
+                *pending_frame = None;
+            }
+            Err(_) => {
+                *pending_frame = Some((frame, offset));
+                return write_result;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parallel::SequentialExecutor;
+
+    #[test]
+    fn dict_bytes_and_id_clones_borrowed_and_owned() {
+        let raw = &[1u8, 2, 3];
+        assert_eq!(
+            dict_bytes_and_id(Some(DictState::RawBorrowed(raw))),
+            Some((vec![1u8, 2, 3], None))
+        );
+        assert_eq!(
+            dict_bytes_and_id(Some(DictState::RawOwned(vec![9u8]))),
+            Some((vec![9u8], None))
+        );
+        assert_eq!(dict_bytes_and_id(None), None);
+    }
+
+    #[test]
+    fn parallel_state_drop_cancels_flag() {
+        let flag = Arc::new(CancelFlag::new());
+        let state = ParallelState::new(Arc::new(SequentialExecutor), Arc::clone(&flag), None);
+        assert!(!flag.is_cancelled());
+        drop(state);
+        assert!(flag.is_cancelled());
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn parallel_state_drop_cancels_flag_with_rayon_executor() {
+        let flag = Arc::new(CancelFlag::new());
+        let state = ParallelState::new(
+            Arc::new(crate::parallel::RayonExecutor),
+            Arc::clone(&flag),
+            None,
+        );
+        assert!(!flag.is_cancelled());
+        drop(state);
+        assert!(flag.is_cancelled());
+    }
+}

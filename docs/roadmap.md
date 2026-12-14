@@ -68,7 +68,7 @@ DoD: все заглушки 1.3 реализованы (или осознанн
 - [x] 6.3.1 — RayonExecutor ([6.3.1-rayon-executor.md](6.3.1-rayon-executor.md))
 - [x] 6.4 — JobSlot ring buffer + Drop cancellation ([6.4-job-slot-ring-buffer.md](6.4-job-slot-ring-buffer.md))
 - [x] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
-- [ ] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
+- [x] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
 - [ ] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
 
 DoD: async/parallel фичи работают аддитивно; sync и async обёртки поверх

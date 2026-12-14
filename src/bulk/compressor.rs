@@ -219,6 +219,7 @@ impl<'a> Compressor<'a> {
                 None
             },
             dictionary,
+            dict_id: None,
             include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,

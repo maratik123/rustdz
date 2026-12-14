@@ -50,6 +50,8 @@ pub(crate) const fn frame_settings(
     }
 }
 
+#[cfg(feature = "async")]
+pub mod async_io;
 pub mod read;
 pub mod write;
 

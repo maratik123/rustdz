@@ -56,6 +56,9 @@ pub mod stream;
 
 pub use self::cancel::CancelFlag;
 pub use self::error::Error;
+#[cfg(feature = "async")]
+pub use self::stream::async_io::{AsyncDecoder, AsyncEncoder};
+
 pub use self::stream::{
     Decoder, Encoder, compress_file, compress_file_into, compress_sized, compress_sized_into,
     copy_decode, copy_encode, decode_all, decompressed_size, encode_all,

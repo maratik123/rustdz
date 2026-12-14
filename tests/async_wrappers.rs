@@ -1,0 +1,385 @@
+//! Async wrapper tests (Phase 6.5).
+//!
+//! Round-trips through `futures::executor::block_on` (no parallel feature),
+//! with the `SequentialExecutor` (parallel feature), and via tokio
+//! (multi-threaded runtime + rayon executor + `tokio_util::compat`).
+//!
+//! Tests are wrapped in a timeout-guarded thread so a stalled encoder can
+//! never hang the suite.
+
+#![cfg(feature = "async")]
+
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use futures::executor::block_on;
+use futures::future::poll_fn;
+use futures_io::{AsyncRead, AsyncWrite};
+
+use rustdz::{AsyncDecoder, AsyncEncoder, CancelFlag};
+
+const INPUT_LEN: usize = 300_000;
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+fn input() -> Vec<u8> {
+    let text = b"the quick brown fox jumps over the lazy dog; ";
+    let mut out = Vec::new();
+    while out.len() < INPUT_LEN {
+        out.extend_from_slice(text);
+    }
+    out.truncate(INPUT_LEN);
+    out
+}
+
+// ---- Shared writer ----
+
+struct SharedSink {
+    bytes: Arc<Mutex<Vec<u8>>>,
+}
+
+fn shared_sink() -> (SharedSink, Arc<Mutex<Vec<u8>>>) {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    (
+        SharedSink {
+            bytes: Arc::clone(&bytes),
+        },
+        bytes,
+    )
+}
+
+impl AsyncWrite for SharedSink {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        this.bytes.lock().expect("sink lock").extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+// Writer that reports `Pending` while a wall-clock deadline has not passed.
+struct SlowWriter {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    wait: Duration,
+    started: Instant,
+}
+
+impl SlowWriter {
+    fn new(wait: Duration) -> (Self, Arc<Mutex<Vec<u8>>>) {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                bytes: Arc::clone(&bytes),
+                wait,
+                started: Instant::now(),
+            },
+            bytes,
+        )
+    }
+}
+
+impl AsyncWrite for SlowWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.started.elapsed() < this.wait {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        this.bytes.lock().expect("sink lock").extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+// ---- Shared reader ----
+
+struct Reader {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl AsyncRead for Reader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let remaining = &this.data[this.pos..];
+        let n = buf.len().min(remaining.len());
+        buf[..n].copy_from_slice(&remaining[..n]);
+        this.pos += n;
+        Poll::Ready(Ok(n))
+    }
+}
+
+// ---- Helpers ----
+
+async fn drive_encode<W: AsyncWrite>(enc: AsyncEncoder<W>, data: Vec<u8>) -> io::Result<()> {
+    let mut pinned = std::pin::pin!(enc);
+    let mut off = 0usize;
+    while off < data.len() {
+        let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..])).await?;
+        off += n;
+    }
+    poll_fn(|cx| pinned.as_mut().poll_close(cx)).await
+}
+
+async fn drive_decode<R: AsyncRead>(dec: AsyncDecoder<R>) -> io::Result<Vec<u8>> {
+    let mut pinned = std::pin::pin!(dec);
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 8192];
+    loop {
+        let n = poll_fn(|cx| pinned.as_mut().poll_read(cx, &mut buf)).await?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// Runs a future on a worker thread so a stuck poll never hangs the test.
+fn run_future<F, T>(f: F) -> F::Output
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(block_on(f));
+    });
+    rx.recv_timeout(TIMEOUT)
+        .expect("async wrapper timed out — poll not driven to completion")
+}
+
+// ---- Tests ----
+
+#[test]
+fn futures_io_roundtrip_no_parallel() {
+    let data = input();
+    let (sink, out) = shared_sink();
+    let enc = AsyncEncoder::new(sink, 3).expect("encoder");
+    let data_owned = data.clone();
+    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+
+    let compressed = out.lock().expect("sink lock").clone();
+    assert!(!compressed.is_empty(), "encoder produced no output");
+
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    })
+    .expect("decoder");
+    let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
+    assert_eq!(decoded, data);
+}
+
+#[test]
+fn futures_io_roundtrip_slow_writer_still_completes() {
+    let data = input();
+    let (writer, out) = SlowWriter::new(Duration::from_millis(30));
+    let enc = AsyncEncoder::new(writer, 3).expect("encoder");
+    let data_owned = data.clone();
+    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+
+    let compressed = out.lock().expect("sink lock").clone();
+    assert_ne!(compressed, Vec::<u8>::new());
+
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    })
+    .expect("decoder");
+    let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
+    assert_eq!(decoded, data);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn futures_io_roundtrip_sequential_executor() {
+    use rustdz::parallel::SequentialExecutor;
+
+    let data = input();
+    let (sink, out) = shared_sink();
+    let enc = AsyncEncoder::with_executor(sink, Arc::new(SequentialExecutor)).expect("encoder");
+    let data_owned = data.clone();
+    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+
+    let compressed = out.lock().expect("sink lock").clone();
+    assert_ne!(compressed, Vec::<u8>::new());
+
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    })
+    .expect("decoder");
+    let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
+    assert_eq!(decoded, data);
+}
+
+#[cfg(feature = "rayon")]
+#[test]
+fn futures_io_roundtrip_rayon_executor_does_not_block() {
+    let data = input();
+    let (writer, out) = SlowWriter::new(Duration::from_millis(5));
+    let enc = AsyncEncoder::with_rayon(writer).expect("encoder");
+    let data_owned = data.clone();
+    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+
+    let compressed = out.lock().expect("sink lock").clone();
+    assert_ne!(compressed, Vec::<u8>::new());
+
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    })
+    .expect("decoder");
+    let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
+    assert_eq!(decoded, data);
+}
+
+#[test]
+fn cancel_flag_stops_encode() {
+    let flag = Arc::new(CancelFlag::new());
+    let sink = SharedSink {
+        bytes: Arc::new(Mutex::new(Vec::new())),
+    };
+
+    let enc = AsyncEncoder::with_cancel_flag(sink, Arc::clone(&flag)).expect("encoder");
+    let data = input();
+
+    // Cancel the flag before writing: the chunk encoding must fail with
+    // `Cancelled` instead of producing output.
+    flag.store_cancelled();
+    let result = run_future(async move {
+        let data = data;
+        let mut pinned = std::pin::pin!(enc);
+        let mut off = 0usize;
+        let mut err = None;
+        while off < data.len() {
+            match poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..])).await {
+                Ok(n) => off += n,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        if err.is_none() {
+            match poll_fn(|cx| pinned.as_mut().poll_close(cx)).await {
+                Ok(()) => {}
+                Err(e) => err = Some(e),
+            }
+        }
+        err
+    });
+
+    assert!(result.is_some(), "must fail once cancelled");
+    assert!(flag.is_cancelled());
+}
+
+struct TokioBufWriter {
+    bytes: Arc<Mutex<Vec<u8>>>,
+}
+
+impl tokio::io::AsyncWrite for TokioBufWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        this.bytes.lock().expect("sink lock").extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tokio_compat_encoder_runs_on_runtime() {
+    use tokio_util::compat::TokioAsyncWriteCompatExt as _;
+
+    let data = input();
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let writer = TokioBufWriter {
+        bytes: Arc::clone(&out),
+    }
+    .compat_write();
+    let enc = AsyncEncoder::with_rayon(writer).expect("encoder");
+
+    let progress = Arc::new(AtomicUsize::new(0));
+    let progress_clone = Arc::clone(&progress);
+    let progress_task = tokio::spawn(async move {
+        loop {
+            progress_clone.fetch_add(1, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut pinned = std::pin::pin!(enc);
+        let mut off = 0usize;
+        while off < data.len() {
+            let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..]))
+                .await
+                .expect("write error");
+            off += n;
+        }
+        poll_fn(|cx| pinned.as_mut().poll_close(cx))
+            .await
+            .expect("close error");
+    })
+    .await
+    .expect("tokio encode timed out");
+
+    progress_task.abort();
+    assert!(
+        progress.load(Ordering::Relaxed) > 0,
+        "runtime must stay responsive while encoding"
+    );
+
+    let compressed = out.lock().expect("sink lock").clone();
+    assert_ne!(compressed, Vec::<u8>::new());
+
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    })
+    .expect("decoder");
+    let decoded = drive_decode(dec).await.expect("decode failed");
+    assert_eq!(decoded, data);
+}

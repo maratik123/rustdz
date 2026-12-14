@@ -77,7 +77,10 @@ atomic-waker = { version = "1.1", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
 partial-io = "0.5"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 rand_core = "0.10"
 rand_xoshiro = "0.8"
 sha2 = "0.11"

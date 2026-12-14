@@ -62,7 +62,7 @@ DoD: все заглушки 1.3 реализованы (или осознанн
 
 ([Phase 6](6-async-parallel.md))
 
-- [ ] 6.1 — Cargo features + checks.sh matrix ([6.1-cargo-features.md](6.1-cargo-features.md))
+- [x] 6.1 — Cargo features + checks.sh matrix ([6.1-cargo-features.md](6.1-cargo-features.md))
 - [ ] 6.2 — Sans-I/O + CancelFlag cancellation ([6.2-sans-io-cancellation.md](6.2-sans-io-cancellation.md))
 - [ ] 6.3 — BlockExecutor + SequentialExecutor ([6.3-block-executor.md](6.3-block-executor.md))
 - [ ] 6.3.1 — RayonExecutor ([6.3.1-rayon-executor.md](6.3.1-rayon-executor.md))

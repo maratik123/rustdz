@@ -61,9 +61,20 @@ option_if_let_else = "allow"
 significant_drop_tightening = "allow"
 redundant_pub_crate = "allow"
 
+[features]
+default = ["std"]
+std = []
+async = ["std", "dep:futures-io", "dep:pin-project-lite"]
+parallel = ["std", "dep:atomic-waker"]
+rayon = ["parallel", "dep:rayon"]
+
 [dependencies]
 thiserror = "2"
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
+futures-io = { version = "0.3", optional = true }
+pin-project-lite = { version = "0.2", optional = true }
+atomic-waker = { version = "1.1", optional = true }
+rayon = { version = "1.10", optional = true }
 
 [dev-dependencies]
 partial-io = "0.5"
@@ -79,3 +90,7 @@ opt-level = 2
 [profile.dev]
 split-debuginfo = "unpacked" # faster debug builds on mac
 opt-level = 1                # Make debug builds run faster
+
+[package.metadata.cargo-machete]
+# Optional deps for Phase 6 subtasks; not yet referenced in code.
+ignored = ["atomic-waker", "futures-io", "pin-project-lite", "rayon"]

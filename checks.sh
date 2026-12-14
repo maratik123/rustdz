@@ -9,6 +9,16 @@ cargo test --quiet --workspace --all-targets --all-features
 cargo test --quiet --workspace --doc
 cargo test --target i686-unknown-linux-gnu --quiet --workspace --all-targets --all-features
 cargo test --target i686-unknown-linux-gnu --quiet --workspace --doc
+
+# Feature matrix: each combination must compile and pass tests.
+cargo check --quiet --no-default-features
+cargo test --quiet --features std
+cargo test --quiet --features async
+cargo test --quiet --features parallel
+cargo test --quiet --features "parallel rayon"
+cargo test --quiet --features "async parallel"
+cargo test --quiet --features "async parallel rayon"
+
 cargo audit
 cargo outdated
 cargo machete

@@ -8,6 +8,7 @@
 //! encoded in a loop that tracks savings, and a checksum is written at the end
 //! of the frame when enabled.
 
+use crate::cancel::CancelFlag;
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
@@ -206,7 +207,7 @@ pub(crate) fn optimal_block_size(
 /// Returns an error if the level is outside the accepted range, or if block
 /// building or header/checksum writing fails.
 pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<u8>, Error> {
-    encode_frame_with_window(data, with_checksum, level, 0)
+    encode_frame_with_window(data, with_checksum, level, 0, CancelFlag::NEVER)
 }
 
 /// Additional frame-level options beyond level/checksum/window.
@@ -289,6 +290,7 @@ pub(crate) fn encode_frame_with_window(
     with_checksum: bool,
     level: i32,
     window_log: u32,
+    cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
     encode_frame_with_settings(
         data,
@@ -305,6 +307,7 @@ pub(crate) fn encode_frame_with_window(
             target_cblock_size: None,
             strategy: None,
         },
+        cancel,
     )
 }
 
@@ -315,7 +318,11 @@ fn encode_frame_core(
     level: i32,
     window_log: u32,
     settings: &FrameSettings<'_>,
+    cancel: &CancelFlag,
 ) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     let mut params = params_for_level_with_window(level, data.len(), window_log)?;
     if let Some(strategy) = settings.strategy {
         params.strategy = strategy;
@@ -354,6 +361,9 @@ fn encode_frame_core(
         .filter(|&t| t > 0)
         .map(|t| t as usize);
     while !rest.is_empty() {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let block_size = {
             let optimal = optimal_block_size(rest, block_size_max, params.strategy, savings);
             target.map_or(optimal, |t| optimal.min(t)).min(rest.len())
@@ -442,8 +452,10 @@ pub(crate) fn encode_frame_with_settings(
     level: i32,
     window_log: u32,
     settings: &FrameSettings<'_>,
+    cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
-    let (header, blocks) = encode_frame_core(data, with_checksum, level, window_log, settings)?;
+    let (header, blocks) =
+        encode_frame_core(data, with_checksum, level, window_log, settings, cancel)?;
     let mut out = vec![0u8; crate::compress_bound(data.len())];
     let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
     out.truncate(n);
@@ -461,8 +473,10 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     window_log: u32,
     settings: &FrameSettings<'_>,
     destination: &mut C,
+    cancel: &CancelFlag,
 ) -> Result<usize, Error> {
-    let (header, blocks) = encode_frame_core(data, with_checksum, level, window_log, settings)?;
+    let (header, blocks) =
+        encode_frame_core(data, with_checksum, level, window_log, settings, cancel)?;
     assemble_frame(&header, &blocks, settings, data, destination)
 }
 
@@ -488,7 +502,8 @@ mod tests {
             target_cblock_size: None,
             strategy: None,
         };
-        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         assert!(
             !frame.starts_with(&MAGIC),
             "magicless frame must not start with the 4-byte magic"
@@ -504,7 +519,9 @@ mod tests {
             magicbytes: Some(true),
             ..settings.clone()
         };
-        let magic_frame = encode_frame_with_settings(data, false, 3, 0, &magic_settings).unwrap();
+        let magic_frame =
+            encode_frame_with_settings(data, false, 3, 0, &magic_settings, CancelFlag::NEVER)
+                .unwrap();
         assert_eq!(frame.len() + MAGIC.len(), magic_frame.len());
         assert!(magic_frame.starts_with(&MAGIC));
         // Round-trip is not supported here: the decompress core requires magic
@@ -515,7 +532,8 @@ mod tests {
     fn single_segment_empty_frame_roundtrip() {
         let frame = encode_frame(&[], false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, []);
     }
 
@@ -524,7 +542,8 @@ mod tests {
         let data = b"hello world";
         let frame = encode_frame(data, true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -532,7 +551,8 @@ mod tests {
     fn single_segment_empty_frame_with_checksum() {
         let frame = encode_frame(&[], true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, []);
     }
 
@@ -556,26 +576,46 @@ mod tests {
             strategy: None,
         };
         let data = b"hello world";
-        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x1234_5678));
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, Some(0x1234_5678), None, None, None).unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            Some(0x1234_5678),
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
+        )
+        .unwrap();
         assert_eq!(out, data);
 
         let mut out2 = Vec::new();
         assert_matches!(
-            decompress_frame_with_dict(&frame, &mut out2, Some(0x0000_0001), None, None, None),
+            decompress_frame_with_dict(
+                &frame,
+                &mut out2,
+                Some(0x0000_0001),
+                None,
+                None,
+                None,
+                CancelFlag::NEVER
+            ),
             Err(Error::InvalidHeader)
         );
 
         let mut out3 = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out3, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out3, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out3, data);
 
         settings.dictionary = Some(DictState::RawBorrowed(b"raw"));
-        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
@@ -589,14 +629,22 @@ mod tests {
         let dict = b"some dictionary context that appears in the data too";
         let data = b"some dictionary context that appears in the data too";
         let settings = raw_dict_settings(dict, data);
-        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
         // The data is identical to the dictionary prefix, so the frame should be
         // much smaller than the raw block encoding (3-byte header + data).
-        let no_dict =
-            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data)).unwrap();
+        let no_dict = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            0,
+            &no_dict_settings(data),
+            CancelFlag::NEVER,
+        )
+        .unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -609,14 +657,22 @@ mod tests {
         let dict = EncoderDictionary::try_new(&bytes, 3).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let settings = prepared_dict_settings(&dict, data);
-        let frame = encode_frame_with_settings(data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x7777_7777));
         // Compress-side only (4.2.8b decompress core pending): the frame parses
         // and is smaller than a no-dictionary frame (dict content matched).
-        let no_dict =
-            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data)).unwrap();
+        let no_dict = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            0,
+            &no_dict_settings(data),
+            CancelFlag::NEVER,
+        )
+        .unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -625,7 +681,8 @@ mod tests {
         let data = vec![0xAA; 300];
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -638,7 +695,8 @@ mod tests {
         let data = data.repeat(10);
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -650,7 +708,54 @@ mod tests {
         }
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn cancelled_flag_aborts_frame_encoding() {
+        let mut data = Vec::new();
+        for i in 0..200_000u32 {
+            data.push(b'a' + (i % 4) as u8);
+        }
+        let flag = CancelFlag::new();
+        flag.store_cancelled();
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: Some(true),
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+        };
+        let result = encode_frame_with_settings(&data, false, 3, 0, &settings, &flag);
+        assert_matches!(result, Err(Error::Cancelled));
+    }
+
+    #[test]
+    fn never_flag_encodes_multi_block_frame_normally() {
+        let mut data = Vec::new();
+        for i in 0..200_000u32 {
+            data.push(b'a' + (i % 4) as u8);
+        }
+        let settings = FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: Some(true),
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+        };
+        let frame =
+            encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+        let mut out = Vec::new();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -670,7 +775,8 @@ mod tests {
             target_cblock_size: Some(1024),
             strategy: None,
         };
-        let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let r = &frame[4..];
         let (header, mut rest) = parse_header(r).unwrap();
         assert!(header.single_segment);
@@ -690,7 +796,8 @@ mod tests {
         }
         assert!(blocks >= 90, "expected ~100 blocks, got {blocks}");
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -742,9 +849,11 @@ mod tests {
             target_cblock_size: None,
             strategy: None,
         };
-        let frame = encode_frame_with_settings(&data, false, 3, 0, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None).unwrap();
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+            .unwrap();
         assert_eq!(out, data);
     }
 
@@ -774,7 +883,8 @@ mod tests {
             target_cblock_size: None,
             strategy: None,
         };
-        let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(&data, false, 3, 10, &settings, CancelFlag::NEVER).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, None);
@@ -793,7 +903,8 @@ mod tests {
             target_cblock_size: None,
             strategy: None,
         };
-        let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(&data, false, 3, 10, &settings, CancelFlag::NEVER).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(parsed.single_segment);
         assert_eq!(parsed.content_size, Some(100));
@@ -812,7 +923,8 @@ mod tests {
             target_cblock_size: None,
             strategy: None,
         };
-        let frame = encode_frame_with_settings(&data, false, 3, 10, &settings).unwrap();
+        let frame =
+            encode_frame_with_settings(&data, false, 3, 10, &settings, CancelFlag::NEVER).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, Some(3000));

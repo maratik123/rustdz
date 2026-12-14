@@ -3,6 +3,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::cancel::CancelFlag;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
@@ -250,6 +251,7 @@ impl<'a> Compressor<'a> {
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_self(data.len() as u64),
+            CancelFlag::NEVER,
         )
     }
 
@@ -274,6 +276,7 @@ impl<'a> Compressor<'a> {
             self.window_log.unwrap_or(0),
             &self.settings_for_self(source.len() as u64),
             destination,
+            CancelFlag::NEVER,
         )
     }
 
@@ -303,6 +306,7 @@ impl<'a> Compressor<'a> {
             self.window_log.unwrap_or(0),
             &self.settings_for_prefix(source_len, prefix),
             destination,
+            CancelFlag::NEVER,
         )
     }
 
@@ -323,6 +327,7 @@ impl<'a> Compressor<'a> {
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_prefix(data_len, prefix),
+            CancelFlag::NEVER,
         )
     }
 
@@ -724,7 +729,13 @@ mod tests {
         assert!(frame.len() > 4);
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame, &mut out, None, None, None, None,
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -734,7 +745,13 @@ mod tests {
         assert!(frame2.len() > 4);
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame2, &mut out, None, None, None, None,
+            &frame2,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -786,7 +803,13 @@ mod tests {
         assert!(blocks >= 90, "expected ~145 blocks, got {blocks}");
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame, &mut out, None, None, None, None,
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -800,7 +823,13 @@ mod tests {
         let frame = c.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame, &mut out, None, None, None, None,
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -815,7 +844,13 @@ mod tests {
         let frame = c.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame, &mut out, None, None, None, None,
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -842,7 +877,13 @@ mod tests {
         // Valid frame; strategy was applied (does not error).
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame, &mut out, None, None, None, None,
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -861,7 +902,13 @@ mod tests {
         let frame = c.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
-            &frame, &mut out, None, None, None, None,
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -890,7 +937,13 @@ mod tests {
             let frame = c.compress(&data).unwrap();
             let mut out = Vec::new();
             crate::decompress::frame::decompress_frame_with_dict(
-                &frame, &mut out, None, None, None, None,
+                &frame,
+                &mut out,
+                None,
+                None,
+                None,
+                None,
+                CancelFlag::NEVER,
             )
             .unwrap();
             assert_eq!(out, data);

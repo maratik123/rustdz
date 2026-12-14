@@ -3,6 +3,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::marker::PhantomData;
 
+use crate::cancel::CancelFlag;
 use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
@@ -342,6 +343,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
                 self.dictionary.as_ref(),
                 self.window_log_max,
                 self.magicbytes,
+                CancelFlag::NEVER,
             )
             .map_err(io::Error::from)?;
             self.output = Some(out);
@@ -681,6 +683,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     self.target_cblock_size,
                     self.strategy,
                 ),
+                CancelFlag::NEVER,
             )?;
             self.pending_offset = 0;
             self.encoded = true;

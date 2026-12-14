@@ -56,6 +56,9 @@ pub enum Error {
     /// Dictionary header is invalid.
     #[error("zstd could not load the dictionary")]
     InvalidDictionary,
+    /// The operation was cancelled via a [`CancelFlag`](crate::CancelFlag).
+    #[error("operation cancelled")]
+    Cancelled,
     /// I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
@@ -69,6 +72,7 @@ impl From<Error> for io::Error {
     fn from(e: Error) -> Self {
         let kind = match e {
             Error::OutOfMemory(_) => io::ErrorKind::OutOfMemory,
+            Error::Cancelled => io::ErrorKind::Interrupted,
             Error::Io(ref e) => e.kind(),
             Error::InvalidArgument(_) | Error::InvalidState => io::ErrorKind::InvalidInput,
             _ => io::ErrorKind::InvalidData,

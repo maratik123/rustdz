@@ -37,6 +37,7 @@
 
 #![deny(missing_docs)]
 
+mod cancel;
 mod common;
 
 pub mod error;
@@ -51,6 +52,7 @@ pub mod format;
 pub mod parameters;
 pub mod stream;
 
+pub use self::cancel::CancelFlag;
 pub use self::error::Error;
 pub use self::stream::{
     Decoder, Encoder, compress_file, compress_file_into, compress_sized, compress_sized_into,

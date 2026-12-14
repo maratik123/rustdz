@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 
+use crate::cancel::CancelFlag;
 use crate::compress::encode_frame_with_settings;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
@@ -646,6 +647,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     self.target_cblock_size,
                     self.strategy,
                 ),
+                CancelFlag::NEVER,
             )
             .map_err(io::Error::from)?;
             self.pending_offset = 0;
@@ -892,6 +894,7 @@ impl<W: Write> Write for Decoder<'_, W> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
+            CancelFlag::NEVER,
         )
         .map_err(io::Error::from)?;
         if let Some(pledged) = self.pledged_src_size
@@ -1773,6 +1776,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
             },
+            CancelFlag::NEVER,
         )
         .unwrap();
         let mut out = Vec::new();

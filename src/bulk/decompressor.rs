@@ -2,6 +2,7 @@
 
 use std::marker::PhantomData;
 
+use crate::cancel::CancelFlag;
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
@@ -129,6 +130,7 @@ impl<'a> Decompressor<'a> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
+            CancelFlag::NEVER,
         )?;
         destination.write_bytes(0, &out)?;
         Ok(out.len())
@@ -162,6 +164,7 @@ impl<'a> Decompressor<'a> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
+            CancelFlag::NEVER,
         )?;
         if out.len() > capacity {
             return Err(Error::DestinationTooSmall);

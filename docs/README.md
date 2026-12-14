@@ -18,7 +18,7 @@
   enforcement is the responsibility of consumers of the library (Phase 5, see 5.7).
 
 - Phase 5 (Feature parity with zstd-rs): done — 5.4 parity audit, 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility). See `docs/5-parity.md`.
-- Phase 6 (Async, concurrency and cancellation): not started — see `docs/6-async-parallel.md`.
+- Phase 6 (Async, concurrency and cancellation): done — see `docs/6-async-parallel.md`.
 - Phase 7 (Tests and DoD): not started — see `docs/roadmap.md`.
 
 ## Workflow

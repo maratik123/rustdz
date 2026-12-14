@@ -1,6 +1,6 @@
 # Phase 6: Async, concurrency and cancellation (Cargo features)
 
-Статус: not started
+Статус: done
 
 Цель: заложить архитектурный каркас для async-обёрток, многопоточности и
 отмены долгих операций — без раздвоения кода (один Sans-I/O автомат) и без
@@ -33,7 +33,7 @@ rayon = { version = "1.10", optional = true }
 - [x] 6.4 — JobSlot ring buffer + Drop cancellation ([6.4-job-slot-ring-buffer.md](6.4-job-slot-ring-buffer.md))
 - [x] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
 - [x] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
-- [ ] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
+- [x] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
 
 ## Архитектура (решения зафиксированы)
 

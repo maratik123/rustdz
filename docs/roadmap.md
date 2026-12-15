@@ -70,9 +70,19 @@ DoD: все заглушки 1.3 реализованы (или осознанн
 - [x] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
 - [x] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
 - [x] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
-- [ ] 6.8 — ZSTDMT (blocked: multithread(0) InvalidBlock, see `docs/6.8-mt-parity.md`) single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md), [6.8.3b-chunk-loop.md](6.8.3b-chunk-loop.md), [6.8.3b.2a.1-fast-window-index.md](6.8.3b.2a.1-fast-window-index.md), [6.8.3b.2a.2-fast-repcode.md](6.8.3b.2a.2-fast-repcode.md), [6.8.3b.2a.3-fast-integration.md](6.8.3b.2a.3-fast-integration.md), [6.8.3b.2b-prefix-seeding-dfast.md](6.8.3b.2b-prefix-seeding-dfast.md), [6.8.3b.2c-prefix-seeding-btultra2.md](6.8.3b.2c-prefix-seeding-btultra2.md), [6.8.3b.2d-cleanup.md](6.8.3b.2d-cleanup.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
+- [x] 6.8 — ZSTDMT single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md), [6.8.3b-chunk-loop.md](6.8.3b-chunk-loop.md), [6.8.3b.2a.1-fast-window-index.md](6.8.3b.2a.1-fast-window-index.md), [6.8.3b.2a.2-fast-repcode.md](6.8.3b.2a.2-fast-repcode.md), [6.8.3b.2a.3-fast-integration.md](6.8.3b.2a.3-fast-integration.md), [6.8.3b.2b-prefix-seeding-dfast.md](6.8.3b.2b-prefix-seeding-dfast.md), [6.8.3b.2c-prefix-seeding-btultra2.md](6.8.3b.2c-prefix-seeding-btultra2.md), [6.8.3b.2d-cleanup.md](6.8.3b.2d-cleanup.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
   - [x] 6.8.1 — generate-mt.sh + фикстуры tests/data/mt/ ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md))
   - [x] 6.8.2 — fprintf-проба C-референса в target/mt-probe/ ([6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md))
+  - [x] 6.8.3a — Single-job MT baseline ([6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md))
+  - [x] 6.8.3b.1 — Chunk-loop restructure ([6.8.3b-chunk-loop.md](6.8.3b-chunk-loop.md))
+  - [x] 6.8.3b.2a.1 — Fast matcher: absolute window indexing + prefix buffer ([6.8.3b.2a.1-fast-window-index.md](6.8.3b.2a.1-fast-window-index.md))
+  - [x] 6.8.3b.2a.2 — Fast matcher: repcode invalidation + window limits ([6.8.3b.2a.2-fast-repcode.md](6.8.3b.2a.2-fast-repcode.md))
+  - [x] 6.8.3b.2a.3 — Fast integration + regression check ([6.8.3b.2a.3-fast-integration.md](6.8.3b.2a.3-fast-integration.md))
+  - [x] 6.8.3b.2b — Prefix seeding DFast matcher ([6.8.3b.2b-prefix-seeding-dfast.md](6.8.3b.2b-prefix-seeding-dfast.md))
+  - [x] 6.8.3b.2c — Prefix seeding BtUltra2 matcher ([6.8.3b.2c-prefix-seeding-btultra2.md](6.8.3b.2c-prefix-seeding-btultra2.md))
+  - [x] 6.8.3b.2d — Cleanup + full verification ([6.8.3b.2d-cleanup.md](6.8.3b.2d-cleanup.md))
+  - [x] 6.8.4 — multithread(n) routing ([6.8.4-multithread-routing.md](6.8.4-multithread-routing.md))
+  - [x] 6.8.5 — Golden tests + matrix ([6.8.5-golden-tests.md](6.8.5-golden-tests.md))
 
 DoD: async/parallel фичи работают аддитивно; sync и async обёртки поверх
 одного ядра; никаких блокирующих вызовов в poll_*.

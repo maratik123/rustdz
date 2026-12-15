@@ -279,7 +279,7 @@ impl<'a> Compressor<'a> {
             window_log,
             self.level,
             n_workers,
-            &CancelFlag::NEVER,
+            CancelFlag::NEVER,
         )?;
         Ok(frame)
     }

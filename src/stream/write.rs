@@ -1105,7 +1105,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                         self.window_log.cast_signed(),
                         self.level,
                         n_workers,
-                        &CancelFlag::NEVER,
+                        CancelFlag::NEVER,
                     ) {
                         Ok(frame) => frame,
                         Err(e) => {

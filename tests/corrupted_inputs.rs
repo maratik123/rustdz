@@ -89,7 +89,7 @@ fn mini_frames() -> Vec<MiniFrame> {
 /// Decode `bytes` must not panic; returns Err per the rustdz contract on
 /// corrupted input (truncation/checksum/magic corruption).
 fn decode_ok(bytes: &[u8], capacity: usize) -> Result<usize, rustdz::Error> {
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::new()?;
     d.decompress(bytes, capacity).map(|v| v.len())
 }
 

@@ -154,7 +154,7 @@ fn include_dictid_controls_dict_id_flag() {
     let frame2 = d.compress(data).unwrap();
     let (header2, _) = parse_header(&frame2[4..frame2.len()]).unwrap();
     // dict_id is recorded (0 or actual); the flag path should not error.
-    assert!(decompress(&frame2, data.len()).unwrap() == data);
+    assert_eq!(decompress(&frame2, data.len()).unwrap(), data);
     let _ = header2;
 }
 

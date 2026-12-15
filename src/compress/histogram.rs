@@ -1,54 +1,117 @@
 //! Literal-symbols histogram (mirrors C `HIST_countFast_wksp`).
 
-pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
-    // 1024: midpoint between C thresholds 500 (SVE2) and 1500 (x86_64);
-    // the 4way variant pays 3 extra memsets + merge overhead that only
-    // pays off for larger inputs. Benchmark TBD.
-    if data.len() < 1024 {
-        histogram_1way(data)
-    } else {
-        histogram_4way_u64(data)
-    }
-}
-
-fn histogram_1way(data: &[u8]) -> [u32; 256] {
+pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
     let mut counts = [0u32; 256];
+
+    // 1024: midpoint between C thresholds 500 (SVE2) and 1500 (x86_64);
+    // Benchmark TBD.
+    if data.len() >= 1024 {
+        let mut c = [[0u32; 256]; 3];
+
+        let (chunks, remainder) = data.as_chunks::<8>();
+
+        for chunk in chunks {
+            let word = u64::from_ne_bytes(*chunk);
+
+            counts[(word & 0xff) as usize] += 1;
+            c[0][((word >> 8) & 0xff) as usize] += 1;
+            c[1][((word >> 16) & 0xff) as usize] += 1;
+            c[2][((word >> 24) & 0xff) as usize] += 1;
+
+            counts[((word >> 32) & 0xff) as usize] += 1;
+            c[0][((word >> 40) & 0xff) as usize] += 1;
+            c[1][((word >> 48) & 0xff) as usize] += 1;
+            c[2][(word >> 56) as usize] += 1;
+        }
+
+        for i in 0..256 {
+            counts[i] += c[0][i] + c[1][i] + c[2][i];
+        }
+        data = remainder;
+    }
+
     for &byte in data {
         counts[byte as usize] += 1;
     }
     counts
 }
 
-#[inline(never)]
-fn histogram_4way_u64(data: &[u8]) -> [u32; 256] {
-    let mut c0 = [0u32; 256];
-    let mut c1 = [0u32; 256];
-    let mut c2 = [0u32; 256];
-    let mut c3 = [0u32; 256];
+#[cfg(test)]
+mod tests {
+    use super::histogram;
+    use rand_xoshiro::Xoshiro256PlusPlus;
+    use rand_core::{Rng, SeedableRng};
 
-    let (chunks, remainder) = data.as_chunks::<8>();
-
-    for chunk in chunks {
-        let word = u64::from_le_bytes(*chunk);
-
-        c0[(word & 0xff) as usize] += 1;
-        c1[((word >> 8) & 0xff) as usize] += 1;
-        c2[((word >> 16) & 0xff) as usize] += 1;
-        c3[((word >> 24) & 0xff) as usize] += 1;
-
-        c0[((word >> 32) & 0xff) as usize] += 1;
-        c1[((word >> 40) & 0xff) as usize] += 1;
-        c2[((word >> 48) & 0xff) as usize] += 1;
-        c3[(word >> 56) as usize] += 1;
+    fn baseline(data: &[u8]) -> [u32; 256] {
+        let mut counts = [0u32; 256];
+        for &byte in data {
+            counts[byte as usize] += 1;
+        }
+        counts
     }
 
-    for &byte in remainder {
-        c0[byte as usize] += 1;
+    fn random(len: usize, seed: u64) -> Vec<u8> {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+        (0..len).map(|_| rng.next_u32() as u8).collect()
     }
 
-    for i in 0..256 {
-        c0[i] += c1[i] + c2[i] + c3[i];
+    fn skewed(len: usize, dominant: u8, seed: u64) -> Vec<u8> {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+        (0..len)
+            .map(|_| if rng.next_u32() % 10 < 9 { dominant } else { rng.next_u32() as u8 })
+            .collect()
     }
 
-    c0
+    #[test]
+    fn empty_matches_baseline() {
+        assert_eq!(histogram(&[]), baseline(&[]));
+    }
+
+    #[test]
+    fn under_threshold_matches_baseline() {
+        for len in [1, 2, 7, 100, 1023] {
+            let data = random(len, 0x1000 + len as u64);
+            assert_eq!(histogram(&data), baseline(&data), "len {len}");
+        }
+    }
+
+    #[test]
+    fn around_threshold_matches_baseline() {
+        for len in [1024, 1025, 1031, 1032, 2048] {
+            let data = random(len, 0x2000 + len as u64);
+            assert_eq!(histogram(&data), baseline(&data), "len {len}");
+        }
+    }
+
+    #[test]
+    fn random_inputs_match_baseline() {
+        for len in [10_000, 65_536, 1_000_000] {
+            let data = random(len, 0x3000 + len as u64);
+            assert_eq!(histogram(&data), baseline(&data), "len {len}");
+        }
+    }
+
+    #[test]
+    fn skewed_inputs_match_baseline() {
+        for len in [1024, 10_000, 1_000_000] {
+            for dominant in [0u8, 1, 255] {
+                // dominant byte seen ≥ 90% of the time (repeated-byte case)
+                let data = skewed(len, dominant, 0x4000 + len as u64);
+                assert_eq!(histogram(&data), baseline(&data), "len {len} dominant {dominant}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_same_byte_matches_baseline() {
+        let data = vec![7u8; 1_000_000];
+        assert_eq!(histogram(&data), baseline(&data));
+    }
+
+    #[test]
+    fn remainder_is_counted() {
+        // 1024..=1023 bytes land in the chunked path; last 7 bytes exercise the remainder loop.
+        let data = random(1024 + 7, 0x5000);
+        assert_eq!(histogram(&data), baseline(&data));
+    }
 }

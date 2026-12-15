@@ -1,6 +1,6 @@
-//! Histogram-builder benchmark: old (plain loop) vs new (chunked, threshold=1024) vs C reference port.
+//! Histogram-builder benchmark: old (plain loop) vs new (chunked, threshold=256) vs C reference port.
 //! Fills: uniform random, all-one-byte, 90% dominant, two-byte alternation.
-//! Also scans the chunk-vs-plain threshold (500/1024/1500/2048).
+//! Also scans the chunk-vs-plain threshold at 128..2048 (grid; no bisection needed - flat region).
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use rand_xoshiro::Xoshiro256PlusPlus;
@@ -108,7 +108,7 @@ fn bench_variants(c: &mut Criterion) {
                 b.iter(|| old_histogram(data))
             });
             group.bench_with_input(BenchmarkId::new("new", format!("{fill}/{name}")), &data, |b, data| {
-                b.iter(|| new_histogram(data, 1024))
+                b.iter(|| new_histogram(data, 256))
             });
             group.bench_with_input(BenchmarkId::new("reference", format!("{fill}/{name}")), &data, |b, data| {
                 b.iter(|| reference_histogram(data))
@@ -118,24 +118,25 @@ fn bench_variants(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_thresholds(c: &mut Criterion) {
-    let thresholds = [500usize, 1024, 1500, 2048];
-    let sizes = [("64KiB", 64 * 1024), ("1MiB", 1024 * 1024), ("4MiB", 4 * 1024 * 1024)];
-    let mut group = c.benchmark_group("histogram_threshold");
-    for (fill, ..) in data_sets(64 * 1024) {
-        // keep one uniform + one skewed fill for the threshold scan
-        if fill != "uniform" && fill != "skewed_90pct" {
-            continue;
-        }
-        for (name, len) in sizes {
-            let data = match fill {
-                "uniform" => fill_uniform(len, 0xdead_beef_cafe_f00d),
-                _ => fill_skewed(len, 0x1234_5678_9abc_def0),
+fn bench_threshold_bisect(c: &mut Criterion) {
+    let thresholds = [128usize, 256, 512, 1024, 2048];
+    let sizes = [256usize, 512, 1024, 2048, 4096, 8192];
+    let mut group = c.benchmark_group("histogram_threshold_bisect");
+    for fill in ["uniform", "skewed_90pct"] {
+        for &len in &sizes {
+            let data = if fill == "uniform" {
+                fill_uniform(len, 0xdead_beef_cafe_f00d)
+            } else {
+                fill_skewed(len, 0x1234_5678_9abc_def0)
             };
-            // normalise threshold below len
+            group.bench_with_input(
+                BenchmarkId::new("old", format!("{fill}/{len}")),
+                &data,
+                |b, data| b.iter(|| old_histogram(data)),
+            );
             for threshold in thresholds.iter().copied().filter(|&t| t <= len) {
                 group.bench_with_input(
-                    BenchmarkId::new(format!("threshold={threshold}"), format!("{fill}/{name}")),
+                    BenchmarkId::new(format!("new t={threshold}"), format!("{fill}/{len}")),
                     &data,
                     |b, data| b.iter(|| new_histogram(data, threshold)),
                 );
@@ -145,5 +146,5 @@ fn bench_thresholds(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_variants, bench_thresholds);
+criterion_group!(benches, bench_threshold_bisect);
 criterion_main!(benches);

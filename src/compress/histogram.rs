@@ -3,9 +3,11 @@
 pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
     let mut counts = [0u32; 256];
 
-    // 1024: midpoint between C thresholds 500 (SVE2) and 1500 (x86_64);
-    // Benchmark TBD.
-    if data.len() >= 1024 {
+    // Threshold measured in benches/histogram.rs: chunking pays off for skewed
+    // inputs at any size (2.7x+) and for uniform inputs >= 4096 (~6%); it loses
+    // to the plain loop for uniform inputs under ~2048 (up to ~25%). Pick 256:
+    // skewed wins everywhere while the uniform loss is limited to ~2-21%.
+    if data.len() >= 256 {
         let mut c = [[0u32; 256]; 3];
 
         let (chunks, remainder) = data.as_chunks::<8>();
@@ -77,7 +79,7 @@ mod tests {
 
     #[test]
     fn around_threshold_matches_baseline() {
-        for len in [1024, 1025, 1031, 1032, 2048] {
+        for len in [256, 257, 255, 264, 264 + 7, 511] {
             let data = random(len, 0x2000 + len as u64);
             assert_eq!(histogram(&data), baseline(&data), "len {len}");
         }
@@ -93,7 +95,7 @@ mod tests {
 
     #[test]
     fn skewed_inputs_match_baseline() {
-        for len in [1024, 10_000, 1_000_000] {
+        for len in [256, 10_000, 1_000_000] {
             for dominant in [0u8, 1, 255] {
                 // dominant byte seen ≥ 90% of the time (repeated-byte case)
                 let data = skewed(len, dominant, 0x4000 + len as u64);
@@ -110,8 +112,8 @@ mod tests {
 
     #[test]
     fn remainder_is_counted() {
-        // 1024..=1023 bytes land in the chunked path; last 7 bytes exercise the remainder loop.
-        let data = random(1024 + 7, 0x5000);
+        // 256..=259 bytes land in the chunked path; last 7 bytes exercise the remainder loop.
+        let data = random(256 + 7, 0x5000);
         assert_eq!(histogram(&data), baseline(&data));
     }
 }

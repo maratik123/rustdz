@@ -1,10 +1,9 @@
-//! Histogram-builder benchmark: old (plain loop) vs new (chunked, threshold=256) vs C reference port.
-//! Fills: uniform random, all-one-byte, 90% dominant, two-byte alternation.
-//! Also scans the chunk-vs-plain threshold at 128..2048 (grid; no bisection needed - flat region).
+//! Histogram-threshold bisect: old (plain loop) vs new (chunked, parametric threshold).
+//! Fills: uniform random and 90% skewed. Grid over thresholds 128..2048 and sizes 256..8192.
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use rand_xoshiro::Xoshiro256PlusPlus;
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rand_core::{Rng, SeedableRng};
+use rand_xoshiro::Xoshiro256PlusPlus;
 
 /// OLD: plain byte loop (pre-chunking variant).
 fn old_histogram(data: &[u8]) -> [u32; 256] {
@@ -43,79 +42,24 @@ fn new_histogram(mut data: &[u8], threshold: usize) -> [u32; 256] {
     counts
 }
 
-/// REFERENCE: port of C HIST_count_parallel_wksp (4 intermediate tables, 16-byte stripes).
-fn reference_histogram(data: &[u8]) -> [u32; 256] {
-    let mut counting1 = [0u32; 256];
-    let mut counting2 = [0u32; 256];
-    let mut counting3 = [0u32; 256];
-    let mut counting4 = [0u32; 256];
-    let mut ip = data;
-    while ip.len() >= 16 {
-        for word_offset in (0..16).step_by(4) {
-            let c = u32::from_ne_bytes([ip[word_offset], ip[word_offset + 1], ip[word_offset + 2], ip[word_offset + 3]]);
-            counting1[(c & 0xff) as usize] += 1;
-            counting2[((c >> 8) & 0xff) as usize] += 1;
-            counting3[((c >> 16) & 0xff) as usize] += 1;
-            counting4[(c >> 24) as usize] += 1;
-        }
-        ip = &ip[16..];
-    }
-    for &byte in ip {
-        counting1[byte as usize] += 1;
-    }
-    let mut counts = [0u32; 256];
-    for s in 0..256 {
-        counts[s] = counting1[s] + counting2[s] + counting3[s] + counting4[s];
-    }
-    counts
-}
-
 fn fill_uniform(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
-    (0..len).map(|_| rng.next_u32() as u8).collect()
-}
-
-fn fill_one_byte(len: usize) -> Vec<u8> {
-    vec![0u8; len]
+    (0..len)
+        .map(|_| u8::try_from(rng.next_u32()).unwrap_or_default())
+        .collect()
 }
 
 fn fill_skewed(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
     (0..len)
-        .map(|_| if rng.next_u32() % 10 < 9 { 0 } else { rng.next_u32() as u8 })
+        .map(|_| {
+            if rng.next_u32() % 10 < 9 {
+                0
+            } else {
+                u8::try_from(rng.next_u32()).unwrap_or_default()
+            }
+        })
         .collect()
-}
-
-fn fill_two_bytes(len: usize) -> Vec<u8> {
-    (0..len).map(|i| if i % 2 == 0 { 0 } else { 1 }).collect()
-}
-
-fn data_sets(len: usize) -> Vec<(&'static str, Vec<u8>)> {
-    vec![
-        ("uniform", fill_uniform(len, 0xdead_beef_cafe_f00d)),
-        ("one_byte", fill_one_byte(len)),
-        ("skewed_90pct", fill_skewed(len, 0x1234_5678_9abc_def0)),
-        ("two_bytes", fill_two_bytes(len)),
-    ]
-}
-
-fn bench_variants(c: &mut Criterion) {
-    let sizes = [("64KiB", 64 * 1024), ("1MiB", 1024 * 1024), ("4MiB", 4 * 1024 * 1024)];
-    let mut group = c.benchmark_group("histogram_variants");
-    for (name, len) in sizes {
-        for (fill, data) in data_sets(len) {
-            group.bench_with_input(BenchmarkId::new("old", format!("{fill}/{name}")), &data, |b, data| {
-                b.iter(|| old_histogram(data))
-            });
-            group.bench_with_input(BenchmarkId::new("new", format!("{fill}/{name}")), &data, |b, data| {
-                b.iter(|| new_histogram(data, 256))
-            });
-            group.bench_with_input(BenchmarkId::new("reference", format!("{fill}/{name}")), &data, |b, data| {
-                b.iter(|| reference_histogram(data))
-            });
-        }
-    }
-    group.finish();
 }
 
 fn bench_threshold_bisect(c: &mut Criterion) {

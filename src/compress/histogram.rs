@@ -41,8 +41,8 @@ pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
 #[cfg(test)]
 mod tests {
     use super::histogram;
-    use rand_xoshiro::Xoshiro256PlusPlus;
     use rand_core::{Rng, SeedableRng};
+    use rand_xoshiro::Xoshiro256PlusPlus;
 
     fn baseline(data: &[u8]) -> [u32; 256] {
         let mut counts = [0u32; 256];
@@ -54,13 +54,21 @@ mod tests {
 
     fn random(len: usize, seed: u64) -> Vec<u8> {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
-        (0..len).map(|_| rng.next_u32() as u8).collect()
+        (0..len)
+            .map(|_| u8::try_from(rng.next_u32()).unwrap_or_default())
+            .collect()
     }
 
     fn skewed(len: usize, dominant: u8, seed: u64) -> Vec<u8> {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
         (0..len)
-            .map(|_| if rng.next_u32() % 10 < 9 { dominant } else { rng.next_u32() as u8 })
+            .map(|_| {
+                if rng.next_u32() % 10 < 9 {
+                    dominant
+                } else {
+                    u8::try_from(rng.next_u32()).unwrap_or_default()
+                }
+            })
             .collect()
     }
 
@@ -99,7 +107,11 @@ mod tests {
             for dominant in [0u8, 1, 255] {
                 // dominant byte seen ≥ 90% of the time (repeated-byte case)
                 let data = skewed(len, dominant, 0x4000 + len as u64);
-                assert_eq!(histogram(&data), baseline(&data), "len {len} dominant {dominant}");
+                assert_eq!(
+                    histogram(&data),
+                    baseline(&data),
+                    "len {len} dominant {dominant}"
+                );
             }
         }
     }

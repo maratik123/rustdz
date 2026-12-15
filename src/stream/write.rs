@@ -900,6 +900,31 @@ impl<'a, W: Write> Encoder<'a, W> {
     }
 }
 
+#[cfg(feature = "parallel")]
+fn owned_frame_settings(
+    magicbytes: bool,
+    include_contentsize: bool,
+    pledged: Option<u64>,
+    len: usize,
+    dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+    include_dictid: bool,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
+) -> crate::compress::FrameSettings<'static> {
+    sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
+        magicbytes,
+        include_contentsize,
+        pledged,
+        len,
+        dictionary_bytes,
+        include_dictid,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    })
+}
+
 impl<W: Write> Write for Encoder<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         #[cfg(feature = "parallel")]
@@ -947,18 +972,17 @@ impl<W: Write> Write for Encoder<'_, W> {
                 buf = &buf[room..];
                 let chunk = std::mem::take(&mut state.buffered);
                 let len = chunk.len();
-                let settings =
-                    sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
-                        magicbytes: self.magicbytes,
-                        include_contentsize: self.include_contentsize,
-                        pledged: self.pledged_src_size,
-                        len,
-                        dictionary_bytes: state.dictionary_bytes.clone(),
-                        include_dictid: self.include_dictid,
-                        enable_ldm: self.enable_ldm,
-                        target_cblock_size: self.target_cblock_size,
-                        strategy: self.strategy,
-                    });
+                let settings = owned_frame_settings(
+                    self.magicbytes,
+                    self.include_contentsize,
+                    self.pledged_src_size,
+                    len,
+                    state.dictionary_bytes.clone(),
+                    self.include_dictid,
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                );
                 let idx = sync_parallel::dispatch_chunk(
                     &state.queue,
                     &state.cancel,
@@ -1057,17 +1081,17 @@ impl<W: Write> Write for Encoder<'_, W> {
             // Encode the remainder (even when empty) and drain it.
             let chunk = std::mem::take(&mut state.buffered);
             let len = chunk.len();
-            let settings = sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
-                magicbytes: self.magicbytes,
-                include_contentsize: self.include_contentsize,
-                pledged: self.pledged_src_size,
+            let settings = owned_frame_settings(
+                self.magicbytes,
+                self.include_contentsize,
+                self.pledged_src_size,
                 len,
-                dictionary_bytes: state.dictionary_bytes.clone(),
-                include_dictid: self.include_dictid,
-                enable_ldm: self.enable_ldm,
-                target_cblock_size: self.target_cblock_size,
-                strategy: self.strategy,
-            });
+                state.dictionary_bytes.clone(),
+                self.include_dictid,
+                self.enable_ldm,
+                self.target_cblock_size,
+                self.strategy,
+            );
             let idx = sync_parallel::dispatch_chunk(
                 &state.queue,
                 &state.cancel,

@@ -41,6 +41,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Take the slot's result if the slot is READY. Returns `None` when the slot
+/// is not ready yet; `Some(Err(Error::InvalidState))` when READY but the
+/// payload is missing.
+fn take_ready_result(slot: &JobSlot) -> Option<Result<CompressedChunk, Error>> {
+    if slot.state.load(Ordering::Acquire) != READY {
+        return None;
+    }
+    let mut guard = lock(&slot.data);
+    Some(match guard.take() {
+        Some(r) => r,
+        None => Err(Error::InvalidState),
+    })
+}
+
 /// Ring buffer of `num_threads * 2` slots.
 ///
 /// Producer claims a free slot (`submit`), a worker fills it and the consumer
@@ -180,20 +194,12 @@ impl RingBuffer {
     pub(crate) fn wait_ready_sync(&self, idx: usize) -> Result<CompressedChunk, Error> {
         let slot = &self.slots[idx];
         loop {
-            if slot.state.load(Ordering::Acquire) == READY {
-                let mut guard = lock(&slot.data);
-                if let Some(result) = guard.take() {
-                    return result;
-                }
-                return Err(Error::InvalidState);
+            if let Some(r) = take_ready_result(slot) {
+                return r;
             }
             *lock(&slot.sync_waiter) = Some(std::thread::current());
-            if slot.state.load(Ordering::Acquire) == READY {
-                let mut guard = lock(&slot.data);
-                if let Some(result) = guard.take() {
-                    return result;
-                }
-                return Err(Error::InvalidState);
+            if let Some(r) = take_ready_result(slot) {
+                return r;
             }
             std::thread::park();
         }
@@ -244,20 +250,12 @@ impl RingBuffer {
         cx: &std::task::Context<'_>,
     ) -> std::task::Poll<Result<CompressedChunk, Error>> {
         let slot = &self.slots[idx];
-        if slot.state.load(Ordering::Acquire) == READY {
-            let mut guard = lock(&slot.data);
-            if let Some(result) = guard.take() {
-                return std::task::Poll::Ready(result);
-            }
-            return std::task::Poll::Ready(Err(Error::InvalidState));
+        if let Some(r) = take_ready_result(slot) {
+            return std::task::Poll::Ready(r);
         }
         slot.ready_waker.register(cx.waker());
-        if slot.state.load(Ordering::Acquire) == READY {
-            let mut guard = lock(&slot.data);
-            if let Some(result) = guard.take() {
-                return std::task::Poll::Ready(result);
-            }
-            return std::task::Poll::Ready(Err(Error::InvalidState));
+        if let Some(r) = take_ready_result(slot) {
+            return std::task::Poll::Ready(r);
         }
         std::task::Poll::Pending
     }

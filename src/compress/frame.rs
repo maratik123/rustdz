@@ -852,26 +852,21 @@ mod tests {
         assert_eq!(out, data);
     }
 
-    #[cfg_attr(miri, ignore = "slow under miri")]
-    #[test]
-    fn cancelled_flag_aborts_frame_encoding() {
+    fn multi_block_data() -> Vec<u8> {
         let mut data = Vec::new();
         for i in 0..200_000u32 {
             data.push(b'a' + (i % 4) as u8);
         }
+        data
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn cancelled_flag_aborts_frame_encoding() {
+        let data = multi_block_data();
         let flag = CancelFlag::new();
         flag.store_cancelled();
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: None,
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            dict_id: None,
-            strategy: None,
-        };
+        let settings = no_dict_settings(&data);
         let result = encode_frame_with_settings(&data, false, 3, 0, &settings, &flag);
         assert_matches!(result, Err(Error::Cancelled));
     }
@@ -879,21 +874,8 @@ mod tests {
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn never_flag_encodes_multi_block_frame_normally() {
-        let mut data = Vec::new();
-        for i in 0..200_000u32 {
-            data.push(b'a' + (i % 4) as u8);
-        }
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
-            content_size: Some(data.len() as u64),
-            dictionary: None,
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            dict_id: None,
-            strategy: None,
-        };
+        let data = multi_block_data();
+        let settings = no_dict_settings(&data);
         let frame =
             encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let mut out = Vec::new();

@@ -20,7 +20,7 @@
 
 - Phase 5 (Feature parity with zstd-rs): done — 5.4 parity audit, 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility). See `docs/5-parity.md`.
 - Phase 6 (Async, concurrency and cancellation): done (6.1–6.8; 6.8 ZSTDMT single-frame MT-пайплайн — byte-exact -T1 fixtures, multithread(n) routing, golden matrix green).
-- Phase 7 (Tests and DoD): not started — see `docs/7-tests-and-dod.md` and `docs/roadmap.md`.
+- Phase 7 (Tests and DoD): done — all zstd-rs tests and all Zstandard tests pass in rustdz (see `docs/7-tests-and-dod.md` and `docs/roadmap.md`). Note: the full Miri verification was not run per owner decision; slow tests are marked `#[cfg_attr(miri, ignore = ...)]`.
 
 ## Workflow
 

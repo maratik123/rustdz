@@ -99,6 +99,6 @@ DoD: async/parallel фичи работают аддитивно; sync и async 
 - [x] 7.4 — Портирование сценариев upstream Zstandard: fuzzer.c, zstreamtest.c, playTests.sh ([7.4-port-upstream-zstd-suite.md](7.4-port-upstream-zstd-suite.md))
 - [x] 7.5 — Портирование негативных и adversarial тестов (decodecorpus, bit-flip, truncation, OOM-защита) ([7.5-corrupted-and-adversarial-inputs.md](7.5-corrupted-and-adversarial-inputs.md))
 - [x] 7.6 — Стресс-тесты конкурентности, async и Drop-отмены под нагрузкой ([7.6-async-parallel-stress.md](7.6-async-parallel-stress.md))
-- [ ] 7.7 — Финальный DoD-аудит (cargo tree, rustdoc, miri, ./checks.sh) и закрытие проекта ([7.7-final-dod-and-release-readiness.md](7.7-final-dod-and-release-readiness.md))
+- [x] 7.7 — Финальный DoD-аудит (cargo tree, rustdoc, miri, ./checks.sh) и закрытие проекта ([7.7-final-dod-and-release-readiness.md](7.7-final-dod-and-release-readiness.md))
 
 DoD: all zstd-rs tests and all Zstandard tests pass in rustdz.

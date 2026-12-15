@@ -304,7 +304,7 @@ pub(crate) fn mt_encode(
     custom: Option<Arc<dyn BlockExecutor>>,
     cancel: &Arc<CancelFlag>,
 ) -> Result<Vec<u8>, Error> {
-    if nb_workers == 1 {
+    if nb_workers == 1 || chunk.len() <= JOBSIZE_MIN {
         return compress_mt_single_job(chunk, window_log, level, cancel);
     }
     let executor = custom.unwrap_or_else(default_executor);

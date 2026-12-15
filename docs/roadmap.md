@@ -96,7 +96,7 @@ DoD: async/parallel фичи работают аддитивно; sync и async 
   - [x] 7.1.2 — аудит upstream C zstd/tests/ ([7.1.2-inventory-upstream-c.md](7.1.2-inventory-upstream-c.md))
 - [x] 7.2 — Детерминированный генератор корпусов tests/common/datagen.rs ([7.2-deterministic-datagen.md](7.2-deterministic-datagen.md))
 - [x] 7.3 — Портирование всех недостающих тестов zstd-rs API: bulk, stream, dict ([7.3-port-zstd-rs-suite.md](7.3-port-zstd-rs-suite.md))
-- [ ] 7.4 — Портирование сценариев upstream Zstandard: fuzzer.c, zstreamtest.c, playTests.sh ([7.4-port-upstream-zstd-suite.md](7.4-port-upstream-zstd-suite.md))
+- [x] 7.4 — Портирование сценариев upstream Zstandard: fuzzer.c, zstreamtest.c, playTests.sh ([7.4-port-upstream-zstd-suite.md](7.4-port-upstream-zstd-suite.md))
 - [ ] 7.5 — Портирование негативных и adversarial тестов (decodecorpus, bit-flip, truncation, OOM-защита) ([7.5-corrupted-and-adversarial-inputs.md](7.5-corrupted-and-adversarial-inputs.md))
 - [ ] 7.6 — Стресс-тесты конкурентности, async и Drop-отмены под нагрузкой ([7.6-async-parallel-stress.md](7.6-async-parallel-stress.md))
 - [ ] 7.7 — Финальный DoD-аудит (cargo tree, rustdoc, miri, ./checks.sh) и закрытие проекта ([7.7-final-dod-and-release-readiness.md](7.7-final-dod-and-release-readiness.md))

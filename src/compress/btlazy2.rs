@@ -206,7 +206,7 @@ impl BTState<'_> {
             nb_candidates += 1;
         }
 
-        // find longest match
+        // find the longest match
         let mut common_smaller = 0usize;
         let mut common_larger = 0usize;
         let mut smaller_ptr = 2 * (curr & bt_mask);

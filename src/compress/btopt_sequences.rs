@@ -265,7 +265,7 @@ pub(crate) fn btultra2_sequences_frame(
         // pass, keeping the state and the finder, then apply the four window
         // mutations (base -= srcSize; dictLimit += srcSize; lowLimit =
         // dictLimit; nextToUpdate = dictLimit). The seed pass's own sequence
-        // store is discarded (run_opt returns it and it is dropped here).
+        // store is discarded (run_opt returns it, and it is dropped here).
         let mut tmp_rep = shared.rep;
         let seed_store = ldm_store.clone();
         let src_size = block_end - block_start;

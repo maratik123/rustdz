@@ -78,7 +78,7 @@ pub(crate) struct ParallelState {
     pub(crate) dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
     pub(crate) dispatched: Vec<usize>,
     pub(crate) buffered: Vec<u8>,
-    /// Frame bytes + write offset when a write failed mid-frame. A retry must
+    /// Frame bytes + write offset when a writing failed mid-frame. A retry must
     /// continue from the kept offset instead of re-writing the frame (mirrors
     /// the non-parallel `pending`/`pending_offset` guard).
     pub(crate) pending_frame: Option<(Vec<u8>, usize)>,

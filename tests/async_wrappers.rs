@@ -2,7 +2,7 @@
 //!
 //! Round-trips through `futures::executor::block_on` (no parallel feature),
 //! with the `SequentialExecutor` (parallel feature), and via tokio
-//! (multi-threaded runtime + rayon executor + `tokio_util::compat`).
+//! (multithreaded runtime + rayon executor + `tokio_util::compat`).
 //!
 //! Tests are wrapped in a timeout-guarded thread so a stalled encoder can
 //! never hang the suite.

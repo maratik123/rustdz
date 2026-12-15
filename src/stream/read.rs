@@ -281,7 +281,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// Enables or disables expecting the 4-byte magic header.
     ///
     /// `true` requires the frame's magic header; `false` expects a magicless
-    /// frame (magic-bearing input is rejected). By default (neither set) both
+    /// frame (magic-bearing input is rejected). By default, (neither set) both
     /// are accepted.
     ///
     /// # Errors

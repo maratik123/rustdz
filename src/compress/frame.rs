@@ -174,8 +174,8 @@ const SPLIT_LEVELS: [u32; 9] = [0, 1, 2, 2, 3, 3, 4, 4, 4];
 /// Picks the size of the next block (C reference: `ZSTD_optimalBlockSize`).
 ///
 /// Blocks smaller than 128 KiB are never split, and splitting is only attempted
-/// once savings >= 3. The default `preBlockSplitter_level` is 0, so the split
-/// level is derived from the strategy.
+/// once savings >= 3. The default `preBlockSplitter_level` is 0, so the split-level
+/// is derived from the strategy.
 pub(crate) fn optimal_block_size(
     src: &[u8],
     block_size_max: usize,

@@ -1376,7 +1376,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// Enables or disables expecting the 4-byte magic header.
     ///
     /// `true` requires the frame's magic header; `false` expects a magicless
-    /// frame (magic-bearing input is rejected). By default (neither set) both
+    /// frame (magic-bearing input is rejected). By default, (neither set) both
     /// are accepted.
     ///
     /// # Errors
@@ -2050,7 +2050,7 @@ mod tests {
         let mut z = Encoder::new(buf, 1).unwrap();
         let input = vec![b'b'; 128 * 1024];
         assert_eq!(z.write(&input).unwrap(), 128 * 1024);
-        // rustdz does not flush internally during write, so the write that
+        // rustdz does not flush internally during write, so the writing that
         // would fail in zstd-rs is not flagged at this point; the failure
         // surfaces at finish time instead.
         assert_eq!(z.get_ref().get_ref(), &Vec::<u8>::new());

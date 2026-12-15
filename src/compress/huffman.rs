@@ -805,7 +805,7 @@ pub(crate) fn build_table(counts: &[u32; 256], max_table_log: u8) -> Result<Huff
 /// Chooses the Huffman table log (C: `HUF_optimalTableLog`). For strategies at
 /// or above `BtUltra` (`HUF_flags_optimalDepth`), probes each candidate log and
 /// keeps the one minimising the estimated total size (compressed size estimate
-/// plus header). Otherwise uses the FSE heuristic `FSE_optimalTableLog_internal`.
+/// plus header). Otherwise, uses the FSE heuristic `FSE_optimalTableLog_internal`.
 pub(crate) fn optimal_huff_log(
     counts: &[u32; 256],
     max_symbol_value: usize,

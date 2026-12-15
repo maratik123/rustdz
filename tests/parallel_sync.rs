@@ -15,6 +15,7 @@ use rustdz::parallel::SequentialExecutor;
 use rustdz::{Encoder, decode_all};
 
 const MODERATE_LEN: usize = 400_000;
+#[cfg(feature = "rayon")]
 const LARGE_LEN: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -28,6 +29,7 @@ fn input() -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "rayon")]
 fn large_input() -> Vec<u8> {
     let text = b"kappa alpha bravo charlie; ";
     let mut out = Vec::new();

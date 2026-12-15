@@ -12,6 +12,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+#[cfg(feature = "rayon")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -305,10 +306,12 @@ fn cancel_flag_stops_encode() {
     assert!(flag.is_cancelled());
 }
 
+#[cfg(feature = "rayon")]
 struct TokioBufWriter {
     bytes: Arc<Mutex<Vec<u8>>>,
 }
 
+#[cfg(feature = "rayon")]
 impl tokio::io::AsyncWrite for TokioBufWriter {
     fn poll_write(
         self: Pin<&mut Self>,

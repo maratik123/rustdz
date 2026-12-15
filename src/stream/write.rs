@@ -901,6 +901,10 @@ impl<'a, W: Write> Encoder<'a, W> {
 }
 
 #[cfg(feature = "parallel")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "owns the encoder's settings fields by value; bundling them would re-duplicate the construction at both call sites"
+)]
 fn owned_frame_settings(
     magicbytes: bool,
     include_contentsize: bool,

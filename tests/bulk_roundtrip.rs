@@ -150,6 +150,7 @@ fn set_compression_level_switch_roundtrip() {
     assert_eq!(decompress(&frame_22, data.len()).unwrap(), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn compressed_output_is_not_larger_than_bound() {
     let random = random_data(0x55, 500_000);

@@ -1354,6 +1354,7 @@ mod enablement_tests {
         assert!(!LdmParams::new(&params_for(Strategy::BtUltra2, 26)).enable_ldm);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn generate_sequences_produces_valid_sequences_on_repetitive_data() {
         let c = params_for(Strategy::BtOpt, 27);
@@ -1389,6 +1390,7 @@ mod enablement_tests {
         assert!(store.seq.is_empty());
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn generate_sequences_overflow_errors_when_store_too_small() {
         let c = params_for(Strategy::BtOpt, 27);

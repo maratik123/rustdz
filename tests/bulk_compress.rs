@@ -36,6 +36,7 @@ fn compress_empty_input() {
     assert_eq!(decompress(&frame, 0).unwrap(), []);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn compress_multi_block() {
     let mut data = Vec::new();
@@ -206,6 +207,7 @@ fn decompressor_upper_bound_on_nonsense_is_none() {
     assert_eq!(rustdz::bulk::Decompressor::upper_bound(&[0xFF; 32]), None);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn compress_bound_covers_actual_output() {
     let mut data = Vec::new();

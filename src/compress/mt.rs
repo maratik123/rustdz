@@ -333,6 +333,7 @@ mod tests {
         assert_eq!(ours, golden);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn small_frame_byte_exact() {
         // Small fixture: 100 KiB, generated as the first deterministic fill
@@ -343,6 +344,7 @@ mod tests {
         assert_eq!(ours, golden);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn single_job_frame_byte_exact() {
         // Single-job fixture: 512 KiB, generated as the second deterministic
@@ -356,6 +358,7 @@ mod tests {
         assert_eq!(ours, golden);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn multi_job_l3_frame_byte_exact() {
         // Multi-job fixture: 1536 KiB, generated after the small+single fills
@@ -369,6 +372,7 @@ mod tests {
         assert_eq!(ours, golden);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn multi_job_l1_frame_byte_exact() {
         let mut rng = SplitMix64::seed_from_u64(0x5EED);
@@ -381,6 +385,7 @@ mod tests {
         assert_eq!(ours, golden);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn multi_job_l19_frame_byte_exact() {
         let mut rng = SplitMix64::seed_from_u64(0x5EED);
@@ -394,6 +399,7 @@ mod tests {
         assert_eq!(ours, golden);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn text_2mb_frame_byte_exact() {
         // Text fixture: 2 MiB, generated via fill_text2 (no PRNG consumption).

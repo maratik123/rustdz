@@ -395,6 +395,7 @@ mod tests {
     /// strategy=greedy, repStartValue {1, 4, 8}.
     const FIXTURE: &str = include_str!("../../tests/data/greedy/greedy-w17.txt");
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn greedy_matches_c_reference_fixture() {
         let params = CParams {

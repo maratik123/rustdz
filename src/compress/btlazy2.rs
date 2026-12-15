@@ -474,6 +474,7 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../../tests/data/btlazy2/btlazy2-w17.txt");
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btlazy2_matches_c_reference_fixture() {
         let params = CParams {

@@ -54,6 +54,7 @@ fn roundtrip_incompressible_data() {
     assert_eq!(roundtrip(&data, true), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn roundtrip_boundary_one_block() {
     // Exactly one 128 KiB block.
@@ -61,6 +62,7 @@ fn roundtrip_boundary_one_block() {
     assert_eq!(roundtrip(&data, false), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn roundtrip_multi_block() {
     // Two full blocks plus a tail.
@@ -71,6 +73,7 @@ fn roundtrip_multi_block() {
     assert_eq!(roundtrip(&data, true), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn roundtrip_multi_block_checksum_verified() {
     let mut data = Vec::new();

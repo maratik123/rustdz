@@ -838,6 +838,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn multi_block_frame_roundtrip() {
         let mut data = Vec::new();
@@ -851,6 +852,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn cancelled_flag_aborts_frame_encoding() {
         let mut data = Vec::new();
@@ -874,6 +876,7 @@ mod tests {
         assert_matches!(result, Err(Error::Cancelled));
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn never_flag_encodes_multi_block_frame_normally() {
         let mut data = Vec::new();
@@ -899,6 +902,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn target_cblock_size_splits_into_multiple_blocks() {
         let mut data = vec![0u8; 100_000];
@@ -964,6 +968,7 @@ mod tests {
         assert_eq!(optimal_block_size(&data, 4_096, Strategy::Greedy, 0), 4_096);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn optimal_block_size_full_when_savings_low() {
         let data = vec![0xABu8; 300_000];
@@ -977,6 +982,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encode_frame_with_custom_block_size_max_roundtrips() {
         let data = vec![0xAB; 200_000usize];
@@ -999,6 +1005,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn optimal_block_size_splits_when_savings_high() {
         // Alternating halves so the splitter splits somewhere.

@@ -1086,6 +1086,7 @@ mod tests {
         let _ = reader;
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn read_decoder_set_parameter_window_log_max_ok_and_enforced() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -1283,6 +1284,7 @@ mod tests {
         assert_eq!(got, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn read_encoder_set_target_cblock_size_roundtrip() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -1305,6 +1307,7 @@ mod tests {
         assert_eq!(got, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn read_encoder_include_checksum_roundtrip() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -1319,6 +1322,7 @@ mod tests {
         assert_eq!(got, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn read_encoder_include_contentsize_false_omits_header_size() {
         let data: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
@@ -1357,6 +1361,7 @@ mod tests {
         assert!(header.dict_id.is_none());
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn read_encoder_window_log_caps_window() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();

@@ -55,7 +55,7 @@ fn compressed_mini_frame() -> MiniFrame {
 }
 
 fn multiblock_mini_frame() -> MiniFrame {
-    let data = datagen::mixed_data(0.5, 16 * 1024);
+    let data = datagen::mixed_data(0.5, if cfg!(miri) { 4096 } else { 16 * 1024 });
     let mut c = Compressor::new(22).unwrap();
     c.window_log(13).unwrap();
     let bytes = c.compress(&data).unwrap();

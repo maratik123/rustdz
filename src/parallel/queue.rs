@@ -301,6 +301,7 @@ mod tests {
         assert_eq!(result.unwrap(), vec![1u8, 2, 3]);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn producer_waits_when_all_slots_in_use() {
         let ring = seq_ring();

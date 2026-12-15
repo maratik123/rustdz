@@ -209,6 +209,7 @@ mod tests {
     /// searchLog=2 / minMatch=5 / strategy=lazy2, repStartValue {1, 4, 8}.
     const FIXTURE: &str = include_str!("../../tests/data/lazy2/lazy2-w17.txt");
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn lazy2_matches_c_reference_fixture() {
         let params = CParams {

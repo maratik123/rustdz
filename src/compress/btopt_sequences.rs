@@ -767,6 +767,7 @@ mod tests {
         "/tests/data/btopt/btopt-seq-w17.txt"
     ));
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btopt_sequences_match_c_reference_fixture() {
         let params = w17_params();
@@ -790,6 +791,7 @@ mod tests {
         assert_stored_literals(&sequences, &parsed.litbytes);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btopt_sequences_with_ldm_enabled_smoke() {
         // window_log >= 27 with BtOpt enables LDM (ZSTD_resolveEnableLdm).
@@ -813,6 +815,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btultra_sequences_match_c_reference_fixture() {
         let params = CParams {
@@ -837,6 +840,7 @@ mod tests {
         assert_stored_literals(&sequences, &parsed.litbytes);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btultra2_sequences_match_c_reference_fixture() {
         let params = CParams {
@@ -947,6 +951,7 @@ mod tests {
     /// uses job-level LDM and yields 32 sequences / 30 stored literals /
     /// 4 trailing literal bytes; that divergence is reported by the
     /// byte-exact `ldm_parity` test.
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn ldm_block256_final_stretch_matches_golden_split() {
         let data = fill_deterministic(68 * 1024 * 1024);
@@ -986,6 +991,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn ldm_override_controls_store() {
         // Default off (BtOpt, window 20): explicit true enables LDM.

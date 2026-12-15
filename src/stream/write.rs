@@ -1428,6 +1428,7 @@ mod tests {
         buf
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_set_parameter_checksum_flag_roundtrip() {
         use crate::stream::read::Decoder as ReadDecoder;
@@ -1573,6 +1574,7 @@ mod tests {
         assert_eq!(err.to_string(), "invalid argument: invalid window log max");
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn decoder_set_parameter_round_trip_with_window_log_max() {
         use std::io::Write;
@@ -1694,6 +1696,7 @@ mod tests {
         assert_eq!(buf, vec![0x01]);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_finish_round_trip() {
         use crate::stream::read::Decoder as ReadDecoder;
@@ -1798,6 +1801,7 @@ mod tests {
         assert!(*called.lock().unwrap());
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_write_flush_round_trip() {
         use crate::stream::read::Decoder as ReadDecoder;
@@ -1810,6 +1814,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_include_checksum_roundtrip() {
         use crate::stream::read::Decoder as ReadDecoder;
@@ -1854,6 +1859,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_window_log_caps_window() {
         use std::io::Write;
@@ -1888,6 +1894,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_include_contentsize_false_omits_contentsize_field() {
         use std::io::Write;
@@ -1956,6 +1963,7 @@ mod tests {
         z
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_partial_write_flush() {
         let input = vec![b'b'; 128 * 1024];
@@ -1965,6 +1973,7 @@ mod tests {
         assert_eq!(&decode_all(&buf[..]).unwrap(), &input);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_partial_write_finish() {
         let input = vec![b'b'; 128 * 1024];
@@ -2003,6 +2012,7 @@ mod tests {
         assert!(z.write_all(b"hello world").is_err());
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_failing_write_does_not_corrupt_stream() {
         let buf = PartialWrite::new(
@@ -2076,6 +2086,7 @@ mod tests {
         enc.finish().unwrap();
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_set_target_cblock_size_roundtrip() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -2116,6 +2127,7 @@ mod tests {
         assert_eq!(s, b"hello");
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_auto_finish_panicking_writer_does_not_use_writer_after_panic() {
         struct Panicking;
@@ -2159,6 +2171,7 @@ mod tests {
         .unwrap_err();
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_flush_between_finish_attempts() {
         let mut seed = 1u32;
@@ -2206,6 +2219,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn decoder_write_flush_decompresses() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -2348,6 +2362,7 @@ mod tests {
         assert!(header.dict_id.is_none());
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn decoder_set_pledged_src_size_validated_at_flush() {
         use std::io::Write;
@@ -2446,6 +2461,7 @@ mod tests {
         assert_eq!(out2, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_multithread_small_writes_produce_single_frame() {
         use crate::stream::read::Decoder as ReadDecoder;
@@ -2501,6 +2517,7 @@ mod tests {
         assert_eq!(out, b"firstsecond");
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn encoder_multithread_tier3_roundtrips() {
         use crate::stream::read::Decoder as ReadDecoder;

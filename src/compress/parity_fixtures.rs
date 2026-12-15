@@ -216,6 +216,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn fixture_decompress_parity() {
         // Same shared RNG recipe as the encode test: regenerate the input
@@ -249,6 +250,7 @@ mod tests {
 mod l1_saved_offset_fixture {
     use super::*;
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn l1_saved_offset_fixture_byte_exact() {
         // Fresh PRNG (same as tests/data/scripts/generate-goldens.sh per-fixture recipe):

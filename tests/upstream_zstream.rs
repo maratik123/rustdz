@@ -33,6 +33,7 @@ fn skippable_frame(magic: u32, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn random_write_flush_finish_sequences_block_boundaries() {
     // Chunk sizes around the 128 KiB job boundary: 1, 128 KiB - 1, 128 KiB,
@@ -59,6 +60,7 @@ fn random_write_flush_finish_sequences_block_boundaries() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn chunk_sizes_on_block_boundary_roundtrip() {
     // Deterministic chunk sizes hitting exact block/job boundaries.
@@ -85,6 +87,7 @@ fn chunk_sizes_on_block_boundary_roundtrip() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn mt_job_size_smoke_roundtrip() {
     // MT smoke: multithread(n) with a job size derived from window log (here
@@ -108,6 +111,7 @@ fn mt_job_size_smoke_roundtrip() {
     assert_eq!(decode_all(&compressed), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn skippable_frames_before_between_after_standard_frames() {
     // Skippable magics 0x184D2A50 .. 0x184D2A5F (a representative slice),

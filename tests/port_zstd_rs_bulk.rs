@@ -39,6 +39,7 @@ fn stream_compat_bulk_and_stream_directions() {
 
 // ---- levels -5..22 ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn compressor_roundtrips_at_every_level() {
     let data = datagen::mixed_data(0.5, 8192);
@@ -53,6 +54,7 @@ fn compressor_roundtrips_at_every_level() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn decompressor_roundtrips_at_every_level() {
     let data = datagen::noise_data(0.0, 4096);
@@ -67,6 +69,7 @@ fn decompressor_roundtrips_at_every_level() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn free_functions_match_compressor_across_levels() {
     let data = datagen::repetition_data(2048);
@@ -157,6 +160,7 @@ fn include_dictid_controls_dict_id_flag() {
 
 // ---- window_log ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn window_log_is_recorded_and_roundtrips() {
     let data = datagen::mixed_data(0.5, 200_000);
@@ -221,6 +225,7 @@ fn compressor_is_reusable_after_a_failed_job() {
 
 // ---- multithreaded compressor reuse after a failed job (zstd-rs: test_multithreaded_compressor_after_a_failed_job) ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn multithreaded_compressor_is_reusable_after_a_failed_job() {
     let dictionary = datagen::train_samples(8, 1024)
@@ -289,6 +294,7 @@ fn prefix_uses_the_compressors_own_level() {
 
 // ---- prefix_workers: bulk part — owned one-shot compress_with_prefix keeps multithread ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn owned_prefix_one_shot_keeps_workers() {
     // Reference: `owned_prefixes_keep_the_workers`. rustdz keeps the plain

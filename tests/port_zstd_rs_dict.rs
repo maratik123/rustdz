@@ -236,6 +236,7 @@ fn mismatched_formatted_dictionaries_error() {
 
 // ---- dict x multithread(1)/(0) ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn multithread_one_with_raw_dictionary_diverges_documented() {
     // Divergence (rustdz): the MT path ignores the dictionary — no dict_id is
@@ -251,6 +252,7 @@ fn multithread_one_with_raw_dictionary_diverges_documented() {
     assert_eq!(decompress(&frame, data.len()).unwrap(), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn multithread_zero_with_prepared_dictionary_diverges_documented() {
     // Divergence (rustdz): the MT path ignores the dictionary — no dict_id is

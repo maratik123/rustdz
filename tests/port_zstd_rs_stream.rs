@@ -177,6 +177,7 @@ impl<T: Write> Write for InterruptedOnce<T> {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_flush_reports_interrupted_error_then_retries() {
     let input = repeat_text(200_000);
@@ -224,6 +225,7 @@ fn stream_encoder_write_side_propagates_corrupted_interrupt() {
 
 // ---- failing writes / partial finish / flush between finish attempts ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_write_fails_then_recovers_from_try_finish() {
     let input = vec![b'b'; 128 * 1024];
@@ -248,6 +250,7 @@ fn stream_write_fails_then_recovers_from_try_finish() {
     assert_eq!(decode_all(&compressed), input);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_partial_write_flush_does_not_corrupt() {
     let input = vec![b'b'; 128 * 1024];
@@ -260,6 +263,7 @@ fn stream_partial_write_flush_does_not_corrupt() {
     assert_eq!(decode_all(&compressed), input);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_partial_write_finish_does_not_corrupt() {
     let input = vec![b'b'; 128 * 1024];
@@ -271,6 +275,7 @@ fn stream_partial_write_finish_does_not_corrupt() {
     assert_eq!(decode_all(&compressed), input);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_flush_between_finish_attempts_does_not_complete_frame() {
     // Not compressible, and larger than the output buffer.
@@ -344,6 +349,7 @@ fn stream_empty_read_buffer_returns_zero() {
     assert_eq!(decode_all(&encoded), b"some data");
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_long_source_roundtrip() {
     // Long input: reads in several chunks must round-trip.
@@ -357,6 +363,7 @@ fn stream_long_source_roundtrip() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_read_to_end_across_several_blocks() {
     let block = 64 * 1024;
@@ -402,6 +409,7 @@ fn stream_decoder_finish_incomplete_frame() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_decoder_do_finish_resume_after_failed_frame() {
     // Larger than the output buffer.
@@ -426,6 +434,7 @@ fn stream_decoder_do_finish_resume_after_failed_frame() {
 
 // ---- AutoFinishEncoder / AutoFlushDecoder edge paths ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_auto_wrappers_panicking_writer_is_caught() {
     struct Panicking;
@@ -533,6 +542,7 @@ fn stream_auto_finish_callback_receives_ok_and_writer() {
 
 // ---- Free functions: compress_sized / file variants / copy_encode/copy_decode ----
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_compress_sized_records_size_and_roundtrips() {
     let data = repeat_text(64 * 1024);
@@ -543,6 +553,7 @@ fn stream_compress_sized_records_size_and_roundtrips() {
     assert_eq!(decode_all(&frame), data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_encode_all_records_short_sizes() {
     const MAX: usize = 128 << 10;
@@ -580,6 +591,7 @@ fn stream_encode_all_records_short_sizes() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_compress_with_wrong_size_fails() {
     let data = repeat_text(64 * 1024 + 7);
@@ -645,6 +657,7 @@ fn stream_compress_from_missing_file_fails() {
     assert!(rustdz::compress_file_into("definitely/does-not-exist.zst", &mut frame, 3).is_err());
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_copy_encode_and_copy_decode_roundtrip() {
     let input = pseudo_random(0xDEAD, 64 * 1024);
@@ -698,6 +711,7 @@ fn issue_251_finish_does_not_read_when_the_frame_is_complete() {
     assert_eq!(reader.fill_buf_calls.get(), before);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn issue_251_finish_on_a_partially_read_stream_does_not_hang() {
     let big_payload = vec![0u8; 1 << 20];
@@ -769,6 +783,7 @@ fn issue_381_into_inner_preserves_an_unread_frame_for_raw_copying() {
     assert_eq!(decode_all(&copied), payload);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn issue_381_into_inner_preserves_position_after_partial_read() {
     let frame = encode_all(&vec![0u8; 1 << 20], 3);

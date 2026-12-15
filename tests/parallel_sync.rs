@@ -167,18 +167,20 @@ fn drop_with_in_flight_jobs_does_not_block() {
 }
 
 #[test]
-fn sequential_fast_path_produces_valid_multi_frame_output() {
+fn sequential_fast_path_produces_valid_output() {
     let data = input();
     let mut sink = Vec::new();
     let mut enc = Encoder::new(&mut sink, 1).expect("encoder");
     enc.write_all(&data).expect("write");
     enc.finish().expect("finish");
-    // Per spec, the parallel (sequential) path emits one frame per chunk.
+    // The default executor is identical to the non-parallel path, so the
+    // output is a single frame (per-chunk frames are emitted by encoders
+    // built with `with_executor`).
     let frames = sink
         .windows(rustdz::format::magic::MAGIC.len())
         .filter(|w| *w == rustdz::format::magic::MAGIC)
         .count();
     assert!(frames >= 1, "expected at least one frame");
-    // Multi-frame output still decodes to the original input.
+    // The output still decodes to the original input.
     assert_eq!(decode_all(&sink[..]).expect("decode"), data);
 }

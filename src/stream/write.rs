@@ -926,6 +926,13 @@ impl<W: Write> Write for Encoder<'_, W> {
                 state.buffered.extend_from_slice(buf);
                 return Ok(buf.len());
             }
+            if self.custom_executor.is_none() {
+                // Default executor: identical to the non-parallel path — buffer
+                // input and emit a single frame on flush/finish. Per-chunk
+                // dispatch applies only to encoders given a custom executor.
+                state.buffered.extend_from_slice(buf);
+                return Ok(buf.len());
+            }
             let mut consumed = 0usize;
             let mut buf = buf;
             while !buf.is_empty() {

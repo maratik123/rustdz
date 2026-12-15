@@ -75,6 +75,7 @@ fn roundtrip_repeat_data() {
     assert_roundtrip(&alternating_data(100_000), 10);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn roundtrip_text_data() {
     let text = text_data(50_000);
@@ -139,6 +140,7 @@ fn roundtrip_concatenated_frames_at_two_levels() {
     assert_eq!(out, expected);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn set_compression_level_switch_roundtrip() {
     let mut c = Compressor::new(1).unwrap();

@@ -884,6 +884,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btopt_block1_first_sequence_has_zero_litlen() {
         let params = two_block_params(Strategy::BtOpt);
@@ -904,6 +905,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btultra_block1_first_sequence_has_zero_litlen() {
         let params = two_block_params(Strategy::BtUltra);
@@ -924,6 +926,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btultra2_block1_first_sequence_has_zero_litlen() {
         let params = two_block_params(Strategy::BtUltra2);

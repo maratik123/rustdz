@@ -1055,6 +1055,7 @@ mod tests {
     // ll table. For this data, C-faithful behavior is NOT to repeat the table
     // for later blocks (the carried table cannot represent block 1's
     // distribution; C falls back to Compressed for this data too).
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn later_block_repeats_ll_fse_table_across_blocks() {
         let data = repeated_data(5000, 3);

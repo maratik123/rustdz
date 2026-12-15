@@ -848,6 +848,7 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn treeless_size_format_2_frame_decodes() {
         let mut out = Vec::new();

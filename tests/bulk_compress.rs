@@ -259,6 +259,7 @@ fn level_probe_data() -> Vec<u8> {
     data
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn different_levels_produce_different_output() {
     let data = level_probe_data();
@@ -292,6 +293,7 @@ fn level_zero_equals_level_three() {
     assert_eq!(compress(&data, 0).unwrap(), compress(&data, 3).unwrap());
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn roundtrip_for_representative_levels() {
     let data = level_probe_data();

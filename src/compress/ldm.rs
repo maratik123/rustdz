@@ -1378,6 +1378,7 @@ mod enablement_tests {
         assert!(covered <= data.len());
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn generate_sequences_returns_ok_below_min_match() {
         let c = params_for(Strategy::BtOpt, 27);

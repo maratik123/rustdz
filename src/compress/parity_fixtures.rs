@@ -181,6 +181,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn fixture_parity() {
         // Mirrors tests/data/scripts/generate-goldens.sh: a single shared splitmix64

@@ -679,6 +679,7 @@ mod tests {
     /// block (the RLE-literals fix removed the invalid-table errors), so the fallback
     /// branch is exercised indirectly through `cross_block_rep_history_matches_decode_simulation`;
     /// this test keeps the raw-fallback invariant for any such block that may appear.
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn repcode_resolution_diverges_from_matcher_intent_after_raw_fallback_block() {
         let Some((block_index, sequences, shared, decode_sim)) = first_raw_fallback_block() else {
@@ -709,6 +710,7 @@ mod tests {
     /// Reproduces the exact scenario: 2 MiB compressible text at level 3.
     /// Both tests here fail today: the raw-fallback block emits REPCODE1 sequences
     /// the decoder never decodes, so the stale raw history is carried forward.
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn cross_block_rep_history_matches_decode_simulation() {
         let n = 2 * 1024 * 1024usize;
@@ -798,6 +800,7 @@ mod tests {
     /// calls `resolveOffCodes`, so the inherited rep[2] (repStartValue[2] = 8)
     /// is carried unchanged into every subsequent block. Today rustdz decode-simulates
     /// rep[2] (`d_rep[2]`) and carries it forward — a latent divergence from C.
+    #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn rep2_remains_inherited_across_blocks() {
         let n = 2 * 1024 * 1024usize;

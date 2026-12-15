@@ -152,6 +152,7 @@ fn async_rayon_drop_cancel_race() {
 // ---- Drop-cancellation race: sync multithread ----
 
 #[cfg(feature = "parallel")]
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn sync_multithread_drop_cancel_race() {
     use rustdz::Encoder;
@@ -215,6 +216,7 @@ fn sync_multithread_drop_cancel_race() {
 mod custom_pool;
 
 #[cfg(feature = "parallel")]
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn custom_block_executor_pool_multithread() {
     use std::io::Write;
@@ -235,7 +237,11 @@ fn custom_block_executor_pool_multithread() {
         counter += 1;
     }
 
-    let executor = Arc::new(custom_pool::PoolExecutor::new(if cfg!(miri) { 2 } else { 4 }));
+    let executor = Arc::new(custom_pool::PoolExecutor::new(if cfg!(miri) {
+        2
+    } else {
+        4
+    }));
 
     // Sync multithread path via the custom executor (executor flows through
     // `with_executor` into `multithread`).
@@ -335,6 +341,7 @@ where
 }
 
 #[cfg(feature = "async")]
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fragmented_async_decoder_concatenated_frames() {
     use futures::future::poll_fn;

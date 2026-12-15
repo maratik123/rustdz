@@ -24,6 +24,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn decompresses_cli_fixtures_and_matches_manifest() {
     let dir = data_dir();

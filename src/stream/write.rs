@@ -2160,6 +2160,7 @@ mod tests {
         assert_eq!(&decode_all(&output[..]).unwrap(), input);
     }
 
+    #[cfg_attr(miri, ignore = "panic-during-unwind path trips miri leak check")]
     #[test]
     fn encoder_auto_finish_callback_panic_is_discarded_during_unwind() {
         std::panic::catch_unwind(|| {

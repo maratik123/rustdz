@@ -89,7 +89,14 @@ DoD: async/parallel фичи работают аддитивно; sync и async 
 
 ## Phase 7: Tests and DoD
 
-- [ ] Port every test that passes via the zstd-rs API that is not yet ported in earlier phases.
-- [ ] Port every Zstandard test that is not yet ported in earlier phases (e.g. C golden fixtures already ported in 2.2.5/2.2.6 are excluded).
+([7-tests-and-dod.md](7-tests-and-dod.md))
+
+- [ ] 7.1 — Инвентаризация и аудит тестов zstd-rs и upstream Zstandard ([7.1-inventory-and-audit.md](7.1-inventory-and-audit.md))
+- [ ] 7.2 — Детерминированный генератор корпусов tests/common/datagen.rs ([7.2-deterministic-datagen.md](7.2-deterministic-datagen.md))
+- [ ] 7.3 — Портирование всех недостающих тестов zstd-rs API: bulk, stream, dict ([7.3-port-zstd-rs-suite.md](7.3-port-zstd-rs-suite.md))
+- [ ] 7.4 — Портирование сценариев upstream Zstandard: fuzzer.c, zstreamtest.c, playTests.sh ([7.4-port-upstream-zstd-suite.md](7.4-port-upstream-zstd-suite.md))
+- [ ] 7.5 — Портирование негативных и adversarial тестов (decodecorpus, bit-flip, truncation, OOM-защита) ([7.5-corrupted-and-adversarial-inputs.md](7.5-corrupted-and-adversarial-inputs.md))
+- [ ] 7.6 — Стресс-тесты конкурентности, async и Drop-отмены под нагрузкой ([7.6-async-parallel-stress.md](7.6-async-parallel-stress.md))
+- [ ] 7.7 — Финальный DoD-аудит (cargo tree, rustdoc, miri, ./checks.sh) и закрытие проекта ([7.7-final-dod-and-release-readiness.md](7.7-final-dod-and-release-readiness.md))
 
 DoD: all zstd-rs tests and all Zstandard tests pass in rustdz.

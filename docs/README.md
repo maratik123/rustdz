@@ -4,6 +4,7 @@
 - `conventions.md` — lints, product-code rules, verification.
 - `6-async-parallel.md` — Phase 6: Cargo features, Sans-I/O + cancellation, BlockExecutor, ring buffer, async обёртки. Подпункты: `6.1-cargo-features.md`, `6.2-sans-io-cancellation.md`, `6.3-block-executor.md`, `6.3.1-rayon-executor.md`, `6.4-job-slot-ring-buffer.md`, `6.5-async-wrappers.md`, `6.6-sync-parallel-wrappers.md`, `6.7-verification.md`, `6.8-mt-parity.md` (+ `6.8.1`–`6.8.5`, 6.8.3 разделён на `6.8.3a`/`6.8.3b.1`/`6.8.3b.2a`/`6.8.3b.2b`/`6.8.3b.2c`/`6.8.3b.2d`).
 - `roadmap.md` — phased plan (Phase 1–7).
+- `7-tests-and-dod.md` — Phase 7: tests and DoD (inventory 7.1, datagen 7.2, ports 7.3–7.6, final audit 7.7).
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
 
 ## Status
@@ -19,7 +20,7 @@
 
 - Phase 5 (Feature parity with zstd-rs): done — 5.4 parity audit, 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility). See `docs/5-parity.md`.
 - Phase 6 (Async, concurrency and cancellation): done (6.1–6.8; 6.8 ZSTDMT single-frame MT-пайплайн — byte-exact -T1 fixtures, multithread(n) routing, golden matrix green).
-- Phase 7 (Tests and DoD): not started — see `docs/roadmap.md`.
+- Phase 7 (Tests and DoD): not started — see `docs/7-tests-and-dod.md` and `docs/roadmap.md`.
 
 ## Workflow
 

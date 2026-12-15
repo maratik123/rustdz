@@ -92,6 +92,8 @@ DoD: async/parallel фичи работают аддитивно; sync и async 
 ([7-tests-and-dod.md](7-tests-and-dod.md))
 
 - [ ] 7.1 — Инвентаризация и аудит тестов zstd-rs и upstream Zstandard ([7.1-inventory-and-audit.md](7.1-inventory-and-audit.md))
+  - [ ] 7.1.1 — аудит zstd-rs API + сверка с текущим tests/ ([7.1.1-inventory-zstd-rs-api.md](7.1.1-inventory-zstd-rs-api.md))
+  - [ ] 7.1.2 — аудит upstream C zstd/tests/ ([7.1.2-inventory-upstream-c.md](7.1.2-inventory-upstream-c.md))
 - [ ] 7.2 — Детерминированный генератор корпусов tests/common/datagen.rs ([7.2-deterministic-datagen.md](7.2-deterministic-datagen.md))
 - [ ] 7.3 — Портирование всех недостающих тестов zstd-rs API: bulk, stream, dict ([7.3-port-zstd-rs-suite.md](7.3-port-zstd-rs-suite.md))
 - [ ] 7.4 — Портирование сценариев upstream Zstandard: fuzzer.c, zstreamtest.c, playTests.sh ([7.4-port-upstream-zstd-suite.md](7.4-port-upstream-zstd-suite.md))

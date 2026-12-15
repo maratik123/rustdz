@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Use host gcc -m32 instead of an i686 cross compiler.
+export CC_i686_unknown_linux_gnu="gcc -m32"
+export AR_i686_unknown_linux_gnu="ar"
+
 shellcheck checks.sh tests/data/scripts/*.sh
 cargo check --quiet --workspace --all-targets --all-features
 cargo fmt --all -- --check

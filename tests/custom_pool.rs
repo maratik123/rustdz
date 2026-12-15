@@ -4,8 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
+#[cfg(feature = "parallel")]
 type Job = Box<dyn FnOnce() + Send + Sync + 'static>;
 
+#[cfg(feature = "parallel")]
 /// Hand-rolled thread-pool `BlockExecutor` (simulating Web Workers).
 pub(crate) struct PoolExecutor {
     shutdown: Arc<AtomicBool>,
@@ -15,6 +17,7 @@ pub(crate) struct PoolExecutor {
     threads: Vec<JoinHandle<()>>,
 }
 
+#[cfg(feature = "parallel")]
 impl PoolExecutor {
     pub(crate) fn new(n: usize) -> Self {
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -64,6 +67,7 @@ impl PoolExecutor {
     }
 }
 
+#[cfg(feature = "parallel")]
 impl rustdz::parallel::BlockExecutor for PoolExecutor {
     fn execute(&self, job: Job) {
         if self.shutdown.load(Ordering::Relaxed) {
@@ -76,6 +80,7 @@ impl rustdz::parallel::BlockExecutor for PoolExecutor {
     }
 }
 
+#[cfg(feature = "parallel")]
 impl Drop for PoolExecutor {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);

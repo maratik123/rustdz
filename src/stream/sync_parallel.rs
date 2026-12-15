@@ -209,6 +209,7 @@ mod tests {
     }
 
     #[cfg(feature = "rayon")]
+    #[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
     #[test]
     fn parallel_state_drop_cancels_flag_with_rayon_executor() {
         let flag = Arc::new(CancelFlag::new());

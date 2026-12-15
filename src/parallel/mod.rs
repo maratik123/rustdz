@@ -70,6 +70,7 @@ mod tests {
     }
 
     #[cfg(feature = "rayon")]
+    #[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
     #[test]
     fn rayon_executor_runs_job() {
         let executor = RayonExecutor;

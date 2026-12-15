@@ -73,6 +73,7 @@ fn sequential_executor_roundtrip() {
 /// Roundtrip through `Encoder::with_rayon` on a few-MB buffer.
 #[test]
 #[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 fn rayon_executor_roundtrip() {
     let data = large_input();
     let expected = data.clone();
@@ -93,6 +94,7 @@ fn rayon_executor_roundtrip() {
 /// written.
 #[test]
 #[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 fn drop_mid_compression_does_not_hang() {
     let text = b"kappa alpha bravo charlie; ";
     let mut data = Vec::new();
@@ -118,6 +120,7 @@ fn drop_mid_compression_does_not_hang() {
 
 /// Leak check: many iterations of small writes, each producing a frame.
 /// Verifies no hang and correct decoding across the whole batch.
+#[cfg_attr(miri, ignore = "many iterations are slow under miri")]
 #[test]
 fn many_small_iterations_no_leak_or_hang() {
     run_guarded(|| {
@@ -148,6 +151,7 @@ fn many_small_iterations_no_leak_or_hang() {
 /// workers are left to unwind on the next slot check.
 #[test]
 #[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 fn drop_with_in_flight_jobs_does_not_block() {
     run_guarded(|| {
         let mut sink = Vec::new();

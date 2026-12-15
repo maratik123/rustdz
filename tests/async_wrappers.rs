@@ -244,6 +244,7 @@ fn futures_io_roundtrip_sequential_executor() {
 }
 
 #[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 #[test]
 fn futures_io_roundtrip_rayon_executor_does_not_block() {
     let data = input();
@@ -329,6 +330,7 @@ impl tokio::io::AsyncWrite for TokioBufWriter {
 }
 
 #[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tokio_compat_encoder_runs_on_runtime() {
     use tokio_util::compat::TokioAsyncWriteCompatExt as _;

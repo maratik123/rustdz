@@ -82,6 +82,7 @@ impl AsyncWrite for SharedSink {
 // ---- Drop-cancellation race: async/rayon ----
 
 #[cfg(all(feature = "async", feature = "rayon"))]
+#[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 #[test]
 fn async_rayon_drop_cancel_race() {
     use futures::executor::block_on;
@@ -156,11 +157,12 @@ fn sync_multithread_drop_cancel_race() {
     use rustdz::Encoder;
     use std::io::Write;
 
-    const DATA: usize = PAYLOAD;
+    let data_len = if cfg!(miri) { 64 * 1024 } else { PAYLOAD };
+    let task_count = if cfg!(miri) { 3u32 } else { TASK_COUNT };
     let mut handles = Vec::new();
 
-    for t in 0..TASK_COUNT {
-        let data = datagen::mixed_data(0.5, DATA);
+    for t in 0..task_count {
+        let data = datagen::mixed_data(0.5, data_len);
         handles.push(std::thread::spawn(move || {
             let mut g = datagen::SplitMix64::new(0x5EED ^ u64::from(t));
             let drop_phase = g.next_u32() % 3;
@@ -218,13 +220,14 @@ fn custom_block_executor_pool_multithread() {
     use std::io::Write;
     // Text-like payload (the MT golden fixture profile): a mixed-PRNG payload
     // is not a valid MT input profile for the default window log.
+    let data_len = if cfg!(miri) { 8 * 1024 } else { PAYLOAD };
     let mut data = Vec::new();
     let mut counter = 0usize;
-    while data.len() < PAYLOAD {
+    while data.len() < data_len {
         let mut line_bytes =
             format!("line {counter:06}: the quick brown fox jumps over the lazy dog\n")
                 .into_bytes();
-        let rem = PAYLOAD - data.len();
+        let rem = data_len - data.len();
         if line_bytes.len() > rem {
             line_bytes.truncate(rem);
         }
@@ -232,7 +235,7 @@ fn custom_block_executor_pool_multithread() {
         counter += 1;
     }
 
-    let executor = Arc::new(custom_pool::PoolExecutor::new(4));
+    let executor = Arc::new(custom_pool::PoolExecutor::new(if cfg!(miri) { 2 } else { 4 }));
 
     // Sync multithread path via the custom executor (executor flows through
     // `with_executor` into `multithread`).
@@ -337,7 +340,7 @@ fn fragmented_async_decoder_concatenated_frames() {
     use futures::future::poll_fn;
     use rustdz::AsyncEncoder;
 
-    let data = datagen::mixed_data(0.5, 200_000);
+    let data = datagen::mixed_data(0.5, if cfg!(miri) { 20_000 } else { 200_000 });
     let (sink, compressed_out) = shared_sink();
     let enc = AsyncEncoder::new(sink, 3).expect("encoder");
     let data_owned = data.clone();
@@ -370,7 +373,7 @@ fn fragmented_async_decoder_truncated_frame_is_graceful() {
     use futures::future::poll_fn;
     use rustdz::AsyncEncoder;
 
-    let data = datagen::mixed_data(0.5, 120_000);
+    let data = datagen::mixed_data(0.5, if cfg!(miri) { 12_000 } else { 120_000 });
     let (sink, compressed_out) = shared_sink();
     let enc = AsyncEncoder::new(sink, 3).expect("encoder");
 

@@ -93,6 +93,7 @@ fn decode_ok(bytes: &[u8], capacity: usize) -> Result<usize, rustdz::Error> {
     d.decompress(bytes, capacity).map(|v| v.len())
 }
 
+#[cfg_attr(miri, ignore = "sweep is slow under miri")]
 #[test]
 fn truncation_sweep() {
     for frame in mini_frames() {
@@ -158,6 +159,7 @@ fn bit_flip_header_region() {
     }
 }
 
+#[cfg_attr(miri, ignore = "sweep is slow under miri")]
 #[test]
 fn bit_flip_payload_sweep() {
     for frame in mini_frames() {
@@ -193,6 +195,7 @@ fn bit_flip_payload_sweep() {
 
 /// `dict_id` frame (trained dictionary -> formatted frame with `dict_id`).
 /// Truncated sweep on the dict frame requires the matching dictionary.
+#[cfg_attr(miri, ignore = "sweep is slow under miri")]
 #[test]
 fn dict_frame_truncation_sweep() {
     let samples = datagen::train_samples(4, 512);

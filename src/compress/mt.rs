@@ -20,34 +20,31 @@
 //! Each job's chunk is encoded in 512 KiB sub-chunks (C reference worker:
 //! 4 * `ZSTD_BLOCKSIZE_MAX`), producing a flush block at each sub-chunk boundary.
 
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
+
 use crate::cancel::CancelFlag;
 use crate::error::Error;
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
+#[cfg(feature = "parallel")]
+use crate::parallel::BlockExecutor;
+#[cfg(feature = "rayon")]
+use crate::parallel::RayonExecutor;
+#[cfg(all(feature = "parallel", not(feature = "rayon")))]
+use crate::parallel::SequentialExecutor;
+#[cfg(feature = "parallel")]
+use crate::parallel::queue::RingBuffer;
 use crate::parameters::Strategy;
 
 use super::frame::{encode_frame_with_window, encode_job_blocks};
 use super::params::params_for_level_with_window;
 
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 const JOBSIZE_MIN: usize = 512 * 1024;
 
 /// C reference `ZSTDMT_JOBLOG_MAX` (64-bit): 1 GiB.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 #[cfg(target_pointer_width = "64")]
 const JOBLOG_MAX: u32 = 30;
 #[cfg(not(target_pointer_width = "64"))]
@@ -55,13 +52,6 @@ const JOBLOG_MAX: u32 = 28; // 256 MiB on 32-bit
 
 /// C reference `ZSTDMT_computeTargetJobLog` (non-LDM): `MAX(20, windowLog + 2)`,
 /// capped by `ZSTDMT_JOBLOG_MAX`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 const fn target_job_log(window_log: i32) -> u32 {
     let log = window_log.saturating_add(2);
     let log = if log < 20 { 20 } else { log };
@@ -73,25 +63,11 @@ const fn target_job_log(window_log: i32) -> u32 {
 }
 
 /// C reference `ZSTDMT_computeTargetJobSize`: 2^jobLog (non-LDM, no LDM).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 pub(crate) const fn mt_job_size(window_log: i32) -> usize {
     1usize << target_job_log(window_log)
 }
 
 /// C reference `ZSTDMT_overlapLog_default` (strategy-dependent, no explicit override).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 const fn mt_overlap_log_default(strategy: Strategy) -> i32 {
     match strategy {
         Strategy::BtUltra2 => 9,
@@ -103,13 +79,6 @@ const fn mt_overlap_log_default(strategy: Strategy) -> i32 {
 
 /// C reference `ZSTDMT_computeOverlapSize` (non-LDM): `windowSize >> (9 - overlapLog)`.
 /// Returns 0 when overlapRLog >= 8 (C: ovLog = 0) or windowLog - overlapRLog <= 0.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 pub(crate) const fn mt_overlap_size(window_log: i32, strategy: Strategy) -> usize {
     let overlap_log = mt_overlap_log_default(strategy);
     let overlap_r_log = 9 - overlap_log;
@@ -125,13 +94,6 @@ pub(crate) const fn mt_overlap_size(window_log: i32, strategy: Strategy) -> usiz
 
 /// C reference worker frame chunk size (4 * `ZSTD_BLOCKSIZE_MAX`): sub-chunk
 /// granularity for a job's block writes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 const SUB_CHUNK_SIZE: usize = 4 * 131_072;
 
 /// Encodes `chunk` as a single-frame MT job.
@@ -143,13 +105,6 @@ const SUB_CHUNK_SIZE: usize = 4 * 131_072;
 /// # Errors
 ///
 /// Returns the underlying encoder error.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
 pub(crate) fn compress_mt_single_job(
     chunk: &[u8],
     window_log: i32,
@@ -164,39 +119,46 @@ pub(crate) fn compress_mt_single_job(
     multi_job_compress(chunk, window_log, level, cancel)
 }
 
-/// MT multi-job path (in-memory, sequential).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "scaffold for 6.8.4 multithread routing — consumed in tests only (6.8.3b)"
-    )
-)]
+/// MT multi-job path (in-memory, sequential — used for tier-1 `multithread(1)`
+/// and for inputs at or below the 512 KiB job floor).
 fn multi_job_compress(
     chunk: &[u8],
     window_log: i32,
     level: i32,
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
+    let (header_bytes, jobs, overlap_size, window_log_eff) =
+        build_mt_jobs(chunk, window_log, level)?;
+    run_mt_jobs(
+        chunk,
+        &jobs,
+        overlap_size,
+        window_log_eff,
+        level,
+        header_bytes,
+        cancel,
+    )
+}
+
+/// Job geometry + frame header for the MT path. Returns the header bytes, the
+/// `(offset, len)` job boundaries, the overlap size and the effective window log.
+/// Callers decide how jobs are dispatched (inline or via a worker executor).
+type BuiltJobs = (Vec<u8>, Vec<(usize, usize)>, usize, u32);
+
+fn build_mt_jobs(chunk: &[u8], window_log: i32, level: i32) -> Result<BuiltJobs, Error> {
     let total = chunk.len();
     let params = params_for_level_with_window(level, total, window_log.cast_unsigned())?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;
-    // Job geometry (non-LDM) and overlap sizing.
     let overlap_size = mt_overlap_size(i32::try_from(window_log_eff).unwrap_or(0), strategy);
     let job_size = mt_job_size(i32::try_from(window_log_eff).unwrap_or(0)).max(overlap_size);
-
-    // Job boundaries (first job starts at 0 with empty prefix; later jobs
-    // carry the overlap tail of the previous job as history).
-    let mut jobs: Vec<(usize, usize)> = Vec::new(); // (offset, len)
+    let mut jobs: Vec<(usize, usize)> = Vec::new();
     let mut offset = 0usize;
     while offset < total {
         let len = job_size.min(total - offset);
         jobs.push((offset, len));
         offset += len;
     }
-
-    // Frame header (written once, for the full chunk).
     let window_size = 1u64 << params.window_log;
     let single_segment = window_size >= total as u64;
     let header = FrameHeader {
@@ -210,12 +172,24 @@ fn multi_job_compress(
         content_size: Some(total as u64),
         dict_id: None,
     };
+    let mut header_bytes = Vec::new();
+    header_bytes.extend_from_slice(&MAGIC);
+    write_header(&header, &mut header_bytes)?;
+    Ok((header_bytes, jobs, overlap_size, window_log_eff))
+}
 
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC);
-    write_header(&header, &mut out)?;
-
+/// Encodes jobs inline (sequential) and returns the frame bytes.
+fn run_mt_jobs(
+    chunk: &[u8],
+    jobs: &[(usize, usize)],
+    overlap_size: usize,
+    window_log: u32,
+    level: i32,
+    header_bytes: Vec<u8>,
+    cancel: &CancelFlag,
+) -> Result<Vec<u8>, Error> {
     let n_jobs = jobs.len();
+    let mut out = header_bytes;
     for (i, &(offset, len)) in jobs.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -230,7 +204,7 @@ fn multi_job_compress(
             job_chunk,
             prefix,
             level,
-            window_log.cast_unsigned(),
+            window_log,
             Some(SUB_CHUNK_SIZE),
             i == n_jobs - 1,
             i == 0,
@@ -239,6 +213,102 @@ fn multi_job_compress(
         out.extend_from_slice(&blocks);
     }
     Ok(out)
+}
+
+/// MT dispatch via a worker executor (`parallel` feature). Jobs are dispatched
+/// in order and their outputs are assembled in the same order; the frame header
+/// is built once up front. `nb_workers == 1` never takes this path (tier 1 is
+/// byte-exact sequential); tier 3 uses it with the resolved executor.
+#[cfg(feature = "parallel")]
+fn compress_mt_parallel(
+    chunk: &[u8],
+    window_log: i32,
+    level: i32,
+    cancel: &Arc<CancelFlag>,
+    executor: Arc<dyn BlockExecutor>,
+) -> Result<Vec<u8>, Error> {
+    let (header_bytes, jobs, overlap_size, encode_window_log) =
+        build_mt_jobs(chunk, window_log, level)?;
+    let n_jobs = jobs.len();
+    let ring = RingBuffer::with_cancel_flag(executor, Arc::clone(cancel));
+    let mut handles: Vec<usize> = Vec::with_capacity(n_jobs);
+    for (i, &(offset, len)) in jobs.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let job_chunk = chunk[offset..offset + len].to_vec();
+        let prefix = if i == 0 {
+            vec![]
+        } else {
+            chunk[offset.saturating_sub(overlap_size)..offset].to_vec()
+        };
+        let job_last = i == n_jobs - 1;
+        let job_first = i == 0;
+        let cancel_arc = Arc::clone(cancel);
+        let handle = ring.wait_free_slot_sync();
+        ring.dispatch(handle, move || {
+            encode_job_blocks(
+                &job_chunk,
+                &prefix,
+                level,
+                encode_window_log,
+                Some(SUB_CHUNK_SIZE),
+                job_last,
+                job_first,
+                &cancel_arc,
+            )
+        });
+        handles.push(handle);
+    }
+    let mut out = header_bytes;
+    for &handle in &handles {
+        let blocks = ring.wait_ready_sync(handle)?;
+        out.extend_from_slice(&blocks);
+        ring.release_slot(handle);
+    }
+    Ok(out)
+}
+
+/// Sequential MT emission for tier-1/3 in non-`parallel` builds (and tier 1 in
+/// every build): identical slicing, no executor.
+#[cfg(not(feature = "parallel"))]
+pub(crate) fn mt_encode(
+    chunk: &[u8],
+    window_log: i32,
+    level: i32,
+    _nb_workers: u32,
+    cancel: &CancelFlag,
+) -> Result<Vec<u8>, Error> {
+    compress_mt_single_job(chunk, window_log, level, cancel)
+}
+
+#[cfg(feature = "parallel")]
+fn default_executor() -> Arc<dyn BlockExecutor> {
+    #[cfg(feature = "rayon")]
+    return Arc::new(RayonExecutor);
+    #[cfg(not(feature = "rayon"))]
+    Arc::new(SequentialExecutor)
+}
+
+/// Encodes `chunk` through the MT path. `nb_workers == 1` always uses
+/// sequential dispatch (byte-exact with the `-T1` fixtures); `nb_workers`
+/// of 0 or > 1 uses the resolved executor (custom from `with_executor` when
+/// set, else `RayonExecutor` under `rayon`, else `SequentialExecutor`) with
+/// the same MT-slicing.
+#[cfg(feature = "parallel")]
+pub(crate) fn mt_encode(
+    chunk: &[u8],
+    window_log: i32,
+    level: i32,
+    nb_workers: u32,
+    custom: Option<Arc<dyn BlockExecutor>>,
+    cancel: &Arc<CancelFlag>,
+) -> Result<Vec<u8>, Error> {
+    if nb_workers == 1 {
+        return compress_mt_single_job(chunk, window_log, level, cancel);
+    }
+    let executor = custom.unwrap_or_else(default_executor);
+    compress_mt_parallel(chunk, window_log, level, cancel, executor)
 }
 
 #[cfg(test)]

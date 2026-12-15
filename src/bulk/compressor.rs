@@ -2,6 +2,8 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
 
 use crate::cancel::CancelFlag;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
@@ -28,6 +30,7 @@ pub struct Compressor<'a> {
     target_cblock_size: Option<u32>,
     strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
+    nb_workers: Option<u32>,
     _marker: PhantomData<&'a [u8]>,
 }
 
@@ -57,6 +60,7 @@ impl Default for Compressor<'static> {
             target_cblock_size: None,
             strategy: None,
             pledged_src_size: None,
+            nb_workers: None,
             _marker: PhantomData,
         }
     }
@@ -83,6 +87,7 @@ impl Compressor<'static> {
             target_cblock_size: None,
             strategy: None,
             pledged_src_size: None,
+            nb_workers: None,
             _marker: PhantomData,
         })
     }
@@ -110,6 +115,7 @@ impl<'a> Compressor<'a> {
             target_cblock_size: None,
             strategy: None,
             pledged_src_size: None,
+            nb_workers: None,
             _marker: PhantomData,
         })
     }
@@ -138,6 +144,7 @@ impl<'a> Compressor<'a> {
             target_cblock_size: None,
             strategy: None,
             pledged_src_size: None,
+            nb_workers: None,
             _marker: PhantomData,
         })
     }
@@ -246,6 +253,9 @@ impl<'a> Compressor<'a> {
     /// Returns an error if the data cannot be encoded.
     pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_pledged_size(data.len() as u64)?;
+        if let Some(n_workers) = self.nb_workers {
+            return self.mt_compress(data, n_workers);
+        }
         encode_frame_with_settings(
             data,
             self.checksum,
@@ -254,6 +264,24 @@ impl<'a> Compressor<'a> {
             &self.settings_for_self(data.len() as u64),
             CancelFlag::NEVER,
         )
+    }
+
+    fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
+        let window_log = self.window_log.unwrap_or(0).cast_signed();
+        #[cfg(feature = "parallel")]
+        let frame = {
+            let cancel = Arc::new(CancelFlag::new());
+            crate::compress::mt::mt_encode(data, window_log, self.level, n_workers, None, &cancel)?
+        };
+        #[cfg(not(feature = "parallel"))]
+        let frame = crate::compress::mt::mt_encode(
+            data,
+            window_log,
+            self.level,
+            n_workers,
+            &CancelFlag::NEVER,
+        )?;
+        Ok(frame)
     }
 
     /// Compresses a single block of data to the given destination buffer.
@@ -270,6 +298,11 @@ impl<'a> Compressor<'a> {
         destination: &mut C,
     ) -> Result<usize, Error> {
         self.check_pledged_size(source.len() as u64)?;
+        if let Some(n_workers) = self.nb_workers {
+            let frame = self.mt_compress(source, n_workers)?;
+            destination.write_bytes(0, &frame)?;
+            return Ok(frame.len());
+        }
         encode_frame_into_buf(
             source,
             self.checksum,
@@ -417,19 +450,21 @@ impl<'a> Compressor<'a> {
 
     /// Enables multithreaded compression.
     ///
-    /// Scaffold — worker threads are not wired up (Phase 4).
-    ///
-    /// # Panics
+    /// `n_workers == 1` dispatches MT-sliced jobs with the sequential executor
+    /// (byte-exact with the `-T1` fixtures); `n_workers == 0` uses
+    /// `available_parallelism()`, `n_workers > 1` uses `n_workers`. Worker
+    /// dispatch uses the `rayon` feature's `RayonExecutor` when available,
+    /// otherwise the sequential executor (same MT-slicing either way). The MT
+    /// path ignores the checksum flag (cross-job checksum is not yet
+    /// implemented) and is used for the plain `compress` / `compress_to_buffer`
+    /// paths only; prefix variants keep the plain path.
     ///
     /// # Errors
     ///
-    /// Never returns an error; see `# Panics`.
-    ///
-    /// # Panics
-    ///
-    /// Panics with `todo!()` until worker threads land (docs/roadmap.md, Phase 4).
-    pub fn multithread(&mut self, _n_workers: u32) -> Result<(), Error> {
-        todo!("docs/roadmap.md — multithread not implemented (Phase 4)")
+    /// Never returns an error.
+    pub const fn multithread(&mut self, n_workers: u32) -> Result<(), Error> {
+        self.nb_workers = Some(n_workers);
+        Ok(())
     }
 
     /// Enables or disables storing of the dict id.
@@ -952,12 +987,53 @@ mod tests {
     }
 
     #[test]
-    fn multithread_panics_until_implemented() {
+    fn multithread_sets_workers_and_encodes() {
+        let data = b"multithread routing smoke data".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = c.multithread(4);
-        }));
-        assert!(result.is_err());
+        c.multithread(1).unwrap();
+        let frame = c.compress(&data).unwrap();
+        let (header, _) = parse_header(&frame[4..]).unwrap();
+        assert_eq!(header.content_size, Some(data.len() as u64));
+    }
+
+    #[test]
+    fn multithread_tier3_roundtrips() {
+        let data = b"tier3 roundtrip fixture segment".repeat(3000);
+        let mut m = Compressor::new(3).unwrap();
+        m.multithread(0).unwrap();
+        let frame = m.compress(&data).unwrap();
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
+        )
+        .unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn multithread_tier1_roundtrips() {
+        let data = b"hello world, this is a multithread roundtrip fixture data".repeat(200);
+        let mut m = Compressor::new(3).unwrap();
+        m.multithread(1).unwrap();
+        let frame = m.compress(&data).unwrap();
+        let mut out = Vec::new();
+        crate::decompress::frame::decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            CancelFlag::NEVER,
+        )
+        .unwrap();
+        assert_eq!(out, data);
     }
 
     #[test]

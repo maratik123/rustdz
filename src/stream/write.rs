@@ -81,6 +81,9 @@ pub struct Encoder<'a, W> {
     pending_offset: usize,
     #[cfg(feature = "parallel")]
     parallel: Option<ParallelState>,
+    #[cfg(feature = "parallel")]
+    custom_executor: Option<Arc<dyn BlockExecutor>>,
+    nb_workers: Option<u32>,
     phantom: std::marker::PhantomData<&'a ()>,
 }
 
@@ -343,6 +346,7 @@ fn new_state<W: Write>(
         finished: false,
         pending: Vec::new(),
         pending_offset: 0,
+        nb_workers: None,
         phantom: std::marker::PhantomData,
     })
 }
@@ -369,6 +373,8 @@ fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>)
         target_cblock_size: None,
         strategy: None,
         finished: false,
+        custom_executor: None,
+        nb_workers: None,
         phantom: std::marker::PhantomData,
     }
 }
@@ -398,6 +404,9 @@ impl<'a, W: Write> Encoder<'a, W> {
             pending_offset: 0,
             #[cfg(feature = "parallel")]
             parallel: None,
+            #[cfg(feature = "parallel")]
+            custom_executor: None,
+            nb_workers: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -471,13 +480,16 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Returns an error if allocation fails.
     #[cfg(feature = "parallel")]
     pub fn with_executor(writer: W, executor: Arc<dyn BlockExecutor>) -> Result<Self, Error> {
-        Ok(Self::build_parallel(
+        let custom = Some(Arc::clone(&executor));
+        let mut encoder = Self::build_parallel(
             writer,
             0,
             None,
             Some(executor),
             &Arc::new(CancelFlag::new()),
-        ))
+        );
+        encoder.custom_executor = custom;
+        Ok(encoder)
     }
 
     /// Creates a new encoder using the Rayon thread pool.
@@ -526,6 +538,8 @@ impl<'a, W: Write> Encoder<'a, W> {
             strategy: None,
             finished: false,
             parallel: Some(parallel),
+            custom_executor: None,
+            nb_workers: None,
             phantom: std::marker::PhantomData,
         }
     }
@@ -646,6 +660,34 @@ impl<'a, W: Write> Encoder<'a, W> {
             }
         }
         check_pledged_size(self.pledged_src_size, state.buffered.len())?;
+        if let Some(n_workers) = self.nb_workers {
+            let chunk = std::mem::take(&mut state.buffered);
+            let frame = match crate::compress::mt::mt_encode(
+                &chunk,
+                self.window_log.cast_signed(),
+                self.level,
+                n_workers,
+                self.custom_executor.clone(),
+                &state.cancel,
+            ) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    state.buffered = chunk;
+                    return Err(e);
+                }
+            };
+            let mut offset = 0usize;
+            match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                Ok(()) => {
+                    self.finished = true;
+                    return Ok(());
+                }
+                Err(e) => {
+                    state.pending_frame = Some((frame, offset));
+                    return Err(Error::from(e));
+                }
+            }
+        }
         // Encode the final chunk even when empty, so an empty stream still
         // emits a (possibly empty) frame.
         let chunk = std::mem::take(&mut state.buffered);
@@ -763,19 +805,23 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables multithreaded compression.
     ///
-    /// Scaffold — worker threads are not wired up (Phase 4).
-    ///
-    /// # Panics
+    /// `n_workers == 1` dispatches MT-sliced jobs with the sequential executor
+    /// (byte-exact with the `-T1` fixtures); `n_workers == 0` uses
+    /// `available_parallelism()` and `n_workers > 1` uses `n_workers`, dispatching
+    /// through the executor from `with_executor()` (when set), else the
+    /// `rayon` executor under `rayon`, else the sequential executor. Input is
+    /// buffered and encoded as one MT single-frame emission per `flush`/`finish`
+    /// (not chunked at 128 KiB). Inputs at or below the job floor produce the
+    /// plain single-thread frame. The MT path ignores the checksum flag and the
+    /// strategy override (cross-job checksum and windowed strategy are not yet
+    /// implemented).
     ///
     /// # Errors
     ///
-    /// Never returns an error; see `# Panics`.
-    ///
-    /// # Panics
-    ///
-    /// Panics with `todo!()` until worker threads land (docs/roadmap.md, Phase 4).
-    pub fn multithread(&mut self, _n_workers: u32) -> Result<(), Error> {
-        todo!("docs/roadmap.md — multithread not implemented (Phase 4)")
+    /// Never returns an error.
+    pub const fn multithread(&mut self, n_workers: u32) -> Result<(), Error> {
+        self.nb_workers = Some(n_workers);
+        Ok(())
     }
 
     /// Enables or disables storing of the dict id.
@@ -875,6 +921,11 @@ impl<W: Write> Write for Encoder<'_, W> {
             if state.pending_frame.is_some() {
                 return Err(io::Error::other("encoder is finished"));
             }
+            if self.nb_workers.is_some() {
+                // MT mode: buffer input only; the frame is emitted on flush/finish.
+                state.buffered.extend_from_slice(buf);
+                return Ok(buf.len());
+            }
             let mut consumed = 0usize;
             let mut buf = buf;
             while !buf.is_empty() {
@@ -971,6 +1022,31 @@ impl<W: Write> Write for Encoder<'_, W> {
             }
             check_pledged_size(self.pledged_src_size, state.buffered.len())
                 .map_err(io::Error::from)?;
+            if let Some(n_workers) = self.nb_workers {
+                let chunk = std::mem::take(&mut state.buffered);
+                let frame = match crate::compress::mt::mt_encode(
+                    &chunk,
+                    self.window_log.cast_signed(),
+                    self.level,
+                    n_workers,
+                    self.custom_executor.clone(),
+                    &state.cancel,
+                ) {
+                    Ok(frame) => frame,
+                    Err(e) => {
+                        state.buffered = chunk;
+                        return Err(io::Error::from(e));
+                    }
+                };
+                let mut offset = 0usize;
+                return match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        state.pending_frame = Some((frame, offset));
+                        Err(e)
+                    }
+                };
+            }
             // Encode the remainder (even when empty) and drain it.
             let chunk = std::mem::take(&mut state.buffered);
             let len = chunk.len();
@@ -1016,25 +1092,44 @@ impl<W: Write> Write for Encoder<'_, W> {
             if self.pending.is_empty() {
                 let data = std::mem::take(&mut self.buffer);
                 check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
-                let content_size =
-                    content_size_for(self.include_contentsize, self.pledged_src_size, data.len());
-                self.pending = encode_frame_with_settings(
-                    &data,
-                    self.checksum,
-                    self.level,
-                    self.window_log,
-                    &frame_settings(
-                        self.magicbytes,
-                        content_size,
-                        self.dictionary.clone(),
-                        self.include_dictid,
-                        self.enable_ldm,
-                        self.target_cblock_size,
-                        self.strategy,
-                    ),
-                    CancelFlag::NEVER,
-                )
-                .map_err(io::Error::from)?;
+                self.pending = if let Some(n_workers) = self.nb_workers {
+                    match crate::compress::mt::mt_encode(
+                        &data,
+                        self.window_log.cast_signed(),
+                        self.level,
+                        n_workers,
+                        &CancelFlag::NEVER,
+                    ) {
+                        Ok(frame) => frame,
+                        Err(e) => {
+                            self.buffer = data;
+                            return Err(io::Error::from(e));
+                        }
+                    }
+                } else {
+                    let content_size = content_size_for(
+                        self.include_contentsize,
+                        self.pledged_src_size,
+                        data.len(),
+                    );
+                    encode_frame_with_settings(
+                        &data,
+                        self.checksum,
+                        self.level,
+                        self.window_log,
+                        &frame_settings(
+                            self.magicbytes,
+                            content_size,
+                            self.dictionary.clone(),
+                            self.include_dictid,
+                            self.enable_ldm,
+                            self.target_cblock_size,
+                            self.strategy,
+                        ),
+                        CancelFlag::NEVER,
+                    )
+                    .map_err(io::Error::from)?
+                };
                 self.pending_offset = 0;
             }
             while self.pending_offset < self.pending.len() {
@@ -2342,5 +2437,77 @@ mod tests {
         dec.write_all(&out).unwrap();
         let out2 = dec.finish().unwrap();
         assert_eq!(out2, data);
+    }
+
+    #[test]
+    fn encoder_multithread_small_writes_produce_single_frame() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read};
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.multithread(1).unwrap();
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 253) as u8).collect();
+        for chunk in data.chunks(10 * 1024) {
+            enc.write_all(chunk).unwrap();
+        }
+        let buf = enc.finish().unwrap();
+        // One frame: the whole buffer parses as a single header-carrying frame.
+        let (header, _) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
+        assert_eq!(header.content_size, Some(data.len() as u64));
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn encoder_multithread_empty_input_produces_empty_frame() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read};
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.multithread(1).unwrap();
+        let buf = enc.finish().unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, []);
+    }
+
+    #[test]
+    fn encoder_multithread_flush_emits_frame_per_flush() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read};
+        let mut buf = Vec::new();
+        {
+            let mut enc = Encoder::new(&mut buf, 3).unwrap();
+            enc.multithread(1).unwrap();
+            enc.write_all(b"first").unwrap();
+            enc.flush().unwrap();
+            enc.write_all(b"second").unwrap();
+            enc.flush().unwrap();
+        }
+        let r = &buf[4..];
+        let (h1, _) = crate::format::header::parse::parse_header(r).unwrap();
+        assert_eq!(h1.content_size, Some(5));
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"firstsecond");
+    }
+
+    #[test]
+    fn encoder_multithread_tier3_roundtrips() {
+        use crate::stream::read::Decoder as ReadDecoder;
+        use std::io::{self, Read};
+        let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+        enc.multithread(0).unwrap();
+        let data: Vec<u8> = (0..120_000u32).map(|i| (i % 249) as u8).collect();
+        for chunk in data.chunks(8 * 1024) {
+            enc.write_all(chunk).unwrap();
+        }
+        let buf = enc.finish().unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, data);
     }
 }

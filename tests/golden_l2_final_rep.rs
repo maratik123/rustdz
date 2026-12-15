@@ -32,6 +32,7 @@ const GOLDEN: &[u8] = include_bytes!(concat!(
     "/tests/data/parity/text-l3-2mb.zst"
 ));
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn golden_l2_2mb_text_roundtrips_via_bulk() {
     let input = text_data(2 * 1024 * 1024);
@@ -39,6 +40,7 @@ fn golden_l2_2mb_text_roundtrips_via_bulk() {
     assert_eq!(out, input);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn golden_l2_2mb_text_roundtrips_via_stream() {
     let input = text_data(2 * 1024 * 1024);
@@ -48,6 +50,7 @@ fn golden_l2_2mb_text_roundtrips_via_stream() {
     assert_eq!(out, input);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn golden_l2_2mb_text_upper_bound_decodes() {
     let input = text_data(2 * 1024 * 1024);

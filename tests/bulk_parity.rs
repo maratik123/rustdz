@@ -155,6 +155,7 @@ fn regenerate() -> Vec<(Fixture, Vec<u8>)> {
         .collect()
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn bulk_compress_matches_golden_fixtures() {
     let mut failures = Vec::new();
@@ -181,6 +182,7 @@ fn bulk_compress_matches_golden_fixtures() {
     );
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn bulk_decompress_matches_golden_fixtures() {
     let mut failures = Vec::new();
@@ -204,6 +206,7 @@ fn bulk_decompress_matches_golden_fixtures() {
     );
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn bulk_roundtrip_fixtures_smoke() {
     for (f, input) in regenerate() {

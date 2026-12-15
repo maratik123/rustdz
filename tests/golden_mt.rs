@@ -90,6 +90,7 @@ fn stream_encode_mt(data: &[u8], level: i32, window_log: Option<u32>, workers: u
     buf
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fixtures_byte_exact_bulk_t1() {
     for &(name, level, window_log) in FIXTURES {
@@ -100,6 +101,7 @@ fn fixtures_byte_exact_bulk_t1() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fixtures_byte_exact_stream_t1() {
     for &(name, level, window_log) in FIXTURES {
@@ -110,6 +112,7 @@ fn fixtures_byte_exact_stream_t1() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fixtures_roundtrip_t1_bulk() {
     for &(name, level, window_log) in FIXTURES {
@@ -120,6 +123,7 @@ fn fixtures_roundtrip_t1_bulk() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fixtures_roundtrip_t1_stream() {
     for &(name, level, window_log) in FIXTURES {
@@ -130,6 +134,7 @@ fn fixtures_roundtrip_t1_stream() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fixtures_roundtrip_t0() {
     for &(name, level, window_log) in FIXTURES {
@@ -146,6 +151,7 @@ fn fixtures_roundtrip_t0() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn fixtures_decode_to_original() {
     for &(name, _, _) in FIXTURES {

@@ -92,6 +92,7 @@ fn roundtrip_random_data() {
 }
 
 // A 2 MiB compressible-text input at level 3 round-trips (fix ac64c85).
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn roundtrip_large_multi_block_data() {
     let large_random = random_data(0x00AB_CDEF, 2 * 1024 * 1024);

@@ -25,6 +25,7 @@ const GOLDEN: &[u8] = include_bytes!(concat!(
     "/tests/data/parity/text-l3-2mb.zst"
 ));
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn golden_text_l3_2mb_byte_exact() {
     let input = text_data(2 * 1024 * 1024);
@@ -32,6 +33,7 @@ fn golden_text_l3_2mb_byte_exact() {
     assert_eq!(bytes, GOLDEN);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn golden_text_l3_2mb_roundtrips() {
     let input = text_data(2 * 1024 * 1024);

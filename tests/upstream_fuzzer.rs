@@ -32,6 +32,7 @@ fn sample_data(len: usize) -> Vec<u8> {
     datagen::mixed_data(0.5, len)
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn boundary_sizes_roundtrip() {
     for &len in &SIZES_LIST {
@@ -46,6 +47,7 @@ fn boundary_sizes_roundtrip() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn boundary_sizes_levels_roundtrip() {
     // Keep payload modest so every level stays fast in debug builds.
@@ -58,6 +60,7 @@ fn boundary_sizes_levels_roundtrip() {
     }
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn strategies_roundtrip() {
     let data = sample_data(64 * 1024);
@@ -151,6 +154,7 @@ fn prefix_compress_decompress_roundtrip() {
     assert_eq!(out, data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn mtu_and_mdict_smoke_roundtrip() {
     // MT path + raw dictionary smoke: multithreaded plain compress, and a
@@ -172,6 +176,7 @@ fn mtu_and_mdict_smoke_roundtrip() {
     assert_eq!(out, data);
 }
 
+#[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn levels_negative_and_high_smoke() {
     // One-shot sanity pass over extreme levels.

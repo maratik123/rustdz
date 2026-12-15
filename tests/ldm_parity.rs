@@ -42,6 +42,7 @@ fn fixture_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ldm/btopt-w27.zst")
 }
 
+#[cfg_attr(miri, ignore = "68 MiB LDM")]
 #[test]
 fn ldm_enabled_frame_byte_exact() {
     let input = fill_deterministic(INPUT_SIZE);
@@ -58,6 +59,7 @@ fn ldm_enabled_frame_byte_exact() {
     );
 }
 
+#[cfg_attr(miri, ignore = "68 MiB LDM")]
 #[test]
 fn ldm_enabled_fixture_roundtrips() {
     let golden = std::fs::read(fixture_path()).unwrap();

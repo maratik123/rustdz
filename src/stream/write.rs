@@ -280,7 +280,7 @@ impl<W: Write> Encoder<'static, W> {
             Ok(new_state(
                 writer,
                 level,
-                Some(DictState::RawOwned(dictionary.to_vec())),
+                Some(DictState::Raw(Cow::Owned(dictionary.to_vec()))),
             ))
         }
         #[cfg(not(feature = "parallel"))]
@@ -308,7 +308,7 @@ impl<W: Write> Encoder<'static, W> {
             Ok(new_state(
                 writer,
                 level,
-                Some(DictState::Raw(prefix.as_ref().to_vec())),
+                Some(DictState::Raw(Cow::Owned(prefix.as_ref().to_vec()))),
             ))
         }
         #[cfg(not(feature = "parallel"))]
@@ -536,7 +536,6 @@ impl<'a, W: Write> Encoder<'a, W> {
             parallel: Some(parallel),
             custom_executor: None,
             nb_workers: None,
-            phantom: std::marker::PhantomData,
         }
     }
 

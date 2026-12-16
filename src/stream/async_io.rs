@@ -127,7 +127,7 @@ impl EncoderState {
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
-            dictionary: dictionary.map(DictState::RawOwned),
+            dictionary: dictionary.map(|d| DictState::Raw(std::borrow::Cow::Owned(d))),
             finished: false,
             buffered: Vec::new(),
             #[cfg(feature = "parallel")]
@@ -748,7 +748,7 @@ impl<R: AsyncRead> AsyncDecoder<R> {
 impl DecoderState {
     fn new(dictionary: Option<Vec<u8>>) -> Self {
         Self {
-            dictionary: dictionary.map(DictState::RawOwned),
+            dictionary: dictionary.map(|d| DictState::Raw(std::borrow::Cow::Owned(d))),
             single_frame: false,
             input: Vec::new(),
             decoded: None,

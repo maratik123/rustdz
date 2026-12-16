@@ -58,7 +58,7 @@ pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'st
         if bytes.is_empty() {
             None
         } else {
-            Some(DictState::Raw(bytes))
+            Some(DictState::Raw(std::borrow::Cow::Owned(bytes)))
         },
         input.include_dictid,
         input.enable_ldm,
@@ -188,11 +188,11 @@ mod tests {
     fn dict_bytes_and_id_clones_borrowed_and_owned() {
         let raw = &[1u8, 2, 3];
         assert_eq!(
-            dict_bytes_and_id(Some(DictState::RawBorrowed(raw))),
+            dict_bytes_and_id(Some(DictState::Raw(std::borrow::Cow::Borrowed(raw)))),
             Some((vec![1u8, 2, 3], None))
         );
         assert_eq!(
-            dict_bytes_and_id(Some(DictState::RawOwned(vec![9u8]))),
+            dict_bytes_and_id(Some(DictState::Raw(std::borrow::Cow::Owned(vec![9u8])))),
             Some((vec![9u8], None))
         );
         assert_eq!(dict_bytes_and_id(None), None);

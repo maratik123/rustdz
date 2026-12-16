@@ -1,36 +1,38 @@
 //! Literal-symbols histogram (mirrors C `HIST_countFast_wksp`).
 
-pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
-    let mut counts = [0u32; 256];
-
-    // Threshold measured in benches/histogram.rs: chunking pays off for skewed
-    // inputs at any size (2.7x+) and for uniform inputs >= 4096 (~6%); it loses
-    // to the plain loop for uniform inputs under ~2048 (up to ~25%). Pick 256:
-    // skewed wins everywhere while the uniform loss is limited to ~2-21%.
-    if data.len() >= 256 {
-        let mut c = [[0u32; 256]; 3];
+pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
+    // 4-way chunking adds ~25 ns fixed overhead (3 KiB memset + AVX2 merge).
+    // Measured in benches/histogram.rs:
+    // - mixed stream (128..1527 B text/code): 256 B gives peak speedup (-43% vs plain);
+    // - skewed data: 2.6x-3.5x faster starting at 256 B;
+    // - text/code: breaks even at ~384 B (~5% faster at 384 B, ~44% at 750 B);
+    // - uniform noise: breaks even around ~2048 B, losing ~14-27 ns (< 35% at 256 B,
+    //   ~5% at 1000 B) below that.
+    // 256 B maximizes throughput on realistic compressible workloads while capping
+    // worst-case incompressible overhead at ~27 ns.
+    let mut counts = if data.len() >= 256 {
+        let mut c = [[0u32; 4]; 256];
 
         let (chunks, remainder) = data.as_chunks::<8>();
 
         for chunk in chunks {
             let word = u64::from_ne_bytes(*chunk);
 
-            counts[(word & 0xff) as usize] += 1;
-            c[0][((word >> 8) & 0xff) as usize] += 1;
-            c[1][((word >> 16) & 0xff) as usize] += 1;
-            c[2][((word >> 24) & 0xff) as usize] += 1;
+            c[(word & 0xff) as usize][0] += 1;
+            c[((word >> 8) & 0xff) as usize][1] += 1;
+            c[((word >> 16) & 0xff) as usize][2] += 1;
+            c[((word >> 24) & 0xff) as usize][3] += 1;
 
-            counts[((word >> 32) & 0xff) as usize] += 1;
-            c[0][((word >> 40) & 0xff) as usize] += 1;
-            c[1][((word >> 48) & 0xff) as usize] += 1;
-            c[2][(word >> 56) as usize] += 1;
+            c[((word >> 32) & 0xff) as usize][0] += 1;
+            c[((word >> 40) & 0xff) as usize][1] += 1;
+            c[((word >> 48) & 0xff) as usize][2] += 1;
+            c[(word >> 56) as usize][3] += 1;
         }
 
-        for i in 0..256 {
-            counts[i] += c[0][i] + c[1][i] + c[2][i];
-        }
-        data = remainder;
-    }
+        c.map(|c| c.iter().sum())
+    } else {
+        [0u32; 256]
+    };
 
     for &byte in data {
         counts[byte as usize] += 1;

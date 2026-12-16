@@ -10,9 +10,7 @@ pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
     // - text/code: breaks even at ~384 B (~5% faster at 384 B, ~44% at 750 B);
     // - uniform noise: breaks even around ~2048 B, losing ~14-27 ns (< 35% at 256 B,
     //   ~5% at 1000 B) below that.
-    // 256 B maximizes throughput on realistic compressible workloads while capping
-    // worst-case incompressible overhead at ~27 ns.
-    if data.len() >= 256 {
+    if data.len() >= 384 {
         let mut c = [[0u32; 256]; 3];
 
         let (chunks, remainder) = data.as_chunks::<8>();
@@ -32,7 +30,8 @@ pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
         }
 
         for i in 0..256 {
-            counts[i] += c[0][i] + c[1][i] + c[2][i];
+            // Do not use += here to make distance between load and store at same mem location
+            counts[i] = counts[i] + c[0][i] + c[1][i] + c[2][i];
         }
         data = remainder;
     }

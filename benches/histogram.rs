@@ -26,8 +26,8 @@ fn histogram_plain(data: &[u8]) -> [u32; 256] {
     counts
 }
 
-/// chunked (4-way) with configurable threshold; mirrors src/compress/histogram.rs.
-fn histogram_with_threshold(mut data: &[u8], threshold: usize) -> [u32; 256] {
+/// chunked (4-way) with configurable threshold with reg; mirrors src/compress/histogram.rs.
+fn histogram_with_threshold_reg(mut data: &[u8], threshold: usize) -> [u32; 256] {
     let mut counts = [0u32; 256];
     if data.len() >= threshold {
         let mut c = [[0u32; 256]; 3];
@@ -44,7 +44,7 @@ fn histogram_with_threshold(mut data: &[u8], threshold: usize) -> [u32; 256] {
             c[2][(word >> 56) as usize] += 1;
         }
         for i in 0..256 {
-            counts[i] += c[0][i] + c[1][i] + c[2][i];
+            counts[i] = counts[i] + c[0][i] + c[1][i] + c[2][i];
         }
         data = remainder;
     }
@@ -122,9 +122,9 @@ fn bench_threshold_point(c: &mut Criterion) {
             });
             for &threshold in &thresholds {
                 group.bench_with_input(
-                    BenchmarkId::new(format!("chunked t={threshold}"), &id),
+                    BenchmarkId::new(format!("chunked_reg t={threshold}"), &id),
                     &data,
-                    |b, data| b.iter(|| histogram_with_threshold(data, threshold)),
+                    |b, data| b.iter(|| histogram_with_threshold_reg(data, threshold)),
                 );
             }
         }
@@ -161,12 +161,12 @@ fn bench_mixed_stream(c: &mut Criterion) {
     );
     for &threshold in &thresholds {
         group.bench_with_input(
-            BenchmarkId::new(format!("chunked t={threshold}"), "1000 chunks"),
+            BenchmarkId::new(format!("chunked_reg t={threshold}"), "1000 chunks"),
             &chunks,
             |b, chunks| {
                 b.iter(|| {
                     for chunk in chunks {
-                        black_box(histogram_with_threshold(chunk, threshold));
+                        black_box(histogram_with_threshold_reg(chunk, threshold));
                     }
                 });
             },

@@ -11,7 +11,7 @@ use rustdz::stream::read::Decoder;
 use rustdz::stream::write::Encoder;
 
 fn decode(compressed: &[u8]) -> Vec<u8> {
-    let mut d = Decoder::new(compressed).unwrap();
+    let mut d = Decoder::new(compressed);
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     out

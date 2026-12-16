@@ -44,7 +44,7 @@ fn golden_l2_2mb_text_roundtrips_via_bulk() {
 #[test]
 fn golden_l2_2mb_text_roundtrips_via_stream() {
     let input = text_data(2 * 1024 * 1024);
-    let mut d = Decoder::new(Cursor::new(GOLDEN)).unwrap();
+    let mut d = Decoder::new(Cursor::new(GOLDEN));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, input);

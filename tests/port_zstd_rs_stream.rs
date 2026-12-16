@@ -29,7 +29,7 @@ fn io_kind(err: rustdz::Error) -> io::ErrorKind {
 }
 
 fn decode_all(compressed: &[u8]) -> Vec<u8> {
-    let mut decoder = ReadDecoder::new(compressed).unwrap();
+    let mut decoder = ReadDecoder::new(compressed);
     let mut out = Vec::new();
     decoder.read_to_end(&mut out).unwrap();
     out
@@ -118,7 +118,7 @@ fn stream_read_by_one_two_seven_bytes() {
             io::Cursor::new(&frame[..]),
             std::iter::repeat(PartialOp::Limited(limit)),
         );
-        let mut decoder = ReadDecoder::new(reader).unwrap();
+        let mut decoder = ReadDecoder::new(reader);
         let mut out = Vec::new();
         let mut buf = [0u8; 64];
         loop {
@@ -326,7 +326,7 @@ fn stream_empty_read_buffer_returns_zero() {
     // `Read::read` with an empty buffer must return Ok(0), not an error,
     // and the stream must remain decodable afterwards.
     let frame = encode_all(b"some data to decompress", 3);
-    let mut decoder = ReadDecoder::new(&frame[..]).unwrap();
+    let mut decoder = ReadDecoder::new(&frame[..]);
     assert_eq!(decoder.read(&mut []).unwrap(), 0);
 
     let mut decoded = Vec::new();
@@ -374,7 +374,7 @@ fn stream_read_to_end_across_several_blocks() {
         let mut output = Vec::with_capacity(6 + spare);
         output.extend_from_slice(b"prefix");
 
-        let mut decoder = ReadDecoder::new(&compressed[..]).unwrap();
+        let mut decoder = ReadDecoder::new(&compressed[..]);
         let read = decoder.read_to_end(&mut output).unwrap();
         assert_eq!(read, input.len(), "spare {spare}");
         assert_eq!(&output[..6], b"prefix", "spare {spare}");
@@ -395,7 +395,7 @@ fn stream_decoder_finish_incomplete_frame() {
 
     for cut in 1..=encoded.len() {
         let complete = cut % frame.len() == 0;
-        let mut decoder = WriteDecoder::new(Vec::new()).unwrap();
+        let mut decoder = WriteDecoder::new(Vec::new());
         decoder.write_all(&encoded[..cut]).unwrap();
         match decoder.finish() {
             Ok(decoded) => {
@@ -417,7 +417,7 @@ fn stream_decoder_do_finish_resume_after_failed_frame() {
     let encoded = encode_all(&input, 1);
     let (head, tail) = encoded.split_at(encoded.len() - 1);
 
-    let mut decoder = WriteDecoder::new(Vec::new()).unwrap();
+    let mut decoder = WriteDecoder::new(Vec::new());
     decoder.write_all(head).unwrap();
     // The frame is incomplete: do_finish fails and keeps the head buffered.
     decoder.do_finish().unwrap_err();
@@ -451,7 +451,7 @@ fn stream_auto_wrappers_panicking_writer_is_caught() {
     let encoded = encode_all(&input, 1);
 
     std::panic::catch_unwind(|| {
-        let mut decoder = WriteDecoder::new(Panicking).unwrap().auto_flush();
+        let mut decoder = WriteDecoder::new(Panicking).auto_flush();
         decoder.write_all(&encoded)
     })
     .unwrap_err();
@@ -480,7 +480,7 @@ fn stream_auto_wrappers_panic_while_unwinding_are_caught() {
 
     // The data stays in the internal buffer; the writer panics on drop.
     std::panic::catch_unwind(|| {
-        let mut decoder = WriteDecoder::new(Panicking).unwrap().auto_flush();
+        let mut decoder = WriteDecoder::new(Panicking).auto_flush();
         decoder.write_all(&encoded).unwrap();
         panic!("something else panics");
     })
@@ -494,9 +494,7 @@ fn stream_auto_wrappers_panic_while_unwinding_are_caught() {
     .unwrap_err();
 
     std::panic::catch_unwind(|| {
-        let _decoder = WriteDecoder::new(Vec::new())
-            .unwrap()
-            .on_flush(|_| panic!("this callback panics"));
+        let _decoder = WriteDecoder::new(Vec::new()).on_flush(|_| panic!("this callback panics"));
         panic!("something else panics");
     })
     .unwrap_err();
@@ -689,7 +687,7 @@ fn stream_copy_encode_and_copy_decode_roundtrip() {
 fn issue_251_finish_does_not_start_a_frame_that_was_never_read() {
     let frame = encode_all(&[0u8; 64], 3);
 
-    let decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&frame))).unwrap();
+    let decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&frame)));
     let reader = decoder.finish();
     assert_eq!(reader.inner.position(), 0);
     assert_eq!(reader.fill_buf_calls.get(), 0);
@@ -698,7 +696,7 @@ fn issue_251_finish_does_not_start_a_frame_that_was_never_read() {
 #[test]
 fn issue_251_finish_does_not_read_when_the_frame_is_complete() {
     let frame = encode_all(&[0u8; 64], 3);
-    let mut decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&frame))).unwrap();
+    let mut decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&frame)));
 
     // Reading to the end already consumes the epilogue.
     let mut decoded = Vec::new();
@@ -716,7 +714,7 @@ fn issue_251_finish_does_not_read_when_the_frame_is_complete() {
 fn issue_251_finish_on_a_partially_read_stream_does_not_hang() {
     let big_payload = vec![0u8; 1 << 20];
     let big = encode_all(&big_payload, 3);
-    let mut decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&big))).unwrap();
+    let mut decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&big)));
     decoder.read_exact(&mut [0u8; 4]).unwrap();
 
     let reader = decoder.finish();
@@ -727,9 +725,7 @@ fn issue_251_finish_on_a_partially_read_stream_does_not_hang() {
 fn issue_251_single_frame_stays_finished_after_finish_frame() {
     let frame = encode_all(&[0u8; 64], 3);
 
-    let mut decoder = ReadDecoder::with_buffer(io::Cursor::new(&frame))
-        .unwrap()
-        .single_frame();
+    let mut decoder = ReadDecoder::with_buffer(io::Cursor::new(&frame)).single_frame();
 
     // Read exactly the payload, the way a caller who knows the size does.
     let mut got = 0;
@@ -760,7 +756,7 @@ fn issue_251_single_frame_stays_finished_after_finish_frame() {
 #[test]
 fn issue_381_into_inner_does_not_fill_an_unread_bufreader() {
     let frame = encode_all(b"raw copy", 3);
-    let decoder = ReadDecoder::new(io::Cursor::new(&frame)).unwrap();
+    let decoder = ReadDecoder::new(io::Cursor::new(&frame));
 
     let reader = decoder.into_inner();
     assert_eq!(reader.get_ref().position(), 0);
@@ -771,7 +767,7 @@ fn issue_381_into_inner_does_not_fill_an_unread_bufreader() {
 fn issue_381_into_inner_preserves_an_unread_frame_for_raw_copying() {
     let payload = vec![0u8; 64];
     let frame = encode_all(&payload[..], 3);
-    let decoder = ReadDecoder::with_buffer(io::Cursor::new(&frame)).unwrap();
+    let decoder = ReadDecoder::with_buffer(io::Cursor::new(&frame));
 
     // No reads happened: the underlying reader must be preserved as-is.
     let mut reader = decoder.into_inner();
@@ -788,7 +784,7 @@ fn issue_381_into_inner_preserves_an_unread_frame_for_raw_copying() {
 fn issue_381_into_inner_preserves_position_after_partial_read() {
     let frame = encode_all(&vec![0u8; 1 << 20], 3);
     let source = Counting::new(io::Cursor::new(&frame));
-    let mut decoder = ReadDecoder::with_buffer(source).unwrap();
+    let mut decoder = ReadDecoder::with_buffer(source);
     decoder.read_exact(&mut [0u8; 4]).unwrap();
     let position = decoder.get_ref().inner.position();
     let calls = decoder.get_ref().fill_buf_calls.get();

@@ -19,7 +19,7 @@ use rustdz::stream::read::Decoder;
 use rustdz::stream::write::Encoder;
 
 fn decode_all(compressed: &[u8]) -> Vec<u8> {
-    let mut d = Decoder::new(compressed).unwrap();
+    let mut d = Decoder::new(compressed);
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     out
@@ -105,7 +105,7 @@ fn mt_job_size_smoke_roundtrip() {
     assert_eq!(out, data);
 
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.multithread(2).unwrap();
+    enc.multithread(2);
     enc.write_all(&data).unwrap();
     let compressed = enc.finish().unwrap();
     assert_eq!(decode_all(&compressed), data);
@@ -159,13 +159,13 @@ fn skippable_frames_before_between_after_standard_frames() {
 fn pledged_src_size_zero_handling() {
     // pledgedSrcSize=0 with an empty input: encodes an empty frame.
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.set_pledged_src_size(Some(0)).unwrap();
+    enc.set_pledged_src_size(Some(0));
     let compressed = enc.finish().unwrap();
     assert_eq!(decode_all(&compressed), Vec::new());
 
     // pledgedSrcSize=0 with a non-empty input is a mismatch error.
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.set_pledged_src_size(Some(0)).unwrap();
+    enc.set_pledged_src_size(Some(0));
     enc.write_all(&[1u8; 10]).unwrap();
     assert!(enc.finish().is_err());
 

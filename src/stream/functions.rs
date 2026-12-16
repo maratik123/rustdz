@@ -111,7 +111,7 @@ where
     W: io::Write,
 {
     let mut encoder = crate::stream::write::Encoder::new(destination, level)?;
-    encoder.set_pledged_src_size(Some(size))?;
+    encoder.set_pledged_src_size(Some(size));
     io::copy(&mut source, &mut encoder).map_err(Error::from)?;
     encoder.finish()?;
     Ok(())

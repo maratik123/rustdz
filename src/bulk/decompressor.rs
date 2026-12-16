@@ -57,19 +57,11 @@ impl<'a> Decompressor<'a> {
     }
 
     /// Changes the dictionary used by this decompressor.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if zstd cannot use the prepared dictionary.
-    pub fn set_prepared_dictionary<'b>(
-        &mut self,
-        dictionary: &'a DecoderDictionary<'b>,
-    ) -> Result<(), Error>
+    pub fn set_prepared_dictionary<'b>(&mut self, dictionary: &'a DecoderDictionary<'b>)
     where
         'b: 'a,
     {
         self.dictionary = Some(DictState::DecoderPrepared(dictionary));
-        Ok(())
     }
 
     /// Decompresses a single block of data to the given destination buffer.
@@ -199,18 +191,8 @@ impl<'a> Decompressor<'a> {
     /// `true` requires the frame's magic header; `false` expects a magicless
     /// frame (magic-bearing input is rejected). By default, (neither set) both
     /// are accepted.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parameter is out of range or not implemented.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
-        self.set_parameter(crate::parameters::DParameter::Format(
-            if include_magicbytes {
-                crate::parameters::FrameFormat::One
-            } else {
-                crate::parameters::FrameFormat::Magicless
-            },
-        ))
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
+        self.magicbytes = Some(include_magicbytes);
     }
 }
 
@@ -273,7 +255,7 @@ mod tests {
         let frame = c.compress(&data).unwrap();
         assert!(!frame.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
         let mut d = Decompressor::default();
-        d.include_magicbytes(false).unwrap();
+        d.include_magicbytes(false);
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
     }
@@ -286,7 +268,7 @@ mod tests {
         c.include_magicbytes(false);
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
-        d.include_magicbytes(true).unwrap();
+        d.include_magicbytes(true);
         assert_matches!(d.decompress(&frame, data.len()), Err(_));
     }
 
@@ -297,7 +279,7 @@ mod tests {
         let mut c = Compressor::new(3).unwrap();
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
-        d.include_magicbytes(false).unwrap();
+        d.include_magicbytes(false);
         assert_matches!(d.decompress(&frame, data.len()), Err(_));
     }
 
@@ -337,7 +319,7 @@ mod tests {
         c.include_magicbytes(false);
         let frame = c.compress(b"hello").unwrap();
         let mut d = Decompressor::with_dictionary(&dict_bytes).unwrap();
-        d.include_magicbytes(false).unwrap();
+        d.include_magicbytes(false);
         let out = d.decompress(&frame, 5).unwrap();
         assert_eq!(out, b"hello");
     }
@@ -768,7 +750,7 @@ mod tests {
         let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
         let frame = c.compress(data).unwrap();
         let mut d = Decompressor::default();
-        d.set_prepared_dictionary(&dec).unwrap();
+        d.set_prepared_dictionary(&dec);
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
     }

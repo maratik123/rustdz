@@ -25,7 +25,7 @@ fn golden_empty_block_decodes_via_bulk() {
 fn golden_empty_block_decodes_via_stream() {
     let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
     assert_eq!(size, 0);
-    let mut d = Decoder::new(Cursor::new(EMPTY_BLOCK)).unwrap();
+    let mut d = Decoder::new(Cursor::new(EMPTY_BLOCK));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, [], "empty-block frame must decode to zero bytes");
@@ -58,7 +58,7 @@ fn golden_rle_first_block_decodes_via_bulk() {
 #[test]
 fn golden_rle_first_block_decodes_via_stream() {
     let size = Decompressor::upper_bound(RLE_FIRST_BLOCK).expect("content size missing");
-    let mut d = Decoder::new(Cursor::new(RLE_FIRST_BLOCK)).unwrap();
+    let mut d = Decoder::new(Cursor::new(RLE_FIRST_BLOCK));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out.len(), size);
@@ -83,7 +83,7 @@ fn golden_zero_seq_2b_decodes_via_bulk() {
 #[test]
 fn golden_zero_seq_2b_decodes_via_stream() {
     let size = Decompressor::upper_bound(ZERO_SEQ_2B).expect("content size missing");
-    let mut d = Decoder::new(Cursor::new(ZERO_SEQ_2B)).unwrap();
+    let mut d = Decoder::new(Cursor::new(ZERO_SEQ_2B));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out.len(), size);
@@ -121,7 +121,7 @@ fn golden_block_128k_decodes_via_bulk() {
 #[test]
 fn golden_block_128k_decodes_via_stream() {
     let size = Decompressor::upper_bound(BLOCK_128K).expect("content size missing");
-    let mut d = Decoder::new(Cursor::new(BLOCK_128K)).unwrap();
+    let mut d = Decoder::new(Cursor::new(BLOCK_128K));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out.len(), size);
@@ -145,7 +145,7 @@ fn golden_off0_bulk_decompressor_upper_bound_errors() {
 
 #[test]
 fn golden_off0_stream_decode_errors() {
-    let mut d = Decoder::new(Cursor::new(OFF0_BIN)).unwrap();
+    let mut d = Decoder::new(Cursor::new(OFF0_BIN));
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
     assert!(r.is_err(), "corrupt off0 frame must be rejected");
@@ -171,7 +171,7 @@ fn golden_truncated_huff_state_bulk_decompressor_errors() {
 
 #[test]
 fn golden_truncated_huff_state_stream_decode_errors() {
-    let mut d = Decoder::new(Cursor::new(TRUNCATED_HUFF_STATE)).unwrap();
+    let mut d = Decoder::new(Cursor::new(TRUNCATED_HUFF_STATE));
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
     assert!(
@@ -200,7 +200,7 @@ fn golden_zero_seq_extraneous_bulk_decompressor_errors() {
 
 #[test]
 fn golden_zero_seq_extraneous_stream_decode_errors() {
-    let mut d = Decoder::new(Cursor::new(ZERO_SEQ_EXTRANEOUS)).unwrap();
+    let mut d = Decoder::new(Cursor::new(ZERO_SEQ_EXTRANEOUS));
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
     assert!(

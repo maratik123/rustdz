@@ -74,7 +74,7 @@ fn stream_prepared_dict_roundtrip_bulk_and_stream() {
     let mut encoder = Encoder::with_prepared_dictionary(Vec::new(), &encoder_dict).unwrap();
     encoder.write_all(&data).unwrap();
     let compressed = encoder.finish().unwrap();
-    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict).unwrap();
+    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     let mut back = Vec::new();
     d.read_to_end(&mut back).unwrap();
     assert_eq!(back, data);
@@ -87,7 +87,7 @@ fn stream_prepared_dict_roundtrip_bulk_and_stream() {
         pos = end;
     }
     let compressed = encoder.finish().unwrap();
-    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict).unwrap();
+    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     let mut back = Vec::new();
     d.read_to_end(&mut back).unwrap();
     assert_eq!(back, data);
@@ -115,8 +115,7 @@ fn try_with_prepared_dictionary_accepts_valid_prepared_dict() {
     let compressed = encoder.finish().unwrap();
 
     let result = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
-    assert!(result.is_ok());
-    let mut d = result.unwrap();
+    let mut d = result;
     let mut back = Vec::new();
     d.read_to_end(&mut back).unwrap();
     assert_eq!(back, data);
@@ -151,7 +150,7 @@ fn stream_on_finish_with_prepared_dict_roundtrips() {
         encoder.write_all(&data).unwrap();
     }
     let compressed = captured.borrow().clone().expect("callback ran");
-    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict).unwrap();
+    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     let mut back = Vec::new();
     d.read_to_end(&mut back).unwrap();
     assert_eq!(back, data);
@@ -169,7 +168,7 @@ fn stream_dict_id_mismatch_errors_on_read() {
     encoder.write_all(&data).unwrap();
     let compressed = encoder.finish().unwrap();
 
-    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict).unwrap();
+    let mut d = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     let mut out = Vec::new();
     let err = d.read_to_end(&mut out).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -206,8 +205,7 @@ fn try_with_prepared_dictionary_failure_path_is_unreachable_for_valid_dict() {
     let dict = train_dict(b'z', 1024);
     let decoder_dict = DecoderDictionary::try_copy(&dict).unwrap();
     let compressed = b"payload";
-    let result = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
-    let decoder = result.expect("valid prepared dict must be accepted");
+    let decoder = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
     assert_eq!(*decoder.get_ref(), compressed);
 }
 
@@ -216,7 +214,6 @@ fn try_with_prepared_dictionary_preserves_reader_for_raw_prepared_dict() {
     // Raw-content prepared dict: accepted, reader preserved.
     let decoder_dict = DecoderDictionary::try_copy(b"raw prepared dict").unwrap();
     let compressed = b"payload";
-    let result = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
-    let decoder = result.expect("raw prepared dict must be accepted");
+    let decoder = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
     assert_eq!(*decoder.get_ref(), compressed);
 }

@@ -115,7 +115,7 @@ fn bulk_decompress_function_decodes() {
 #[test]
 fn stream_reads_valid_frame() {
     let frame = raw_frame(b"hello world", false);
-    let mut d = Decoder::new(Cursor::new(frame)).unwrap();
+    let mut d = Decoder::new(Cursor::new(frame));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"hello world");
@@ -124,7 +124,7 @@ fn stream_reads_valid_frame() {
 #[test]
 fn stream_reads_empty_frame() {
     let frame = raw_frame(&[], false);
-    let mut d = Decoder::new(Cursor::new(frame)).unwrap();
+    let mut d = Decoder::new(Cursor::new(frame));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, []);
@@ -135,7 +135,7 @@ fn stream_checksum_mismatch_errors() {
     let mut frame = raw_frame(b"checksum me", true);
     let n = frame.len();
     frame[n - 1] ^= 0xFF;
-    let mut d = Decoder::new(Cursor::new(frame)).unwrap();
+    let mut d = Decoder::new(Cursor::new(frame));
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
@@ -147,7 +147,7 @@ fn stream_checksum_mismatch_errors() {
 fn stream_skippable_frame_is_skipped() {
     let mut data = skippable_frame(b"ignored");
     data.extend_from_slice(&raw_frame(b"real", false));
-    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut d = Decoder::new(Cursor::new(data));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"real");
@@ -157,7 +157,7 @@ fn stream_skippable_frame_is_skipped() {
 fn stream_invalid_magic_errors() {
     let mut frame = raw_frame(b"hello", false);
     frame[0] ^= 0xFF;
-    let mut d = Decoder::new(Cursor::new(frame)).unwrap();
+    let mut d = Decoder::new(Cursor::new(frame));
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
@@ -169,7 +169,7 @@ fn stream_invalid_magic_errors() {
 fn stream_single_frame_rejects_multi_frame_input() {
     let mut data = raw_frame(b"first", false);
     data.extend_from_slice(&raw_frame(b"second", false));
-    let mut d = Decoder::new(Cursor::new(data)).unwrap().single_frame();
+    let mut d = Decoder::new(Cursor::new(data)).single_frame();
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
@@ -180,7 +180,7 @@ fn stream_single_frame_rejects_multi_frame_input() {
 #[test]
 fn stream_single_frame_accepts_single_frame_input() {
     let data = raw_frame(b"first", false);
-    let mut d = Decoder::new(Cursor::new(data)).unwrap().single_frame();
+    let mut d = Decoder::new(Cursor::new(data)).single_frame();
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"first");
@@ -256,7 +256,7 @@ fn stream_multi_frame_read_to_end_decodes_all_frames() {
     let mut data = raw_frame(b"first", false);
     data.extend_from_slice(&raw_frame(b"second", false));
     data.extend_from_slice(&raw_frame(b"third", false));
-    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut d = Decoder::new(Cursor::new(data));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"firstsecondthird");
@@ -264,7 +264,7 @@ fn stream_multi_frame_read_to_end_decodes_all_frames() {
 
 #[test]
 fn stream_empty_input_errors_not_panics() {
-    let mut d = Decoder::new(Cursor::new(Vec::new())).unwrap();
+    let mut d = Decoder::new(Cursor::new(Vec::new()));
     let mut out = Vec::new();
     let err = d.read_to_end(&mut out).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -274,7 +274,7 @@ fn stream_empty_input_errors_not_panics() {
 fn stream_read_in_parts_matches_read_to_end() {
     let mut data = raw_frame(b"hello world", false);
     data.extend_from_slice(&raw_frame(b"second", false));
-    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut d = Decoder::new(Cursor::new(data));
     let mut out = Vec::new();
     let mut buf = [0u8; 3];
     loop {
@@ -291,7 +291,7 @@ fn stream_read_in_parts_matches_read_to_end() {
 fn stream_single_frame_rejects_multi_frame_input_in_parts() {
     let mut data = raw_frame(b"first", false);
     data.extend_from_slice(&raw_frame(b"second", false));
-    let mut d = Decoder::new(Cursor::new(data)).unwrap().single_frame();
+    let mut d = Decoder::new(Cursor::new(data)).single_frame();
     let mut out = Vec::new();
     let mut buf = [0u8; 2];
     let err = loop {
@@ -360,7 +360,7 @@ fn bulk_truncated_mid_block_errors() {
 fn stream_truncated_mid_block_errors() {
     let frame = raw_frame(b"hello world", false);
     let truncated = &frame[..frame.len() - 1];
-    let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
+    let mut d = Decoder::new(Cursor::new(truncated));
     let mut out = Vec::new();
     let err = d.read_to_end(&mut out).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -379,7 +379,7 @@ fn bulk_trailing_garbage_after_frame_errors() {
 fn stream_trailing_garbage_after_frame_errors() {
     let mut data = raw_frame(b"hello", false);
     data.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
-    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut d = Decoder::new(Cursor::new(data));
     let mut out = Vec::new();
     let err = d.read_to_end(&mut out).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -389,7 +389,7 @@ fn stream_trailing_garbage_after_frame_errors() {
 fn stream_invalid_frame_errors_not_panics() {
     // Invalid frame data via Decoder must produce an error, not a panic.
     let data = &[1u8, 2u8, 3u8, 4u8, 5u8];
-    let mut d = Decoder::new(Cursor::new(data)).unwrap();
+    let mut d = Decoder::new(Cursor::new(data));
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
@@ -402,7 +402,7 @@ fn stream_incomplete_frame_errors_not_panics() {
     // Truncated valid frame via Decoder must produce an error, not a panic.
     let frame = raw_frame(b"This is a regular string", false);
     let truncated = &frame[..frame.len() / 2];
-    let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
+    let mut d = Decoder::new(Cursor::new(truncated));
     let mut out = Vec::new();
     assert_matches!(
         d.read_to_end(&mut out),
@@ -418,7 +418,7 @@ fn stream_read_to_end_leaves_no_padding_on_error() {
 
     let mut output = Vec::with_capacity(6 + content.len());
     output.extend_from_slice(b"prefix");
-    let mut d = Decoder::new(Cursor::new(truncated)).unwrap();
+    let mut d = Decoder::new(Cursor::new(truncated));
 
     assert_matches!(
         d.read_to_end(&mut output),

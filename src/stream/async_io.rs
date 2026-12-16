@@ -169,77 +169,49 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     /// Creates a new async encoder.
     ///
     /// `level`: compression level (1-22). A level of `0` uses zstd's default (currently `3`).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the writer is not a writable async writer.
-    pub fn new(writer: W, level: i32) -> Result<Self, Error> {
+    pub fn new(writer: W, level: i32) -> Self {
         Self::with_dictionary(writer, level, &[])
     }
 
     /// Creates a new async encoder, using an existing dictionary.
     ///
     /// The dictionary is owned by the encoder (cloned into `'static`).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the dictionary is invalid.
-    pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
-        Ok(Self::build(
+    pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> Self {
+        Self::build(
             writer,
             level,
             Some(dictionary.to_vec()),
             Arc::new(CancelFlag::new()),
             None,
-        ))
+        )
     }
 
     /// Creates a new async encoder with a caller-provided cancellation flag.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the writer is not a writable async writer.
-    pub fn with_cancel_flag(writer: W, flag: Arc<CancelFlag>) -> Result<Self, Error> {
-        Ok(Self::build(writer, 0, None, flag, None))
+    pub fn with_cancel_flag(writer: W, flag: Arc<CancelFlag>) -> Self {
+        Self::build(writer, 0, None, flag, None)
     }
 
     /// Creates a new async encoder with a caller-provided executor.
     ///
     /// Requires the `parallel` feature.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the writer is not a writable async writer.
     #[cfg(feature = "parallel")]
-    pub fn with_executor(
-        writer: W,
-        executor: Arc<dyn crate::parallel::BlockExecutor>,
-    ) -> Result<Self, Error> {
-        Ok(Self::build(
-            writer,
-            0,
-            None,
-            Arc::new(CancelFlag::new()),
-            Some(executor),
-        ))
+    pub fn with_executor(writer: W, executor: Arc<dyn crate::parallel::BlockExecutor>) -> Self {
+        Self::build(writer, 0, None, Arc::new(CancelFlag::new()), Some(executor))
     }
 
     /// Creates a new async encoder using the Rayon thread pool.
     ///
     /// Requires the `rayon` feature.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the writer is not a writable async writer.
     #[cfg(feature = "rayon")]
-    pub fn with_rayon(writer: W) -> Result<Self, Error> {
-        Ok(Self::build(
+    pub fn with_rayon(writer: W) -> Self {
+        Self::build(
             writer,
             0,
             None,
             Arc::new(CancelFlag::new()),
             Some(Arc::new(RayonExecutor)),
-        ))
+        )
     }
 
     #[cfg(feature = "parallel")]
@@ -286,23 +258,14 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     /// Sets the expected size of the input.
     ///
     /// Recorded in the frame header (when contentsize is enabled).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pledged size cannot be recorded.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
         self.state.pledged_src_size = size;
-        Ok(())
     }
 
     /// Enables or disables storing of the contentsize in the header.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the content-size option cannot be recorded.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
         self.state.include_contentsize = include_contentsize;
-        Ok(())
     }
 
     /// Returns a recommendation for the size of data to write at once.
@@ -680,14 +643,11 @@ impl<R: AsyncRead> AsyncDecoder<R> {
     /// lazily on the first read: the whole input is buffered and decompressed,
     /// then served from the output buffer (eager read-all, mirroring the sync decoder).
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the reader is not a readable async reader.
-    pub fn new(reader: R) -> Result<Self, Error> {
-        Ok(Self {
+    pub fn new(reader: R) -> Self {
+        Self {
             inner: reader,
             state: DecoderState::new(None),
-        })
+        }
     }
 
     /// Creates a new async decoder, using an existing dictionary.

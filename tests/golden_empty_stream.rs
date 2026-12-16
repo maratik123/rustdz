@@ -36,7 +36,7 @@ fn golden_empty_stream_frame_byte_exact() {
     );
 
     let mut encoder = Encoder::new(Vec::new(), 3).unwrap();
-    encoder.window_log(17).unwrap();
+    encoder.window_log(17);
     let out = encoder.finish().unwrap();
     assert_eq!(
         out, bytes,
@@ -47,7 +47,7 @@ fn golden_empty_stream_frame_byte_exact() {
 #[test]
 fn golden_empty_stream_frame_decodes_via_stream() {
     let bytes = EMPTY_L3_W17;
-    let mut decoder = rustdz::stream::read::Decoder::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut decoder = rustdz::stream::read::Decoder::new(std::io::Cursor::new(bytes));
     let mut out = Vec::new();
     decoder.read_to_end(&mut out).unwrap();
     assert!(out.is_empty(), "empty frame must decode to zero bytes");

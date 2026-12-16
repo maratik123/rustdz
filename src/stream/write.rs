@@ -471,11 +471,8 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// through the shared ring-buffer queue (an executor that returns inline
     /// is the fast path).
     ///
-    /// # Errors
-    ///
-    /// Returns an error if allocation fails.
     #[cfg(feature = "parallel")]
-    pub fn with_executor(writer: W, executor: Arc<dyn BlockExecutor>) -> Result<Self, Error> {
+    pub fn with_executor(writer: W, executor: Arc<dyn BlockExecutor>) -> Self {
         let custom = Some(Arc::clone(&executor));
         let mut encoder = Self::build_parallel(
             writer,
@@ -485,25 +482,21 @@ impl<'a, W: Write> Encoder<'a, W> {
             &Arc::new(CancelFlag::new()),
         );
         encoder.custom_executor = custom;
-        Ok(encoder)
+        encoder
     }
 
     /// Creates a new encoder using the Rayon thread pool.
     ///
     /// Requires the `rayon` feature.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if allocation fails.
     #[cfg(feature = "rayon")]
-    pub fn with_rayon(writer: W) -> Result<Self, Error> {
-        Ok(Self::build_parallel(
+    pub fn with_rayon(writer: W) -> Self {
+        Self::build_parallel(
             writer,
             0,
             None,
             Some(Arc::new(RayonExecutor)),
             &Arc::new(CancelFlag::new()),
-        ))
+        )
     }
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
@@ -779,23 +772,13 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// The pledged size is stored and used to record the content size in the
     /// frame header (when `include_contentsize` is enabled).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
         self.pledged_src_size = size;
-        Ok(())
     }
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_checksum(&mut self, include_checksum: bool) -> Result<(), Error> {
+    pub const fn include_checksum(&mut self, include_checksum: bool) {
         self.checksum = include_checksum;
-        Ok(())
     }
 
     /// Enables multithreaded compression.
@@ -811,87 +794,49 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// strategy override (cross-job checksum and windowed strategy are not yet
     /// implemented).
     ///
-    /// # Errors
-    ///
-    /// Never returns an error.
-    pub const fn multithread(&mut self, n_workers: u32) -> Result<(), Error> {
+    pub const fn multithread(&mut self, n_workers: u32) {
         self.nb_workers = Some(n_workers);
-        Ok(())
     }
 
     /// Enables or disables storing of the dict id.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_dictid(&mut self, include_dictid: bool) -> Result<(), Error> {
+    pub const fn include_dictid(&mut self, include_dictid: bool) {
         self.include_dictid = include_dictid;
-        Ok(())
     }
 
     /// Enables or disables storing of the contentsize.
     ///
     /// Has no effect on single-segment frames, which always encode the content
     /// size (it doubles as the window size).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
         self.include_contentsize = include_contentsize;
-        Ok(())
     }
 
     /// Enables or disables long-distance matching.
     ///
     /// This overrides the internal default heuristic (which enables LDM for
     /// BtOpt-and-stronger strategies with window log >= 27).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn long_distance_matching(
-        &mut self,
-        long_distance_matching: bool,
-    ) -> Result<(), Error> {
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) {
         self.enable_ldm = Some(long_distance_matching);
-        Ok(())
     }
 
     /// Sets the target size for compressed blocks.
     ///
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> Result<(), Error> {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) {
         self.target_cblock_size = target_size;
-        Ok(())
     }
 
     /// Sets the maximum back-reference distance.
     ///
     /// The window size is capped at `1 << log_distance`; `0` selects the level's
     /// default.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the level is outside the accepted range or the
-    /// window size is not representable.
-    pub const fn window_log(&mut self, log_distance: u32) -> Result<(), Error> {
+    pub const fn window_log(&mut self, log_distance: u32) {
         self.window_log = log_distance;
-        Ok(())
     }
 
     /// Enables or disables the magic bytes at the beginning of each frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
         self.magicbytes = include_magicbytes;
-        Ok(())
     }
 }
 
@@ -1181,14 +1126,8 @@ impl<W: Write> Write for Encoder<'_, W> {
 
 impl<W: Write> Decoder<'static, W> {
     /// Creates a new decoder.
-    ///
-    /// Creates a new decoder.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying writer setup fails.
-    pub const fn new(writer: W) -> Result<Self, Error> {
-        Ok(Self {
+    pub const fn new(writer: W) -> Self {
+        Self {
             writer,
             dictionary: None,
             input: Vec::new(),
@@ -1196,7 +1135,7 @@ impl<W: Write> Decoder<'static, W> {
             window_log_max: None,
             magicbytes: None,
             pledged_src_size: None,
-        })
+        }
     }
 
     /// Creates a new decoder, using an existing dictionary.
@@ -1234,17 +1173,14 @@ impl<'a, W: Write> Decoder<'a, W> {
 
     /// Creates a new decoder, using an existing prepared `DecoderDictionary`.
     ///
-    /// # Errors
-    ///
-    /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
     pub const fn with_prepared_dictionary<'b>(
         writer: W,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> Result<Self, Error>
+    ) -> Self
     where
         'b: 'a,
     {
-        Ok(Self {
+        Self {
             writer,
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             input: Vec::new(),
@@ -1252,7 +1188,7 @@ impl<'a, W: Write> Decoder<'a, W> {
             window_log_max: None,
             magicbytes: None,
             pledged_src_size: None,
-        })
+        }
     }
 
     /// Acquires a reference to the underlying writer.
@@ -1344,13 +1280,8 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// The pledged size is validated at flush/finish time: a decompressed
     /// size that differs from the pledged size errors.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the stream cannot be finished.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
         self.pledged_src_size = size;
-        Ok(())
     }
 
     /// Sets the maximum back-reference distance.
@@ -1369,16 +1300,8 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// `true` requires the frame's magic header; `false` expects a magicless
     /// frame (magic-bearing input is rejected). By default, (neither set) both
     /// are accepted.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parameter is out of range.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
-        self.set_parameter(DParameter::Format(if include_magicbytes {
-            FrameFormat::One
-        } else {
-            FrameFormat::Magicless
-        }))
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
+        self.magicbytes = Some(include_magicbytes);
     }
 }
 
@@ -1460,7 +1383,7 @@ mod tests {
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1500,7 +1423,7 @@ mod tests {
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
-        let mut dec = crate::stream::read::Decoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = crate::stream::read::Decoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         io::Read::read_to_end(&mut dec, &mut out).unwrap();
         assert_eq!(out, data);
@@ -1517,7 +1440,7 @@ mod tests {
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
-        let mut dec = crate::stream::read::Decoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = crate::stream::read::Decoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         io::Read::read_to_end(&mut dec, &mut out).unwrap();
         assert_eq!(out, data);
@@ -1556,7 +1479,7 @@ mod tests {
     #[test]
     fn encoder_long_distance_matching_ok() {
         let mut enc = Encoder::new(Vec::new(), 15).unwrap();
-        enc.long_distance_matching(true).unwrap();
+        enc.long_distance_matching(true);
         let data: Vec<u8> = (0..2048usize)
             .map(|i| u8::try_from(i / 37).unwrap())
             .collect();
@@ -1569,7 +1492,7 @@ mod tests {
         assert_eq!(buf, data);
 
         let mut enc2 = Encoder::new(Vec::new(), 3).unwrap();
-        enc2.long_distance_matching(false).unwrap();
+        enc2.long_distance_matching(false);
         enc2.write_all(&data).unwrap();
         enc2.flush().unwrap();
         let out2 = enc2.get_ref().clone();
@@ -1728,7 +1651,7 @@ mod tests {
             let r = enc.finish();
             assert!(r.is_ok());
         }
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1754,7 +1677,7 @@ mod tests {
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
         enc.write_all(&data).unwrap();
         assert!(enc.do_finish().is_ok());
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1786,7 +1709,7 @@ mod tests {
         );
         let dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let mut prep_buf = Vec::new();
-        let dec = Decoder::with_prepared_dictionary(&mut prep_buf, &dict).unwrap();
+        let dec = Decoder::with_prepared_dictionary(&mut prep_buf, &dict);
         let _ = dec.get_ref();
     }
 
@@ -1827,7 +1750,7 @@ mod tests {
         use std::io::{self, Read};
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let buf = encode_frame(&data);
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1842,12 +1765,12 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.include_checksum(true).unwrap();
+            enc.include_checksum(true);
             // large enough to not be single-segment
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1859,7 +1782,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.include_magicbytes(false).unwrap();
+            enc.include_magicbytes(false);
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
@@ -1872,7 +1795,7 @@ mod tests {
         use std::io::{self, Read};
         let data = b"checksum-free".to_vec();
         let buf = encode_frame(&data);
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1886,7 +1809,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.window_log(12).unwrap();
+            enc.window_log(12);
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
@@ -1902,12 +1825,12 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.set_pledged_src_size(Some(data.len() as u64)).unwrap();
-            enc.include_contentsize(true).unwrap();
+            enc.set_pledged_src_size(Some(data.len() as u64));
+            enc.include_contentsize(true);
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -1922,8 +1845,8 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.window_log(11).unwrap(); // 2048-byte window, multi-segment
-            enc.include_contentsize(false).unwrap();
+            enc.window_log(11); // 2048-byte window, multi-segment
+            enc.include_contentsize(false);
             enc.write_all(&data).unwrap();
             enc.flush().unwrap();
         }
@@ -1953,12 +1876,12 @@ mod tests {
     fn encoder_supported_setters_ok() {
         let mut buf = Vec::new();
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
-        assert!(enc.include_checksum(true).is_ok());
-        assert!(enc.include_contentsize(true).is_ok());
-        assert!(enc.window_log(10).is_ok());
-        assert!(enc.include_magicbytes(true).is_ok());
-        assert!(enc.set_pledged_src_size(Some(100)).is_ok());
-        assert!(enc.set_pledged_src_size(None).is_ok());
+        enc.include_checksum(true);
+        enc.include_contentsize(true);
+        enc.window_log(10);
+        enc.include_magicbytes(true);
+        enc.set_pledged_src_size(Some(100));
+        enc.set_pledged_src_size(None);
     }
 
     #[test]
@@ -2111,7 +2034,7 @@ mod tests {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let buf = Vec::new();
         let mut enc = Encoder::new(buf, 3).unwrap();
-        enc.set_target_cblock_size(Some(1024)).unwrap();
+        enc.set_target_cblock_size(Some(1024));
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
         let buf = enc.finish().unwrap();
@@ -2130,7 +2053,7 @@ mod tests {
 
         // Removing the constraint is accepted.
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-        enc.set_target_cblock_size(None).unwrap();
+        enc.set_target_cblock_size(None);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
     }
@@ -2258,7 +2181,7 @@ mod tests {
         let data = b"hello decoder finish".to_vec();
         let frame = crate::bulk::compress(&data, 3).unwrap();
         let mut out = Vec::new();
-        let mut dec = Decoder::new(&mut out).unwrap();
+        let mut dec = Decoder::new(&mut out);
         dec.write_all(&frame).unwrap();
         let _ = dec.finish().unwrap();
         assert_eq!(out, data);
@@ -2267,7 +2190,7 @@ mod tests {
     #[test]
     fn decoder_write_after_finish_errors() {
         let frame = crate::bulk::compress(b"hello", 3).unwrap();
-        let mut dec = Decoder::new(Vec::new()).unwrap();
+        let mut dec = Decoder::new(Vec::new());
         dec.write_all(&frame).unwrap();
         dec.do_finish().unwrap();
         assert!(dec.write(b"x").is_err());
@@ -2275,7 +2198,7 @@ mod tests {
 
     #[test]
     fn decoder_empty_do_finish_ok() {
-        let mut dec = Decoder::new(Vec::new()).unwrap();
+        let mut dec = Decoder::new(Vec::new());
         assert!(dec.do_finish().is_ok());
     }
 
@@ -2320,13 +2243,13 @@ mod tests {
         let data = b"hello pledged".to_vec();
         let mut buf = Vec::new();
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
-        enc.set_pledged_src_size(Some(999)).unwrap();
+        enc.set_pledged_src_size(Some(999));
         enc.write_all(&data).unwrap();
         assert!(enc.flush().is_err());
 
         let mut buf2 = Vec::new();
         let mut enc = Encoder::new(&mut buf2, 3).unwrap();
-        enc.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+        enc.set_pledged_src_size(Some(data.len() as u64));
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
     }
@@ -2341,7 +2264,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::with_prepared_dictionary(&mut buf, &enc_dict).unwrap();
-            enc.include_dictid(false).unwrap();
+            enc.include_dictid(false);
             enc.write_all(b"hello").unwrap();
             enc.flush().unwrap();
         }
@@ -2393,7 +2316,7 @@ mod tests {
         let mut out = Vec::new();
         {
             let mut dec = Decoder::with_writer(&mut out);
-            dec.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+            dec.set_pledged_src_size(Some(data.len() as u64));
             dec.write_all(&frame).unwrap();
             dec.flush().unwrap();
         }
@@ -2403,7 +2326,7 @@ mod tests {
         let mut out2 = Vec::new();
         {
             let mut dec = Decoder::with_writer(&mut out2);
-            dec.set_pledged_src_size(Some(999)).unwrap();
+            dec.set_pledged_src_size(Some(999));
             dec.write_all(&frame).unwrap();
             assert!(dec.flush().is_err());
         }
@@ -2414,11 +2337,11 @@ mod tests {
         let data = b"stream magicless".to_vec();
         let mut out = Vec::new();
         let mut enc = Encoder::new(&mut out, 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
         let mut dec = Decoder::with_writer(Vec::new());
-        dec.include_magicbytes(false).unwrap();
+        dec.include_magicbytes(false);
         dec.write_all(&out).unwrap();
         let out2 = dec.finish().unwrap();
         assert_eq!(out2, data);
@@ -2429,11 +2352,11 @@ mod tests {
         let data = b"stream magicless".to_vec();
         let mut out = Vec::new();
         let mut enc = Encoder::new(&mut out, 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
         let mut dec = Decoder::with_writer(Vec::new());
-        dec.include_magicbytes(true).unwrap();
+        dec.include_magicbytes(true);
         dec.write_all(&out).unwrap();
         assert!(dec.finish().is_err());
     }
@@ -2446,7 +2369,7 @@ mod tests {
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
         let mut dec = Decoder::with_writer(Vec::new());
-        dec.include_magicbytes(false).unwrap();
+        dec.include_magicbytes(false);
         dec.write_all(&out).unwrap();
         assert!(dec.finish().is_err());
     }
@@ -2456,7 +2379,7 @@ mod tests {
         let data = b"stream magicless".to_vec();
         let mut out = Vec::new();
         let mut enc = Encoder::new(&mut out, 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
         let mut dec = Decoder::with_writer(Vec::new());
@@ -2470,7 +2393,7 @@ mod tests {
         let data = b"stream magicless".to_vec();
         let mut out = Vec::new();
         let mut enc = Encoder::new(&mut out, 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
         let mut dec = Decoder::with_writer(Vec::new());
@@ -2487,7 +2410,7 @@ mod tests {
         use crate::stream::read::Decoder as ReadDecoder;
         use std::io::{self, Read};
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-        enc.multithread(1).unwrap();
+        enc.multithread(1);
         let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 253) as u8).collect();
         for chunk in data.chunks(10 * 1024) {
             enc.write_all(chunk).unwrap();
@@ -2496,7 +2419,7 @@ mod tests {
         // One frame: the whole buffer parses as a single header-carrying frame.
         let (header, _) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
         assert_eq!(header.content_size, Some(data.len() as u64));
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -2507,9 +2430,9 @@ mod tests {
         use crate::stream::read::Decoder as ReadDecoder;
         use std::io::{self, Read};
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-        enc.multithread(1).unwrap();
+        enc.multithread(1);
         let buf = enc.finish().unwrap();
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, []);
@@ -2522,7 +2445,7 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut enc = Encoder::new(&mut buf, 3).unwrap();
-            enc.multithread(1).unwrap();
+            enc.multithread(1);
             enc.write_all(b"first").unwrap();
             enc.flush().unwrap();
             enc.write_all(b"second").unwrap();
@@ -2531,7 +2454,7 @@ mod tests {
         let r = &buf[4..];
         let (h1, _) = crate::format::header::parse::parse_header(r).unwrap();
         assert_eq!(h1.content_size, Some(5));
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"firstsecond");
@@ -2543,13 +2466,13 @@ mod tests {
         use crate::stream::read::Decoder as ReadDecoder;
         use std::io::{self, Read};
         let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-        enc.multithread(0).unwrap();
+        enc.multithread(0);
         let data: Vec<u8> = (0..120_000u32).map(|i| (i % 249) as u8).collect();
         for chunk in data.chunks(8 * 1024) {
             enc.write_all(chunk).unwrap();
         }
         let buf = enc.finish().unwrap();
-        let mut dec = ReadDecoder::new(io::Cursor::new(buf)).unwrap();
+        let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);

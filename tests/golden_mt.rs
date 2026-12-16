@@ -81,9 +81,9 @@ fn stream_encode_mt(data: &[u8], level: i32, window_log: Option<u32>, workers: u
     {
         let mut enc = Encoder::new(&mut buf, level).unwrap();
         if let Some(wl) = window_log {
-            enc.window_log(wl).unwrap();
+            enc.window_log(wl);
         }
-        enc.multithread(workers).unwrap();
+        enc.multithread(workers);
         enc.write_all(data).unwrap();
         enc.flush().unwrap();
     }

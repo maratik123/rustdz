@@ -100,7 +100,7 @@ fn async_rayon_drop_cancel_race() {
             let drop_at = g.next_u32() as usize;
 
             let (sink, _out) = shared_sink();
-            let enc = AsyncEncoder::with_rayon(sink).expect("encoder");
+            let enc = AsyncEncoder::with_rayon(sink);
 
             block_on(async {
                 let mut pinned = std::pin::pin!(enc);
@@ -171,7 +171,7 @@ fn sync_multithread_drop_cancel_race() {
 
             let mut buf = Vec::new();
             let mut enc = Encoder::new(&mut buf, 3).expect("encoder");
-            enc.multithread(0).expect("multithread");
+            enc.multithread(0);
 
             let chunk = 128 * 1024usize;
             let mut off = 0usize;
@@ -247,8 +247,8 @@ fn custom_block_executor_pool_multithread() {
     // `with_executor` into `multithread`).
     let mut buf = Vec::new();
     {
-        let mut enc = rustdz::Encoder::with_executor(&mut buf, executor.clone()).expect("encoder");
-        enc.multithread(0).expect("multithread");
+        let mut enc = rustdz::Encoder::with_executor(&mut buf, executor.clone());
+        enc.multithread(0);
         enc.write_all(&data).expect("write failed");
         enc.flush().expect("flush failed");
     }
@@ -349,7 +349,7 @@ fn fragmented_async_decoder_concatenated_frames() {
 
     let data = datagen::mixed_data(0.5, if cfg!(miri) { 20_000 } else { 200_000 });
     let (sink, compressed_out) = shared_sink();
-    let enc = AsyncEncoder::new(sink, 3).expect("encoder");
+    let enc = AsyncEncoder::new(sink, 3);
     let data_owned = data.clone();
 
     run_async(async move {
@@ -369,7 +369,7 @@ fn fragmented_async_decoder_concatenated_frames() {
     let compressed = compressed_out.lock().expect("sink lock").clone();
     assert!(!compressed.is_empty(), "encoder produced no output");
 
-    let dec = rustdz::AsyncDecoder::new(FragmentedReader::new(compressed)).expect("decoder");
+    let dec = rustdz::AsyncDecoder::new(FragmentedReader::new(compressed));
     let decoded = run_async(async { drive_decode_fragmented(dec).await }).expect("decode failed");
     assert_eq!(decoded, data);
 }
@@ -382,7 +382,7 @@ fn fragmented_async_decoder_truncated_frame_is_graceful() {
 
     let data = datagen::mixed_data(0.5, if cfg!(miri) { 12_000 } else { 120_000 });
     let (sink, compressed_out) = shared_sink();
-    let enc = AsyncEncoder::new(sink, 3).expect("encoder");
+    let enc = AsyncEncoder::new(sink, 3);
 
     run_async(async move {
         let mut pinned = std::pin::pin!(enc);
@@ -402,7 +402,7 @@ fn fragmented_async_decoder_truncated_frame_is_graceful() {
     assert!(!compressed.is_empty(), "encoder produced no output");
     let truncated = compressed[..compressed.len() * 3 / 5].to_vec();
 
-    let dec = rustdz::AsyncDecoder::new(FragmentedReader::new(truncated)).expect("decoder");
+    let dec = rustdz::AsyncDecoder::new(FragmentedReader::new(truncated));
     let result = run_async(async { drive_decode_fragmented(dec).await });
     assert!(
         result.is_err(),

@@ -91,7 +91,7 @@ fn set_prepared_dictionary_roundtrip() {
     c.set_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(data).unwrap();
     let mut d = Decompressor::default();
-    d.set_prepared_dictionary(&decoder).unwrap();
+    d.set_prepared_dictionary(&decoder);
     let back = d.decompress(&frame, data.len()).unwrap();
     assert_eq!(back, data);
 }

@@ -38,22 +38,14 @@ pub struct Decoder<'a, R> {
 
 impl<R: Read> Decoder<'static, BufReader<R>> {
     /// Creates a new decoder.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the decoder cannot be created.
-    pub fn new(reader: R) -> Result<Self, Error> {
-        Self::try_new(reader).map_err(|(_, error)| error)
+    pub fn new(reader: R) -> Self {
+        Self::try_new(reader)
     }
 
     /// Creates a new decoder, returning the original reader on error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the decoder cannot be created.
-    pub fn try_new(reader: R) -> Result<Self, (R, Error)> {
+    pub fn try_new(reader: R) -> Self {
         let reader = BufReader::with_capacity(IN_BUFFER_SIZE, reader);
-        Ok(Self {
+        Self {
             reader,
             single_frame: false,
             output: None,
@@ -62,27 +54,19 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
             dictionary: None,
             window_log_max: None,
             magicbytes: None,
-        })
+        }
     }
 }
 
 impl<R: BufRead> Decoder<'static, R> {
     /// Creates a new decoder around a `BufRead`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the decoder cannot be created.
-    pub fn with_buffer(reader: R) -> Result<Self, Error> {
-        Self::try_with_buffer(reader).map_err(|(_, error)| error)
+    pub const fn with_buffer(reader: R) -> Self {
+        Self::try_with_buffer(reader)
     }
 
     /// Creates a decoder around a `BufRead`, returning the reader on error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the decoder cannot be created.
-    pub const fn try_with_buffer(reader: R) -> Result<Self, (R, Error)> {
-        Ok(Self {
+    pub const fn try_with_buffer(reader: R) -> Self {
+        Self {
             reader,
             single_frame: false,
             output: None,
@@ -91,7 +75,7 @@ impl<R: BufRead> Decoder<'static, R> {
             dictionary: None,
             window_log_max: None,
             magicbytes: None,
-        })
+        }
     }
 
     /// Creates a new decoder, using an existing dictionary.
@@ -138,35 +122,27 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// Creates a new decoder, using an existing `DecoderDictionary`.
     ///
     /// The dictionary must be the same one used during compression.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the dictionary cannot be loaded (it is already validated).
-    pub fn with_prepared_dictionary<'b>(
+    pub const fn with_prepared_dictionary<'b>(
         reader: R,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> Result<Self, Error>
+    ) -> Self
     where
         'b: 'a,
     {
-        Self::try_with_prepared_dictionary(reader, dictionary).map_err(|(_, error)| error)
+        Self::try_with_prepared_dictionary(reader, dictionary)
     }
 
     /// Creates a decoder using a prepared dictionary, returning the reader on error.
     ///
     /// The dictionary must be the same one used during compression.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the dictionary cannot be loaded (it is already validated).
     pub const fn try_with_prepared_dictionary<'b>(
         reader: R,
         dictionary: &'a DecoderDictionary<'b>,
-    ) -> Result<Self, (R, Error)>
+    ) -> Self
     where
         'b: 'a,
     {
-        Ok(Self {
+        Self {
             reader,
             single_frame: false,
             output: None,
@@ -175,7 +151,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
             magicbytes: None,
-        })
+        }
     }
 
     /// Creates a new decoder, using a ref prefix.
@@ -273,16 +249,8 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// `true` requires the frame's magic header; `false` expects a magicless
     /// frame (magic-bearing input is rejected). By default, (neither set) both
     /// are accepted.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parameter is out of range.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
-        self.set_parameter(DParameter::Format(if include_magicbytes {
-            crate::parameters::FrameFormat::One
-        } else {
-            crate::parameters::FrameFormat::Magicless
-        }))
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
+        self.magicbytes = Some(include_magicbytes);
     }
 
     /// Return the inner reader without consuming additional input.
@@ -548,95 +516,51 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     ///
     /// The pledged size is validated at flush/finish time: an input whose
     /// length differs from the pledged size errors.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
         self.pledged_src_size = size;
-        Ok(())
     }
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_checksum(&mut self, include_checksum: bool) -> Result<(), Error> {
+    pub const fn include_checksum(&mut self, include_checksum: bool) {
         self.checksum = include_checksum;
-        Ok(())
     }
 
     /// Enables or disables storing of the dict id.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_dictid(&mut self, include_dictid: bool) -> Result<(), Error> {
+    pub const fn include_dictid(&mut self, include_dictid: bool) {
         self.include_dictid = include_dictid;
-        Ok(())
     }
 
     /// Enables or disables storing of the contentsize.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
         self.include_contentsize = include_contentsize;
-        Ok(())
     }
 
     /// Enables or disables long-distance matching.
     ///
     /// This overrides the internal default heuristic (which enables LDM for
     /// BtOpt-and-stronger strategies with window log >= 27).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn long_distance_matching(
-        &mut self,
-        long_distance_matching: bool,
-    ) -> Result<(), Error> {
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) {
         self.enable_ldm = Some(long_distance_matching);
-        Ok(())
     }
 
     /// Enables or disables the magic bytes at the beginning of each frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
         self.magicbytes = include_magicbytes;
-        Ok(())
     }
 
     /// Sets the target size for compressed blocks.
     ///
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> Result<(), Error> {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) {
         self.target_cblock_size = target_size;
-        Ok(())
     }
 
     /// Sets the maximum back-reference distance.
     ///
     /// The window size is capped at `1 << log_distance`; `0` selects the level's
     /// default.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the level is outside the accepted range or the
-    /// window size is not representable.
-    pub const fn window_log(&mut self, log_distance: u32) -> Result<(), Error> {
+    pub const fn window_log(&mut self, log_distance: u32) {
         self.window_log = log_distance;
-        Ok(())
     }
 
     /// Flush any internal buffer.
@@ -738,7 +662,7 @@ mod tests {
     #[test]
     fn empty_frame_reads_to_empty() {
         let frame = raw_frame(&[], false);
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, []);
@@ -747,7 +671,7 @@ mod tests {
     #[test]
     fn literals_frame_reads() {
         let frame = raw_frame(b"hello world", false);
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"hello world");
@@ -756,7 +680,7 @@ mod tests {
     #[test]
     fn checksum_round_trip_ok() {
         let frame = raw_frame(b"checksum me", true);
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"checksum me");
@@ -767,7 +691,7 @@ mod tests {
         let mut frame = raw_frame(b"checksum me", true);
         let n = frame.len();
         frame[n - 1] ^= 0xFF;
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         assert!(d.read_to_end(&mut out).is_err());
     }
@@ -776,7 +700,7 @@ mod tests {
     fn single_frame_rejects_multi_frame_input() {
         let mut data = raw_frame(b"first", false);
         data.extend_from_slice(&raw_frame(b"second", false));
-        let mut d = Decoder::new(io::Cursor::new(data)).unwrap().single_frame();
+        let mut d = Decoder::new(io::Cursor::new(data)).single_frame();
         let mut out = Vec::new();
         assert!(d.read_to_end(&mut out).is_err());
     }
@@ -784,7 +708,7 @@ mod tests {
     #[test]
     fn single_frame_accepts_single_frame_input() {
         let data = raw_frame(b"first", false);
-        let mut d = Decoder::new(io::Cursor::new(data)).unwrap().single_frame();
+        let mut d = Decoder::new(io::Cursor::new(data)).single_frame();
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"first");
@@ -794,7 +718,7 @@ mod tests {
     fn skippable_frame_is_skipped() {
         let mut data = skippable_frame(b"ignored");
         data.extend_from_slice(&raw_frame(b"real", false));
-        let mut d = Decoder::new(io::Cursor::new(data)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(data));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"real");
@@ -804,7 +728,7 @@ mod tests {
     fn finish_frame_ok_when_frame_not_started() {
         // No read has happened yet: reference treats this as a no-op, Ok.
         let frame = raw_frame(b"data", false);
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         assert!(d.finish_frame().is_ok());
     }
 
@@ -812,7 +736,7 @@ mod tests {
     fn finish_frame_errors_when_frame_not_complete() {
         // Read only part of the output: the frame has started but is not done.
         let frame = raw_frame(b"data", false);
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut buf = [0u8; 2];
         let n = d.read(&mut buf).unwrap();
         assert!(n > 0);
@@ -822,7 +746,7 @@ mod tests {
     #[test]
     fn finish_frame_and_finish_return_reader() {
         let frame = raw_frame(b"data", false);
-        let mut d = Decoder::new(io::Cursor::new(frame.clone())).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame.clone()));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert!(d.finish_frame().is_ok());
@@ -833,7 +757,7 @@ mod tests {
     #[test]
     fn with_buffer_reads() {
         let frame = raw_frame(b"buffered", false);
-        let mut d = Decoder::with_buffer(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::with_buffer(io::Cursor::new(frame));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"buffered");
@@ -842,7 +766,7 @@ mod tests {
     #[test]
     fn compressed_frame_reads() {
         let frame = compressed_frame(b"hello");
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"hello");
@@ -853,7 +777,7 @@ mod tests {
         let mut frame = compressed_frame(b"hello");
         let n = frame.len();
         frame[n - 1] = 1;
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         assert!(d.read_to_end(&mut out).is_err());
     }
@@ -928,7 +852,7 @@ mod tests {
         let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let buf = prepared_dict_frame(&bytes, data);
-        let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &dec_dict).unwrap();
+        let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &dec_dict);
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -942,9 +866,7 @@ mod tests {
         let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let buf = prepared_dict_frame(&bytes, data);
-        let mut d = Decoder::try_with_prepared_dictionary(io::Cursor::new(buf), &dec_dict)
-            .map_err(|(_, err)| err)
-            .unwrap();
+        let mut d = Decoder::try_with_prepared_dictionary(io::Cursor::new(buf), &dec_dict);
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
@@ -960,8 +882,7 @@ mod tests {
         let wrong_dec_dict = DecoderDictionary::try_copy(&wrong_bytes).unwrap();
         let data = b"some full-dictionary content shared by the data";
         let buf = prepared_dict_frame(&right, data);
-        let mut d =
-            Decoder::with_prepared_dictionary(io::Cursor::new(buf), &wrong_dec_dict).unwrap();
+        let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &wrong_dec_dict);
         let mut out = Vec::new();
         assert!(d.read_to_end(&mut out).is_err());
     }
@@ -1042,7 +963,7 @@ mod tests {
         let n = enc.flush(&mut out).unwrap();
         assert!(n > 0);
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1059,7 +980,7 @@ mod tests {
         // the first byte plus everything after
         let mut frame = vec![out[0]];
         frame.extend_from_slice(&more);
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1080,14 +1001,14 @@ mod tests {
         let frame = crate::bulk::compress(&data, 3).unwrap();
         let mut out = Vec::new();
         {
-            let mut d = Decoder::new(io::Cursor::new(frame.clone())).unwrap();
+            let mut d = Decoder::new(io::Cursor::new(frame.clone()));
             d.set_parameter(DParameter::WindowLogMax(17)).unwrap();
             d.read_to_end(&mut out).unwrap();
         }
         assert_eq!(out, data);
 
         // Bound smaller than the frame's window log must fail at read time.
-        let mut d2 = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d2 = Decoder::new(io::Cursor::new(frame));
         d2.set_parameter(DParameter::WindowLogMax(12)).unwrap();
         let mut out2 = Vec::new();
         assert!(d2.read_to_end(&mut out2).is_err());
@@ -1095,7 +1016,7 @@ mod tests {
 
     #[test]
     fn read_decoder_window_log_max_rejects_too_large() {
-        let mut d = Decoder::new(io::Cursor::new(Vec::new())).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(Vec::new()));
         let err = d.window_log_max(32).unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log max");
     }
@@ -1104,12 +1025,12 @@ mod tests {
     fn read_decoder_include_magicbytes_roundtrip() {
         let data = b"stream magicless".to_vec();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
-        d.include_magicbytes(false).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
+        d.include_magicbytes(false);
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1119,11 +1040,11 @@ mod tests {
     fn read_decoder_include_magicbytes_true_rejects_magicless() {
         let data = b"stream magicless".to_vec();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
-        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
-        d.include_magicbytes(true).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n]));
+        d.include_magicbytes(true);
         let mut got = Vec::new();
         assert!(d.read_to_end(&mut got).is_err());
     }
@@ -1134,8 +1055,8 @@ mod tests {
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
-        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
-        d.include_magicbytes(false).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n]));
+        d.include_magicbytes(false);
         let mut got = Vec::new();
         assert!(d.read_to_end(&mut got).is_err());
     }
@@ -1144,10 +1065,10 @@ mod tests {
     fn read_decoder_default_accepts_magicless() {
         let data = b"stream magicless".to_vec();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
-        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n]));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1157,10 +1078,10 @@ mod tests {
     fn read_decoder_set_parameter_format_magicless_applied() {
         let data = b"stream magicless".to_vec();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
-        let mut d = Decoder::new(io::Cursor::new(&out[..n])).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(&out[..n]));
         d.set_parameter(DParameter::Format(
             crate::parameters::FrameFormat::Magicless,
         ))
@@ -1177,8 +1098,8 @@ mod tests {
         let mut data = skippable_frame(b"ignored");
         let plain = raw_frame(b"real", false);
         data.extend_from_slice(&plain);
-        let mut d = Decoder::new(io::Cursor::new(data)).unwrap();
-        d.include_magicbytes(false).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(data));
+        d.include_magicbytes(false);
         let mut got = Vec::new();
         assert!(d.read_to_end(&mut got).is_err());
     }
@@ -1193,7 +1114,7 @@ mod tests {
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1208,7 +1129,7 @@ mod tests {
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1234,17 +1155,17 @@ mod tests {
             .map(|i| u8::try_from(i / 37).unwrap())
             .collect();
         let mut enc = Encoder::new(io::Cursor::new(data.clone()), 15).unwrap();
-        enc.long_distance_matching(true).unwrap();
+        enc.long_distance_matching(true);
         let out = flush_all(&mut enc);
-        let mut dec = Decoder::with_buffer(io::Cursor::new(out)).unwrap();
+        let mut dec = Decoder::with_buffer(io::Cursor::new(out));
         let mut decompressed = Vec::new();
         Read::read_to_end(&mut dec, &mut decompressed).unwrap();
         assert_eq!(decompressed, data);
 
         let mut enc2 = Encoder::new(io::Cursor::new(data.clone()), 3).unwrap();
-        enc2.long_distance_matching(false).unwrap();
+        enc2.long_distance_matching(false);
         let out2 = flush_all(&mut enc2);
-        let mut dec2 = Decoder::with_buffer(io::Cursor::new(out2)).unwrap();
+        let mut dec2 = Decoder::with_buffer(io::Cursor::new(out2));
         let mut decompressed2 = Vec::new();
         Read::read_to_end(&mut dec2, &mut decompressed2).unwrap();
         assert_eq!(decompressed2, data);
@@ -1255,17 +1176,17 @@ mod tests {
         let data = b"hello pledged".to_vec();
         // Mismatch must fail at flush time.
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.set_pledged_src_size(Some(999)).unwrap();
+        enc.set_pledged_src_size(Some(999));
         let mut out = vec![0u8; 32 * 1024];
         assert!(enc.flush(&mut out).is_err());
 
         // Matching pledged size encodes fine.
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+        enc.set_pledged_src_size(Some(data.len() as u64));
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1276,9 +1197,9 @@ mod tests {
     fn read_encoder_set_target_cblock_size_roundtrip() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.set_target_cblock_size(Some(1024)).unwrap();
+        enc.set_target_cblock_size(Some(1024));
         let out = flush_all(&mut enc);
-        let mut dec = Decoder::new(io::Cursor::new(out)).unwrap();
+        let mut dec = Decoder::new(io::Cursor::new(out));
         let mut got = Vec::new();
         Read::read_to_end(&mut dec, &mut got).unwrap();
         assert_eq!(got, data);
@@ -1288,7 +1209,7 @@ mod tests {
         enc.set_parameter(CParameter::TargetCBlockSize(1024))
             .unwrap();
         let out = flush_all(&mut enc);
-        let mut dec = Decoder::new(io::Cursor::new(out)).unwrap();
+        let mut dec = Decoder::new(io::Cursor::new(out));
         let mut got = Vec::new();
         Read::read_to_end(&mut dec, &mut got).unwrap();
         assert_eq!(got, data);
@@ -1299,11 +1220,11 @@ mod tests {
     fn read_encoder_include_checksum_roundtrip() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.include_checksum(true).unwrap();
+        enc.include_checksum(true);
         let mut out = vec![0u8; 64 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);
@@ -1314,8 +1235,8 @@ mod tests {
     fn read_encoder_include_contentsize_false_omits_header_size() {
         let data: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.window_log(11).unwrap();
-        enc.include_contentsize(false).unwrap();
+        enc.window_log(11);
+        enc.include_contentsize(false);
         let mut out = vec![0u8; 128 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
@@ -1328,7 +1249,7 @@ mod tests {
     fn read_encoder_include_magicbytes_omits_magic() {
         let data = b"magicless".to_vec();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.include_magicbytes(false).unwrap();
+        enc.include_magicbytes(false);
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         assert!(!out[..n].starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
@@ -1340,7 +1261,7 @@ mod tests {
         let prepared = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut enc =
             Encoder::with_prepared_dictionary(io::Cursor::new(b"hello"), &prepared).unwrap();
-        enc.include_dictid(false).unwrap();
+        enc.include_dictid(false);
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
@@ -1353,7 +1274,7 @@ mod tests {
     fn read_encoder_window_log_caps_window() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-        enc.window_log(12).unwrap();
+        enc.window_log(12);
         let mut out = vec![0u8; 128 * 1024];
         let n = enc.flush(&mut out).unwrap();
         assert!(n > 0);
@@ -1366,7 +1287,7 @@ mod tests {
         let mut out = vec![0u8; 32 * 1024];
         let n = enc.flush(&mut out).unwrap();
         let frame = &out[..n];
-        let mut d = Decoder::new(io::Cursor::new(frame)).unwrap();
+        let mut d = Decoder::new(io::Cursor::new(frame));
         let mut got = Vec::new();
         d.read_to_end(&mut got).unwrap();
         assert_eq!(got, data);

@@ -185,7 +185,7 @@ where
 fn futures_io_roundtrip_no_parallel() {
     let data = input();
     let (sink, out) = shared_sink();
-    let enc = AsyncEncoder::new(sink, 3).expect("encoder");
+    let enc = AsyncEncoder::new(sink, 3);
     let data_owned = data.clone();
     run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
 
@@ -195,8 +195,7 @@ fn futures_io_roundtrip_no_parallel() {
     let dec = AsyncDecoder::new(Reader {
         data: compressed,
         pos: 0,
-    })
-    .expect("decoder");
+    });
     let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
     assert_eq!(decoded, data);
 }
@@ -205,7 +204,7 @@ fn futures_io_roundtrip_no_parallel() {
 fn futures_io_roundtrip_slow_writer_still_completes() {
     let data = input();
     let (writer, out) = SlowWriter::new(Duration::from_millis(30));
-    let enc = AsyncEncoder::new(writer, 3).expect("encoder");
+    let enc = AsyncEncoder::new(writer, 3);
     let data_owned = data.clone();
     run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
 
@@ -215,8 +214,7 @@ fn futures_io_roundtrip_slow_writer_still_completes() {
     let dec = AsyncDecoder::new(Reader {
         data: compressed,
         pos: 0,
-    })
-    .expect("decoder");
+    });
     let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
     assert_eq!(decoded, data);
 }
@@ -228,7 +226,7 @@ fn futures_io_roundtrip_sequential_executor() {
 
     let data = input();
     let (sink, out) = shared_sink();
-    let enc = AsyncEncoder::with_executor(sink, Arc::new(SequentialExecutor)).expect("encoder");
+    let enc = AsyncEncoder::with_executor(sink, Arc::new(SequentialExecutor));
     let data_owned = data.clone();
     run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
 
@@ -238,8 +236,7 @@ fn futures_io_roundtrip_sequential_executor() {
     let dec = AsyncDecoder::new(Reader {
         data: compressed,
         pos: 0,
-    })
-    .expect("decoder");
+    });
     let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
     assert_eq!(decoded, data);
 }
@@ -250,7 +247,7 @@ fn futures_io_roundtrip_sequential_executor() {
 fn futures_io_roundtrip_rayon_executor_does_not_block() {
     let data = input();
     let (writer, out) = SlowWriter::new(Duration::from_millis(5));
-    let enc = AsyncEncoder::with_rayon(writer).expect("encoder");
+    let enc = AsyncEncoder::with_rayon(writer);
     let data_owned = data.clone();
     run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
 
@@ -260,8 +257,7 @@ fn futures_io_roundtrip_rayon_executor_does_not_block() {
     let dec = AsyncDecoder::new(Reader {
         data: compressed,
         pos: 0,
-    })
-    .expect("decoder");
+    });
     let decoded = run_future(async { drive_decode(dec).await }).expect("decode failed");
     assert_eq!(decoded, data);
 }
@@ -273,7 +269,7 @@ fn cancel_flag_stops_encode() {
         bytes: Arc::new(Mutex::new(Vec::new())),
     };
 
-    let enc = AsyncEncoder::with_cancel_flag(sink, Arc::clone(&flag)).expect("encoder");
+    let enc = AsyncEncoder::with_cancel_flag(sink, Arc::clone(&flag));
     let data = input();
 
     // Cancel the flag before writing: the chunk encoding must fail with
@@ -344,7 +340,7 @@ async fn tokio_compat_encoder_runs_on_runtime() {
         bytes: Arc::clone(&out),
     }
     .compat_write();
-    let enc = AsyncEncoder::with_rayon(writer).expect("encoder");
+    let enc = AsyncEncoder::with_rayon(writer);
 
     let progress = Arc::new(AtomicUsize::new(0));
     let progress_clone = Arc::clone(&progress);
@@ -383,8 +379,7 @@ async fn tokio_compat_encoder_runs_on_runtime() {
     let dec = AsyncDecoder::new(Reader {
         data: compressed,
         pos: 0,
-    })
-    .expect("decoder");
+    });
     let decoded = drive_decode(dec).await.expect("decode failed");
     assert_eq!(decoded, data);
 }

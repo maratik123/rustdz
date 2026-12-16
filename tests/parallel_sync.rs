@@ -62,8 +62,7 @@ fn sequential_executor_roundtrip() {
     let expected = data.clone();
     let compressed = run_guarded(move || {
         let mut sink = Vec::new();
-        let mut enc = Encoder::with_executor(&mut sink, Arc::new(SequentialExecutor))
-            .expect("encoder with_executor");
+        let mut enc = Encoder::with_executor(&mut sink, Arc::new(SequentialExecutor));
         enc.write_all(&data).expect("write");
         enc.finish().expect("finish");
         sink
@@ -82,7 +81,7 @@ fn rayon_executor_roundtrip() {
 
     let compressed = run_guarded(move || {
         let mut sink = Vec::new();
-        let mut enc = Encoder::with_rayon(&mut sink).expect("encoder with_rayon");
+        let mut enc = Encoder::with_rayon(&mut sink);
         enc.write_all(&data).expect("write");
         enc.finish().expect("finish");
         sink
@@ -109,7 +108,7 @@ fn drop_mid_compression_does_not_hang() {
         // the writer scope ending.
         let mut sink = Vec::new();
         {
-            let mut enc = Encoder::with_rayon(&mut sink).expect("encoder with_rayon");
+            let mut enc = Encoder::with_rayon(&mut sink);
             // Write only a small prefix so work is in flight, then drop.
             let mut offset = 0usize;
             while offset < 1024 * 1024 {
@@ -138,8 +137,7 @@ fn many_small_iterations_no_leak_or_hang() {
                 chunk.push(byte ^ b);
             }
             let mut sink = Vec::new();
-            let mut enc = Encoder::with_executor(&mut sink, Arc::new(SequentialExecutor))
-                .expect("encoder with_executor");
+            let mut enc = Encoder::with_executor(&mut sink, Arc::new(SequentialExecutor));
             enc.write_all(&chunk).expect("write");
             enc.finish().expect("finish");
             assert_eq!(decode_all(&sink[..]).expect("decode"), chunk);
@@ -158,7 +156,7 @@ fn drop_with_in_flight_jobs_does_not_block() {
     run_guarded(|| {
         let mut sink = Vec::new();
         {
-            let mut enc = Encoder::with_rayon(&mut sink).expect("encoder with_rayon");
+            let mut enc = Encoder::with_rayon(&mut sink);
             // Write a large amount so a few dispatches are in flight.
             let mut big = vec![0u8; LARGE_LEN];
             for (i, byte) in big.iter_mut().enumerate() {

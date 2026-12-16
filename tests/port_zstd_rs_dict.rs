@@ -201,7 +201,7 @@ fn decompress_with_missing_dictionary_errors() {
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(&data).unwrap();
 
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     assert!(d.decompress(&frame, data.len()).is_err());
 }
 

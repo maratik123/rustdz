@@ -356,10 +356,10 @@ fn drain_pending<W: AsyncWrite>(
     loop {
         let remaining = &state.output_pending[off..];
         match inner.as_mut().poll_write(cx, remaining) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => break Poll::Pending,
+            Poll::Ready(Err(e)) => break Poll::Ready(Err(e)),
             Poll::Ready(Ok(0)) => {
-                return Poll::Ready(Err(io::Error::new(
+                break Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "writer returned zero bytes",
                 )));
@@ -371,7 +371,7 @@ fn drain_pending<W: AsyncWrite>(
                     if let Some(idx) = state.out_slot.take() {
                         release_slot(queue, idx, state);
                     }
-                    return Poll::Ready(Ok(()));
+                    break Poll::Ready(Ok(()));
                 }
             }
         }
@@ -401,14 +401,14 @@ fn drain_ready_slots<W: AsyncWrite>(
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
     let mut inner = inner;
-    loop {
+    'outer: loop {
         let Some(&idx) = state.dispatched.first() else {
-            return Poll::Ready(Ok(()));
+            break Poll::Ready(Ok(()));
         };
         let result = queue.poll_ready(idx, cx);
         match result {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
+            Poll::Pending => break Poll::Pending,
+            Poll::Ready(Err(e)) => break Poll::Ready(Err(e.into())),
             Poll::Ready(Ok(chunk)) => {
                 let mut off = 0usize;
                 let mut remaining = &chunk[..];
@@ -421,15 +421,15 @@ fn drain_ready_slots<W: AsyncWrite>(
                             state.dispatched.retain(|i| *i != idx);
                             state.output_pending = chunk[off..].to_vec();
                             state.out_slot = Some(idx);
-                            return Poll::Pending;
+                            break 'outer Poll::Pending;
                         }
                         Poll::Ready(Err(e)) => {
                             release_slot(queue, idx, state);
-                            return Poll::Ready(Err(e));
+                            break 'outer Poll::Ready(Err(e));
                         }
                         Poll::Ready(Ok(0)) => {
                             release_slot(queue, idx, state);
-                            return Poll::Ready(Err(io::Error::new(
+                            break 'outer Poll::Ready(Err(io::Error::new(
                                 io::ErrorKind::WriteZero,
                                 "writer returned zero bytes",
                             )));
@@ -470,7 +470,7 @@ fn dispatch_chunk(
 /// Encodes the buffered chunk synchronously (single-thread path) and stores the
 /// frame bytes into `output_pending`.
 #[cfg(not(feature = "parallel"))]
-fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> io::Result<()> {
+fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<(), Error> {
     let chunk = std::mem::take(&mut state.buffered);
     let settings = state.frame_settings(chunk.len());
     match encode_frame_with_settings(
@@ -487,7 +487,7 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> io::Res
         }
         Err(e) => {
             state.buffered = chunk;
-            Err(Error::from(e).into())
+            Err(e)
         }
     }
 }
@@ -521,20 +521,21 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
             if buf.len() <= room {
                 state.buffered.extend_from_slice(buf);
                 consumed += buf.len();
-                return Poll::Ready(Ok(consumed));
+                break Poll::Ready(Ok(consumed));
             }
             // buf.len() > room: fill the remaining room bytes and dispatch the
             // full chunk. Before absorbing any bytes, secure a dispatch slot.
             // Drain previously dispatched output first so it is not overwritten.
             match drain_pending(p.inner.as_mut(), state, p.queue, cx) {
                 Poll::Pending => {
-                    if consumed == 0 {
-                        return Poll::Pending;
-                    }
-                    return Poll::Ready(Ok(consumed));
+                    break if consumed == 0 {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(Ok(consumed))
+                    };
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Err(e)) => break Poll::Ready(Err(e)),
             }
             #[cfg(feature = "parallel")]
             {
@@ -547,15 +548,16 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
                                 Poll::Pending => None,
                             },
                             Poll::Pending => None,
-                            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                            Poll::Ready(Err(e)) => break Poll::Ready(Err(e)),
                         }
                     }
                 };
                 let Some(idx) = idx else {
-                    if consumed == 0 {
-                        return Poll::Pending;
-                    }
-                    return Poll::Ready(Ok(consumed));
+                    break if consumed == 0 {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(Ok(consumed))
+                    };
                 };
                 state.buffered.extend_from_slice(&buf[..room]);
                 consumed += room;
@@ -568,11 +570,11 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
                 consumed += room;
                 buf = &buf[room..];
                 if let Err(e) = encoding_chunk_sync(&p.cancel, state) {
-                    return Poll::Ready(Err(e));
+                    break Poll::Ready(Err(e.into()));
                 }
             }
             if buf.is_empty() {
-                return Poll::Ready(Ok(consumed));
+                break Poll::Ready(Ok(consumed));
             }
         }
     }
@@ -611,7 +613,7 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         #[cfg(not(feature = "parallel"))]
         if !state.buffered.is_empty() {
             if let Err(e) = encoding_chunk_sync(&p.cancel, state) {
-                return Poll::Ready(Err(e));
+                return Poll::Ready(Err(e.into()));
             }
         }
         // Write output bytes taken earlier.

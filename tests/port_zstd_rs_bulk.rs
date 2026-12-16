@@ -58,7 +58,7 @@ fn compressor_roundtrips_at_every_level() {
 #[test]
 fn decompressor_roundtrips_at_every_level() {
     let data = datagen::noise_data(0.0, 4096);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     for level in -5..=22 {
         let frame = compress(&data, level).unwrap();
         assert_eq!(
@@ -97,8 +97,7 @@ fn decompress_to_buffer_too_small_errors() {
     let mut dest = [0u8; 4];
     let err = decompress_to_buffer(&frame, &mut dest).unwrap_err();
     assert_matches!(err, Error::DestinationTooSmall);
-    let err2 = Decompressor::new()
-        .unwrap()
+    let err2 = Decompressor::default()
         .decompress_to_buffer(&frame, &mut dest)
         .unwrap_err();
     assert_matches!(err2, Error::DestinationTooSmall);

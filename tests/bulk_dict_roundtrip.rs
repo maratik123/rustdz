@@ -75,7 +75,7 @@ fn set_dictionary_roundtrip() {
     let mut c = Compressor::new(3).unwrap();
     c.set_dictionary(3, dict).unwrap();
     let frame = c.compress(data).unwrap();
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     d.set_dictionary(dict).unwrap();
     let back = d.decompress(&frame, data.len()).unwrap();
     assert_eq!(back, data);
@@ -90,7 +90,7 @@ fn set_prepared_dictionary_roundtrip() {
     let mut c = Compressor::new(3).unwrap();
     c.set_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(data).unwrap();
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     d.set_prepared_dictionary(&decoder).unwrap();
     let back = d.decompress(&frame, data.len()).unwrap();
     assert_eq!(back, data);

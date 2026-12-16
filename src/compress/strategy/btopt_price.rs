@@ -28,7 +28,7 @@
 use crate::common::highbit32;
 use crate::decompress::sequences::{LL_BITS, ML_BITS};
 
-use super::sequences::{llcode, mlcode};
+use crate::compress::sequences::{llcode, mlcode};
 
 /// Mirrors `ZSTD_OPT_NUM` (1 << 12).
 pub(crate) const ZSTD_OPT_NUM: usize = 1 << 12;

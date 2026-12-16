@@ -5,25 +5,27 @@
 //! raw encoding). Compressed blocks delegate literals encoding and sequences
 //! encoding to `huffman.rs` and `sequences.rs`.
 
-use super::btlazy2::btlazy2_sequences;
-use super::btopt_sequences::{BtOptShared, btopt_sequences_frame, btultra2_sequences_frame};
-use super::double_fast::{DoubleFastShared, double_fast_sequences};
-use super::fast::{FastState, fast_sequences};
-use super::greedy::greedy_sequences;
 use super::hash_table::{HashTable, hash_ptr};
 use super::histogram::histogram;
 use super::huffman::{
     HuffmanTable, build_table, encode_stream, encode_stream_4, estimate_compressed_size,
     optimal_huff_log, validate_c_table, write_header,
 };
-use super::lazy::lazy_sequences;
-use super::lazy2::lazy2_sequences;
 use super::match_finding::longest_match;
 use super::params::CParams;
 use super::sequences::{
     CompressSeq, FseEntropy, LongLengthType, RepeatMode as FseRepeatMode, SeqStore,
     encode_sequences_section,
 };
+use crate::compress::strategy::btlazy2::btlazy2_sequences;
+use crate::compress::strategy::btopt_sequences::{
+    BtOptShared, btopt_sequences_frame, btultra2_sequences_frame,
+};
+use crate::compress::strategy::double_fast::{DoubleFastShared, double_fast_sequences};
+use crate::compress::strategy::fast::{FastState, fast_sequences};
+use crate::compress::strategy::greedy::greedy_sequences;
+use crate::compress::strategy::lazy::lazy_sequences;
+use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
 
@@ -233,6 +235,7 @@ pub(crate) struct EncodedLiteralSection {
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,
 /// which persists across blocks of a frame so matches may point back into a
 /// previous block within the window.
+#[derive(Default)]
 pub(crate) struct FrameShared {
     dfast: Option<DoubleFastShared>,
     fast: Option<FastState>,
@@ -244,21 +247,6 @@ pub(crate) struct FrameShared {
     btopt: Option<BtOptShared>,
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
-}
-
-impl FrameShared {
-    pub(crate) fn new() -> Self {
-        Self {
-            dfast: None,
-            fast: None,
-            fallback_table: None,
-            prev_huf: None,
-            fse: FseEntropy::default(),
-            prefix_len: 0,
-            btopt: None,
-            enable_ldm: None,
-        }
-    }
 }
 
 /// Window-aware scaffold match-finder used when a dictionary prefix is present
@@ -353,63 +341,63 @@ pub(crate) fn build_sequences(
     shared: &mut FrameShared,
     max_block_size: usize,
 ) -> Result<SeqOutput, Error> {
-    if params.strategy == Strategy::Fast {
-        // Fast path seeds its own history table for the prefix (C
-        // ZSTD_fillHashTableForCCtx) when `prefix_len > 0`; other strategies
-        // fall back to the scaffold matcher.
-        let shared_fast = shared
-            .fast
-            .get_or_insert_with(|| FastState::new(params.hash_log));
-        return fast_sequences(
-            frame,
-            block_start,
-            block_end,
-            shared.prefix_len,
-            &params,
-            shared_fast,
-        );
+    match params.strategy {
+        Strategy::Fast => {
+            // Fast path seeds its own history table for the prefix (C
+            // ZSTD_fillHashTableForCCtx) when `prefix_len > 0`; other strategies
+            // fall back to the scaffold matcher.
+            let shared_fast = shared
+                .fast
+                .get_or_insert_with(|| FastState::new(params.hash_log));
+            fast_sequences(
+                frame,
+                block_start,
+                block_end,
+                shared.prefix_len,
+                &params,
+                shared_fast,
+            )
+        }
+        Strategy::DFast => {
+            // DFast seeds its own history tables for the prefix (C
+            // ZSTD_fillDoubleHashTableForCCtx) when `prefix_len > 0`.
+            let shared_dfast = shared
+                .dfast
+                .get_or_insert_with(|| DoubleFastShared::new(params.hash_log, params.chain_log));
+            double_fast_sequences(
+                frame,
+                block_start,
+                block_end,
+                &params,
+                shared_dfast,
+                max_block_size,
+                shared.prefix_len,
+            )
+        }
+        _ => {
+            if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
+                Ok(result)
+            } else if shared.prefix_len > 0 {
+                // With a dictionary prefix, the scaffold matcher seeds prefix positions into
+                // its shared table (C fill loop).
+                dict_window_sequences(frame, block_start, block_end, params, shared)
+            } else {
+                let block = &frame[block_start..block_end];
+                match params.strategy {
+                    Strategy::Greedy => greedy_sequences(block, &params),
+                    Strategy::Lazy => lazy_sequences(block, &params),
+                    Strategy::Lazy2 => lazy2_sequences(block, &params),
+                    Strategy::BtLazy2 => btlazy2_sequences(block, &params),
+                    _ => {
+                        let table = shared
+                            .fallback_table
+                            .get_or_insert_with(|| HashTable::new(params.hash_log));
+                        scan_block_sequences(frame, block_start, block_end, table, &params)
+                    }
+                }
+            }
+        }
     }
-    if params.strategy == Strategy::DFast {
-        // DFast seeds its own history tables for the prefix (C
-        // ZSTD_fillDoubleHashTableForCCtx) when `prefix_len > 0`.
-        let shared_dfast = shared
-            .dfast
-            .get_or_insert_with(|| DoubleFastShared::new(params.hash_log, params.chain_log));
-        return double_fast_sequences(
-            frame,
-            block_start,
-            block_end,
-            &params,
-            shared_dfast,
-            max_block_size,
-            shared.prefix_len,
-        );
-    }
-    let block = &frame[block_start..block_end];
-    if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
-        return Ok(result);
-    }
-    // With a dictionary prefix, the scaffold matcher seeds prefix positions into
-    // its shared table (C fill loop).
-    if shared.prefix_len > 0 {
-        return dict_window_sequences(frame, block_start, block_end, params, shared);
-    }
-    if params.strategy == Strategy::Greedy {
-        return greedy_sequences(block, &params);
-    }
-    if params.strategy == Strategy::Lazy {
-        return lazy_sequences(block, &params);
-    }
-    if params.strategy == Strategy::Lazy2 {
-        return lazy2_sequences(block, &params);
-    }
-    if params.strategy == Strategy::BtLazy2 {
-        return btlazy2_sequences(block, &params);
-    }
-    let table = shared
-        .fallback_table
-        .get_or_insert_with(|| HashTable::new(params.hash_log));
-    scan_block_sequences(frame, block_start, block_end, table, &params)
 }
 
 /// Encodes a compressed block body: literals section (tree header + stream) +
@@ -950,7 +938,7 @@ mod tests {
                 target_length: 0,
                 strategy: Strategy::BtUltra2,
             },
-            &mut FrameShared::new(),
+            &mut FrameShared::default(),
             131_072usize,
         )
         .unwrap();
@@ -969,7 +957,7 @@ mod tests {
         let data = text_data(2 * 5000);
         let params =
             crate::compress::params::params_for_level_with_window(3, data.len(), 13).unwrap();
-        let mut shared = FrameShared::new();
+        let mut shared = FrameShared::default();
         let block0 = encode_block(
             &data,
             0..5000,
@@ -1061,7 +1049,7 @@ mod tests {
         let data = repeated_data(5000, 3);
         let params =
             crate::compress::params::params_for_level_with_window(17, data.len(), 27).unwrap();
-        let mut shared = FrameShared::new();
+        let mut shared = FrameShared::default();
         let mut blocks = Vec::new();
         for i in 0..3 {
             let start = i * 5000;

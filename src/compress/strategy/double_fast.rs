@@ -11,10 +11,10 @@
 use crate::common::{count_match, read_le32, read_le64};
 use crate::error::Error;
 
-use super::block::encode_compressed_body;
-use super::hash_table::hash_ptr;
-use super::params::CParams;
-use super::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
+use crate::compress::block::encode_compressed_body;
+use crate::compress::hash_table::hash_ptr;
+use crate::compress::params::CParams;
+use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)

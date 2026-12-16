@@ -89,7 +89,7 @@ fn mini_frames() -> Vec<MiniFrame> {
 /// Decode `bytes` must not panic; returns Err per the rustdz contract on
 /// corrupted input (truncation/checksum/magic corruption).
 fn decode_ok(bytes: &[u8], capacity: usize) -> Result<usize, rustdz::Error> {
-    let mut d = Decompressor::new()?;
+    let mut d = Decompressor::default();
     d.decompress(bytes, capacity).map(|v| v.len())
 }
 
@@ -266,7 +266,7 @@ fn frame_content_size_u64_max_no_oom() {
     frame.extend_from_slice(&raw_block);
     frame.extend_from_slice(&payload);
 
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     // capacity is deliberately small so decompression must error early
     // instead of pre-allocating a u64::MAX buffer.
     let result = d.decompress(&frame, 1024);
@@ -290,7 +290,7 @@ fn block_size_field_overflow_fails() {
     frame.extend_from_slice(&common::block_header(true, 0, u32::MAX));
     frame.extend_from_slice(&content);
 
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let result = d.decompress(&frame, content.len());
     assert!(result.is_err(), "oversized raw block must fail");
 }
@@ -318,7 +318,7 @@ fn garbage_table_bytes_fail_cleanly() {
     frame.extend_from_slice(&common::block_header(true, 2, size));
     frame.extend_from_slice(&block_bytes);
 
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let result = d.decompress(&frame, content.len());
     assert!(result.is_err(), "garbage table bytes must fail");
 }
@@ -349,7 +349,7 @@ fn checksum_corruption_fails() {
     let mut frame = encode_frame(&datagen::mixed_data(0.5, 300), true, 3).unwrap();
     let n = frame.len();
     frame[n - 1] ^= 0xFF;
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let result = d.decompress(&frame, 300);
     assert!(result.is_err(), "checksum corruption must fail");
 }

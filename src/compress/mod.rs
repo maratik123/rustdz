@@ -5,20 +5,11 @@
 //! supported bulk/stream compression entry points land in Phase 3.2/3.3.
 
 mod block;
-mod btlazy2;
-mod btopt_finder;
-mod btopt_price;
-mod btopt_sequences;
-mod double_fast;
-mod fast;
 mod frame;
 pub(crate) mod fse;
-mod greedy;
 pub(crate) mod hash_table;
 mod histogram;
 pub(crate) mod huffman;
-mod lazy;
-mod lazy2;
 #[expect(
     dead_code,
     reason = "gear hash infrastructure is scaffold; no enablement until 5.6.1.3 — see docs/5.6.1.1-gear-hash.md"
@@ -32,6 +23,7 @@ pub(crate) mod params;
 mod parity_fixtures;
 pub(crate) mod sequences;
 pub(crate) mod split;
+pub(crate) mod strategy;
 
 pub use frame::encode_frame;
 

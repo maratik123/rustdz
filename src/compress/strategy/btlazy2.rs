@@ -15,16 +15,16 @@
 
 use crate::error::Error;
 
-use super::greedy::{
-    K_SEARCH_STRENGTH, REP_START_1, REP_START_2, offbase_is_offset, offbase_to_offset,
-};
-use super::hash_table::hash_ptr;
-use super::match_common::{
+use crate::common::{count_match, highbit32};
+use crate::compress::hash_table::hash_ptr;
+use crate::compress::match_common::{
     drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
 };
-use super::params::CParams;
-use super::sequences::CompressSeq;
-use crate::common::{count_match, highbit32};
+use crate::compress::params::CParams;
+use crate::compress::sequences::CompressSeq;
+use crate::compress::strategy::greedy::{
+    K_SEARCH_STRENGTH, REP_START_1, REP_START_2, offbase_is_offset, offbase_to_offset,
+};
 
 /// Mirrors C `OFFSET_TO_OFFBASE`: plain offsets are stored as `offset + 3`.
 const fn offset_to_offbase(offset: u32) -> u32 {
@@ -472,7 +472,7 @@ mod tests {
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
     };
 
-    const FIXTURE: &str = include_str!("../../tests/data/btlazy2/btlazy2-w17.txt");
+    const FIXTURE: &str = include_str!("../../../tests/data/btlazy2/btlazy2-w17.txt");
 
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]

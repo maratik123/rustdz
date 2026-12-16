@@ -143,8 +143,9 @@ pub(crate) enum SymbolEncodingType {
 }
 
 /// Repeat mode (mirror C `FSE_repeat`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RepeatMode {
+    #[default]
     None,
     Valid,
     Check,
@@ -591,7 +592,7 @@ fn build_sequences_statistics(
 }
 
 /// FSE tables state (mirror C `ZSTD_fseCTables_t`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct FseEntropy {
     pub litlength_repeat_mode: RepeatMode,
     pub offcode_repeat_mode: RepeatMode,
@@ -599,19 +600,6 @@ pub(crate) struct FseEntropy {
     pub litlength_c_table: CTable,
     pub offcode_c_table: CTable,
     pub matchlength_c_table: CTable,
-}
-
-impl Default for FseEntropy {
-    fn default() -> Self {
-        Self {
-            litlength_repeat_mode: RepeatMode::None,
-            offcode_repeat_mode: RepeatMode::None,
-            matchlength_repeat_mode: RepeatMode::None,
-            litlength_c_table: CTable::empty(),
-            offcode_c_table: CTable::empty(),
-            matchlength_c_table: CTable::empty(),
-        }
-    }
 }
 
 /// Mirrors C `ZSTD_encodeSequences_body` (`MEM_64bits`, no longOffsets).

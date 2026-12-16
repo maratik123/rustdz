@@ -41,7 +41,7 @@ fn boundary_sizes_roundtrip() {
             .unwrap()
             .compress(&data)
             .unwrap_or_else(|e| panic!("len {len}: {e}"));
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&compressed, len).unwrap();
         assert_eq!(out, data, "round-trip failed at {len} B");
     }
@@ -54,7 +54,7 @@ fn boundary_sizes_levels_roundtrip() {
     let data = sample_data(32 * 1024);
     for level in -5..=22 {
         let compressed = Compressor::new(level).unwrap().compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&compressed, data.len()).unwrap();
         assert_eq!(out, data, "round-trip failed at level {level}");
     }
@@ -78,7 +78,7 @@ fn strategies_roundtrip() {
         let mut c = Compressor::new(3).unwrap();
         c.set_parameter(CParameter::Strategy(strategy)).unwrap();
         let compressed = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&compressed, data.len()).unwrap();
         assert_eq!(out, data, "round-trip failed at strategy {strategy:?}");
     }
@@ -95,7 +95,7 @@ fn frame_without_content_size_decodes() {
     let bound = Decompressor::upper_bound(&compressed);
     assert!(bound.is_some(), "upper_bound should be available");
 
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&compressed, data.len()).unwrap();
     assert_eq!(out, data);
 }
@@ -109,7 +109,7 @@ fn frame_without_content_size_small_payload() {
 
     assert_eq!(rustdz::decompressed_size(&compressed), None);
 
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&compressed, data.len()).unwrap();
     assert_eq!(out, data);
 }
@@ -164,7 +164,7 @@ fn mtu_and_mdict_smoke_roundtrip() {
     let mut c = Compressor::new(3).unwrap();
     c.multithread(2).unwrap();
     let mt_frame = c.compress(&data).unwrap();
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&mt_frame, data.len()).unwrap();
     assert_eq!(out, data);
 
@@ -183,7 +183,7 @@ fn levels_negative_and_high_smoke() {
     let data = datagen::repetition_data(1024);
     for level in [-5, 0, 1, 22] {
         let compressed = Compressor::new(level).unwrap().compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&compressed, data.len()).unwrap();
         assert_eq!(out, data, "level {level}");
     }

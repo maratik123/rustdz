@@ -21,17 +21,17 @@
 //! plus the final `data[anchor..iend]` run, and each `CompressSeq` carries
 //! the raw C `offBase` (1..3 for repcodes, `offset + 3` for plain offsets).
 
-use super::btopt_finder::BtOptFinder;
-use super::btopt_price::{
-    Match, OptPriceState, PriceTable, REP_START, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
-};
-use super::greedy::REP_NUM;
-use super::ldm::{
+use crate::compress::ldm::{
     LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate, resolve_enable_ldm,
 };
-use super::params::CParams;
-use super::sequences::CompressSeq;
+use crate::compress::params::CParams;
+use crate::compress::sequences::CompressSeq;
+use crate::compress::strategy::btopt_finder::BtOptFinder;
+use crate::compress::strategy::btopt_price::{
+    Match, OptPriceState, PriceTable, REP_START, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
+};
+use crate::compress::strategy::greedy::REP_NUM;
 use crate::error::Error;
 
 const BITCOST_MULTIPLIER: i32 = 1 << 8;
@@ -148,8 +148,15 @@ pub(crate) fn btopt_sequences(
     params: &CParams,
     opt_level: i32,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let mut shared = BtOptShared::new(params);
-    btopt_sequences_frame(data, 0, data.len(), params, opt_level, &mut shared, None)
+    btopt_sequences_frame(
+        data,
+        0,
+        data.len(),
+        params,
+        opt_level,
+        &mut BtOptShared::new(params),
+        None,
+    )
 }
 
 /// Frame-persistent BtOpt/BtUltra variant: the finder (hash/chain tables,
@@ -165,46 +172,24 @@ pub(crate) fn btopt_sequences_frame(
     shared: &mut BtOptShared,
     enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    btopt_sequences_frame_inner(
-        data,
-        block_start,
-        block_end,
-        params,
-        opt_level,
-        shared,
-        enable_ldm,
-    )
-}
-
-fn btopt_sequences_frame_inner(
-    data: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: &CParams,
-    opt_level: i32,
-    shared: &mut BtOptShared,
-    enable_ldm: Option<bool>,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let mut opt = PriceTable::new();
-    let ldm_store = ldm_store_for(
-        data,
-        block_start,
-        block_end,
-        params,
-        &mut shared.ldm_state,
-        enable_ldm,
-    )?;
     run_opt(
         data,
         block_start,
         block_end,
         params,
         opt_level,
-        &mut opt,
+        &mut PriceTable::new(),
         &mut shared.state,
         &mut shared.finder,
         &mut shared.rep,
-        ldm_store,
+        ldm_store_for(
+            data,
+            block_start,
+            block_end,
+            params,
+            &mut shared.ldm_state,
+            enable_ldm,
+        )?,
     )
 }
 
@@ -220,8 +205,14 @@ pub(crate) fn btultra2_sequences(
     data: &[u8],
     params: &CParams,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let mut shared = BtOptShared::new(params);
-    btultra2_sequences_frame(data, 0, data.len(), params, &mut shared, None)
+    btultra2_sequences_frame(
+        data,
+        0,
+        data.len(),
+        params,
+        &mut BtOptShared::new(params),
+        None,
+    )
 }
 
 /// Frame-persistent `BtUltra2` variant. The stats-seeding pass runs only when
@@ -743,8 +734,8 @@ fn emit_sequences(
 
 #[cfg(test)]
 mod tests {
-    use super::super::parity_fixtures::fill_deterministic;
     use super::*;
+    use crate::compress::parity_fixtures::fill_deterministic;
     use crate::parameters::Strategy;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,

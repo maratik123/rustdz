@@ -1,7 +1,5 @@
 //! Bulk decompressor.
 
-use std::marker::PhantomData;
-
 use crate::cancel::CancelFlag;
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
@@ -9,34 +7,14 @@ use crate::error::Error;
 use crate::write_buf::WriteBuf;
 
 /// A bulk decompressor.
+#[derive(Default)]
 pub struct Decompressor<'a> {
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
-    _marker: PhantomData<&'a [u8]>,
-}
-
-impl Default for Decompressor<'static> {
-    fn default() -> Self {
-        Self {
-            dictionary: None,
-            window_log_max: None,
-            magicbytes: None,
-            _marker: PhantomData,
-        }
-    }
 }
 
 impl Decompressor<'static> {
-    /// Creates a new zstd decompressor.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the decompressor cannot be created.
-    pub fn new() -> Result<Self, Error> {
-        Ok(Self::default())
-    }
-
     /// Creates a new zstd decompressor, using the given dictionary.
     ///
     /// # Errors
@@ -48,7 +26,6 @@ impl Decompressor<'static> {
             dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 }
@@ -69,7 +46,6 @@ impl<'a> Decompressor<'a> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 
@@ -260,7 +236,7 @@ mod tests {
     #[test]
     fn empty_frame_decompresses_to_empty() {
         let frame = raw_frame(&[], false);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 0).unwrap();
         assert_eq!(out, []);
     }
@@ -268,7 +244,7 @@ mod tests {
     #[test]
     fn literals_frame_decompresses() {
         let frame = raw_frame(b"hello world", false);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 11).unwrap();
         assert_eq!(out, b"hello world");
     }
@@ -276,7 +252,7 @@ mod tests {
     #[test]
     fn repeat_block_decompresses() {
         let frame = rle_frame(0xAB, 7);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 7).unwrap();
         assert_eq!(out, vec![0xAB; 7]);
     }
@@ -284,7 +260,7 @@ mod tests {
     #[test]
     fn checksum_round_trip_ok() {
         let frame = raw_frame(b"checksum me", true);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 12).unwrap();
         assert_eq!(out, b"checksum me");
     }
@@ -294,7 +270,7 @@ mod tests {
         let mut frame = raw_frame(b"checksum me", true);
         let n = frame.len();
         frame[n - 1] ^= 0xFF;
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         assert!(d.decompress(&frame, 12).is_err());
     }
 
@@ -306,7 +282,7 @@ mod tests {
         c.include_magicbytes(false).unwrap();
         let frame = c.compress(&data).unwrap();
         assert!(!frame.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.include_magicbytes(false).unwrap();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
@@ -319,7 +295,7 @@ mod tests {
         let mut c = Compressor::new(3).unwrap();
         c.include_magicbytes(false).unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.include_magicbytes(true).unwrap();
         assert!(d.decompress(&frame, data.len()).is_err());
     }
@@ -330,7 +306,7 @@ mod tests {
         let data = b"hello magicless world".to_vec();
         let mut c = Compressor::new(3).unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.include_magicbytes(false).unwrap();
         assert!(d.decompress(&frame, data.len()).is_err());
     }
@@ -342,7 +318,7 @@ mod tests {
         let mut c = Compressor::new(3).unwrap();
         c.include_magicbytes(false).unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
     }
@@ -354,7 +330,7 @@ mod tests {
         let mut c = Compressor::new(3).unwrap();
         c.include_magicbytes(false).unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.set_parameter(crate::parameters::DParameter::Format(
             crate::parameters::FrameFormat::Magicless,
         ))
@@ -380,7 +356,7 @@ mod tests {
     fn skippable_frame_is_skipped() {
         let mut data = skippable_frame(b"ignored");
         data.extend_from_slice(&raw_frame(b"real", false));
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&data, 4).unwrap();
         assert_eq!(out, b"real");
     }
@@ -437,7 +413,7 @@ mod tests {
     fn decompress_to_buffer_fails_fast_on_undersized_destination() {
         // exact size known from the recorded content size; destination too small
         let frame = raw_frame(b"hello world", false);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let mut dest = [0u8; 5];
         let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
         assert_eq!(err.to_string(), "destination buffer is too small");
@@ -446,7 +422,7 @@ mod tests {
     #[test]
     fn decompress_to_buffer_copies_into_exact_destination() {
         let frame = raw_frame(b"hello world", false);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let mut dest = [0u8; 11];
         let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
         assert_eq!(n, 11);
@@ -455,7 +431,7 @@ mod tests {
 
     #[test]
     fn set_parameter_window_log_max_ok_and_out_of_range_rejected() {
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.set_parameter(crate::parameters::DParameter::WindowLogMax(12))
             .unwrap();
         d.set_parameter(crate::parameters::DParameter::WindowLogMax(0))
@@ -481,13 +457,13 @@ mod tests {
         write_header(&header, &mut frame).unwrap();
         frame.extend_from_slice(&block_header(true, 0, 11));
         frame.extend_from_slice(b"hello world");
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         // bound 10: 1<<10 = 1024, frame window 1024 fits
         d.window_log_max(10).unwrap();
         let out = d.decompress(&frame, 11).unwrap();
         assert_eq!(out, b"hello world");
         // bound 9: window 1024 exceeds 512 -> error
-        let mut d2 = Decompressor::new().unwrap();
+        let mut d2 = Decompressor::default();
         d2.window_log_max(9).unwrap();
         let err = d2.decompress(&frame, 11).unwrap_err();
         assert_eq!(err.to_string(), "invalid frame header");
@@ -505,7 +481,7 @@ mod tests {
     fn decompress_rejects_capacity_below_exact_size() {
         // exact size known up front; capacity too small must fail before decoding
         let frame = raw_frame(b"hello world", false);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let err = d.decompress(&frame, 5).unwrap_err();
         assert_eq!(err.to_string(), "destination buffer is too small");
     }
@@ -513,7 +489,7 @@ mod tests {
     #[test]
     fn compressed_frame_with_zero_sequences_decompresses() {
         let frame = compressed_frame(b"hello");
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 5).unwrap();
         assert_eq!(out, b"hello");
     }
@@ -617,7 +593,7 @@ mod tests {
 
         // literals "ab", sequence copies 3 bytes from offset 1 -> "abbbb"
         let frame = compressed_frame_with_sequences(b"abbbb", b"ab", &bytes);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 5).unwrap();
         assert_eq!(out, b"abbbb");
     }
@@ -687,7 +663,7 @@ mod tests {
 
         // literals "ab", repeat code 1 -> offset 1, match 3 -> "abbbb"
         let frame = compressed_frame_with_sequences(b"abbbb", b"ab", &bytes);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 5).unwrap();
         assert_eq!(out, b"abbbb");
     }
@@ -698,7 +674,7 @@ mod tests {
         // flip the last-block flag off (byte 0 of the block header: flag is bit 0)
         // magic (4) + header (2) = 6; block header is the 3 bytes at index 6
         frame[6] &= !1;
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         assert!(d.decompress(&frame, 5).is_err());
     }
 
@@ -708,14 +684,14 @@ mod tests {
         // change the sequences header byte from 0 to 1 (1 sequence) with no bitstream
         let n = frame.len();
         frame[n - 1] = 1;
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         assert!(d.decompress(&frame, 5).is_err());
     }
 
     #[test]
     fn decompress_to_buffer_writes_and_returns_len() {
         let frame = raw_frame(b"buf", false);
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let mut dest = vec![0u8; 8];
         let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
         assert_eq!(n, 3);
@@ -782,7 +758,7 @@ mod tests {
         let data = b"raw dictionary prefix that appears in the data too";
         let mut c = Compressor::with_dictionary(3, dict).unwrap();
         let frame = c.compress(data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.set_dictionary(dict).unwrap();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
@@ -801,7 +777,7 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
         let frame = c.compress(data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         d.set_prepared_dictionary(&dec).unwrap();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);

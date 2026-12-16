@@ -65,7 +65,7 @@ fn decompress_to_buffer_writes_into_exact_destination_via_direct_write() {
 fn decompressor_decompress_to_buffer_into_exact_destination() {
     let data = b"decompressor exact-size roundtrip";
     let frame = compress(data, 3).unwrap();
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let mut dest = vec![0u8; data.len()];
     let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
     assert_eq!(n, data.len());
@@ -77,8 +77,7 @@ fn decompressor_decompress_to_buffer_does_not_touch_slack_beyond_content() {
     let data = b"slack-destination decompress test";
     let frame = compress(data, 3).unwrap();
     let mut dest = vec![0xEEu8; data.len() + 8];
-    let n = Decompressor::new()
-        .unwrap()
+    let n = Decompressor::default()
         .decompress_to_buffer(&frame, &mut dest)
         .unwrap();
     assert_eq!(n, data.len());

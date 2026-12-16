@@ -20,10 +20,10 @@
     reason = "block positions and lens are < 2^24 (128 KiB blocks)"
 )]
 
-use super::greedy::{REP_NUM, offset_to_offbase};
-use super::hash_table::hash_ptr;
-use super::params::CParams;
 use crate::common::{count_match, read_le32};
+use crate::compress::hash_table::hash_ptr;
+use crate::compress::params::CParams;
+use crate::compress::strategy::greedy::{REP_NUM, offset_to_offbase};
 
 /// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
 const WINDOW_START_INDEX: usize = 2;
@@ -624,8 +624,8 @@ impl BtOptFinder {
 
 #[cfg(test)]
 mod tests {
-    use super::super::parity_fixtures::fill_deterministic;
     use super::*;
+    use crate::compress::parity_fixtures::fill_deterministic;
     use crate::parameters::Strategy;
 
     /// Block size used by the W17 fixture (128 KiB).

@@ -19,7 +19,7 @@ fn empty_input_roundtrip_via_compressor_and_decompressor() {
     for level in [1, 3, 22] {
         let mut c = Compressor::new(level).unwrap();
         let frame = c.compress(&[]).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, 0).unwrap();
         assert!(out.is_empty(), "expected empty output (level {level})");
     }

@@ -43,7 +43,7 @@ pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(
     source: &[u8],
     destination: &mut C,
 ) -> Result<usize, Error> {
-    Decompressor::new()?.decompress_to_buffer(source, destination)
+    Decompressor::default().decompress_to_buffer(source, destination)
 }
 
 /// Decompresses a block of data and returns the decompressed result.
@@ -54,7 +54,7 @@ pub fn decompress_to_buffer<C: WriteBuf + ?Sized>(
 ///
 /// Returns an error if the data exceeds `capacity` or is invalid.
 pub fn decompress(data: &[u8], capacity: usize) -> Result<Vec<u8>, Error> {
-    Decompressor::new()?.decompress(data, capacity)
+    Decompressor::default().decompress(data, capacity)
 }
 
 #[cfg(test)]
@@ -193,7 +193,7 @@ mod tests {
     fn decompressor_decompress_to_buffer_grows_empty_vec_destination() {
         let data = b"hello world";
         let frame = crate::compress::encode_frame(data, false, 3).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let mut dest = Vec::new();
         let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
         assert_eq!(n, data.len());
@@ -204,7 +204,7 @@ mod tests {
     fn decompressor_decompress_to_buffer_into_vec_destination() {
         let data = b"hello world";
         let frame = crate::compress::encode_frame(data, false, 3).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let mut dest = vec![0u8; data.len()];
         let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
         assert_eq!(n, data.len());

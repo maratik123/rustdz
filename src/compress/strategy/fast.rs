@@ -8,9 +8,9 @@
 use crate::common::{count_match, read_le32};
 use crate::error::Error;
 
-use super::hash_table::hash_ptr;
-use super::params::CParams;
-use super::sequences::CompressSeq;
+use crate::compress::hash_table::hash_ptr;
+use crate::compress::params::CParams;
+use crate::compress::sequences::CompressSeq;
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 7; // 1 << (kSearchStrength - 1); kSearchStrength = 8

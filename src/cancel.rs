@@ -7,7 +7,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// Zero-cost newtype over [`AtomicBool`]. `NEVER` is the static instance used
 /// by the single-threaded API: it is never cancelled, so the compiler folds
 /// the checks away.
-#[repr(transparent)]
 pub struct CancelFlag(AtomicBool);
 
 static NEVER: CancelFlag = CancelFlag(AtomicBool::new(false));

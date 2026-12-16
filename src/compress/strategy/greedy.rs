@@ -18,12 +18,12 @@
 use crate::common::{count_match, highbit32, read_le32};
 use crate::error::Error;
 
-use super::hash_table::hash_ptr;
-use super::match_common::{
+use crate::compress::hash_table::hash_ptr;
+use crate::compress::match_common::{
     drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
 };
-use super::params::CParams;
-use super::sequences::CompressSeq;
+use crate::compress::params::CParams;
+use crate::compress::sequences::CompressSeq;
 
 pub(crate) const REP_NUM: u32 = 3;
 /// Mirrors `repStartValue[3]` in the C reference.
@@ -393,7 +393,7 @@ mod tests {
     /// block repeated 32 times with a trailing u32 counter per block),
     /// params: W17 / chainLog=15 / hashLog=16 / searchLog=2 / minMatch=5 /
     /// strategy=greedy, repStartValue {1, 4, 8}.
-    const FIXTURE: &str = include_str!("../../tests/data/greedy/greedy-w17.txt");
+    const FIXTURE: &str = include_str!("../../../tests/data/greedy/greedy-w17.txt");
 
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]

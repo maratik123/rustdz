@@ -33,7 +33,7 @@ fn golden_empty_block_decodes_via_stream() {
 
 #[test]
 fn golden_empty_block_bulk_decompressor_upper_bound_matches_decoded_len() {
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let size = Decompressor::upper_bound(EMPTY_BLOCK).expect("content size missing");
     let out = d.decompress(EMPTY_BLOCK, size).unwrap();
     assert_eq!(out.len(), size);
@@ -138,7 +138,7 @@ fn golden_off0_bulk_decompressor_upper_bound_errors() {
     let Some(size) = Decompressor::upper_bound(OFF0_BIN) else {
         return;
     };
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(OFF0_BIN, size);
     assert!(out.is_err(), "corrupt off0 frame must be rejected");
 }
@@ -161,7 +161,7 @@ fn golden_truncated_huff_state_bulk_decompressor_errors() {
     let Some(size) = Decompressor::upper_bound(TRUNCATED_HUFF_STATE) else {
         return;
     };
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(TRUNCATED_HUFF_STATE, size);
     assert!(
         out.is_err(),
@@ -190,7 +190,7 @@ fn golden_zero_seq_extraneous_bulk_decompressor_errors() {
     let Some(size) = Decompressor::upper_bound(ZERO_SEQ_EXTRANEOUS) else {
         return;
     };
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(ZERO_SEQ_EXTRANEOUS, size);
     assert!(
         out.is_err(),

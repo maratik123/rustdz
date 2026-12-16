@@ -100,7 +100,7 @@ fn mt_job_size_smoke_roundtrip() {
     c.multithread(2).unwrap();
     let frame = c.compress(&data).unwrap();
     assert!(decompressed_size(&frame).is_some());
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&frame, data.len()).unwrap();
     assert_eq!(out, data);
 
@@ -173,7 +173,7 @@ fn pledged_src_size_zero_handling() {
     let mut c = Compressor::new(3).unwrap();
     c.set_pledged_src_size(Some(0)).unwrap();
     let frame = c.compress(&[]).unwrap();
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     assert_eq!(d.decompress(&frame, 0).unwrap(), Vec::<u8>::new());
 }
 
@@ -228,12 +228,12 @@ fn window_log_32bit_limit_errors_not_panics() {
         let mut c = Compressor::new(3).unwrap();
         c.window_log(log).unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data, "window_log {log}");
     }
     // Decompressor path: window_log_max out of range errors cleanly.
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     assert!(d.window_log_max(32).is_err());
 }
 

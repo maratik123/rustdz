@@ -66,7 +66,7 @@ pub(crate) struct SymbolTransform {
 }
 
 /// An FSE table (mirrors C `FSE_CTable`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct CTable {
     pub(crate) table_log: u8,
     pub(crate) max_symbol_value: u8,
@@ -499,17 +499,6 @@ pub(crate) struct CState {
     pub(crate) state_table: Vec<u16>,
     pub(crate) symbols: Vec<SymbolTransform>,
     pub(crate) table_log: u8,
-}
-
-impl CTable {
-    pub(crate) const fn empty() -> Self {
-        Self {
-            table_log: 0,
-            max_symbol_value: 0,
-            state_table: Vec::new(),
-            symbols: Vec::new(),
-        }
-    }
 }
 
 /// Mirrors C `FSE_initCState`.

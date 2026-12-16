@@ -409,7 +409,7 @@ fn encode_frame_core(
     let mut consumed = 0isize;
     // Match-finding state (tables, repcodes) persists across the blocks of a
     // job, as in the C reference's frame-level match state.
-    let mut shared = FrameShared::new();
+    let mut shared = FrameShared::default();
     shared.prefix_len = prefix_len;
     shared.enable_ldm = settings.enable_ldm;
     let target = settings

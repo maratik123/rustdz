@@ -111,7 +111,7 @@ fn roundtrip_via_compressor_and_decompressor() {
     for level in [1, 3, 22] {
         let mut c = Compressor::new(level).unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut d = Decompressor::new().unwrap();
+        let mut d = Decompressor::default();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data, "round-trip mismatch (level {level})");
     }

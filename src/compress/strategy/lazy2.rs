@@ -1,35 +1,43 @@
-//! Lazy matchfinder — faithful port of the C reference
-//! `ZSTD_compressBlock_lazy_generic` (`zstd_lazy.c`, `depth=1`,
+//! Lazy2 matchfinder — faithful port of the C reference
+//! `ZSTD_compressBlock_lazy_generic` (`zstd_lazy.c`, `depth=2`,
 //! `search_hashChain`, `ZSTD_noDict`), i.e. the column-based hash-chain
-//! matchfinder with depth-1 laziness.
+//! matchfinder with depth-2 laziness.
 //!
 //! Differences from the greedy port (`greedy.rs`, depth=0):
 //! - The repcode check at the top of the loop does not store immediately
 //!   (C: `if (depth==0) goto _storeSequence`); instead it seeds `match_length`
 //!   and the first search may overwrite it.
 //! - A depth-1 inner loop re-searches one byte ahead (`ip++`) while the
-//!   depth-1 gain (`ml*4 - highbit(offBase) + 4`) beats the current solution
+//!   depth-1 gain (`ml*4 - highbit(offBase)`) beats the current solution
 //!   (`matchLength*4 - highbit(offBase) + 4`), then breaks and stores.
+//! - After the depth-1 search fails to improve, a depth-2 step re-searches one
+//!   byte ahead again (`ip++`): repcode with `ml*4` vs.
+//!   `matchLength*4 - highbit(offBase) + 1`, plain search with `ml*4 -
+//!   highbit(offBase)` vs. `matchLength*4 - highbit(offBase) + 7`.
 //!
 //! Sequence store happens once per iteration (via the `_storeSequence` path),
 //! after catch-up; the immediate repcode drain is unchanged.
 
 use crate::error::Error;
 
-use super::greedy::{
+use crate::compress::match_common::{
+    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
+};
+use crate::compress::params::CParams;
+use crate::compress::sequences::CompressSeq;
+use crate::compress::strategy::greedy::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2, gain,
     lazy_catch_up, lazy_repcode_at,
 };
-use super::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match,
-};
-use super::params::CParams;
-use super::sequences::CompressSeq;
 
-/// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
+/// Lazy2 matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=2`.
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the greedy port contract.
-pub(crate) fn lazy_sequences(
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the C reference structure one-to-one"
+)]
+pub(crate) fn lazy2_sequences(
     data: &[u8],
     params: &CParams,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
@@ -57,7 +65,7 @@ pub(crate) fn lazy_sequences(
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
         let mut start = ip + 1;
 
-        // repcode check (noDict). depth=1: does NOT store immediately.
+        // repcode check (noDict). depth!=0: does NOT store immediately.
         let mut match_length = repcode_first_match(data, ip, offset_1, iend);
 
         // first search (depth 0)
@@ -75,7 +83,7 @@ pub(crate) fn lazy_sequences(
             continue;
         }
 
-        // depth=1 lazy loop: find a better solution ahead of ip
+        // depth>=1 lazy loop: find a better solution ahead of ip
         while ip < ilimit {
             ip += 1;
             // repcode search at ip
@@ -106,6 +114,41 @@ pub(crate) fn lazy_sequences(
                 offbase = ofb_candidate;
                 start = ip;
                 continue;
+            }
+
+            // depth==2: one extra step inside the same loop
+            if ip < ilimit {
+                ip += 1;
+                // repcode search at ip
+                let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+                if ml_rep > 0 {
+                    let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
+                    let gain1 = gain(match_length, 4, offbase, 1)?;
+                    if ml_rep >= 4 && gain2 > gain1 {
+                        match_length = ml_rep;
+                        offbase = 1;
+                        start = ip;
+                    }
+                }
+                // search at ip
+                let (ml2, ofb_candidate) = state.hc_find_best_match(ip, iend, 3, mls);
+                let gain2 = gain(
+                    ml2,
+                    4,
+                    if ofb_candidate == u32::MAX {
+                        999_999_999
+                    } else {
+                        ofb_candidate
+                    },
+                    0,
+                )?;
+                let gain1 = gain(match_length, 4, offbase, 7)?;
+                if ml2 >= 4 && gain2 > gain1 {
+                    match_length = ml2;
+                    offbase = ofb_candidate;
+                    start = ip;
+                    continue;
+                }
             }
             break;
         }
@@ -160,15 +203,15 @@ mod tests {
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
     };
 
-    /// The C reference fixture, generated by `target/zstd-ref/lazy_probe.c`
+    /// The C reference fixture, generated by `target/zstd-ref/lazy2_probe.c`
     /// on the same 128-KiB deterministic block as the greedy fixture
     /// (splitmix64 seed 0x5EED), params: W17 / chainLog=15 / hashLog=16 /
-    /// searchLog=2 / minMatch=5 / strategy=lazy, repStartValue {1, 4, 8}.
-    const FIXTURE: &str = include_str!("../../tests/data/lazy/lazy-w17.txt");
+    /// searchLog=2 / minMatch=5 / strategy=lazy2, repStartValue {1, 4, 8}.
+    const FIXTURE: &str = include_str!("../../../tests/data/lazy2/lazy2-w17.txt");
 
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
-    fn lazy_matches_c_reference_fixture() {
+    fn lazy2_matches_c_reference_fixture() {
         let params = CParams {
             window_log: 17,
             chain_log: 15,
@@ -176,13 +219,13 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::parameters::Strategy::Lazy,
+            strategy: crate::parameters::Strategy::Lazy2,
         };
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
         let parsed = parse_fixture(FIXTURE);
 
-        let (literals, sequences) = lazy_sequences(&data, &params).expect("lazy should succeed");
+        let (literals, sequences) = lazy2_sequences(&data, &params).expect("lazy2 should succeed");
 
         assert_seqs_match(&sequences, &parsed.expected_seqs);
 
@@ -191,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn lazy_tiny_block_returns_literals_only() {
+    fn lazy2_tiny_block_returns_literals_only() {
         let params = CParams {
             window_log: 17,
             chain_log: 15,
@@ -199,10 +242,10 @@ mod tests {
             search_log: 2,
             min_match: 5,
             target_length: 0,
-            strategy: crate::parameters::Strategy::Lazy,
+            strategy: crate::parameters::Strategy::Lazy2,
         };
         let data = b"abcdefghij";
-        let (literals, sequences) = lazy_sequences(data, &params).expect("lazy should succeed");
+        let (literals, sequences) = lazy2_sequences(data, &params).expect("lazy2 should succeed");
         assert_eq!(literals, data, "tiny block → all literals");
         assert_eq!(sequences, []);
     }

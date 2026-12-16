@@ -17,7 +17,7 @@ use rustdz::stream::read::Decoder;
 #[test]
 fn bulk_decodes_valid_raw_frame() {
     let frame = raw_frame(b"hello world", false);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&frame, 11).unwrap();
     assert_eq!(out, b"hello world");
 }
@@ -25,7 +25,7 @@ fn bulk_decodes_valid_raw_frame() {
 #[test]
 fn bulk_decodes_empty_frame() {
     let frame = raw_frame(&[], false);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&frame, 0).unwrap();
     assert_eq!(out, []);
 }
@@ -33,7 +33,7 @@ fn bulk_decodes_empty_frame() {
 #[test]
 fn bulk_decodes_rle_frame() {
     let frame = rle_frame(0xAB, 7);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&frame, 7).unwrap();
     assert_eq!(out, vec![0xAB; 7]);
 }
@@ -41,7 +41,7 @@ fn bulk_decodes_rle_frame() {
 #[test]
 fn bulk_checksum_ok() {
     let frame = raw_frame(b"checksum me", true);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&frame, 12).unwrap();
     assert_eq!(out, b"checksum me");
 }
@@ -51,7 +51,7 @@ fn bulk_checksum_mismatch_errors() {
     let mut frame = raw_frame(b"checksum me", true);
     let n = frame.len();
     frame[n - 1] ^= 0xFF;
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     assert_matches!(
         d.decompress(&frame, 12),
         Err(ref e) if matches!(e, Error::ChecksumMismatch) && e.to_string().contains("checksum mismatch")
@@ -62,7 +62,7 @@ fn bulk_checksum_mismatch_errors() {
 fn bulk_skippable_frame_is_skipped() {
     let mut data = skippable_frame(b"ignored");
     data.extend_from_slice(&raw_frame(b"real", false));
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&data, 4).unwrap();
     assert_eq!(out, b"real");
 }
@@ -71,7 +71,7 @@ fn bulk_skippable_frame_is_skipped() {
 fn bulk_invalid_magic_errors() {
     let mut frame = raw_frame(b"hello", false);
     frame[0] ^= 0xFF;
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     assert_matches!(
         d.decompress(&frame, 5),
         Err(ref e) if matches!(e, Error::InvalidMagic | Error::InvalidHeader | Error::InvalidBlock)
@@ -82,7 +82,7 @@ fn bulk_invalid_magic_errors() {
 fn bulk_truncated_frame_errors() {
     let frame = raw_frame(b"hello world", false);
     let truncated = &frame[..frame.len() - 3];
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     assert_matches!(
         d.decompress(truncated, 11),
         Err(ref e) if e.to_string().contains("unexpected end") || e.to_string().contains("invalid")
@@ -92,7 +92,7 @@ fn bulk_truncated_frame_errors() {
 #[test]
 fn bulk_decompress_to_buffer_writes_and_returns_len() {
     let frame = raw_frame(b"buf", false);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let mut dest = vec![0u8; 8];
     let n = d.decompress_to_buffer(&frame, &mut dest).unwrap();
     assert_eq!(n, 3);
@@ -189,7 +189,7 @@ fn stream_single_frame_accepts_single_frame_input() {
 #[test]
 fn bulk_decodes_compressed_frame() {
     let frame = compressed_frame(b"hello");
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&frame, 5).unwrap();
     assert_eq!(out, b"hello");
 }
@@ -214,7 +214,7 @@ fn bulk_upper_bound_truncated_frame_returns_none() {
 #[test]
 fn bulk_decompress_capacity_below_content_size_errors() {
     let frame = raw_frame(b"hello world", false);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(&frame, 5).unwrap_err();
     assert_matches!(err, Error::DestinationTooSmall);
 }
@@ -222,7 +222,7 @@ fn bulk_decompress_capacity_below_content_size_errors() {
 #[test]
 fn bulk_decompress_to_buffer_insufficient_buffer_errors() {
     let frame = raw_frame(b"hello world", false);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     // fixed-length slice destination: undersized must error
     let mut dest = [0u8; 5];
     let err = d.decompress_to_buffer(&frame, &mut dest).unwrap_err();
@@ -239,7 +239,7 @@ fn bulk_decompress_to_buffer_insufficient_buffer_errors() {
 fn bulk_concatenated_frames_decode() {
     let mut data = raw_frame(b"first", false);
     data.extend_from_slice(&raw_frame(b"second", false));
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let out = d.decompress(&data, 11).unwrap();
     assert_eq!(out, b"firstsecond");
 }
@@ -310,7 +310,7 @@ fn stream_single_frame_rejects_multi_frame_input_in_parts() {
 fn bulk_bad_block_type_errors() {
     // Reserved block type (3).
     let frame = raw_frame_with_header(1u32 | (3u32 << 1) | (1u32 << 3), b"x");
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(&frame, 1).unwrap_err();
     assert_matches!(err, Error::InvalidBlock);
 }
@@ -319,7 +319,7 @@ fn bulk_bad_block_type_errors() {
 fn bulk_bad_block_size_errors() {
     // Raw block size exceeds window size (1 KB single segment).
     let frame = raw_frame_with_header(1u32 | (2_000u32 << 3), b"x");
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(&frame, 2_000).unwrap_err();
     assert_matches!(err, Error::InvalidBlock);
 }
@@ -328,7 +328,7 @@ fn bulk_bad_block_size_errors() {
 fn bulk_bad_descriptor_reserved_bit_errors() {
     let mut frame = raw_frame(b"hello", false);
     frame[4] |= 0x08; // reserved descriptor bit
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(&frame, 5).unwrap_err();
     assert_matches!(err, Error::InvalidHeader | Error::InvalidBlock);
 }
@@ -338,7 +338,7 @@ fn bulk_bad_descriptor_dict_code_errors() {
     // dict_code = 3 (4-byte dict ID) but missing dict ID bytes.
     let mut frame = raw_frame(b"hello", false);
     frame[4] = 0x20 | 0x03;
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(&frame, 5).unwrap_err();
     assert_matches!(err, Error::InvalidHeader | Error::InvalidBlock);
 }
@@ -348,7 +348,7 @@ fn bulk_truncated_mid_block_errors() {
     let frame = raw_frame(b"hello world", false);
     // Cut inside the raw block content (1 byte short).
     let truncated = &frame[..frame.len() - 1];
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(truncated, 11).unwrap_err();
     assert_matches!(
         err,
@@ -370,7 +370,7 @@ fn stream_truncated_mid_block_errors() {
 fn bulk_trailing_garbage_after_frame_errors() {
     let mut data = raw_frame(b"hello", false);
     data.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
-    let mut d = Decompressor::new().unwrap();
+    let mut d = Decompressor::default();
     let err = d.decompress(&data, 5).unwrap_err();
     assert_matches!(err, Error::InvalidMagic | Error::InvalidHeader);
 }

@@ -474,7 +474,7 @@ impl OptLdm {
 }
 
 const fn offset_to_offbase(offset: u32) -> u32 {
-    offset + crate::compress::greedy::REP_NUM
+    offset + crate::compress::strategy::greedy::REP_NUM
 }
 
 /// Mirrors C `ZSTD_optLdm_skipRawSeqStoreBytes`.
@@ -551,7 +551,7 @@ pub(crate) fn opt_ldm_maybe_add_match(
     curr_pos_in_block: u32,
     min_match: u32,
 ) {
-    use super::btopt_price::ZSTD_OPT_NUM;
+    use crate::compress::strategy::btopt_price::ZSTD_OPT_NUM;
     // C uses U32 wraparound here; the guard below discards the wrapped values.
     let pos_diff = curr_pos_in_block.wrapping_sub(opt_ldm.start_pos_in_block);
     let candidate_match_length = opt_ldm
@@ -599,9 +599,9 @@ pub(crate) fn opt_ldm_process_match_candidate(
     opt_ldm_maybe_add_match(matches, opt_ldm, curr_pos_in_block, min_match);
 }
 
-use super::btopt_price::Match;
 use super::params::CParams;
 use crate::common::count_match;
+use crate::compress::strategy::btopt_price::Match;
 use crate::error::Error;
 use crate::parameters::Strategy;
 

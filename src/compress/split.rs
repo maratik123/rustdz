@@ -168,14 +168,13 @@ fn estimate_section(
         most_frequent,
         nb_seq,
         fse_log,
-        &CTable::empty(),
+        &CTable::default(),
         default_norm,
         default_log,
         default_allowed,
         strategy,
     )?;
-    let mut table = CTable::empty();
-    let mut header = Vec::new();
+    let mut table = CTable::default();
     let size = build_fse_table(
         encoding_type,
         &count,
@@ -186,9 +185,9 @@ fn estimate_section(
         default_norm,
         default_log,
         max_code,
-        &CTable::empty(),
+        &CTable::default(),
         &mut table,
-        &mut header,
+        &mut Vec::new(),
     )?;
     *fse_tables_size += size;
     let mut bits = match encoding_type {

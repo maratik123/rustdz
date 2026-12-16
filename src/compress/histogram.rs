@@ -1,6 +1,8 @@
 //! Literal-symbols histogram (mirrors C `HIST_countFast_wksp`).
 
-pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
+pub(crate) fn histogram(mut data: &[u8]) -> [u32; 256] {
+    let mut counts = [0u32; 256];
+
     // 4-way chunking adds ~25 ns fixed overhead (3 KiB memset + AVX2 merge).
     // Measured in benches/histogram.rs:
     // - mixed stream (128..1527 B text/code): 256 B gives peak speedup (-43% vs plain);
@@ -10,29 +12,30 @@ pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
     //   ~5% at 1000 B) below that.
     // 256 B maximizes throughput on realistic compressible workloads while capping
     // worst-case incompressible overhead at ~27 ns.
-    let (mut counts, data) = if data.len() >= 256 {
-        let mut c = [[0u32; 4]; 256];
+    if data.len() >= 256 {
+        let mut c = [[0u32; 256]; 3];
 
         let (chunks, remainder) = data.as_chunks::<8>();
 
         for chunk in chunks {
             let word = u64::from_ne_bytes(*chunk);
 
-            c[(word & 0xff) as usize][0] += 1;
-            c[((word >> 8) & 0xff) as usize][1] += 1;
-            c[((word >> 16) & 0xff) as usize][2] += 1;
-            c[((word >> 24) & 0xff) as usize][3] += 1;
+            counts[(word & 0xff) as usize] += 1;
+            c[0][((word >> 8) & 0xff) as usize] += 1;
+            c[1][((word >> 16) & 0xff) as usize] += 1;
+            c[2][((word >> 24) & 0xff) as usize] += 1;
 
-            c[((word >> 32) & 0xff) as usize][0] += 1;
-            c[((word >> 40) & 0xff) as usize][1] += 1;
-            c[((word >> 48) & 0xff) as usize][2] += 1;
-            c[(word >> 56) as usize][3] += 1;
+            counts[((word >> 32) & 0xff) as usize] += 1;
+            c[0][((word >> 40) & 0xff) as usize] += 1;
+            c[1][((word >> 48) & 0xff) as usize] += 1;
+            c[2][(word >> 56) as usize] += 1;
         }
 
-        (c.map(|c| c.iter().sum()), remainder)
-    } else {
-        ([0u32; 256], data)
-    };
+        for i in 0..256 {
+            counts[i] += c[0][i] + c[1][i] + c[2][i];
+        }
+        data = remainder;
+    }
 
     for &byte in data {
         counts[byte as usize] += 1;

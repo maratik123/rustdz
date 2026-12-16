@@ -67,7 +67,7 @@ fn fill_skewed_90pct(len: usize, seed: u64) -> Vec<u8> {
             if rng.next_u32() % 10 < 9 {
                 0
             } else {
-                u8::try_from(rng.next_u32() >> 24).unwrap_or_default()
+                rng.next_u32().to_ne_bytes()[0]
             }
         })
         .collect()
@@ -75,9 +75,9 @@ fn fill_skewed_90pct(len: usize, seed: u64) -> Vec<u8> {
 
 fn fill_uniform(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
-    (0..len)
-        .map(|_| u8::try_from(rng.next_u32() >> 24).unwrap_or_default())
-        .collect()
+    let mut out = vec![0u8; len];
+    rng.fill_bytes(out.as_mut_slice());
+    out
 }
 
 fn fill_profile(profile: &str, len: usize) -> Vec<u8> {

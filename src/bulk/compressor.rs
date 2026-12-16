@@ -99,7 +99,7 @@ impl<'a> Compressor<'a> {
     /// dictionary cannot be used.
     pub fn with_dictionary(level: i32, dictionary: &'a [u8]) -> Result<Self, Error> {
         validate_level(level)?;
-        validate_raw_dict(dictionary)?;
+        crate::dict::validate(dictionary).map(|_| ())?;
         Ok(Self {
             level,
             window_log: None,
@@ -183,7 +183,7 @@ impl<'a> Compressor<'a> {
     /// dictionary cannot be used.
     pub fn set_dictionary(&mut self, level: i32, dictionary: &'a [u8]) -> Result<(), Error> {
         validate_level(level)?;
-        validate_raw_dict(dictionary)?;
+        crate::dict::validate(dictionary).map(|_| ())?;
         self.level = level;
         self.dictionary = Some(DictState::Raw(Cow::Borrowed(dictionary)));
         Ok(())
@@ -478,13 +478,6 @@ impl<'a> Compressor<'a> {
     pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
         self.magicbytes = include_magicbytes;
     }
-}
-
-fn validate_raw_dict(dictionary: &[u8]) -> Result<(), Error> {
-    // Reuse the encoder-dict validation path: raw content is accepted, a
-    // corrupt full-dict header is rejected.
-    EncoderDictionary::try_new(dictionary, 0)?;
-    Ok(())
 }
 
 #[cfg(test)]

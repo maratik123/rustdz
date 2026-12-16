@@ -18,7 +18,7 @@ const fn invalid_dictionary() -> Error {
 }
 
 /// Parsed result of a validated dictionary.
-struct DictInfo {
+pub(crate) struct DictInfo {
     full_magic: bool,
     dict_id: u32,
 }
@@ -27,7 +27,7 @@ struct DictInfo {
 /// no magic -> rawContent (always accepted); magic -> fullDict (validated by
 /// parsing the header: Huffman literals table, three FSE `NCount` headers
 /// (offcode / matchLength / litLength) and the 12-byte repStartValue).
-fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
+pub(crate) fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
     if dict.len() >= 4
         && u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]) == ZSTD_MAGIC_DICTIONARY
     {

@@ -17,10 +17,6 @@ const IN_BUFFER_SIZE: usize = 128 * 1024;
 /// Recommended output buffer size.
 const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
 
-fn validate_raw_dictionary(dictionary: &[u8]) -> Result<(), Error> {
-    EncoderDictionary::try_new(dictionary, 0).map(|_| ())
-}
-
 /// A decoder that decompresses input data from another `Read`.
 ///
 /// Construction does not read from or consume the reader. Decoding happens
@@ -113,7 +109,7 @@ impl<R: BufRead> Decoder<'static, R> {
     ///
     /// Returns an error if the dictionary cannot be loaded.
     pub fn try_with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, (R, Error)> {
-        if let Err(error) = validate_raw_dictionary(dictionary) {
+        if let Err(error) = crate::dict::validate(dictionary).map(|_| ()) {
             return Err((reader, error));
         }
         Ok(Self {
@@ -207,7 +203,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        if let Err(error) = validate_raw_dictionary(ref_prefix) {
+        if let Err(error) = crate::dict::validate(ref_prefix).map(|_| ()) {
             return Err((reader, error));
         }
         Ok(Self {
@@ -432,7 +428,7 @@ impl<R: BufRead> Encoder<'static, R> {
     /// Returns an error if the level is invalid or the dictionary cannot be loaded.
     pub fn with_dictionary(reader: R, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
         validate_level(level)?;
-        validate_raw_dictionary(dictionary)?;
+        crate::dict::validate(dictionary).map(|_| ())?;
         Ok(Self {
             reader,
             level,

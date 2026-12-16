@@ -2,7 +2,7 @@
 
 use crate::cancel::CancelFlag;
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
-use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
+use crate::dict::{DecoderDictionary, DictState};
 use crate::error::Error;
 use crate::write_buf::WriteBuf;
 use std::borrow::Cow;
@@ -22,7 +22,7 @@ impl Decompressor<'static> {
     ///
     /// Returns an error if the dictionary cannot be loaded.
     pub fn with_dictionary(dictionary: &[u8]) -> Result<Self, Error> {
-        validate_raw_dict(dictionary)?;
+        crate::dict::validate(dictionary).map(|_| ())?;
         Ok(Self {
             dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
             window_log_max: None,
@@ -51,7 +51,7 @@ impl<'a> Decompressor<'a> {
     ///
     /// Returns an error if the dictionary cannot be loaded.
     pub fn set_dictionary(&mut self, dictionary: &'a [u8]) -> Result<(), Error> {
-        validate_raw_dict(dictionary)?;
+        crate::dict::validate(dictionary).map(|_| ())?;
         self.dictionary = Some(DictState::Raw(Cow::Borrowed(dictionary)));
         Ok(())
     }
@@ -214,12 +214,6 @@ impl<'a> Decompressor<'a> {
     }
 }
 
-fn validate_raw_dict(dictionary: &[u8]) -> Result<(), Error> {
-    // Reuse the encoder-dict validation path: raw content is accepted, a
-    // corrupt full-dict header is rejected.
-    EncoderDictionary::try_new(dictionary, 0)?;
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {

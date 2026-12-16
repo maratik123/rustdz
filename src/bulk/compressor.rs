@@ -9,7 +9,7 @@ use crate::cancel::CancelFlag;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
-use crate::dict::{DictState, EncoderDictionary};
+use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::parameters::validate_level;
 
@@ -99,7 +99,7 @@ impl<'a> Compressor<'a> {
     /// dictionary cannot be used.
     pub fn with_dictionary(level: i32, dictionary: &'a [u8]) -> Result<Self, Error> {
         validate_level(level)?;
-        crate::dict::validate(dictionary).map(|_| ())?;
+        let _ = validate(dictionary)?;
         Ok(Self {
             level,
             window_log: None,
@@ -183,7 +183,7 @@ impl<'a> Compressor<'a> {
     /// dictionary cannot be used.
     pub fn set_dictionary(&mut self, level: i32, dictionary: &'a [u8]) -> Result<(), Error> {
         validate_level(level)?;
-        crate::dict::validate(dictionary).map(|_| ())?;
+        let _ = validate(dictionary)?;
         self.level = level;
         self.dictionary = Some(DictState::Raw(Cow::Borrowed(dictionary)));
         Ok(())

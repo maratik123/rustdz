@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use crate::cancel::CancelFlag;
 use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
-use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
+use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::parameters::{CParameter, DParameter, validate_level};
 use crate::stream::{check_pledged_size, content_size_for, frame_settings};
@@ -109,7 +109,7 @@ impl<R: BufRead> Decoder<'static, R> {
     ///
     /// Returns an error if the dictionary cannot be loaded.
     pub fn try_with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, (R, Error)> {
-        if let Err(error) = crate::dict::validate(dictionary).map(|_| ()) {
+        if let Err(error) = validate(dictionary) {
             return Err((reader, error));
         }
         Ok(Self {
@@ -203,7 +203,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        if let Err(error) = crate::dict::validate(ref_prefix).map(|_| ()) {
+        if let Err(error) = validate(ref_prefix) {
             return Err((reader, error));
         }
         Ok(Self {
@@ -428,7 +428,7 @@ impl<R: BufRead> Encoder<'static, R> {
     /// Returns an error if the level is invalid or the dictionary cannot be loaded.
     pub fn with_dictionary(reader: R, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
         validate_level(level)?;
-        crate::dict::validate(dictionary).map(|_| ())?;
+        let _ = validate(dictionary)?;
         Ok(Self {
             reader,
             level,

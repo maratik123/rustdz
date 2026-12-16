@@ -214,7 +214,6 @@ impl<'a> Decompressor<'a> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,7 @@
 //! Pull-based `Read` interfaces for compressing and decompressing.
 
+use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read};
-use std::marker::PhantomData;
 
 use crate::cancel::CancelFlag;
 use crate::compress::encode_frame_with_settings;
@@ -38,7 +38,6 @@ pub struct Decoder<'a, R> {
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
-    _marker: PhantomData<&'a ()>,
 }
 
 impl<R: Read> Decoder<'static, BufReader<R>> {
@@ -67,7 +66,6 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
             dictionary: None,
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 }
@@ -97,7 +95,6 @@ impl<R: BufRead> Decoder<'static, R> {
             dictionary: None,
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 
@@ -125,10 +122,9 @@ impl<R: BufRead> Decoder<'static, R> {
             output: None,
             pos: 0,
             frame_complete: false,
-            dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 }
@@ -183,7 +179,6 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 
@@ -221,10 +216,9 @@ impl<'a, R: BufRead> Decoder<'a, R> {
             output: None,
             pos: 0,
             frame_complete: false,
-            dictionary: Some(DictState::RawOwned(ref_prefix.to_vec())),
+            dictionary: Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
             window_log_max: None,
             magicbytes: None,
-            _marker: PhantomData,
         })
     }
 
@@ -407,7 +401,6 @@ pub struct Encoder<'a, R> {
     pending: Vec<u8>,
     pending_offset: usize,
     encoded: bool,
-    phantom: PhantomData<&'a ()>,
 }
 
 impl<R: Read> Encoder<'static, BufReader<R>> {
@@ -446,7 +439,7 @@ impl<R: BufRead> Encoder<'static, R> {
             dictionary: if dictionary.is_empty() {
                 None
             } else {
-                Some(DictState::RawOwned(dictionary.to_vec()))
+                Some(DictState::Raw(Cow::Owned(dictionary.to_owned())))
             },
             checksum: false,
             window_log: 0,
@@ -460,7 +453,6 @@ impl<R: BufRead> Encoder<'static, R> {
             pending: Vec::new(),
             pending_offset: 0,
             encoded: false,
-            phantom: PhantomData,
         })
     }
 }
@@ -497,7 +489,6 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             pending: Vec::new(),
             pending_offset: 0,
             encoded: false,
-            phantom: PhantomData,
         })
     }
 

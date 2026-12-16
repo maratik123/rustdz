@@ -1,7 +1,7 @@
 //! Bulk compressor.
 
+use std::borrow::Cow;
 use std::fmt;
-use std::marker::PhantomData;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
@@ -31,7 +31,6 @@ pub struct Compressor<'a> {
     strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
     nb_workers: Option<u32>,
-    _marker: PhantomData<&'a [u8]>,
 }
 
 impl fmt::Debug for Compressor<'_> {
@@ -61,7 +60,6 @@ impl Default for Compressor<'static> {
             strategy: None,
             pledged_src_size: None,
             nb_workers: None,
-            _marker: PhantomData,
         }
     }
 }
@@ -88,7 +86,6 @@ impl Compressor<'static> {
             strategy: None,
             pledged_src_size: None,
             nb_workers: None,
-            _marker: PhantomData,
         })
     }
 }
@@ -106,7 +103,7 @@ impl<'a> Compressor<'a> {
         Ok(Self {
             level,
             window_log: None,
-            dictionary: Some(DictState::RawBorrowed(dictionary)),
+            dictionary: Some(DictState::Raw(Cow::Borrowed(dictionary))),
             checksum: false,
             magicbytes: true,
             include_contentsize: true,
@@ -116,7 +113,6 @@ impl<'a> Compressor<'a> {
             strategy: None,
             pledged_src_size: None,
             nb_workers: None,
-            _marker: PhantomData,
         })
     }
 
@@ -145,7 +141,6 @@ impl<'a> Compressor<'a> {
             strategy: None,
             pledged_src_size: None,
             nb_workers: None,
-            _marker: PhantomData,
         })
     }
 
@@ -190,7 +185,7 @@ impl<'a> Compressor<'a> {
         validate_level(level)?;
         validate_raw_dict(dictionary)?;
         self.level = level;
-        self.dictionary = Some(DictState::RawBorrowed(dictionary));
+        self.dictionary = Some(DictState::Raw(Cow::Borrowed(dictionary)));
         Ok(())
     }
 
@@ -239,7 +234,7 @@ impl<'a> Compressor<'a> {
     }
 
     fn settings_for_prefix(&self, source_len: u64, prefix: &'a [u8]) -> FrameSettings<'a> {
-        self.settings_for(source_len, Some(DictState::RawBorrowed(prefix)))
+        self.settings_for(source_len, Some(DictState::Raw(Cow::Borrowed(prefix))))
     }
 
     /// Compresses a block of data and returns the compressed result.
@@ -415,13 +410,8 @@ impl<'a> Compressor<'a> {
     /// stream-side mismatch error).
     ///
     /// Giving a `None` size means the size is unknown (this is the default).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the size is invalid.
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) -> Result<(), Error> {
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
         self.pledged_src_size = size;
-        Ok(())
     }
 
     /// Errors if a pledged size was set and the actual size differs
@@ -439,13 +429,8 @@ impl<'a> Compressor<'a> {
 
     /// Controls whether zstd should include a content checksum at the end
     /// of each frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_checksum(&mut self, include_checksum: bool) -> Result<(), Error> {
+    pub const fn include_checksum(&mut self, include_checksum: bool) {
         self.checksum = include_checksum;
-        Ok(())
     }
 
     /// Enables multithreaded compression.
@@ -458,49 +443,26 @@ impl<'a> Compressor<'a> {
     /// path ignores the checksum flag (cross-job checksum is not yet
     /// implemented) and is used for the plain `compress` / `compress_to_buffer`
     /// paths only; prefix variants keep the plain path.
-    ///
-    /// # Errors
-    ///
-    /// Never returns an error.
-    pub const fn multithread(&mut self, n_workers: u32) -> Result<(), Error> {
+    pub const fn multithread(&mut self, n_workers: u32) {
         self.nb_workers = Some(n_workers);
-        Ok(())
     }
 
     /// Enables or disables storing of the dict id.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_dictid(&mut self, include_dictid: bool) -> Result<(), Error> {
+    pub const fn include_dictid(&mut self, include_dictid: bool) {
         self.include_dictid = include_dictid;
-        Ok(())
     }
 
     /// Enables or disables storing of the contentsize.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) -> Result<(), Error> {
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
         self.include_contentsize = include_contentsize;
-        Ok(())
     }
 
     /// Enables or disables long-distance matching.
     ///
     /// This overrides the internal default heuristic (which enables LDM for
     /// BtOpt-and-stronger strategies with window log >= 27).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn long_distance_matching(
-        &mut self,
-        long_distance_matching: bool,
-    ) -> Result<(), Error> {
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) {
         self.enable_ldm = Some(long_distance_matching);
-        Ok(())
     }
 
     /// Sets the target size for compressed blocks.
@@ -508,23 +470,13 @@ impl<'a> Compressor<'a> {
     /// A lower block size may result in slightly lower speed (~2%) and compression ratio
     /// (~0.1%), but may decrease end-to-end latency in low-bandwidth environments.
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) -> Result<(), Error> {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) {
         self.target_cblock_size = target_size;
-        Ok(())
     }
 
     /// Enables or disables the magic bytes at the beginning of each frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the buffer cannot be allocated.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) -> Result<(), Error> {
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
         self.magicbytes = include_magicbytes;
-        Ok(())
     }
 }
 
@@ -683,22 +635,22 @@ mod tests {
     #[test]
     fn set_pledged_src_size_mismatch_errors() {
         let mut c = Compressor::new(3).unwrap();
-        c.set_pledged_src_size(Some(42)).unwrap();
+        c.set_pledged_src_size(Some(42));
         let frame = c.compress(b"hello world");
         assert!(frame.is_err());
-        c.set_pledged_src_size(Some(11)).unwrap();
+        c.set_pledged_src_size(Some(11));
         let frame = c.compress(b"hello world").unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.content_size, Some(11));
-        c.set_pledged_src_size(None).unwrap();
+        c.set_pledged_src_size(None);
         let _ = c.compress(b"hello world").unwrap();
     }
 
     #[test]
     fn include_checksum_applied() {
         let mut c = Compressor::new(3).unwrap();
-        c.include_checksum(true).unwrap();
+        c.include_checksum(true);
         let frame = c.compress(b"hello world").unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
@@ -708,7 +660,7 @@ mod tests {
     #[test]
     fn include_contentsize_applied() {
         let mut c = Compressor::new(3).unwrap();
-        c.include_contentsize(false).unwrap();
+        c.include_contentsize(false);
         let frame = c.compress(b"hello world").unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
@@ -718,12 +670,12 @@ mod tests {
     #[test]
     fn include_magicbytes_applied() {
         let mut c = Compressor::new(3).unwrap();
-        c.include_magicbytes(false).unwrap();
+        c.include_magicbytes(false);
         let frame = c.compress(b"hello world").unwrap();
         let (header, _) = parse_header(&frame[..]).unwrap();
         assert_eq!(header.content_size, Some(11));
         let mut c2 = Compressor::new(3).unwrap();
-        c2.include_magicbytes(true).unwrap();
+        c2.include_magicbytes(true);
         let frame2 = c2.compress(b"hello world").unwrap();
         assert_eq!(&frame2[..4], &[0x28, 0xB5, 0x2F, 0xFD][..]);
     }
@@ -736,12 +688,12 @@ mod tests {
         );
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut c = Compressor::with_prepared_dictionary(&dict).unwrap();
-        c.include_dictid(false).unwrap();
+        c.include_dictid(false);
         let frame = c.compress(b"hello world").unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
-        c.include_dictid(true).unwrap();
+        c.include_dictid(true);
         let frame2 = c.compress(b"hello world").unwrap();
         let r2 = &frame2[4..];
         let (header2, _) = parse_header(r2).unwrap();
@@ -753,7 +705,7 @@ mod tests {
         // Level 15 uses BtUltra2 strategy with a default window log of 22
         // (LDM off by default); forcing LDM on must still emit a valid frame.
         let mut c = Compressor::new(15).unwrap();
-        c.long_distance_matching(true).unwrap();
+        c.long_distance_matching(true);
         let mut data = Vec::new();
         for i in 0..4096usize / 64 {
             data.extend_from_slice(
@@ -776,7 +728,7 @@ mod tests {
         .unwrap();
         assert_eq!(out, data);
         let mut c2 = Compressor::new(15).unwrap();
-        c2.long_distance_matching(false).unwrap();
+        c2.long_distance_matching(false);
         let frame2 = c2.compress(&data).unwrap();
         assert!(frame2.len() > 4);
         let mut out = Vec::new();
@@ -807,7 +759,7 @@ mod tests {
     #[test]
     fn set_target_cblock_size_splits_into_blocks_roundtrip() {
         let mut c = Compressor::new(3).unwrap();
-        c.set_target_cblock_size(Some(1024)).unwrap();
+        c.set_target_cblock_size(Some(1024));
         let mut data = Vec::new();
         for i in 0..150_000u32 {
             data.push(u8::try_from(i % 251).unwrap());
@@ -854,7 +806,7 @@ mod tests {
     #[test]
     fn set_target_cblock_size_none_unchanged() {
         let mut c = Compressor::new(3).unwrap();
-        c.set_target_cblock_size(None).unwrap();
+        c.set_target_cblock_size(None);
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let frame = c.compress(&data).unwrap();
         let mut out = Vec::new();
@@ -990,7 +942,7 @@ mod tests {
     fn multithread_sets_workers_and_encodes() {
         let data = b"multithread routing smoke data".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        c.multithread(1).unwrap();
+        c.multithread(1);
         let frame = c.compress(&data).unwrap();
         let (header, _) = parse_header(&frame[4..]).unwrap();
         assert_eq!(header.content_size, Some(data.len() as u64));
@@ -1000,7 +952,7 @@ mod tests {
     fn multithread_tier3_roundtrips() {
         let data = b"tier3 roundtrip fixture segment".repeat(3000);
         let mut m = Compressor::new(3).unwrap();
-        m.multithread(0).unwrap();
+        m.multithread(0);
         let frame = m.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
@@ -1020,7 +972,7 @@ mod tests {
     fn multithread_tier1_roundtrips() {
         let data = b"hello world, this is a multithread roundtrip fixture data".repeat(200);
         let mut m = Compressor::new(3).unwrap();
-        m.multithread(1).unwrap();
+        m.multithread(1);
         let frame = m.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(

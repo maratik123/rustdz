@@ -36,7 +36,7 @@ fn full_dict_roundtrip() {
     let data = b"payload compressing with a prepared full dictionary";
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(data).unwrap();
-    let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&decoder);
     let back = d.decompress(&frame, data.len()).unwrap();
     assert_eq!(back, data);
 }
@@ -49,7 +49,7 @@ fn full_dict_try_new_roundtrip() {
     let data = b"payload compressing with a borrowed full dictionary";
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(data).unwrap();
-    let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&decoder);
     let back = d.decompress(&frame, data.len()).unwrap();
     assert_eq!(back, data);
 }
@@ -63,7 +63,7 @@ fn dict_id_mismatch_errors() {
     let data = b"payload that should be committed by dict A only";
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(data).unwrap();
-    let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&decoder);
     let err = d.decompress(&frame, data.len()).unwrap_err();
     assert_matches!(err, Error::InvalidHeader);
 }

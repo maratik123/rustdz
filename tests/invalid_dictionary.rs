@@ -36,7 +36,6 @@ fn try_copy_accepts_a_valid_dictionary() {
         .compress(data)
         .unwrap();
     let back = rustdz::bulk::Decompressor::with_prepared_dictionary(&decoder)
-        .unwrap()
         .decompress(&frame, data.len())
         .unwrap();
     assert_eq!(back, data);

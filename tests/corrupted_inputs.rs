@@ -209,7 +209,7 @@ fn dict_frame_truncation_sweep() {
     let len = frame.len();
     for cut in 0..len {
         let prefix = &frame[..cut];
-        let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&decoder);
         let result = d.decompress(prefix, payload.len());
         assert!(
             result.is_err(),
@@ -234,12 +234,12 @@ fn dict_frame_header_flip() {
     for pos in 0..stop {
         let mut mutated = frame.clone();
         mutated[pos] ^= 0xFF;
-        let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&decoder);
         let _ = d.decompress(&mutated, payload.len()); // must not panic/hang
     }
     let mut first = frame;
     first[0] ^= 0xFF;
-    let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&decoder);
     assert!(
         d.decompress(&first, payload.len()).is_err(),
         "magic flip must fail"

@@ -26,8 +26,7 @@ pub(crate) const JOB_SIZE: usize = 128 * 1024;
 pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Vec<u8>, Option<u32>)> {
     let d = dict?;
     Some(match d {
-        DictState::RawBorrowed(s) => (s.to_vec(), None),
-        DictState::RawOwned(v) => (v, None),
+        DictState::Raw(s) => (s.to_vec(), None),
         DictState::Prepared(p) => (p.bytes().to_vec(), Some(p.dict_id())),
         DictState::DecoderPrepared(_) => {
             unreachable!("sync Encoder cannot hold a DecoderPrepared dictionary")
@@ -59,7 +58,7 @@ pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'st
         if bytes.is_empty() {
             None
         } else {
-            Some(DictState::RawOwned(bytes))
+            Some(DictState::Raw(bytes))
         },
         input.include_dictid,
         input.enable_ldm,

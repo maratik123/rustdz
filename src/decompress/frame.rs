@@ -159,8 +159,7 @@ fn prepared_prefix(bytes: &[u8], full_magic: bool) -> &[u8] {
 /// `compress::frame::dict_prefix`).
 fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
     match dict {
-        DictState::RawBorrowed(b) => b,
-        DictState::RawOwned(v) => v.as_slice(),
+        DictState::Raw(b) => b,
         DictState::Prepared(d) => prepared_prefix(d.bytes(), d.full_magic()),
         DictState::DecoderPrepared(d) => prepared_prefix(d.bytes(), d.full_magic()),
     }
@@ -479,6 +478,7 @@ mod tests {
     use super::*;
     use crate::test_util::{direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings};
     use std::assert_matches;
+    use std::borrow::Cow;
 
     fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
         // Magic, header (non-single-segment, window 1024, no FCS/checksum),
@@ -693,7 +693,7 @@ mod tests {
         let out = decompress_all_with_dict(
             &frame,
             false,
-            Some(&DictState::RawBorrowed(dict)),
+            Some(&DictState::Raw(Cow::Borrowed(dict))),
             None,
             None,
             CancelFlag::NEVER,

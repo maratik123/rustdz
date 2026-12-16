@@ -3,10 +3,6 @@ set -euo pipefail
 
 shellcheck checks.sh tests/data/scripts/*.sh
 
-cargo audit
-cargo outdated
-cargo machete
-
 cargo fmt --all -- --check
 
 cargo check --quiet --workspace --all-targets --all-features
@@ -28,3 +24,7 @@ cargo test --quiet --features parallel
 cargo test --quiet --features "parallel rayon"
 cargo test --quiet --features "async parallel"
 cargo test --quiet --features "async parallel rayon"
+
+cargo audit
+cargo outdated
+cargo machete

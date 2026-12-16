@@ -72,7 +72,7 @@ fn bulk_encode_mt(data: &[u8], level: i32, window_log: Option<u32>, workers: u32
     if let Some(wl) = window_log {
         c.window_log(wl).unwrap();
     }
-    c.multithread(workers).unwrap();
+    c.multithread(workers);
     c.compress(data).unwrap()
 }
 

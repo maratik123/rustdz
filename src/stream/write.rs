@@ -1,5 +1,6 @@
 //! Write-based `Write` interfaces for compressing and decompressing.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use crate::cancel::CancelFlag;
@@ -84,7 +85,6 @@ pub struct Encoder<'a, W> {
     #[cfg(feature = "parallel")]
     custom_executor: Option<Arc<dyn BlockExecutor>>,
     nb_workers: Option<u32>,
-    phantom: std::marker::PhantomData<&'a ()>,
 }
 
 #[cfg(not(feature = "parallel"))]
@@ -109,7 +109,6 @@ pub struct Decoder<'a, W> {
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
     pledged_src_size: Option<u64>,
-    phantom: std::marker::PhantomData<&'a ()>,
 }
 
 /// A wrapper around an `Encoder<W>` that is intended to finish the stream on drop.
@@ -289,7 +288,7 @@ impl<W: Write> Encoder<'static, W> {
             new_state(
                 writer,
                 level,
-                Some(DictState::RawOwned(dictionary.to_vec())),
+                Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
             )
         }
     }
@@ -309,7 +308,7 @@ impl<W: Write> Encoder<'static, W> {
             Ok(new_state(
                 writer,
                 level,
-                Some(DictState::RawOwned(prefix.as_ref().to_vec())),
+                Some(DictState::Raw(prefix.as_ref().to_vec())),
             ))
         }
         #[cfg(not(feature = "parallel"))]
@@ -317,7 +316,7 @@ impl<W: Write> Encoder<'static, W> {
             new_state(
                 writer,
                 level,
-                Some(DictState::RawOwned(prefix.as_ref().to_vec())),
+                Some(DictState::Raw(Cow::Owned(prefix.as_ref().to_owned()))),
             )
         }
     }
@@ -347,7 +346,6 @@ fn new_state<W: Write>(
         pending: Vec::new(),
         pending_offset: 0,
         nb_workers: None,
-        phantom: std::marker::PhantomData,
     })
 }
 
@@ -375,7 +373,6 @@ fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>)
         finished: false,
         custom_executor: None,
         nb_workers: None,
-        phantom: std::marker::PhantomData,
     }
 }
 
@@ -407,7 +404,6 @@ impl<'a, W: Write> Encoder<'a, W> {
             #[cfg(feature = "parallel")]
             custom_executor: None,
             nb_workers: None,
-            phantom: std::marker::PhantomData,
         }
     }
 
@@ -456,7 +452,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             Ok(new_state(
                 writer,
                 level,
-                Some(DictState::RawOwned(ref_prefix.to_vec())),
+                Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
             ))
         }
         #[cfg(not(feature = "parallel"))]
@@ -464,7 +460,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             new_state(
                 writer,
                 level,
-                Some(DictState::RawOwned(ref_prefix.to_vec())),
+                Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
             )
         }
     }
@@ -1201,7 +1197,6 @@ impl<W: Write> Decoder<'static, W> {
             window_log_max: None,
             magicbytes: None,
             pledged_src_size: None,
-            phantom: std::marker::PhantomData,
         })
     }
 
@@ -1214,13 +1209,12 @@ impl<W: Write> Decoder<'static, W> {
         DecoderDictionary::try_copy(dictionary)?;
         Ok(Self {
             writer,
-            dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
             input: Vec::new(),
             finished: false,
             window_log_max: None,
             magicbytes: None,
             pledged_src_size: None,
-            phantom: std::marker::PhantomData,
         })
     }
 }
@@ -1236,7 +1230,6 @@ impl<'a, W: Write> Decoder<'a, W> {
             window_log_max: None,
             magicbytes: None,
             pledged_src_size: None,
-            phantom: std::marker::PhantomData,
         }
     }
 
@@ -1260,7 +1253,6 @@ impl<'a, W: Write> Decoder<'a, W> {
             window_log_max: None,
             magicbytes: None,
             pledged_src_size: None,
-            phantom: std::marker::PhantomData,
         })
     }
 
@@ -1668,7 +1660,7 @@ mod tests {
             enc.write_all(data).unwrap();
             enc.finish().unwrap();
         }
-        let mut d = Decompressor::with_prepared_dictionary(&dec_dict).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&dec_dict);
         let out = d.decompress(&buf, data.len()).unwrap();
         assert_eq!(out, data);
     }
@@ -2301,7 +2293,7 @@ mod tests {
                 block_size_max: DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: Some(true),
                 content_size: None,
-                dictionary: Some(DictState::RawOwned(dict.to_vec())),
+                dictionary: Some(DictState::Raw(Cow::Owned(dict.to_vec()))),
                 include_dictid: true,
                 enable_ldm: None,
                 target_cblock_size: None,

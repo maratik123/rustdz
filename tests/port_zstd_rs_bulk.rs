@@ -109,7 +109,7 @@ fn decompress_to_buffer_too_small_errors() {
 fn include_checksum_writes_and_verifies() {
     let data = b"checksum-verified payload";
     let mut c = Compressor::new(3).unwrap();
-    c.include_checksum(true).unwrap();
+    c.include_checksum(true);
     let frame = c.compress(data).unwrap();
     let (header, _) = parse_header(&frame[4..frame.len() - 4]).unwrap();
     assert!(header.checksum);
@@ -122,7 +122,7 @@ fn include_checksum_writes_and_verifies() {
 fn include_checksum_false_omits_checksum() {
     let data = b"no trailing checksum payload";
     let mut c = Compressor::new(3).unwrap();
-    c.include_checksum(false).unwrap();
+    c.include_checksum(false);
     let frame = c.compress(data).unwrap();
     let (header2, _) = parse_header(&frame[4..frame.len()]).unwrap();
     assert!(!header2.checksum);
@@ -132,7 +132,7 @@ fn include_checksum_false_omits_checksum() {
 fn include_contentsize_false_omits_size() {
     let data = b"contentsize-off payload";
     let mut c = Compressor::new(3).unwrap();
-    c.include_contentsize(false).unwrap();
+    c.include_contentsize(false);
     let frame = c.compress(data).unwrap();
     let (header, _) = parse_header(&frame[4..frame.len()]).unwrap();
     assert_eq!(header.content_size, None);
@@ -143,13 +143,13 @@ fn include_contentsize_false_omits_size() {
 fn include_dictid_controls_dict_id_flag() {
     let data = b"dictid flag check payload";
     let mut c = Compressor::new(3).unwrap();
-    c.include_dictid(false).unwrap();
+    c.include_dictid(false);
     let frame = c.compress(data).unwrap();
     let (header, _) = parse_header(&frame[4..frame.len()]).unwrap();
     assert_eq!(header.dict_id, None);
 
     let mut d = Compressor::new(3).unwrap();
-    d.include_dictid(true).unwrap();
+    d.include_dictid(true);
     let frame2 = d.compress(data).unwrap();
     let (header2, _) = parse_header(&frame2[4..frame2.len()]).unwrap();
     // dict_id is recorded (0 or actual); the flag path should not error.
@@ -177,7 +177,7 @@ fn window_log_is_recorded_and_roundtrips() {
 fn pledged_src_size_match_succeeds() {
     let data = b"pledged size match payload";
     let mut c = Compressor::new(3).unwrap();
-    c.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+    c.set_pledged_src_size(Some(data.len() as u64));
     let frame = c.compress(data).unwrap();
     assert_eq!(decompress(&frame, data.len()).unwrap(), data);
 }
@@ -186,7 +186,7 @@ fn pledged_src_size_match_succeeds() {
 fn pledged_src_size_mismatch_errors() {
     let data = b"pledged size mismatch payload";
     let mut c = Compressor::new(3).unwrap();
-    c.set_pledged_src_size(Some(data.len() as u64 + 1)).unwrap();
+    c.set_pledged_src_size(Some(data.len() as u64 + 1));
     let err = c.compress(data).unwrap_err();
     assert_matches!(err, Error::InvalidArgument(_));
 }
@@ -204,8 +204,8 @@ fn compressor_is_reusable_after_a_failed_job() {
     };
 
     fail(&mut c);
-    c.set_pledged_src_size(Some(text.len() as u64)).unwrap();
-    c.include_checksum(true).unwrap();
+    c.set_pledged_src_size(Some(text.len() as u64));
+    c.include_checksum(true);
     c.set_compression_level(3).unwrap();
 
     fail(&mut c);
@@ -239,11 +239,11 @@ fn multithreaded_compressor_is_reusable_after_a_failed_job() {
 
     for _ in 0..2 {
         let mut c = Compressor::with_dictionary(1, &dictionary).unwrap();
-        c.multithread(2).unwrap();
+        c.multithread(2);
         let mut small = [0u8; 1];
         c.compress_to_buffer(&input, &mut small).unwrap_err();
         c.set_dictionary(1, &another).unwrap();
-        c.multithread(1).unwrap();
+        c.multithread(1);
 
         let compressed = c.compress(&input).unwrap();
         let mut d = Decompressor::with_dictionary(&another).unwrap();
@@ -313,7 +313,7 @@ fn owned_prefix_one_shot_keeps_workers() {
         .collect();
     let mt = {
         let mut c = Compressor::new(1).unwrap();
-        c.multithread(2).unwrap();
+        c.multithread(2);
         c.compress_with_prefix(&new, &base).unwrap()
     };
     let single = Compressor::new(1)

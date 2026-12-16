@@ -4,6 +4,8 @@
 //! The dictionary must be present during decompression,
 //! but can be shared across multiple "similar" files.
 //!
+
+use std::borrow::Cow;
 use std::io;
 
 use crate::error::Error;
@@ -139,8 +141,7 @@ impl DictInner<'_> {
 /// prepared `EncoderDictionary`/`DecoderDictionary` reference.
 #[derive(Debug, Clone)]
 pub(crate) enum DictState<'a> {
-    RawBorrowed(&'a [u8]),
-    RawOwned(Vec<u8>),
+    Raw(Cow<'a, [u8]>),
     Prepared(&'a EncoderDictionary<'a>),
     DecoderPrepared(&'a DecoderDictionary<'a>),
 }

@@ -8,6 +8,7 @@ use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
+use std::borrow::Cow;
 
 pub(crate) fn single_segment_header(content: &[u8], with_checksum: bool) -> Vec<u8> {
     let header = FrameHeader {
@@ -337,7 +338,7 @@ pub(crate) fn raw_dict_settings<'a>(dict: &'a [u8], data: &[u8]) -> FrameSetting
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
         magicbytes: Some(true),
         content_size: Some(data.len() as u64),
-        dictionary: Some(DictState::RawBorrowed(dict)),
+        dictionary: Some(DictState::Raw(Cow::Borrowed(dict))),
         include_dictid: true,
         enable_ldm: None,
         target_cblock_size: None,

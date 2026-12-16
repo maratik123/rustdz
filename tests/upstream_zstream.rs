@@ -97,7 +97,7 @@ fn mt_job_size_smoke_roundtrip() {
 
     let mut c = Compressor::new(3).unwrap();
     c.window_log(19).unwrap(); // 512 KiB window
-    c.multithread(2).unwrap();
+    c.multithread(2);
     let frame = c.compress(&data).unwrap();
     assert!(decompressed_size(&frame).is_some());
     let mut d = Decompressor::default();
@@ -171,7 +171,7 @@ fn pledged_src_size_zero_handling() {
 
     // Bulk path: pledged size 0 with empty input round-trips.
     let mut c = Compressor::new(3).unwrap();
-    c.set_pledged_src_size(Some(0)).unwrap();
+    c.set_pledged_src_size(Some(0));
     let frame = c.compress(&[]).unwrap();
     let mut d = Decompressor::default();
     assert_eq!(d.decompress(&frame, 0).unwrap(), Vec::<u8>::new());
@@ -212,7 +212,7 @@ fn dict_paths_raw_and_prepared_roundtrip() {
         .unwrap()
         .compress(&data)
         .unwrap();
-    let mut d = Decompressor::with_prepared_dictionary(&dec_dict).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&dec_dict);
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
 }
 

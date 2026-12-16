@@ -5,6 +5,7 @@ use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
 use crate::write_buf::WriteBuf;
+use std::borrow::Cow;
 
 /// A bulk decompressor.
 #[derive(Default)]
@@ -23,7 +24,7 @@ impl Decompressor<'static> {
     pub fn with_dictionary(dictionary: &[u8]) -> Result<Self, Error> {
         validate_raw_dict(dictionary)?;
         Ok(Self {
-            dictionary: Some(DictState::RawOwned(dictionary.to_vec())),
+            dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
             window_log_max: None,
             magicbytes: None,
         })
@@ -32,21 +33,16 @@ impl Decompressor<'static> {
 
 impl<'a> Decompressor<'a> {
     /// Creates a new decompressor using an existing `DecoderDictionary`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if zstd cannot use the prepared dictionary.
-    pub const fn with_prepared_dictionary<'b>(
-        dictionary: &'a DecoderDictionary<'b>,
-    ) -> Result<Self, Error>
+    #[must_use]
+    pub const fn with_prepared_dictionary<'b>(dictionary: &'a DecoderDictionary<'b>) -> Self
     where
         'b: 'a,
     {
-        Ok(Self {
+        Self {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
             magicbytes: None,
-        })
+        }
     }
 
     /// Changes the dictionary used by this decompressor.
@@ -56,7 +52,7 @@ impl<'a> Decompressor<'a> {
     /// Returns an error if the dictionary cannot be loaded.
     pub fn set_dictionary(&mut self, dictionary: &'a [u8]) -> Result<(), Error> {
         validate_raw_dict(dictionary)?;
-        self.dictionary = Some(DictState::RawOwned(dictionary.to_vec()));
+        self.dictionary = Some(DictState::Raw(Cow::Borrowed(dictionary)));
         Ok(())
     }
 
@@ -232,6 +228,7 @@ mod tests {
     use crate::format::header::write::write_header;
     use crate::format::magic::write_magic;
     use crate::test_util::{block_header, compressed_frame, raw_frame, rle_frame, skippable_frame};
+    use std::assert_matches;
 
     #[test]
     fn empty_frame_decompresses_to_empty() {
@@ -271,7 +268,7 @@ mod tests {
         let n = frame.len();
         frame[n - 1] ^= 0xFF;
         let mut d = Decompressor::default();
-        assert!(d.decompress(&frame, 12).is_err());
+        assert_matches!(d.decompress(&frame, 12), Err(_));
     }
 
     #[test]
@@ -279,7 +276,7 @@ mod tests {
         use crate::bulk::Compressor;
         let data = b"hello magicless world".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        c.include_magicbytes(false).unwrap();
+        c.include_magicbytes(false);
         let frame = c.compress(&data).unwrap();
         assert!(!frame.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
         let mut d = Decompressor::default();
@@ -293,11 +290,11 @@ mod tests {
         use crate::bulk::Compressor;
         let data = b"hello magicless world".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        c.include_magicbytes(false).unwrap();
+        c.include_magicbytes(false);
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
         d.include_magicbytes(true).unwrap();
-        assert!(d.decompress(&frame, data.len()).is_err());
+        assert_matches!(d.decompress(&frame, data.len()), Err(_));
     }
 
     #[test]
@@ -308,7 +305,7 @@ mod tests {
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
         d.include_magicbytes(false).unwrap();
-        assert!(d.decompress(&frame, data.len()).is_err());
+        assert_matches!(d.decompress(&frame, data.len()), Err(_));
     }
 
     #[test]
@@ -316,7 +313,7 @@ mod tests {
         use crate::bulk::Compressor;
         let data = b"hello magicless world".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        c.include_magicbytes(false).unwrap();
+        c.include_magicbytes(false);
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
         let out = d.decompress(&frame, data.len()).unwrap();
@@ -328,7 +325,7 @@ mod tests {
         use crate::bulk::Compressor;
         let data = b"format magicless".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        c.include_magicbytes(false).unwrap();
+        c.include_magicbytes(false);
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
         d.set_parameter(crate::parameters::DParameter::Format(
@@ -344,7 +341,7 @@ mod tests {
         use crate::bulk::Compressor;
         let dict_bytes = crate::dict::valid_full_dict(0x1234_5678, b"shared dictionary content");
         let mut c = Compressor::with_dictionary(3, &dict_bytes).unwrap();
-        c.include_magicbytes(false).unwrap();
+        c.include_magicbytes(false);
         let frame = c.compress(b"hello").unwrap();
         let mut d = Decompressor::with_dictionary(&dict_bytes).unwrap();
         d.include_magicbytes(false).unwrap();
@@ -675,7 +672,7 @@ mod tests {
         // magic (4) + header (2) = 6; block header is the 3 bytes at index 6
         frame[6] &= !1;
         let mut d = Decompressor::default();
-        assert!(d.decompress(&frame, 5).is_err());
+        assert_matches!(d.decompress(&frame, 5), Err(_));
     }
 
     #[test]
@@ -685,7 +682,7 @@ mod tests {
         let n = frame.len();
         frame[n - 1] = 1;
         let mut d = Decompressor::default();
-        assert!(d.decompress(&frame, 5).is_err());
+        assert_matches!(d.decompress(&frame, 5), Err(_));
     }
 
     #[test]
@@ -709,7 +706,7 @@ mod tests {
         let mut d = Decompressor::with_dictionary(dict).unwrap();
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
-        assert!(EncoderDictionary::try_new(dict, 3).is_ok());
+        assert_matches!(EncoderDictionary::try_new(dict, 3), Ok(_));
     }
 
     #[test]
@@ -725,7 +722,7 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
         let frame = c.compress(data).unwrap();
-        let mut d = Decompressor::with_prepared_dictionary(&dec).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&dec);
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
     }
@@ -746,8 +743,8 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let mut c = Compressor::with_prepared_dictionary(&enc).unwrap();
         let frame = c.compress(data).unwrap();
-        let mut d = Decompressor::with_prepared_dictionary(&wrong_dec).unwrap();
-        assert!(d.decompress(&frame, data.len()).is_err());
+        let mut d = Decompressor::with_prepared_dictionary(&wrong_dec);
+        assert_matches!(d.decompress(&frame, data.len()), Err(_));
         assert!(wrong_enc.level() >= 0);
     }
 

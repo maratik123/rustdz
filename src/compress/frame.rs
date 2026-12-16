@@ -17,6 +17,7 @@ use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
 use crate::parameters::Strategy;
 use crate::write_buf::WriteBuf;
+use std::borrow::Cow;
 
 use super::block::{
     DEFAULT_MAX_BLOCK_SIZE, FrameShared, encode_block, encode_raw_block, max_block_size,
@@ -250,25 +251,17 @@ fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
 /// are not yet wired into the literal encoder and land with the decompress-side
 /// completion in 4.2.8b).
 fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
+    fn from_magic_and_bytes(full_magic: bool, bytes: &[u8]) -> &[u8] {
+        if full_magic && bytes.len() >= 8 {
+            &bytes[8..]
+        } else {
+            bytes
+        }
+    }
     match &settings.dictionary {
-        Some(DictState::RawBorrowed(b)) => b,
-        Some(DictState::RawOwned(v)) => v.as_slice(),
-        Some(DictState::Prepared(d)) => {
-            let bytes = d.bytes();
-            if d.full_magic() && bytes.len() >= 8 {
-                &bytes[8..]
-            } else {
-                bytes
-            }
-        }
-        Some(DictState::DecoderPrepared(d)) => {
-            let bytes = d.bytes();
-            if d.full_magic() && bytes.len() >= 8 {
-                &bytes[8..]
-            } else {
-                bytes
-            }
-        }
+        Some(DictState::Raw(b)) => b,
+        Some(DictState::Prepared(d)) => from_magic_and_bytes(d.full_magic(), d.bytes()),
+        Some(DictState::DecoderPrepared(d)) => from_magic_and_bytes(d.full_magic(), d.bytes()),
         None => &[],
     }
 }
@@ -564,7 +557,7 @@ pub(crate) fn encode_job_blocks(
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
         magicbytes: None,
         content_size: None,
-        dictionary: Some(DictState::RawBorrowed(prefix)),
+        dictionary: Some(DictState::Raw(Cow::Borrowed(prefix))),
         include_dictid: true,
         enable_ldm: Some(false),
         target_cblock_size: None,
@@ -751,7 +744,7 @@ mod tests {
             .unwrap();
         assert_eq!(out3, data);
 
-        settings.dictionary = Some(DictState::RawBorrowed(b"raw"));
+        settings.dictionary = Some(DictState::Raw(Cow::Borrowed(b"raw")));
         let frame =
             encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
         let r = &frame[4..];

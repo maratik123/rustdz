@@ -186,7 +186,7 @@ fn formatted_dictionary_roundtrips_and_records_dict_id() {
     let frame = c.compress(data).unwrap();
     assert_eq!(parse_frame_dict_id(&frame), Some(frame_dict_id));
 
-    let mut d = Decompressor::with_prepared_dictionary(&decoder_dict).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&decoder_dict);
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
 }
 
@@ -230,7 +230,7 @@ fn mismatched_formatted_dictionaries_error() {
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     let frame = c.compress(&data).unwrap();
 
-    let mut d = Decompressor::with_prepared_dictionary(&decoder).unwrap();
+    let mut d = Decompressor::with_prepared_dictionary(&decoder);
     assert!(d.decompress(&frame, data.len()).is_err());
 }
 
@@ -246,7 +246,7 @@ fn multithread_one_with_raw_dictionary_diverges_documented() {
     let dict = b"raw content dictionary, no magic bytes";
     let data = b"payload for the multithread(1)-with-dict divergence check";
     let mut c = Compressor::with_dictionary(3, dict).unwrap();
-    c.multithread(1).unwrap();
+    c.multithread(1);
     let frame = c.compress(data).unwrap();
     assert_eq!(parse_frame_dict_id(&frame), None);
     assert_eq!(decompress(&frame, data.len()).unwrap(), data);
@@ -262,7 +262,7 @@ fn multithread_zero_with_prepared_dictionary_diverges_documented() {
     let encoder = EncoderDictionary::try_copy(&trained, 3).unwrap();
     let data = b"payload for the multithread(0)-with-dict divergence check";
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
-    c.multithread(0).unwrap();
+    c.multithread(0);
     let frame = c.compress(data).unwrap();
     assert_eq!(parse_frame_dict_id(&frame), None);
     assert_eq!(decompress(&frame, data.len()).unwrap(), data);

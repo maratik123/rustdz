@@ -10,7 +10,7 @@ pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
     //   ~5% at 1000 B) below that.
     // 256 B maximizes throughput on realistic compressible workloads while capping
     // worst-case incompressible overhead at ~27 ns.
-    let mut counts = if data.len() >= 256 {
+    let (mut counts, data) = if data.len() >= 256 {
         let mut c = [[0u32; 4]; 256];
 
         let (chunks, remainder) = data.as_chunks::<8>();
@@ -29,9 +29,9 @@ pub(crate) fn histogram(data: &[u8]) -> [u32; 256] {
             c[(word >> 56) as usize][3] += 1;
         }
 
-        c.map(|c| c.iter().sum())
+        (c.map(|c| c.iter().sum()), remainder)
     } else {
-        [0u32; 256]
+        ([0u32; 256], data)
     };
 
     for &byte in data {

@@ -30,13 +30,97 @@ use crate::compress::strategy::greedy::{
     lazy_catch_up, lazy_repcode_at,
 };
 
+/// Repcodes + search in the depth-2 lazy loop. Returns the updated
+/// `(match_length, offbase, start)`.
+struct LazySearchCtx<'a> {
+    data: &'a [u8],
+    ilimit: usize,
+    iend: usize,
+    mls: u32,
+    offset_1: u32,
+}
+
+fn lazy_search(
+    ctx: &LazySearchCtx<'_>,
+    state: &mut ColumnState<'_>,
+    ip: &mut usize,
+    match_length: usize,
+    offbase: u32,
+    start: usize,
+) -> Result<(usize, u32, usize), Error> {
+    let mut match_length = match_length;
+    let data = ctx.data;
+    let ilimit = ctx.ilimit;
+    let iend = ctx.iend;
+    let mls = ctx.mls;
+    let offset_1 = ctx.offset_1;
+    let mut offbase = offbase;
+    let mut start = start;
+    while *ip < ilimit {
+        *ip += 1;
+        // repcode search at ip
+        lazy_repcode_at(data, *ip, offset_1, iend, &mut match_length, &mut offbase, &mut start)?;
+        // search at ip
+        let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, iend, 3, mls);
+        let gain2 = gain(
+            ml2,
+            4,
+            if ofb_candidate == u32::MAX {
+                999_999_999
+            } else {
+                ofb_candidate
+            },
+            0,
+        )?;
+        let gain1 = gain(match_length, 4, offbase, 4)?;
+        if ml2 >= 4 && gain2 > gain1 {
+            match_length = ml2;
+            offbase = ofb_candidate;
+            start = *ip;
+            continue;
+        }
+        // depth==2: one extra step inside the same loop
+        if *ip < ilimit {
+            *ip += 1;
+            // repcode search at ip
+            let ml_rep = repcode_match_at(data, *ip, offset_1, iend);
+            if ml_rep > 0 {
+                let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
+                let gain1 = gain(match_length, 4, offbase, 1)?;
+                if ml_rep >= 4 && gain2 > gain1 {
+                    match_length = ml_rep;
+                    offbase = 1;
+                    start = *ip;
+                }
+            }
+            // search at ip
+            let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, iend, 3, mls);
+            let gain2 = gain(
+                ml2,
+                4,
+                if ofb_candidate == u32::MAX {
+                    999_999_999
+                } else {
+                    ofb_candidate
+                },
+                0,
+            )?;
+            let gain1 = gain(match_length, 4, offbase, 7)?;
+            if ml2 >= 4 && gain2 > gain1 {
+                match_length = ml2;
+                offbase = ofb_candidate;
+                start = *ip;
+                continue;
+            }
+        }
+        break;
+    }
+    Ok((match_length, offbase, start))
+}
+
 /// Lazy2 matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=2`.
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the greedy port contract.
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C reference structure one-to-one"
-)]
 pub(crate) fn lazy2_sequences(
     data: &[u8],
     params: &CParams,
@@ -84,74 +168,24 @@ pub(crate) fn lazy2_sequences(
         }
 
         // depth>=1 lazy loop: find a better solution ahead of ip
-        while ip < ilimit {
-            ip += 1;
-            // repcode search at ip
-            lazy_repcode_at(
-                data,
-                ip,
-                offset_1,
-                iend,
-                &mut match_length,
-                &mut offbase,
-                &mut start,
-            )?;
-            // search at ip
-            let (ml2, ofb_candidate) = state.hc_find_best_match(ip, iend, 3, mls);
-            let gain2 = gain(
-                ml2,
-                4,
-                if ofb_candidate == u32::MAX {
-                    999_999_999
-                } else {
-                    ofb_candidate
-                },
-                0,
-            )?;
-            let gain1 = gain(match_length, 4, offbase, 4)?;
-            if ml2 >= 4 && gain2 > gain1 {
-                match_length = ml2;
-                offbase = ofb_candidate;
-                start = ip;
-                continue;
-            }
-
-            // depth==2: one extra step inside the same loop
-            if ip < ilimit {
-                ip += 1;
-                // repcode search at ip
-                let ml_rep = repcode_match_at(data, ip, offset_1, iend);
-                if ml_rep > 0 {
-                    let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
-                    let gain1 = gain(match_length, 4, offbase, 1)?;
-                    if ml_rep >= 4 && gain2 > gain1 {
-                        match_length = ml_rep;
-                        offbase = 1;
-                        start = ip;
-                    }
-                }
-                // search at ip
-                let (ml2, ofb_candidate) = state.hc_find_best_match(ip, iend, 3, mls);
-                let gain2 = gain(
-                    ml2,
-                    4,
-                    if ofb_candidate == u32::MAX {
-                        999_999_999
-                    } else {
-                        ofb_candidate
-                    },
-                    0,
-                )?;
-                let gain1 = gain(match_length, 4, offbase, 7)?;
-                if ml2 >= 4 && gain2 > gain1 {
-                    match_length = ml2;
-                    offbase = ofb_candidate;
-                    start = ip;
-                    continue;
-                }
-            }
-            break;
-        }
+        let ctx = LazySearchCtx {
+            data,
+            ilimit,
+            iend,
+            mls,
+            offset_1,
+        };
+        let (match_length_out, offbase_out, start_out) = lazy_search(
+            &ctx,
+            &mut state,
+            &mut ip,
+            match_length,
+            offbase,
+            start,
+        )?;
+        match_length = match_length_out;
+        offbase = offbase_out;
+        start = start_out;
 
         // catch up (offset-based only)
         lazy_catch_up(

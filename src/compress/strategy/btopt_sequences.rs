@@ -336,10 +336,10 @@ fn fix_with_one_literal(
     iend: usize,
     last_pos: u32,
 ) -> u32 {
+    let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
     if opt_level < 1 {
         return last_pos;
     }
-    let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
     let Some(prev_match) = prev_match else { return last_pos; };
     if prev_match.litlen != 0 || ll_inc_price(1, state, opt_level) >= 0 || inr >= iend {
         return last_pos;

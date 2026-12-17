@@ -761,13 +761,50 @@ fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value: u32) {
     }
 }
 
+/// Searches a bucket for the best entry (forward + backward match total).
+#[expect(clippy::too_many_arguments, reason = "mirrors the C bucket-search loop one-to-one")]
+fn find_best(
+    state: &LdState,
+    src: &[u8],
+    split: usize,
+    checksum: u32,
+    hash: usize,
+    anchor: usize,
+    lowest_index: u32,
+    low_prefix_raw: usize,
+    min_match_length: usize,
+    iend: usize,
+    ents_per_bucket: usize,
+) -> Option<(LdEntry, usize, usize)> {
+    let bucket_start = hash * ents_per_bucket;
+    let mut best_entry: Option<LdEntry> = None;
+    let mut best_forward_match_length = 0usize;
+    let mut best_backward_match_length = 0usize;
+    for entry in &state.hash_table[bucket_start..bucket_start + ents_per_bucket] {
+        if entry.checksum != checksum || entry.offset <= lowest_index {
+            continue;
+        }
+        let p_match = entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
+        let forward_match_length = count_match(src, split, p_match, iend);
+        if forward_match_length < min_match_length {
+            continue;
+        }
+        let backward_match_length =
+            count_backwards_match(src, split, p_match, anchor, low_prefix_raw);
+        let total = forward_match_length + backward_match_length;
+        let best_total = best_forward_match_length + best_backward_match_length;
+        if best_entry.is_none() || total > best_total {
+            best_entry = Some(*entry);
+            best_forward_match_length = forward_match_length;
+            best_backward_match_length = backward_match_length;
+        }
+    }
+    best_entry.map(|e| (e, best_forward_match_length, best_backward_match_length))
+}
+
 // Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`), noDict path.
 // `src` is the full frame slice; positions are absolute raw coords. Returns the
 // leftover literal distance (bytes from the last generated sequence to `iend`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors ZSTD_ldm_generateSequences_internal one-to-one"
-)]
 fn generate_sequences_internal(
     state: &mut LdState,
     store: &mut RawSeqStore,
@@ -827,7 +864,6 @@ fn generate_sequences_internal(
             let split = candidate_split[n];
             let checksum = candidate_checksum[n];
             let hash = candidate_hash[n];
-            let bucket_start = hash as usize * ents_per_bucket;
             let new_entry = LdEntry {
                 offset: (split as i64 - base) as u32,
                 checksum,
@@ -838,35 +874,23 @@ fn generate_sequences_internal(
                 continue;
             }
 
-            let mut best_entry: Option<LdEntry> = None;
-            let mut best_forward_match_length = 0usize;
-            let mut best_backward_match_length = 0usize;
-            for entry in &state.hash_table[bucket_start..bucket_start + ents_per_bucket] {
-                if entry.checksum != checksum || entry.offset <= lowest_index {
-                    continue;
-                }
-                let p_match = entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
-                let forward_match_length = count_match(src, split, p_match, iend);
-                if forward_match_length < min_match_length {
-                    continue;
-                }
-                let backward_match_length =
-                    count_backwards_match(src, split, p_match, anchor, low_prefix_raw);
-                let total = forward_match_length + backward_match_length;
-                let best_total = best_forward_match_length + best_backward_match_length;
-                if best_entry.is_none() || total > best_total {
-                    best_entry = Some(*entry);
-                    best_forward_match_length = forward_match_length;
-                    best_backward_match_length = backward_match_length;
-                }
-            }
-
-            let Some(best_entry) = best_entry else {
+            let Some((best_entry, forward_match_length, backward_match_length)) = find_best(
+                state,
+                src,
+                split,
+                checksum,
+                hash as usize,
+                anchor,
+                lowest_index,
+                low_prefix_raw,
+                min_match_length,
+                iend,
+                ents_per_bucket,
+            )
+            else {
                 insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
                 continue;
             };
-            let forward_match_length = best_forward_match_length;
-            let backward_match_length = best_backward_match_length;
             let m_length = forward_match_length + backward_match_length;
             let offset = split - best_entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
 

@@ -849,258 +849,155 @@ fn owned_frame_settings(
     })
 }
 
-impl<W: Write> Write for Encoder<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        #[cfg(feature = "parallel")]
-        {
-            if self.finished {
-                return Err(Error::InvalidState.into());
-            }
-            if self.parallel.is_none() {
-                let bytes = sync_parallel::dict_bytes_and_id(self.dictionary.clone());
-                self.parallel = Some(ParallelState::new(
-                    Arc::new(SequentialExecutor),
-                    Arc::new(CancelFlag::new()),
-                    bytes,
-                ));
-            }
-            let Some(state) = self.parallel.as_mut() else {
-                return Err(io::Error::other("encoder internal state missing"));
-            };
-            if state.pending_frame.is_some() {
-                return Err(io::Error::other("encoder is finished"));
-            }
-            if self.nb_workers.is_some() {
-                // MT mode: buffer input only; the frame is emitted on flush/finish.
-                state.buffered.extend_from_slice(buf);
-                return Ok(buf.len());
-            }
-            if self.custom_executor.is_none() {
-                // Default executor: identical to the non-parallel path — buffer
-                // input and emit a single frame on flush/finish. Per-chunk
-                // dispatch applies only to encoders given a custom executor.
-                state.buffered.extend_from_slice(buf);
-                return Ok(buf.len());
-            }
-            let mut consumed = 0usize;
-            let mut buf = buf;
-            while !buf.is_empty() {
-                let room = JOB_SIZE - state.buffered.len();
-                if buf.len() <= room {
-                    state.buffered.extend_from_slice(buf);
-                    consumed += buf.len();
-                    return Ok(consumed);
+impl<W: Write> Encoder<'_, W> {
+    #[cfg(feature = "parallel")]
+    fn flush_parallel(&mut self) -> io::Result<()> {
+        if self.parallel.is_none() {
+            return Ok(());
+        }
+        let Some(state) = self.parallel.as_mut() else {
+            return Err(io::Error::other("encoder internal state missing"));
+        };
+        // Retry of an earlier failed write: resume from the kept offset.
+        if let Some((ref frame, mut offset)) = state.pending_frame {
+            let frame = frame.clone();
+            match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                Ok(()) => {
+                    state.pending_frame = None;
+                    return Ok(());
                 }
-                state.buffered.extend_from_slice(&buf[..room]);
-                consumed += room;
-                buf = &buf[room..];
-                let chunk = std::mem::take(&mut state.buffered);
-                let len = chunk.len();
-                let settings = owned_frame_settings(
-                    self.toggles.magicbytes,
-                    self.toggles.include_contentsize,
-                    self.pledged_src_size,
-                    len,
-                    state.dictionary_bytes.clone(),
-                    self.toggles.include_dictid,
-                    self.enable_ldm,
-                    self.target_cblock_size,
-                    self.strategy,
-                );
-                let idx = sync_parallel::dispatch_chunk(
-                    &state.queue,
-                    &state.cancel,
-                    chunk.clone(),
-                    self.toggles.checksum,
-                    self.level,
-                    self.window_log,
-                    settings,
-                );
-                state.dispatched.push(idx);
-                if let Err(e) = sync_parallel::drain_ready(
-                    &state.queue,
-                    &mut state.dispatched,
-                    &mut self.writer,
-                    &mut state.pending_frame,
-                ) {
-                    if state.pending_frame.is_none() {
-                        // Worker failed to encode: the chunk was never encoded.
-                        state.buffered = chunk;
-                    }
+                Err(e) => {
+                    state.pending_frame = Some((frame, offset));
                     return Err(e);
                 }
             }
-            Ok(consumed)
         }
-        #[cfg(not(feature = "parallel"))]
-        {
-            if self.finished {
-                return Err(Error::InvalidState.into());
+        check_pledged_size(self.pledged_src_size, state.buffered.len())
+            .map_err(io::Error::from)?;
+        if let Some(n_workers) = self.nb_workers {
+            let chunk = std::mem::take(&mut state.buffered);
+            let frame = match crate::compress::mt::mt_encode(
+                &chunk,
+                self.window_log.cast_signed(),
+                self.level,
+                n_workers,
+                self.custom_executor.clone(),
+                &state.cancel,
+            ) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    state.buffered = chunk;
+                    return Err(io::Error::from(e));
+                }
+            };
+            let mut offset = 0usize;
+            return match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    state.pending_frame = Some((frame, offset));
+                    Err(e)
+                }
+            };
+        }
+        // Encode the remainder (even when empty) and drain it.
+        let chunk = std::mem::take(&mut state.buffered);
+        let len = chunk.len();
+        let settings = owned_frame_settings(
+            self.toggles.magicbytes,
+            self.toggles.include_contentsize,
+            self.pledged_src_size,
+            len,
+            state.dictionary_bytes.clone(),
+            self.toggles.include_dictid,
+            self.enable_ldm,
+            self.target_cblock_size,
+            self.strategy,
+        );
+        let idx = sync_parallel::dispatch_chunk(
+            &state.queue,
+            &state.cancel,
+            chunk.clone(),
+            self.toggles.checksum,
+            self.level,
+            self.window_log,
+            settings,
+        );
+        state.dispatched.push(idx);
+        match sync_parallel::drain_ready(
+            &state.queue,
+            &mut state.dispatched,
+            &mut self.writer,
+            &mut state.pending_frame,
+        ) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if state.pending_frame.is_none() {
+                    // Worker failed to encode: the chunk was never encoded.
+                    state.buffered = chunk;
+                }
+                Err(e)
             }
-            if !self.pending.is_empty() {
-                return Err(io::Error::other("encoder is finished"));
-            }
-            self.buffer.extend_from_slice(buf);
-            Ok(buf.len())
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "parallel/non-parallel branches in one impl; splitting would duplicate the retry protocol"
-    )]
-    fn flush(&mut self) -> io::Result<()> {
-        if self.finished {
-            return Err(Error::InvalidState.into());
-        }
-        #[cfg(feature = "parallel")]
-        {
-            if self.parallel.is_none() {
-                return Ok(());
-            }
-            let Some(state) = self.parallel.as_mut() else {
-                return Err(io::Error::other("encoder internal state missing"));
-            };
-            // Retry of an earlier failed write: resume from the kept offset.
-            if let Some((ref frame, mut offset)) = state.pending_frame {
-                let frame = frame.clone();
-                match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
-                    Ok(()) => {
-                        state.pending_frame = None;
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        state.pending_frame = Some((frame, offset));
-                        return Err(e);
-                    }
-                }
-            }
-            check_pledged_size(self.pledged_src_size, state.buffered.len())
-                .map_err(io::Error::from)?;
-            if let Some(n_workers) = self.nb_workers {
-                let chunk = std::mem::take(&mut state.buffered);
-                let frame = match crate::compress::mt::mt_encode(
-                    &chunk,
+    #[cfg(not(feature = "parallel"))]
+    fn flush_serial(&mut self) -> io::Result<()> {
+        if self.pending.is_empty() {
+            let data = std::mem::take(&mut self.buffer);
+            check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
+            self.pending = if let Some(n_workers) = self.nb_workers {
+                match crate::compress::mt::mt_encode(
+                    &data,
                     self.window_log.cast_signed(),
                     self.level,
                     n_workers,
-                    self.custom_executor.clone(),
-                    &state.cancel,
+                    CancelFlag::NEVER,
                 ) {
                     Ok(frame) => frame,
                     Err(e) => {
-                        state.buffered = chunk;
+                        self.buffer = data;
                         return Err(io::Error::from(e));
                     }
-                };
-                let mut offset = 0usize;
-                return match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
-                    Ok(()) => Ok(()),
-                    Err(e) => {
-                        state.pending_frame = Some((frame, offset));
-                        Err(e)
-                    }
-                };
-            }
-            // Encode the remainder (even when empty) and drain it.
-            let chunk = std::mem::take(&mut state.buffered);
-            let len = chunk.len();
-            let settings = owned_frame_settings(
-                self.toggles.magicbytes,
-                self.toggles.include_contentsize,
-                self.pledged_src_size,
-                len,
-                state.dictionary_bytes.clone(),
-                self.toggles.include_dictid,
-                self.enable_ldm,
-                self.target_cblock_size,
-                self.strategy,
-            );
-            let idx = sync_parallel::dispatch_chunk(
-                &state.queue,
-                &state.cancel,
-                chunk.clone(),
-                self.toggles.checksum,
-                self.level,
-                self.window_log,
-                settings,
-            );
-            state.dispatched.push(idx);
-            match sync_parallel::drain_ready(
-                &state.queue,
-                &mut state.dispatched,
-                &mut self.writer,
-                &mut state.pending_frame,
-            ) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    if state.pending_frame.is_none() {
-                        // Worker failed to encode: the chunk was never encoded.
-                        state.buffered = chunk;
-                    }
-                    Err(e)
                 }
-            }
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            if self.pending.is_empty() {
-                let data = std::mem::take(&mut self.buffer);
-                check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
-                self.pending = if let Some(n_workers) = self.nb_workers {
-                    match crate::compress::mt::mt_encode(
-                        &data,
-                        self.window_log.cast_signed(),
-                        self.level,
-                        n_workers,
-                        CancelFlag::NEVER,
-                    ) {
-                        Ok(frame) => frame,
-                        Err(e) => {
-                            self.buffer = data;
-                            return Err(io::Error::from(e));
-                        }
-                    }
-                } else {
-                    let content_size = content_size_for(
-                        self.toggles.include_contentsize,
-                        self.pledged_src_size,
-                        data.len(),
-                    );
-                    encode_frame_with_settings(
-                        &data,
-                        self.toggles.checksum,
-                        self.level,
-                        self.window_log,
-                        &frame_settings(
-                            self.toggles.magicbytes,
-                            content_size,
-                            self.dictionary.clone(),
-                            self.toggles.include_dictid,
-                            self.enable_ldm,
-                            self.target_cblock_size,
-                            self.strategy,
-                        ),
-                        CancelFlag::NEVER,
-                    )
-                    .map_err(io::Error::from)?
-                };
-                self.pending_offset = 0;
-            }
-            while self.pending_offset < self.pending.len() {
-                let n = self.writer.write(&self.pending[self.pending_offset..])?;
-                if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WriteZero,
-                        "writer returned zero bytes",
-                    ));
-                }
-                self.pending_offset += n;
-            }
-            self.pending.clear();
+            } else {
+                let content_size = content_size_for(
+                    self.toggles.include_contentsize,
+                    self.pledged_src_size,
+                    data.len(),
+                );
+                encode_frame_with_settings(
+                    &data,
+                    self.toggles.checksum,
+                    self.level,
+                    self.window_log,
+                    &frame_settings(
+                        self.toggles.magicbytes,
+                        content_size,
+                        self.dictionary.clone(),
+                        self.toggles.include_dictid,
+                        self.enable_ldm,
+                        self.target_cblock_size,
+                        self.strategy,
+                    ),
+                    CancelFlag::NEVER,
+                )
+                .map_err(io::Error::from)?
+            };
             self.pending_offset = 0;
-            Ok(())
         }
+        while self.pending_offset < self.pending.len() {
+            let n = self.writer.write(&self.pending[self.pending_offset..])?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "writer returned zero bytes",
+                ));
+            }
+            self.pending_offset += n;
+        }
+        self.pending.clear();
+        self.pending_offset = 0;
+        Ok(())
     }
 }
 
@@ -1283,6 +1180,119 @@ impl<'a, W: Write> Decoder<'a, W> {
     pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
         self.magicbytes = Some(include_magicbytes);
     }
+}
+
+impl<W: Write> Write for Encoder<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        #[cfg(feature = "parallel")]
+        {
+            if self.finished {
+                return Err(Error::InvalidState.into());
+            }
+            if self.parallel.is_none() {
+                let bytes = sync_parallel::dict_bytes_and_id(self.dictionary.clone());
+                self.parallel = Some(ParallelState::new(
+                    Arc::new(SequentialExecutor),
+                    Arc::new(CancelFlag::new()),
+                    bytes,
+                ));
+            }
+            let Some(state) = self.parallel.as_mut() else {
+                return Err(io::Error::other("encoder internal state missing"));
+            };
+            if state.pending_frame.is_some() {
+                return Err(io::Error::other("encoder is finished"));
+            }
+            if self.nb_workers.is_some() {
+                // MT mode: buffer input only; the frame is emitted on flush/finish.
+                state.buffered.extend_from_slice(buf);
+                return Ok(buf.len());
+            }
+            if self.custom_executor.is_none() {
+                // Default executor: identical to the non-parallel path — buffer
+                // input and emit a single frame on flush/finish. Per-chunk
+                // dispatch applies only to encoders given a custom executor.
+                state.buffered.extend_from_slice(buf);
+                return Ok(buf.len());
+            }
+            let mut consumed = 0usize;
+            let mut buf = buf;
+            while !buf.is_empty() {
+                let room = JOB_SIZE - state.buffered.len();
+                if buf.len() <= room {
+                    state.buffered.extend_from_slice(buf);
+                    consumed += buf.len();
+                    return Ok(consumed);
+                }
+                state.buffered.extend_from_slice(&buf[..room]);
+                consumed += room;
+                buf = &buf[room..];
+                let chunk = std::mem::take(&mut state.buffered);
+                let len = chunk.len();
+                let settings = owned_frame_settings(
+                    self.toggles.magicbytes,
+                    self.toggles.include_contentsize,
+                    self.pledged_src_size,
+                    len,
+                    state.dictionary_bytes.clone(),
+                    self.toggles.include_dictid,
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                );
+                let idx = sync_parallel::dispatch_chunk(
+                    &state.queue,
+                    &state.cancel,
+                    chunk.clone(),
+                    self.toggles.checksum,
+                    self.level,
+                    self.window_log,
+                    settings,
+                );
+                state.dispatched.push(idx);
+                if let Err(e) = sync_parallel::drain_ready(
+                    &state.queue,
+                    &mut state.dispatched,
+                    &mut self.writer,
+                    &mut state.pending_frame,
+                ) {
+                    if state.pending_frame.is_none() {
+                        // Worker failed to encode: the chunk was never encoded.
+                        state.buffered = chunk;
+                    }
+                    return Err(e);
+                }
+            }
+            Ok(consumed)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            if self.finished {
+                return Err(Error::InvalidState.into());
+            }
+            if !self.pending.is_empty() {
+                return Err(io::Error::other("encoder is finished"));
+            }
+            self.buffer.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.finished {
+            return Err(Error::InvalidState.into());
+        }
+        #[cfg(feature = "parallel")]
+        {
+            return self.flush_parallel();
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            self.flush_serial()
+        }
+    }
+
+
 }
 
 impl<W: Write> Write for Decoder<'_, W> {

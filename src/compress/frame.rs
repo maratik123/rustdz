@@ -318,10 +318,94 @@ fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
     Ok(tmp.len())
 }
 
+struct BlockWork<'a> {
+    data: &'a [u8],
+    window: &'a [u8],
+    prefix_len: usize,
+    block_size_max: usize,
+    target: Option<usize>,
+    sub_chunk_size: Option<usize>,
+    job_last: bool,
+    job_first: bool,
+    fh_size: usize,
+    params: super::params::CParams,
+    shared: &'a mut FrameShared,
+    cancel: &'a CancelFlag,
+}
+
+fn encode_blocks(work: &mut BlockWork<'_>) -> Result<Vec<Vec<u8>>, Error> {
+    let data = work.data;
+    let window = work.window;
+    let prefix_len = work.prefix_len;
+    let block_size_max = work.block_size_max;
+    let target = work.target;
+    let sub_chunk_size = work.sub_chunk_size;
+    let job_last = work.job_last;
+    let job_first = work.job_first;
+    let fh_size = work.fh_size;
+    let params = work.params;
+    let shared = &mut *work.shared;
+    let cancel = work.cancel;
+    let total = data.len();
+    let sub_size = sub_chunk_size.unwrap_or(usize::MAX);
+    let mut blocks = Vec::new();
+    let mut base = 0usize;
+    let mut first_block = true;
+    let mut produced = 0isize;
+    let mut consumed = 0isize;
+    while base < total {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let sub_end = (base + sub_size).min(total);
+        let is_last_sub = sub_end == total;
+        let mut savings = consumed - produced;
+        let mut sub_start = base;
+        let mut sub_block_bytes = 0isize;
+        while sub_start < sub_end {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let remaining_in_sub = sub_end - sub_start;
+            let optimal = optimal_block_size(
+                &data[sub_start..sub_end],
+                block_size_max,
+                params.strategy,
+                savings,
+            );
+            let block_size = target
+                .map_or(optimal, |t| optimal.min(t))
+                .min(remaining_in_sub);
+            let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
+            let block = encode_block(
+                window,
+                prefix_len + sub_start..prefix_len + sub_start + block_size,
+                is_last_block,
+                first_block,
+                params,
+                shared,
+                block_size_max,
+            )?;
+            savings += block_size.cast_signed() - block.len().cast_signed();
+            sub_block_bytes += block.len().cast_signed();
+            first_block = false;
+            blocks.push(block);
+            sub_start += block_size;
+        }
+        consumed += (sub_end - base).cast_signed();
+        let mut sub_produced = sub_block_bytes;
+        if base == 0 && job_first {
+            sub_produced += fh_size.cast_signed();
+        }
+        produced += sub_produced;
+        base = sub_end;
+    }
+    Ok(blocks)
+}
+
 /// Core frame encoding: computes the header, blocks, and content to write.
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "signature mirrors C frame worker inputs; core kept for fidelity"
 )]
 fn encode_frame_core(
@@ -395,11 +479,6 @@ fn encode_frame_core(
     // In MT mode the loop is run per 524288-byte sub-chunk (C worker:
     // `chunkSize`), fixing `savings = consumedSrcSize - producedCSize` at
     // each sub-chunk start and flushing a block at every boundary.
-    let mut blocks = Vec::new();
-    let mut base = 0usize;
-    let mut first_block = true;
-    let mut produced = 0isize;
-    let mut consumed = 0isize;
     // Match-finding state (tables, repcodes) persists across the blocks of a
     // job, as in the C reference's frame-level match state.
     let mut shared = FrameShared::default();
@@ -409,54 +488,21 @@ fn encode_frame_core(
         .target_cblock_size
         .filter(|&t| t > 0)
         .map(|t| t as usize);
-    let sub_size = sub_chunk_size.unwrap_or(usize::MAX);
-    while base < total {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let sub_end = (base + sub_size).min(total);
-        let is_last_sub = sub_end == total;
-        let mut savings = consumed - produced;
-        let mut sub_start = base;
-        let mut sub_block_bytes = 0isize;
-        while sub_start < sub_end {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let remaining_in_sub = sub_end - sub_start;
-            let optimal = optimal_block_size(
-                &data[sub_start..sub_end],
-                block_size_max,
-                params.strategy,
-                savings,
-            );
-            let block_size = target
-                .map_or(optimal, |t| optimal.min(t))
-                .min(remaining_in_sub);
-            let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
-            let block = encode_block(
-                window,
-                prefix_len + sub_start..prefix_len + sub_start + block_size,
-                is_last_block,
-                first_block,
-                params,
-                &mut shared,
-                block_size_max,
-            )?;
-            savings += block_size.cast_signed() - block.len().cast_signed();
-            sub_block_bytes += block.len().cast_signed();
-            first_block = false;
-            blocks.push(block);
-            sub_start += block_size;
-        }
-        consumed += (sub_end - base).cast_signed();
-        let mut sub_produced = sub_block_bytes;
-        if base == 0 && job_first {
-            sub_produced += fh_size.cast_signed();
-        }
-        produced += sub_produced;
-        base = sub_end;
-    }
+    let mut work = BlockWork {
+        data,
+        window,
+        prefix_len,
+        block_size_max,
+        target,
+        sub_chunk_size,
+        job_last,
+        job_first,
+        fh_size,
+        params,
+        shared: &mut shared,
+        cancel,
+    };
+    let mut blocks = encode_blocks(&mut work)?;
     // C reference: an empty frame emits a single last empty raw block
     // (ZSTD_writeEpilogue).
     if blocks.is_empty() {

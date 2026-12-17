@@ -106,12 +106,10 @@ mod tests {
     #[test]
     fn strategy_is_ordered_and_hashable() {
         use std::collections::HashSet;
-        let s = Strategy::BtOpt;
         assert!(Strategy::Fast < Strategy::BtUltra2);
         assert!(Strategy::Greedy < Strategy::Lazy2);
         assert!(Strategy::BtUltra2 > Strategy::BtUltra);
-        let mut set = HashSet::new();
-        set.insert(s);
+        let set = HashSet::from([Strategy::BtOpt]);
         assert!(set.contains(&Strategy::BtOpt));
     }
 }

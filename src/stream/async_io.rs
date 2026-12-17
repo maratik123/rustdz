@@ -66,7 +66,6 @@ pin_project! {
     /// closes the inner writer. Yields `Poll::Pending` while a slot is
     /// IN_PROGRESS; once complete the encoder is dropped (writer dropped along
     /// with it).
-    #[allow(clippy::type_complexity)]
     pub struct AsyncFinish<W> {
         #[pin]
         encoder: AsyncEncoder<W>,

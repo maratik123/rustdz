@@ -20,10 +20,9 @@
     reason = "block positions and lens are < 2^24 (128 KiB blocks)"
 )]
 
-use crate::common::{count_match, read_le32};
+use crate::common::{REP_START_LEN, RepStartType, count_match, offset_to_offbase, read_ne32};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::CParams;
-use crate::compress::strategy::greedy::{REP_NUM, offset_to_offbase};
 
 /// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
 const WINDOW_START_INDEX: usize = 2;
@@ -33,9 +32,13 @@ const ZSTD_OPT_NUM: usize = 1 << 12;
 
 /// Mirrors `ZSTD_readMINMATCH(memPtr, 4)` (minMatch == 4 for mls != 3).
 fn read_min_match(data: &[u8], index: usize, min_match: u32) -> u32 {
+    let t = read_ne32(data, index);
     match min_match {
-        3 => read_le32(data, index) << 8,
-        _ => read_le32(data, index),
+        3 => cfg_select! {
+            target_endian = "little" => { t << 8 },
+            target_endian = "big" => { t >> 8 },
+        },
+        _ => t,
     }
 }
 
@@ -165,7 +168,7 @@ pub(crate) struct MatchSearchCtx<'a> {
     data: &'a [u8],
     ip_idx: usize,
     i_limit: usize,
-    rep: [u32; REP_NUM as usize],
+    rep: [u32; REP_START_LEN as usize],
     ll0: u32,
     length_to_beat: u32,
     mls: u32,
@@ -195,7 +198,7 @@ impl<'a> MatchSearchCtx<'a> {
         data: &'a [u8],
         ip_idx: usize,
         i_limit: usize,
-        rep: [u32; REP_NUM as usize],
+        rep: RepStartType,
         ll0: u32,
         length_to_beat: u32,
         mls: u32,
@@ -469,10 +472,10 @@ impl BtOptFinder {
     /// Returns `true` when an early return is required by C (sufficient length
     /// or match reaching `i_limit`); otherwise `false`.
     fn repcode_check(&self, ctx: &mut MatchSearchCtx<'_>) -> bool {
-        let last_r = REP_NUM as usize + ctx.ll0 as usize;
+        let last_r = REP_START_LEN as usize + ctx.ll0 as usize;
         let mut rep_code = ctx.ll0 as usize;
         while rep_code < last_r {
-            let rep_offset = if rep_code as u32 == REP_NUM {
+            let rep_offset = if rep_code as u32 == REP_START_LEN {
                 ctx.rep[0].saturating_sub(1)
             } else {
                 ctx.rep[rep_code]
@@ -694,6 +697,7 @@ impl BtOptFinder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::REP_START;
     use crate::compress::parity_fixtures::fill_deterministic;
     use crate::parameters::Strategy;
 
@@ -708,7 +712,7 @@ mod tests {
     struct ExpectedBlock {
         pos: usize,
         ll0: u32,
-        rep: [u32; REP_NUM as usize],
+        rep: RepStartType,
         length_to_beat: u32,
         matches: Vec<(u32, u32)>,
         next_to_update: usize,
@@ -741,7 +745,7 @@ mod tests {
                 current = Some(ExpectedBlock {
                     pos: rest.parse().expect("fixture pos parses"),
                     ll0: 0,
-                    rep: [1, 4, 8],
+                    rep: REP_START,
                     length_to_beat: 4,
                     matches: Vec::new(),
                     next_to_update: 0,

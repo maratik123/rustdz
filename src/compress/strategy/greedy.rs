@@ -15,7 +15,7 @@
 //! Sequences carry raw C `offBase` values (1..3 for repcodes, `offset + 3`
 //! for plain offsets).
 
-use crate::common::{count_match, highbit32, read_le32};
+use crate::common::{count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset};
 use crate::error::Error;
 
 use crate::compress::hash_table::hash_ptr;
@@ -25,22 +25,8 @@ use crate::compress::match_common::{
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
 
-pub(crate) const REP_NUM: u32 = 3;
-/// Mirrors `repStartValue[3]` in the C reference.
-pub(crate) const REP_START_1: u32 = 1;
-pub(crate) const REP_START_2: u32 = 4;
 pub(crate) const K_SEARCH_STRENGTH: usize = 8;
 pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;
-/// Mirrors `OFFSET_TO_OFFBASE`: plain offsets are stored as `offset + 3`.
-pub(crate) const fn offset_to_offbase(offset: u32) -> u32 {
-    offset + REP_NUM
-}
-pub(crate) const fn offbase_is_offset(offbase: u32) -> bool {
-    offbase > REP_NUM
-}
-pub(crate) const fn offbase_to_offset(offbase: u32) -> u32 {
-    offbase - REP_NUM
-}
 
 /// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.
 pub(crate) fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> Result<i32, Error> {
@@ -81,11 +67,9 @@ const fn backtrack_offset_match(
     start: &mut usize,
     offbase: u32,
     match_length: &mut usize,
-    offset_1: &mut u32,
-    offset_2: &mut u32,
+    offsets: &mut [u32; 2],
 ) {
-    if offbase_is_offset(offbase) {
-        let offset = offbase_to_offset(offbase);
+    if let Some(offset) = try_offbase_to_offset(offbase) {
         while *start > anchor
             && *start - offset as usize > 0
             && data[*start - 1] == data[*start - offset as usize - 1]
@@ -93,8 +77,7 @@ const fn backtrack_offset_match(
             *start -= 1;
             *match_length += 1;
         }
-        *offset_2 = *offset_1;
-        *offset_1 = offset;
+        offsets[1] = std::mem::replace(&mut offsets[0], offset);
     }
 }
 
@@ -106,18 +89,9 @@ pub(crate) const fn lazy_catch_up(
     start: &mut usize,
     offbase: u32,
     match_length: &mut usize,
-    offset_1: &mut u32,
-    offset_2: &mut u32,
+    offset: &mut [u32; 2],
 ) {
-    backtrack_offset_match(
-        data,
-        anchor,
-        start,
-        offbase,
-        match_length,
-        offset_1,
-        offset_2,
-    );
+    backtrack_offset_match(data, anchor, start, offbase, match_length, offset);
 }
 
 /// Store context for the catch-up-and-store arm.
@@ -129,8 +103,7 @@ pub(crate) struct StoreCtx<'a> {
     start: &'a mut usize,
     offbase: u32,
     match_length: &'a mut usize,
-    offset_1: &'a mut u32,
-    offset_2: &'a mut u32,
+    offset: &'a mut [u32; 2],
 }
 
 /// Catches an offset-based match backward up to `anchor`, keeping the rep
@@ -142,8 +115,7 @@ pub(crate) fn catch_up_and_store(ctx: &mut StoreCtx<'_>) -> Result<usize, Error>
         ctx.start,
         ctx.offbase,
         ctx.match_length,
-        ctx.offset_1,
-        ctx.offset_2,
+        ctx.offset,
     );
     emit_sequence(
         ctx.literals,
@@ -248,7 +220,7 @@ impl<'a> ColumnState<'a> {
             let mut current_ml = 0usize;
             // Column path: match = base + match_index, no dict.
             let match_pos = base + match_index;
-            if read_le32(self.data, match_pos + ml - 3) == read_le32(self.data, ip + ml - 3) {
+            if read_ne32(self.data, match_pos + ml - 3) == read_ne32(self.data, ip + ml - 3) {
                 current_ml = count_match(self.data, ip, match_pos, i_limit);
             }
             if current_ml > ml {
@@ -283,14 +255,10 @@ pub(crate) fn greedy_sequences(
     let ilimit = iend.saturating_sub(8);
     let anchor_start = 0usize;
     let mut anchor = anchor_start;
-    let mut offset_1 = REP_START_1;
-    let mut offset_2 = REP_START_2;
 
     // Initial noDict fixup (before the match loop). The ip starts at 1.
     let mut ip = 1usize; // ip += (dictAndPrefixLength == 0)
-    let (new_offset_1, new_offset_2) = initial_repcode_fixup(window_size, offset_1, offset_2, ip);
-    offset_1 = new_offset_1;
-    offset_2 = new_offset_2;
+    let mut offset = initial_repcode_fixup(window_size, ip);
 
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
@@ -301,7 +269,7 @@ pub(crate) fn greedy_sequences(
         let mut start = ip + 1;
 
         // check repCode (noDict)
-        let mut match_length = repcode_first_match(data, ip, offset_1, iend);
+        let mut match_length = repcode_first_match(data, ip, offset[0], iend);
         if match_length > 0 {
             // depth == 0: store immediately
             anchor = emit_sequence(
@@ -318,15 +286,7 @@ pub(crate) fn greedy_sequences(
                 state.lazy_skipping = false;
             }
             // immediate repcode drain (noDict)
-            ip = drain_repcodes(
-                data,
-                ilimit,
-                iend,
-                ip,
-                &mut offset_1,
-                &mut offset_2,
-                &mut sequences,
-            )?;
+            ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, &mut sequences)?;
             anchor = ip;
             continue;
         }
@@ -354,8 +314,7 @@ pub(crate) fn greedy_sequences(
             start: &mut start,
             offbase,
             match_length: &mut match_length,
-            offset_1: &mut offset_1,
-            offset_2: &mut offset_2,
+            offset: &mut offset,
         })?;
         ip = anchor;
         if state.lazy_skipping {
@@ -363,15 +322,7 @@ pub(crate) fn greedy_sequences(
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(
-            data,
-            ilimit,
-            iend,
-            ip,
-            &mut offset_1,
-            &mut offset_2,
-            &mut sequences,
-        )?;
+        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, &mut sequences)?;
         anchor = ip;
     }
 

@@ -22,9 +22,9 @@ use crate::compress::match_common::{
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, REP_START_1, REP_START_2, gain,
-    lazy_catch_up, lazy_repcode_at,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, gain, lazy_catch_up, lazy_repcode_at,
 };
+use crate::compress::strategy::lazy2::OFFSET_BASE_CANDIDATE;
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
 /// Returns `(literals, sequences)` where literals include the final pending
@@ -40,14 +40,10 @@ pub(crate) fn lazy_sequences(
     let ilimit = iend.saturating_sub(8);
     let anchor_start = 0usize;
     let mut anchor = anchor_start;
-    let mut offset_1 = REP_START_1;
-    let mut offset_2 = REP_START_2;
 
     // Initial noDict fixup (before the match loop). ip starts at 1.
     let mut ip = 1usize;
-    let (new_offset_1, new_offset_2) = initial_repcode_fixup(window_size, offset_1, offset_2, ip);
-    offset_1 = new_offset_1;
-    offset_2 = new_offset_2;
+    let mut offset = initial_repcode_fixup(window_size, ip);
 
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
@@ -58,7 +54,7 @@ pub(crate) fn lazy_sequences(
         let mut start = ip + 1;
 
         // repcode check (noDict). depth=1: does NOT store immediately.
-        let mut match_length = repcode_first_match(data, ip, offset_1, iend);
+        let mut match_length = repcode_first_match(data, ip, offset[0], iend);
 
         // first search (depth 0)
         let (ml, offbase_found) = state.hc_find_best_match(ip, iend, 3, mls);
@@ -82,7 +78,7 @@ pub(crate) fn lazy_sequences(
             lazy_repcode_at(
                 data,
                 ip,
-                offset_1,
+                offset[0],
                 iend,
                 &mut match_length,
                 &mut offbase,
@@ -94,7 +90,7 @@ pub(crate) fn lazy_sequences(
                 ml2,
                 4,
                 if ofb_candidate == u32::MAX {
-                    999_999_999
+                    OFFSET_BASE_CANDIDATE
                 } else {
                     ofb_candidate
                 },
@@ -117,8 +113,7 @@ pub(crate) fn lazy_sequences(
             &mut start,
             offbase,
             &mut match_length,
-            &mut offset_1,
-            &mut offset_2,
+            &mut offset,
         );
 
         // store sequence
@@ -137,15 +132,7 @@ pub(crate) fn lazy_sequences(
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(
-            data,
-            ilimit,
-            iend,
-            ip,
-            &mut offset_1,
-            &mut offset_2,
-            &mut sequences,
-        )?;
+        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, &mut sequences)?;
         anchor = ip;
     }
 

@@ -21,6 +21,7 @@
 //! plus the final `data[anchor..iend]` run, and each `CompressSeq` carries
 //! the raw C `offBase` (1..3 for repcodes, `offset + 3` for plain offsets).
 
+use crate::common::{REP_START, REP_START_LEN, RepStartType};
 use crate::compress::ldm::{
     LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate, resolve_enable_ldm,
@@ -29,9 +30,8 @@ use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx};
 use crate::compress::strategy::btopt_price::{
-    Match, OptPriceState, PriceTable, REP_START, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
+    Match, OptPriceState, PriceTable, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
 };
-use crate::compress::strategy::greedy::REP_NUM;
 use crate::error::Error;
 
 const BITCOST_MULTIPLIER: i32 = 1 << 8;
@@ -39,22 +39,21 @@ const BITCOST_MULTIPLIER: i32 = 1 << 8;
 /// Mirrors C `ZSTD_updateRep` (`zstd_compress_internal.h`): updates the
 /// offset history in place. `offBase` uses `ZSTD_storeSeq()` sumtype format
 /// (repcode 1..3, or `offset + REP_NUM`).
-const fn update_rep(rep: &mut [u32; 3], off_base: u32, ll0: u32) {
-    if off_base > REP_NUM {
+const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) {
+    if off_base > REP_START_LEN {
         // full offset
-        rep[2] = rep[1];
-        rep[1] = rep[0];
-        rep[0] = off_base - REP_NUM;
+        let t = std::mem::replace(&mut rep[0], off_base - REP_START_LEN);
+        rep[2] = std::mem::replace(&mut rep[1], t);
     } else {
         // repcode
         let rep_code = off_base - 1 + ll0;
         if rep_code > 0 {
-            let current_offset = if rep_code == REP_NUM {
+            let current_offset = if rep_code == REP_START_LEN {
                 rep[0].wrapping_sub(1)
             } else {
                 rep[rep_code as usize]
             };
-            rep[2] = if rep_code >= 2 { rep[1] } else { rep[2] };
+            rep[2] = rep[if rep_code >= 2 { 1 } else { 2 }];
             rep[1] = rep[0];
             rep[0] = current_offset;
         }
@@ -63,10 +62,9 @@ const fn update_rep(rep: &mut [u32; 3], off_base: u32, ll0: u32) {
 
 /// Mirrors C `ZSTD_newRep` (`zstd_compress_internal.h`): returns the updated
 /// history (copy + update).
-const fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
-    let mut new_reps = rep;
-    update_rep(&mut new_reps, off_base, ll0);
-    new_reps
+const fn new_rep(mut rep: RepStartType, off_base: u32, ll0: u32) -> RepStartType {
+    update_rep(&mut rep, off_base, ll0);
+    rep
 }
 
 /// Frame-persistent `BtOpt` state, mirrored from the C reference's frame-level
@@ -75,7 +73,7 @@ const fn new_rep(rep: [u32; 3], off_base: u32, ll0: u32) -> [u32; 3] {
 pub(crate) struct BtOptShared {
     pub(crate) finder: BtOptFinder,
     pub(crate) state: OptPriceState,
-    pub(crate) rep: [u32; 3],
+    pub(crate) rep: RepStartType,
     pub(crate) ldm_state: LdState,
     /// Job-init seeding done (prefix tree fill + rep invalidation).
     pub(crate) seeded: bool,
@@ -549,7 +547,7 @@ struct OptCtx<'a> {
     opt: &'a mut PriceTable,
     state: &'a mut OptPriceState,
     finder: &'a mut BtOptFinder,
-    rep: &'a mut [u32; 3],
+    rep: &'a mut RepStartType,
     opt_ldm: OptLdm,
     sequences: Vec<CompressSeq>,
     literals: Vec<u8>,
@@ -778,7 +776,7 @@ struct RunOptCtx<'a> {
     opt: &'a mut PriceTable,
     state: &'a mut OptPriceState,
     finder: &'a mut BtOptFinder,
-    rep: &'a mut [u32; 3],
+    rep: &'a mut RepStartType,
     ldm_store: Option<RawSeqStore>,
 }
 

@@ -1,5 +1,6 @@
 //! Sequences section decoding.
 
+use crate::common::{REP_START, REP_START_LEN, RepStartType};
 use crate::decompress::fse::{FseDecoder, parse_ncount_body};
 use crate::decompress::huffman::{BitReader, StreamBitReader};
 use crate::decompress::literals::Sequence;
@@ -169,7 +170,7 @@ pub struct RepeatTables {
     literals: FseDecoder,
     offsets: FseDecoder,
     match_: FseDecoder,
-    rep: (u32, u32, u32),
+    rep: RepStartType,
 }
 
 /// Builds the decoder for one symbol type: mode 3 (Repeat) reuses the previous
@@ -240,51 +241,37 @@ fn resolve_offset(
     of_base: u32,
     ll_base: u32,
     reader: &mut StreamBitReader<'_>,
-    prev_offset0: &mut u32,
-    prev_offset1: &mut u32,
-    prev_offset2: &mut u32,
+    prev_offset: &mut RepStartType,
 ) -> Result<u32, Error> {
     if of_bits > 1 {
         let value = of_base + reader.read_bits(of_bits).ok_or(Error::UnexpectedEof)?;
-        *prev_offset2 = *prev_offset1;
-        *prev_offset1 = *prev_offset0;
-        *prev_offset0 = value;
+        prev_offset[2] = prev_offset[1];
+        prev_offset[1] = prev_offset[0];
+        prev_offset[0] = value;
         return Ok(value);
     }
     let ll0 = u32::from(ll_base == 0);
     if of_bits == 0 {
         // `offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset;`
-        let value = if ll0 == 0 {
-            *prev_offset0
-        } else {
-            *prev_offset1
-        };
-        *prev_offset1 = if ll0 == 0 {
-            *prev_offset1
-        } else {
-            *prev_offset0
-        };
-        *prev_offset0 = value;
+        let value = prev_offset[usize::from(ll0 != 0)];
+        prev_offset[1] = prev_offset[usize::from(ll0 == 0)];
+        prev_offset[0] = value;
         return Ok(value);
     }
     // of_bits == 1
     let internal = of_base + ll0 + reader.read_bits(1).ok_or(Error::UnexpectedEof)?;
-    let temp = if internal == 1 {
-        *prev_offset1
-    } else if internal == 3 {
-        prev_offset0.wrapping_sub(1)
-    } else if internal >= 2 {
-        *prev_offset2
-    } else {
-        *prev_offset0
+    let temp = match internal {
+        1 => prev_offset[1],
+        REP_START_LEN => prev_offset[0].wrapping_sub(1),
+        2 | 4.. => prev_offset[2],
+        _ => prev_offset[0],
     };
     // `temp -= !temp`: an invalid offset signals corruption.
     let temp = temp.wrapping_sub(u32::from(temp == 0));
     if internal != 1 {
-        *prev_offset2 = *prev_offset1;
+        prev_offset[2] = prev_offset[1];
     }
-    *prev_offset1 = *prev_offset0;
-    *prev_offset0 = temp;
+    prev_offset[1] = std::mem::replace(&mut prev_offset[0], temp);
     Ok(temp)
 }
 
@@ -306,7 +293,7 @@ pub fn decode_sequences<'a>(
     prev: Option<&RepeatTables>,
 ) -> Result<(Vec<Sequence>, &'a [u8], RepeatTables), Error> {
     let mut rest = src;
-    let rep: (u32, u32, u32) = prev.map_or((1, 4, 8), |p| p.rep);
+    let rep: RepStartType = prev.map_or(REP_START, |p| p.rep);
     let (literals_decoder, offsets_decoder, match_decoder) =
         build_decoders(modes, &mut rest, prev)?;
 
@@ -320,7 +307,7 @@ pub fn decode_sequences<'a>(
     )?;
 
     let mut sequences = Vec::with_capacity(number as usize);
-    let (mut prev_offset0, mut prev_offset1, mut prev_offset2) = rep;
+    let mut prev_offset = rep;
 
     for i in 0..number {
         let is_last_seq = i + 1 == number;
@@ -350,15 +337,8 @@ pub fn decode_sequences<'a>(
         let mut literals_length = ll_base;
 
         // Offset resolution (RFC 8878 §3.1.1.3.2.1.2, C ZSTD_decodeSequence).
-        let offset_resolved = resolve_offset(
-            of_bits,
-            of_base,
-            ll_base,
-            &mut reader,
-            &mut prev_offset0,
-            &mut prev_offset1,
-            &mut prev_offset2,
-        )?;
+        let offset_resolved =
+            resolve_offset(of_bits, of_base, ll_base, &mut reader, &mut prev_offset)?;
 
         if ml_bits > 0 {
             match_length += reader.read_bits(ml_bits).ok_or(Error::UnexpectedEof)?;
@@ -394,7 +374,7 @@ pub fn decode_sequences<'a>(
             literals: literals_decoder,
             offsets: offsets_decoder,
             match_: match_decoder,
-            rep: (prev_offset0, prev_offset1, prev_offset2),
+            rep: prev_offset,
         },
     ))
 }

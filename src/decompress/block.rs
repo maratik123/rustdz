@@ -29,10 +29,10 @@ pub struct Block {
 /// # Errors
 /// Returns an error if the bytes are too short, the block type is reserved, or a raw/RLE block size exceeds `min(window_size, 128 KB)`.
 pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8]), Error> {
-    let [b0, b1, b2, rest @ ..] = bytes else {
+    let Some((&[b0, b1, b2], rest)) = bytes.split_first_chunk() else {
         return Err(Error::InvalidBlock);
     };
-    let v = u32::from(*b0) | u32::from(*b1) << 8 | u32::from(*b2) << 16;
+    let v = u32::from_le_bytes([b0, b1, b2, 0]);
     let last_block = v & 1 == 1;
     let kind = match (v >> 1) & 0x03 {
         0 => BlockKind::Raw,

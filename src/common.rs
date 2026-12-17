@@ -2,15 +2,35 @@
 //! match counting and highest-set-bit.
 
 pub(crate) fn read_le32(data: &[u8], index: usize) -> u32 {
-    let bytes = data.get(index..index + 4).unwrap_or(&[0, 0, 0, 0]);
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<4>()) {
+        u32::from_le_bytes(*bytes)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn read_ne32(data: &[u8], index: usize) -> u32 {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<4>()) {
+        u32::from_ne_bytes(*bytes)
+    } else {
+        0
+    }
 }
 
 pub(crate) fn read_le64(data: &[u8], index: usize) -> u64 {
-    let bytes = data.get(index..index + 8).unwrap_or(&[0; 8]);
-    let mut arr = [0u8; 8];
-    arr.copy_from_slice(bytes);
-    u64::from_le_bytes(arr)
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<8>()) {
+        u64::from_le_bytes(*bytes)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn read_ne64(data: &[u8], index: usize) -> u64 {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<8>()) {
+        u64::from_ne_bytes(*bytes)
+    } else {
+        0
+    }
 }
 
 /// Mirrors C `ZSTD_count` (64-bit fast path then tail). `p_in_limit` is
@@ -42,11 +62,16 @@ pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit:
         let diff = s_val ^ m_val;
         if diff != 0 {
             // На little-endian trailing_zeros() / 8 даёт точное число совпавших байт
-            #[cfg(target_endian = "little")]
-            return matched + (diff.trailing_zeros() as usize / 8);
-
-            #[cfg(target_endian = "big")]
-            return matched + (diff.leading_zeros() as usize / 8);
+            return matched
+                + cfg_select! {
+                    target_endian = "little" => {
+                        diff.trailing_zeros()
+                    }
+                    target_endian = "big" => {
+                        diff.leading_zeros()
+                    }
+                } as usize
+                    / 8;
         }
         matched += 8;
     }
@@ -64,6 +89,23 @@ pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit:
 /// Highest set bit position (C: `ZSTD_highbit32`; 0 for value 0).
 pub(crate) const fn highbit32(val: u32) -> u32 {
     if val == 0 { 0 } else { val.ilog2() }
+}
+
+pub(crate) const REP_START_LEN: u32 = 3;
+
+pub(crate) type RepStartType = [u32; REP_START_LEN as usize];
+/// Mirrors `repStartValue`.
+pub(crate) const REP_START: RepStartType = [1, 4, 8];
+
+pub(crate) const fn offset_to_offbase(offset: u32) -> u32 {
+    offset + REP_START_LEN
+}
+pub(crate) const fn try_offbase_to_offset(offbase: u32) -> Option<u32> {
+    if offbase > REP_START_LEN {
+        Some(offbase - REP_START_LEN)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

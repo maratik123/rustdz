@@ -19,13 +19,14 @@ use super::huffman::{
     write_header,
 };
 use super::params::CParams;
-use super::sequences::RepeatMode as FseRepeatMode;
 use super::sequences::{
     CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML,
-    ML_DEFAULT_LOG, ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM,
+    ML_DEFAULT_LOG, ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, SymbolEncodingType,
     build_table as build_fse_table, count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode,
     ofcode, select_encoding_type,
 };
+use super::sequences::{RepeatMode as FseRepeatMode, resolve_repcode_to_raw_offset, update_rep};
+use crate::common::{REP_START_LEN, RepStartType};
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_BITS, OF_DEFAULT_NORM,
 };
@@ -386,36 +387,6 @@ fn derive_block_splits(
     splits
 }
 
-const fn resolve_repcode_to_raw_offset(rep: &[u32; 3], off_base: u32, ll0: u32) -> u32 {
-    let adjusted_rep_code = off_base - 1 + ll0;
-    if adjusted_rep_code == ZSTD_REP_NUM {
-        rep[0].wrapping_sub(1)
-    } else {
-        rep[adjusted_rep_code as usize]
-    }
-}
-
-const fn update_rep(rep: &mut [u32; 3], off_base: u32, ll0: u32) {
-    if off_base > ZSTD_REP_NUM {
-        rep[2] = rep[1];
-        rep[1] = rep[0];
-        rep[0] = off_base - ZSTD_REP_NUM;
-        return;
-    }
-    let rep_code = off_base - 1 + ll0;
-    if rep_code == 0 {
-        return;
-    }
-    let current_offset = if rep_code == ZSTD_REP_NUM {
-        rep[0].wrapping_sub(1)
-    } else {
-        rep[rep_code as usize]
-    };
-    rep[2] = if rep_code >= 2 { rep[1] } else { rep[2] };
-    rep[1] = rep[0];
-    rep[0] = current_offset;
-}
-
 pub(crate) struct SplitBlockInput<'a> {
     pub(crate) frame: &'a [u8],
     pub(crate) block_start: usize,
@@ -507,25 +478,25 @@ struct PartitionState<'a> {
     out: &'a mut Vec<u8>,
     src_bytes_total: usize,
     partition_start: usize,
-    d_rep: [u32; 3],
-    c_rep: [u32; 3],
+    d_rep: RepStartType,
+    c_rep: RepStartType,
 }
 
 fn resolve_partition_repcodes(
     seqs: &mut [CompressSeq],
-    d_rep: &mut [u32; 3],
-    c_rep: &mut [u32; 3],
+    d_rep: &mut RepStartType,
+    c_rep: &mut RepStartType,
 ) {
     for seq in seqs.iter_mut() {
         let ll0 = u32::from(seq.literals_length == 0);
         let off_base = seq.off_base;
-        if off_base == 0 || off_base > ZSTD_REP_NUM {
+        if off_base == 0 || off_base > REP_START_LEN {
             // plain offset (or invalid); nothing to resolve
         } else {
             let d_raw = resolve_repcode_to_raw_offset(d_rep, off_base, ll0);
             let c_raw = resolve_repcode_to_raw_offset(c_rep, off_base, ll0);
             if d_raw != c_raw {
-                seq.off_base = c_raw + ZSTD_REP_NUM;
+                seq.off_base = c_raw + REP_START_LEN;
             }
         }
         update_rep(d_rep, seq.off_base, ll0);

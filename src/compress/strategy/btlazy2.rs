@@ -15,21 +15,15 @@
 
 use crate::error::Error;
 
-use crate::common::{count_match, highbit32};
+use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
     drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
 };
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::{
-    K_SEARCH_STRENGTH, REP_START_1, REP_START_2, offbase_is_offset, offbase_to_offset,
-};
-
-/// Mirrors C `OFFSET_TO_OFFBASE`: plain offsets are stored as `offset + 3`.
-const fn offset_to_offbase(offset: u32) -> u32 {
-    offset + 3
-}
+use crate::compress::strategy::greedy::K_SEARCH_STRENGTH;
+use crate::compress::strategy::lazy2::OFFSET_BASE_CANDIDATE;
 
 /// Mirrors C `ZSTD_DUBT_UNSORTED_MARK` (for the btlazy2 strategy, the unsorted
 /// mark is encoded as `1`).
@@ -155,13 +149,8 @@ impl BTState<'_> {
         clippy::cast_possible_truncation,
         reason = "block positions are always < 2^17 (128 KiB blocks)"
     )]
-    fn find_best_match(
-        &mut self,
-        ip: usize,
-        iend: usize,
-        mls: u32,
-        mut off_base_found: u32,
-    ) -> (usize, u32) {
+    fn find_best_match(&mut self, ip: usize, iend: usize, mls: u32) -> (usize, u32) {
+        let mut off_base_found = OFFSET_BASE_CANDIDATE;
         let h = hash_ptr(&self.data[ip..], self.hash_log, mls) as usize;
         let mut match_index = self.hash_table[h] as usize;
         let curr = ip; // base is istart; positions are relative
@@ -282,18 +271,12 @@ impl BTState<'_> {
     }
 
     /// Mirrors C `ZSTD_BtFindBestMatch`. If `ip` is in the skipped area, returns 0.
-    fn bt_find_best_match(
-        &mut self,
-        ip: usize,
-        iend: usize,
-        mls: u32,
-        off_base_found: u32,
-    ) -> (usize, u32) {
+    fn bt_find_best_match(&mut self, ip: usize, iend: usize, mls: u32) -> (usize, u32) {
         if ip < self.next_to_update {
-            return (0, off_base_found);
+            return (0, OFFSET_BASE_CANDIDATE);
         }
         self.update_ds(ip, mls);
-        self.find_best_match(ip, iend, mls, off_base_found)
+        self.find_best_match(ip, iend, mls)
     }
 }
 
@@ -305,8 +288,7 @@ struct Lazy2Work<'a> {
     mls: u32,
     anchor: usize,
     ip: usize,
-    offset_1: u32,
-    offset_2: u32,
+    offset: [u32; 2],
     state: BTState<'a>,
     literals: Vec<u8>,
     sequences: Vec<CompressSeq>,
@@ -319,11 +301,9 @@ impl Lazy2Work<'_> {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
         let mut start = self.ip + 1;
 
-        let mut match_length = repcode_first_match(self.data, self.ip, self.offset_1, self.iend);
+        let mut match_length = repcode_first_match(self.data, self.ip, self.offset[0], self.iend);
 
-        let (ml, offbase_found) =
-            self.state
-                .bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
+        let (ml, offbase_found) = self.state.bt_find_best_match(self.ip, self.iend, self.mls);
         if ml > match_length {
             match_length = ml;
             start = self.ip;
@@ -348,7 +328,7 @@ impl Lazy2Work<'_> {
     ) -> (usize, u32, usize) {
         while self.ip < self.ilimit {
             self.ip += 1;
-            let ml_rep = repcode_match_at(self.data, self.ip, self.offset_1, self.iend);
+            let ml_rep = repcode_match_at(self.data, self.ip, self.offset[0], self.iend);
             if ml_rep > 0 {
                 let gain2 = i32::try_from(ml_rep).unwrap_or(i32::MAX) * 3;
                 let gain1 = gain(match_length, 3, offbase, 1);
@@ -358,14 +338,12 @@ impl Lazy2Work<'_> {
                     start = self.ip;
                 }
             }
-            let (ml2, ofb_candidate) =
-                self.state
-                    .bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
+            let (ml2, ofb_candidate) = self.state.bt_find_best_match(self.ip, self.iend, self.mls);
             let gain2 = gain(
                 ml2,
                 4,
                 if ofb_candidate == u32::MAX {
-                    999_999_999
+                    OFFSET_BASE_CANDIDATE
                 } else {
                     ofb_candidate
                 },
@@ -381,7 +359,7 @@ impl Lazy2Work<'_> {
 
             if self.ip < self.ilimit {
                 self.ip += 1;
-                let ml_rep = repcode_match_at(self.data, self.ip, self.offset_1, self.iend);
+                let ml_rep = repcode_match_at(self.data, self.ip, self.offset[0], self.iend);
                 if ml_rep > 0 {
                     let gain2 = i32::try_from(ml_rep).unwrap_or(i32::MAX) * 4;
                     let gain1 = gain(match_length, 4, offbase, 1);
@@ -392,13 +370,12 @@ impl Lazy2Work<'_> {
                     }
                 }
                 let (ml2, ofb_candidate) =
-                    self.state
-                        .bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
+                    self.state.bt_find_best_match(self.ip, self.iend, self.mls);
                 let gain2 = gain(
                     ml2,
                     4,
                     if ofb_candidate == u32::MAX {
-                        999_999_999
+                        OFFSET_BASE_CANDIDATE
                     } else {
                         ofb_candidate
                     },
@@ -428,8 +405,8 @@ impl Lazy2Work<'_> {
         offbase: u32,
         mut start: usize,
     ) -> Result<(), Error> {
-        if offbase_is_offset(offbase) {
-            let offset = offbase_to_offset(offbase) as usize;
+        if let Some(offset) = try_offbase_to_offset(offbase) {
+            let offset = offset as usize;
             while start > self.anchor
                 && start > offset
                 && self.data[start - 1] == self.data[start - offset - 1]
@@ -437,8 +414,7 @@ impl Lazy2Work<'_> {
                 start -= 1;
                 match_length += 1;
             }
-            self.offset_2 = self.offset_1;
-            self.offset_1 = offset as u32;
+            self.offset[1] = std::mem::replace(&mut self.offset[0], offset as u32);
         }
 
         let new_anchor = emit_sequence(
@@ -458,8 +434,7 @@ impl Lazy2Work<'_> {
             self.ilimit,
             self.iend,
             self.ip,
-            &mut self.offset_1,
-            &mut self.offset_2,
+            &mut self.offset,
             &mut self.sequences,
         )?;
         self.anchor = self.ip;
@@ -493,13 +468,9 @@ pub(crate) fn btlazy2_sequences(
     let iend = total;
     let ilimit = iend.saturating_sub(8);
     let anchor_start = 0usize;
-    let mut offset_1 = REP_START_1;
-    let mut offset_2 = REP_START_2;
 
     let ip = 1usize; // dictAndPrefixLength == 0
-    let (new_offset_1, new_offset_2) = initial_repcode_fixup(window_size, offset_1, offset_2, ip);
-    offset_1 = new_offset_1;
-    offset_2 = new_offset_2;
+    let offset = initial_repcode_fixup(window_size, ip);
 
     let state = BTState {
         data,
@@ -519,8 +490,7 @@ pub(crate) fn btlazy2_sequences(
         mls,
         anchor: anchor_start,
         ip,
-        offset_1,
-        offset_2,
+        offset,
         state,
         literals: Vec::new(),
         sequences: Vec::new(),

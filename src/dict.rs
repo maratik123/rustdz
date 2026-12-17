@@ -483,7 +483,7 @@ pub fn from_continuous(
 
 // --- Dictionary content + assembly (Phase 4.1.3.3) ---
 
-use crate::common::highbit32;
+use crate::common::{REP_START, highbit32};
 use crate::compress::hash_table::hash_ptr;
 use xxhash_rust::xxh64::xxh64;
 
@@ -1344,7 +1344,7 @@ fn write_entropy_tables(
     bytes.extend_from_slice(&ll_bytes);
 
     // --- Rep offsets: 12-byte repStartValue (C: repStartValue[0,1,2] = 1,4,8) ---
-    for v in REP_START_VALUE {
+    for v in REP_START {
         bytes.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -1364,9 +1364,6 @@ const fn zdict_flat_lit() -> [u32; 256] {
     count_lit[254] = 1;
     count_lit
 }
-
-// C `repStartValue` — written to the dict regardless of bestRepOffset.
-const REP_START_VALUE: [u32; 3] = [1, 4, 8];
 
 #[cfg(test)]
 mod entropy_tables_tests {

@@ -8,7 +8,7 @@
 //! chain table. It returns sequences carrying the raw C `offBase` values
 //! (1..3 for repcodes, `offset + 3` for plain offsets).
 
-use crate::common::{count_match, read_le32, read_le64};
+use crate::common::{REP_START, REP_START_LEN, RepStartType, count_match, read_ne32, read_ne64};
 use crate::error::Error;
 
 use crate::compress::block::{EncodeBodyCtx, encode_compressed_body};
@@ -33,19 +33,16 @@ fn hash_small(data: &[u8], index: usize, hlog: u32, mls: u32) -> usize {
 pub(crate) struct DoubleFastShared {
     hash_long: Vec<u32>,
     hash_small: Vec<u32>,
-    offset_1: u32,
-    offset_2: u32,
-    offset_3: u32,
-    offset_saved1: u32,
-    offset_saved2: u32,
+    offset: RepStartType,
+    offset_saved: [u32; 2],
     initialized: bool,
 }
 
 impl DoubleFastShared {
     /// The rep history handed to the next block (raw offsets as stored by the matcher).
     #[cfg(test)]
-    pub(crate) const fn rep_history(&self) -> (u32, u32) {
-        (self.offset_1, self.offset_2)
+    pub(crate) const fn rep_history(&self) -> [u32; 2] {
+        [self.offset[0], self.offset[1]]
     }
 }
 
@@ -54,11 +51,8 @@ impl DoubleFastShared {
         Self {
             hash_long: vec![0u32; 1usize << hlog_long],
             hash_small: vec![0u32; 1usize << hlog_small],
-            offset_1: 1, // repStartValue[0]
-            offset_2: 4, // repStartValue[1]
-            offset_3: 8, // repStartValue[2]
-            offset_saved1: 0,
-            offset_saved2: 0,
+            offset: REP_START,
+            offset_saved: [0, 0],
             initialized: false,
         }
     }
@@ -82,10 +76,8 @@ struct DoubleFastState<'a> {
     hash_long: &'a mut Vec<u32>,
     hash_small: &'a mut Vec<u32>,
     anchor: usize,
-    offset_1: u32,
-    offset_2: u32,
-    offset_saved1: u32,
-    offset_saved2: u32,
+    offset: [u32; 2],
+    offset_saved: [u32; 2],
     hlog_long: u32,
     hlog_small: u32,
     mls: u32,
@@ -141,16 +133,16 @@ impl DoubleFastState<'_> {
         }
         // Immediate repcode drain
         while ip <= self.ilimit
-            && self.offset_2 > 0
-            && read_le32(self.data, ip) == read_le32(self.data, ip - self.offset_2 as usize)
+            && self.offset[1] > 0
+            && read_ne32(self.data, ip) == read_ne32(self.data, ip - self.offset[1] as usize)
         {
             let r_length = count_match(
                 self.data,
                 ip + 4,
-                ip + 4 - self.offset_2 as usize,
+                ip + 4 - self.offset[1] as usize,
                 self.iend,
             ) + 4;
-            std::mem::swap(&mut self.offset_2, &mut self.offset_1);
+            self.offset.swap(1, 0);
             self.hash_small[hash_small(self.data, ip, self.hlog_small, self.mls)] =
                 u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             self.hash_long[hash_long(self.data, ip, self.hlog_long)] =
@@ -175,13 +167,13 @@ impl DoubleFastState<'_> {
         ip: &mut usize,
         curr: usize,
     ) -> Result<bool, Error> {
-        if self.offset_1 > 0
-            && read_le32(data, *ip + 1 - self.offset_1 as usize) == read_le32(data, *ip + 1)
+        if self.offset[0] > 0
+            && read_ne32(data, *ip + 1 - self.offset[0] as usize) == read_ne32(data, *ip + 1)
         {
             let m_length = count_match(
                 data,
                 *ip + 1 + 4,
-                *ip + 1 + 4 - self.offset_1 as usize,
+                *ip + 1 + 4 - self.offset[0] as usize,
                 self.iend,
             ) + 4;
             *ip += 1;
@@ -202,7 +194,7 @@ impl DoubleFastState<'_> {
         long_idx0: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if long_idx0 > ctx.prefix_start && read_le64(data, long_idx0) == read_le64(data, *ctx.ip) {
+        if long_idx0 > ctx.prefix_start && read_ne64(data, long_idx0) == read_ne64(data, *ctx.ip) {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let mut match_pos = long_idx0;
@@ -223,8 +215,7 @@ impl DoubleFastState<'_> {
                 offset.saturating_add(3),
                 m_length,
             )?; // OFFSET_TO_OFFBASE
-            self.offset_2 = self.offset_1;
-            self.offset_1 = offset;
+            self.offset[1] = std::mem::replace(&mut self.offset[0], offset);
             if ctx.step < 4 {
                 self.hash_long[ctx.hl1] =
                     u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
@@ -246,7 +237,7 @@ impl DoubleFastState<'_> {
         idx_l1: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if small_idx0 > ctx.prefix_start && read_le32(data, small_idx0) == read_le32(data, *ctx.ip)
+        if small_idx0 > ctx.prefix_start && read_ne32(data, small_idx0) == read_ne32(data, *ctx.ip)
         {
             let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
             let mut offset =
@@ -255,7 +246,7 @@ impl DoubleFastState<'_> {
             let mut ip_e = *ctx.ip;
             let ip1 = ctx.ip1;
 
-            if idx_l1 > ctx.prefix_start && read_le64(data, idx_l1) == read_le64(data, ip1) {
+            if idx_l1 > ctx.prefix_start && read_ne64(data, idx_l1) == read_ne64(data, ip1) {
                 let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
                 if l1_len > m_length {
                     ip_e = ip1;
@@ -282,8 +273,7 @@ impl DoubleFastState<'_> {
                 offset.saturating_add(3),
                 m_length,
             )?;
-            self.offset_2 = self.offset_1;
-            self.offset_1 = offset;
+            self.offset[1] = std::mem::replace(&mut self.offset[0], offset);
             if ctx.step < 4 {
                 self.hash_long[ctx.hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
             }
@@ -314,9 +304,7 @@ fn init_job_state(
         return Ok(());
     }
     if prefix_len > 0 {
-        shared.offset_1 = 0;
-        shared.offset_2 = 0;
-        shared.offset_3 = 0;
+        shared.offset = [0; REP_START_LEN as usize];
         // Seed the hash tables with prefix positions (C fill loop,
         // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
         // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
@@ -336,25 +324,18 @@ fn init_job_state(
 
 /// C `_cleanup` rotation on offsets (saved offsets move forward).
 const fn cleanup_offsets(state: &mut DoubleFastState<'_>) {
-    state.offset_saved2 = if state.offset_saved1 != 0 && state.offset_1 != 0 {
-        state.offset_saved1
+    state.offset_saved[1] = if state.offset_saved[0] != 0 && state.offset[0] != 0 {
+        state.offset_saved[0]
     } else {
-        state.offset_saved2
+        state.offset_saved[1]
     };
 }
 
 /// Mutable access to the retained history fields of a `DoubleFastShared` —
 /// disjoint from the hash tables held by the matcher state.
-#[expect(
-    clippy::struct_field_names,
-    reason = "mirrors the shared rep-history field naming"
-)]
 struct SharedUpdates<'a> {
-    offset_1: &'a mut u32,
-    offset_2: &'a mut u32,
-    offset_3: &'a mut u32,
-    offset_saved1: &'a mut u32,
-    offset_saved2: &'a mut u32,
+    offset: &'a mut RepStartType,
+    offset_saved: &'a mut [u32; 2],
 }
 
 /// Block-encoding context for finishing a block: the byte range/params plus
@@ -385,7 +366,7 @@ fn finish_block(
     // replaces invalid repcodes in the seqStore with the compression-resolved
     // plain offsets, and yields the decode-simulated rep history (dRep) the
     // decoder would reconstruct from the emitted seqs.
-    let initial_rep = [*history.offset_1, *history.offset_2, *history.offset_3];
+    let initial_rep = *history.offset;
     let d_rep = resolve_off_codes(ctx.sequences, initial_rep);
     // Only a compressed block mutates the retained history (C:
     // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
@@ -406,8 +387,8 @@ fn finish_block(
     )
     .is_ok();
     if compressed {
-        *history.offset_1 = d_rep[0];
-        *history.offset_2 = d_rep[1];
+        history.offset[0] = d_rep[0];
+        history.offset[1] = d_rep[1];
         // rep[2] is never carried forward: C's single-block path never calls
         // `resolveOffCodes` and `_cleanup` never writes rep[2] (rep[0..1] only),
         // so the inherited rep[2] (repStartValue[2] = 8) is carried unchanged.
@@ -420,8 +401,7 @@ fn finish_block(
     // see the 3.4.5 decode-history design); offsetSaved1/2 are block-local and
     // never leaked into the next block, matching C's fresh per-block init.
     cleanup_offsets(state);
-    *history.offset_saved1 = state.offset_saved1;
-    *history.offset_saved2 = state.offset_saved2;
+    *history.offset_saved = state.offset_saved;
 }
 
 /// Clamps rep offsets beyond the window (C init); saves the overflow into saved1/2.
@@ -432,13 +412,11 @@ fn clamp_rep_offsets(
 ) -> Result<(), Error> {
     let window_low = ip.saturating_sub(window_size);
     let max_rep = ip - window_low;
-    if state.offset_2 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-        state.offset_saved2 = state.offset_2;
-        state.offset_2 = 0;
+    if state.offset[1] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+        state.offset_saved[1] = std::mem::replace(&mut state.offset[1], 0);
     }
-    if state.offset_1 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-        state.offset_saved1 = state.offset_1;
-        state.offset_1 = 0;
+    if state.offset[0] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+        state.offset_saved[0] = std::mem::replace(&mut state.offset[0], 0);
     }
     Ok(())
 }
@@ -559,10 +537,8 @@ pub(crate) fn double_fast_sequences(
         hash_long: &mut shared.hash_long,
         hash_small: &mut shared.hash_small,
         anchor: block_start,
-        offset_1: shared.offset_1,
-        offset_2: shared.offset_2,
-        offset_saved1: 0,
-        offset_saved2: 0,
+        offset: [shared.offset[0], shared.offset[1]],
+        offset_saved: [0, 0],
         hlog_long,
         hlog_small,
         mls,
@@ -589,11 +565,8 @@ pub(crate) fn double_fast_sequences(
     )?;
 
     let mut history = SharedUpdates {
-        offset_1: &mut shared.offset_1,
-        offset_2: &mut shared.offset_2,
-        offset_3: &mut shared.offset_3,
-        offset_saved1: &mut shared.offset_saved1,
-        offset_saved2: &mut shared.offset_saved2,
+        offset: &mut shared.offset,
+        offset_saved: &mut shared.offset_saved,
     };
     finish_block(
         &mut state,
@@ -615,6 +588,7 @@ pub(crate) fn double_fast_sequences(
 
 #[cfg(test)]
 mod tests {
+    use crate::common::{REP_START, REP_START_LEN, RepStartType};
     use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
     use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
@@ -637,12 +611,11 @@ mod tests {
     /// Block: single block starting at 0.
     fn clamped_shared(
         params: &crate::compress::params::CParams,
-        offset1: u32,
-        offset2: u32,
+        offset: [u32; 2],
     ) -> super::DoubleFastShared {
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
-        shared.offset_1 = offset1;
-        shared.offset_2 = offset2;
+        shared.offset[0] = offset[0];
+        shared.offset[1] = offset[1];
         shared
     }
 
@@ -653,7 +626,7 @@ mod tests {
         let n = 8192usize;
         let data = repeat_data(n);
         let params = params_for_level_with_window(3, n, 13).unwrap();
-        let mut shared = clamped_shared(&params, 5000, 3000);
+        let mut shared = clamped_shared(&params, [5000, 3000]);
         let _ = super::double_fast_sequences(
             &data,
             0,
@@ -666,9 +639,9 @@ mod tests {
         .unwrap();
         // After _cleanup rotation: saved1 (5000) must have been rotated into
         // saved2, replacing the clamped offset_2 (3000).
-        assert_eq!(shared.offset_saved1, 5000, "saved offset_1 must survive");
+        assert_eq!(shared.offset_saved[0], 5000, "saved offset_1 must survive");
         assert_eq!(
-            shared.offset_saved2, 5000,
+            shared.offset_saved[1], 5000,
             "offsetSaved2 must be rotated from offsetSaved1 when offset_1 became valid (C _cleanup)"
         );
     }
@@ -682,7 +655,7 @@ mod tests {
         let params = params_for_level_with_window(3, n, 13).unwrap();
         // Block 1: clamped offset_1, no sequences emitted (no matches at pos 0
         // because the block starts at 0 and max_rep is 1).
-        let mut shared = clamped_shared(&params, 5000, 3000);
+        let mut shared = clamped_shared(&params, [5000, 3000]);
         // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
         // finds a match (this block is raw-fallback-safe: we don't care about compression).
         let _ = super::double_fast_sequences(
@@ -696,13 +669,13 @@ mod tests {
         )
         .unwrap();
         assert!(
-            shared.offset_saved1 > 0,
+            shared.offset_saved[0] > 0,
             "block 1 must have saved its clamped offset_1 (test scenario invalid)"
         );
         // Block 2: genuine continuation (block_start=4096) with offsets 0 at init —
         // no clamp, no matches from the next 4096 bytes.
-        shared.offset_1 = 0;
-        shared.offset_2 = 0;
+        shared.offset[0] = 0;
+        shared.offset[1] = 0;
         let mut block2_shared = shared;
         let _ = super::double_fast_sequences(
             &data,
@@ -715,7 +688,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            block2_shared.offset_saved1, 0,
+            block2_shared.offset_saved[0], 0,
             "previous block\'s saved offset must not leak into block 2's init"
         );
     }
@@ -725,38 +698,29 @@ mod tests {
     /// decode-simulated rep history the decoder would reconstruct at the end
     /// of the block. This is what `ZSTD_seqStore_resolveOffCodes` does
     /// before handing the history to the next block.
-    fn simulate_decode_history(
-        sequences: &[CompressSeq],
-        p0: u32,
-        p1: u32,
-        p2: u32,
-    ) -> (u32, u32, u32) {
-        let (mut r0, mut r1, mut r2) = (p0, p1, p2);
+    fn simulate_decode_history(sequences: &[CompressSeq], p: &mut RepStartType) {
         for seq in sequences {
             let ll0 = u32::from(seq.literals_length == 0);
             let off_base = seq.off_base;
             if off_base >= 4 {
-                r2 = r1;
-                r1 = r0;
-                r0 = off_base - 3;
+                p[2] = p[1];
+                p[1] = p[0];
+                p[0] = off_base - 3;
             } else {
                 let rep_code = off_base - 1 + ll0;
-                if rep_code == 0 {
-                    continue; // nothing to do
-                }
-                let current_offset = if rep_code == 3 {
-                    r0.wrapping_sub(1)
-                } else if rep_code == 1 {
-                    r1
-                } else {
-                    r2 // rep_code == 2
+                let current_offset = match rep_code {
+                    0 => {
+                        continue;
+                    }
+                    REP_START_LEN => p[0].wrapping_sub(1),
+                    1 => p[1],
+                    _ => p[2],
                 };
-                r2 = if rep_code >= 2 { r1 } else { r2 };
-                r1 = r0;
-                r0 = current_offset;
+                p[2] = if rep_code >= 2 { p[1] } else { p[2] };
+                p[1] = p[0];
+                p[0] = current_offset;
             }
         }
-        (r0, r1, r2)
     }
 
     /// Computes `(savings_delta, compressed)` for a block, mirroring the real frame flow:
@@ -804,7 +768,7 @@ mod tests {
     /// Returns `None` when no block in the scenario falls back to raw. Since the
     /// RLE-literals fix, the 2 MiB/level-3 fixture no longer reaches a
     /// raw-fallback block (blocks 6/10/12 now compress normally).
-    type RawFallbackBlock = (usize, Vec<CompressSeq>, (u32, u32), (u32, u32));
+    type RawFallbackBlock = (usize, Vec<CompressSeq>, [u32; 2], [u32; 2]);
 
     fn first_raw_fallback_block() -> Option<RawFallbackBlock> {
         let n = 2 * 1024 * 1024usize;
@@ -813,7 +777,7 @@ mod tests {
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
-        let mut rep_dec = (1u32, 4u32, 8u32);
+        let mut rep_dec = REP_START;
         let mut savings = 0isize;
         let mut block_index = 0usize;
         let mut base = 0usize;
@@ -843,17 +807,10 @@ mod tests {
             });
             savings += savings_delta;
             if compressed {
-                let (sim_p0, sim_p1, sim_p2) =
-                    simulate_decode_history(&sequences, rep_dec.0, rep_dec.1, rep_dec.2);
-                rep_dec = (sim_p0, sim_p1, sim_p2);
+                simulate_decode_history(&sequences, &mut rep_dec);
             } else {
-                let (shared_p0, shared_p1) = shared.rep_history();
-                return Some((
-                    block_index,
-                    sequences,
-                    (shared_p0, shared_p1),
-                    (rep_dec.0, rep_dec.1),
-                ));
+                let shared_p = shared.rep_history();
+                return Some((block_index, sequences, shared_p, [rep_dec[0], rep_dec[1]]));
             }
             base = block_end;
             block_index += 1;
@@ -882,13 +839,8 @@ mod tests {
             "fallback block {block_index} must contain REPCODE1 sequences (fixture invalid)"
         );
         assert_eq!(
-            (shared.0, shared.1),
-            (decode_sim.0, decode_sim.1),
-            "block {block_index}: raw matcher intent=(offset_1={}, offset_2={}) vs decode-sim=({},{})",
-            shared.0,
-            shared.1,
-            decode_sim.0,
-            decode_sim.1
+            shared, decode_sim,
+            "block {block_index}: raw matcher intent=(offset={shared:?}) vs decode-sim={decode_sim:?}",
         );
     }
 
@@ -909,7 +861,7 @@ mod tests {
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
-        let mut rep_dec = (1u32, 4u32, 8u32);
+        let mut rep_dec = REP_START;
         let mut savings = 0isize;
         let mut mismatches = Vec::new();
         let mut block_index = 0usize;
@@ -943,21 +895,19 @@ mod tests {
             let repcode_count = sequences.iter().filter(|s| s.off_base < 4).count();
             let plain_count = sequences.len() - repcode_count;
             if compressed {
-                let (sim_p0, sim_p1, sim_p2) =
-                    simulate_decode_history(&sequences, rep_dec.0, rep_dec.1, rep_dec.2);
-                let (shared_p0, shared_p1) = shared.rep_history();
-                if shared_p0 != sim_p0 || shared_p1 != sim_p1 {
-                    mismatches.push((block_index, shared_p0, shared_p1, sim_p0, sim_p1));
+                simulate_decode_history(&sequences, &mut rep_dec);
+                let shared_p = shared.rep_history();
+                if shared_p != [rep_dec[0], rep_dec[1]] {
+                    mismatches.push((block_index, shared_p, [rep_dec[0], rep_dec[1]]));
                 }
-                rep_dec = (sim_p0, sim_p1, sim_p2);
             } else {
                 // Raw fallback: the decoder never decodes this block, so the
                 // decode-simulated history is unchanged — while the matcher still
                 // advanced the shared history with this block's sequences (a
                 // REPCODE1 emission included).
-                let (shared_p0, shared_p1) = shared.rep_history();
-                if shared_p0 != rep_dec.0 || shared_p1 != rep_dec.1 {
-                    mismatches.push((block_index, shared_p0, shared_p1, rep_dec.0, rep_dec.1));
+                let shared_p = shared.rep_history();
+                if shared_p != [rep_dec[0], rep_dec[1]] {
+                    mismatches.push((block_index, shared_p, [rep_dec[0], rep_dec[1]]));
                 }
                 if repcode_count > 0 {
                     raw_fallback_repcodes.push((block_index, repcode_count, plain_count));
@@ -968,9 +918,7 @@ mod tests {
         }
         let detail = mismatches
             .iter()
-            .map(|(i, s0, s1, d0, d1)| {
-                format!("block {i}: raw shared=({s0},{s1}) vs decode-sim=({d0},{d1})")
-            })
+            .map(|(i, s, d)| format!("block {i}: raw shared={s:?} vs decode-sim={d:?})"))
             .collect::<Vec<_>>()
             .join("; ");
         let fallback_detail = raw_fallback_repcodes
@@ -1031,9 +979,9 @@ mod tests {
             )
             .is_ok();
             assert_eq!(
-                shared.offset_3, 8,
+                shared.offset[2], 8,
                 "block {block_index} (compressed={compressed}): rep[2] must stay the inherited 8, got {}",
-                shared.offset_3
+                shared.offset[2]
             );
             let savings_delta = if compressed {
                 block_size.cast_signed() - (body.len().cast_signed() + 3)

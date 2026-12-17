@@ -473,10 +473,6 @@ impl OptLdm {
     }
 }
 
-const fn offset_to_offbase(offset: u32) -> u32 {
-    offset + crate::compress::strategy::greedy::REP_NUM
-}
-
 /// Mirrors C `ZSTD_optLdm_skipRawSeqStoreBytes`.
 pub(crate) fn opt_ldm_skip_raw_seq_store_bytes(store: &mut RawSeqStore, nb_bytes: usize) {
     let mut curr_pos = (store.pos_in_sequence + nb_bytes) as u32;
@@ -600,7 +596,7 @@ pub(crate) fn opt_ldm_process_match_candidate(
 }
 
 use super::params::CParams;
-use crate::common::count_match;
+use crate::common::{count_match, offset_to_offbase};
 use crate::compress::strategy::btopt_price::Match;
 use crate::error::Error;
 use crate::parameters::Strategy;

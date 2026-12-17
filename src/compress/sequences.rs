@@ -5,7 +5,7 @@
 //! `ZSTD_buildCTable` / `ZSTD_encodeSequences_body` (`MEM_64bits`, no
 //! long-offset splits).
 
-use crate::common::highbit32;
+use crate::common::{REP_START_LEN, RepStartType, highbit32};
 use crate::compress::fse::{
     BitCStream, CState, CTable, bit_cost, build_c_table, encode_symbol, flush_c_state,
     init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table,
@@ -17,7 +17,6 @@ use crate::decompress::sequences::{
 use crate::error::Error;
 use crate::parameters::Strategy;
 
-pub(crate) const ZSTD_REP_NUM: u32 = 3;
 pub(crate) const MINMATCH: u32 = 3;
 pub(crate) const LL_FSE_LOG: u32 = 9;
 pub(crate) const ML_FSE_LOG: u32 = 9;
@@ -69,7 +68,7 @@ impl CompressSeq {
             return Err(Error::InvalidBlock);
         }
         let off_base = offset
-            .checked_add(ZSTD_REP_NUM)
+            .checked_add(REP_START_LEN)
             .ok_or(Error::InvalidBlock)?;
         Ok(Self {
             literals_length: literals,
@@ -746,23 +745,20 @@ pub(crate) fn encode_sequences_section(
 // `ZSTD_resolveRepcodeToRawOffset` (`zstd_compress.c`).
 // ---------------------------------------------------------------------------
 
-/// Repcode history (mirrors C `Repcodes_t`). Initialized from the previous block's history.
-pub(crate) type RepHistory = [u32; 3];
-
 /// Mirrors C `ZSTD_updateRep`.
-const fn update_rep(rep: &mut RepHistory, off_base: u32, ll0: u32) {
-    if off_base > ZSTD_REP_NUM {
+pub(crate) const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) {
+    if off_base > REP_START_LEN {
         // plain offset (OFFBASE_IS_OFFSET)
         rep[2] = rep[1];
         rep[1] = rep[0];
-        rep[0] = off_base - ZSTD_REP_NUM;
+        rep[0] = off_base - REP_START_LEN;
         return;
     }
     let rep_code = off_base - 1 + ll0;
     if rep_code == 0 {
         return; // nothing to do
     }
-    let current_offset = if rep_code == ZSTD_REP_NUM {
+    let current_offset = if rep_code == REP_START_LEN {
         rep[0].wrapping_sub(1)
     } else {
         rep[rep_code as usize]
@@ -773,9 +769,13 @@ const fn update_rep(rep: &mut RepHistory, off_base: u32, ll0: u32) {
 }
 
 /// Mirrors C `ZSTD_resolveRepcodeToRawOffset`.
-const fn resolve_repcode_to_raw_offset(rep: &RepHistory, off_base: u32, ll0: u32) -> u32 {
+pub(crate) const fn resolve_repcode_to_raw_offset(
+    rep: &RepStartType,
+    off_base: u32,
+    ll0: u32,
+) -> u32 {
     let adjusted_rep_code = off_base - 1 + ll0;
-    if adjusted_rep_code == ZSTD_REP_NUM {
+    if adjusted_rep_code == REP_START_LEN {
         // rep[0] - 1 (only valid when ll0)
         rep[0].wrapping_sub(1)
     } else {
@@ -789,17 +789,20 @@ const fn resolve_repcode_to_raw_offset(rep: &RepHistory, off_base: u32, ll0: u32
 /// `OFFSET_TO_OFFBASE(cRawOffset)`. Updates the two simulated histories as in C
 /// (decode history uses the replacement value, compression history the original).
 /// Returns the decode-simulated history (dRep) after the block.
-pub(crate) fn resolve_off_codes(sequences: &mut [CompressSeq], initial: RepHistory) -> RepHistory {
+pub(crate) fn resolve_off_codes(
+    sequences: &mut [CompressSeq],
+    initial: RepStartType,
+) -> RepStartType {
     let mut d_rep = initial;
     let mut c_rep = initial;
     for seq in sequences.iter_mut() {
         let ll0 = u32::from(seq.literals_length == 0);
         let off_base = seq.off_base;
-        if off_base < ZSTD_REP_NUM + 1 {
+        if off_base < REP_START_LEN + 1 {
             let d_raw = resolve_repcode_to_raw_offset(&d_rep, off_base, ll0);
             let c_raw = resolve_repcode_to_raw_offset(&c_rep, off_base, ll0);
             if d_raw != c_raw {
-                seq.off_base = c_raw.saturating_add(ZSTD_REP_NUM);
+                seq.off_base = c_raw.saturating_add(REP_START_LEN);
             }
         }
         update_rep(&mut d_rep, seq.off_base, ll0);

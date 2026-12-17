@@ -25,7 +25,7 @@
     reason = "block positions and lengths are < 2^24 (128 KiB blocks)"
 )]
 
-use crate::common::highbit32;
+use crate::common::{REP_START, RepStartType, highbit32};
 use crate::decompress::sequences::{LL_BITS, ML_BITS};
 
 use crate::compress::sequences::{llcode, mlcode};
@@ -46,9 +46,6 @@ const MINMATCH: u32 = 3;
 const BITCOST_MULTIPLIER: u32 = 1 << 8;
 const ZSTD_MAX_PRICE: i32 = 1 << 30;
 const PREDEF_THRESHOLD: usize = 8;
-
-/// Mirrors `repStartValue`.
-pub(crate) const REP_START: [u32; 3] = [1, 4, 8];
 
 /// Mirrors `ZSTD_bitWeight` (opt == 0 -> approximate bit accuracy).
 const fn bit_weight(stat: u32) -> u32 {
@@ -366,7 +363,7 @@ pub(crate) struct Stretch {
     pub off: u32,
     pub mlen: u32,
     pub litlen: u32,
-    pub rep: [u32; 3],
+    pub rep: RepStartType,
 }
 
 /// Mirrors `optStatePtr->priceTable` (`ZSTD_OPT_SIZE` entries; index = position
@@ -410,7 +407,7 @@ impl PriceTable {
         state: &OptPriceState,
         opt_level: i32,
         min_match: u32,
-        rep: [u32; 3],
+        rep: RepStartType,
     ) {
         let s = &mut self.stretches[0];
         s.mlen = 0;

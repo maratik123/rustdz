@@ -1283,7 +1283,7 @@ impl<W: Write> Write for Encoder<'_, W> {
         }
         #[cfg(feature = "parallel")]
         {
-            return self.flush_parallel();
+            self.flush_parallel()
         }
         #[cfg(not(feature = "parallel"))]
         {

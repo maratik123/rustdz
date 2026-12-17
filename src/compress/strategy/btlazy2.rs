@@ -293,85 +293,67 @@ impl BTState<'_> {
     }
 }
 
-/// `BtLazy2` matchfinder: ported `ZSTD_compressBlock_btlazy2`.
-/// Returns `(literals, sequences)` mirroring the greedy port contract.
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C reference structure one-to-one"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "offsets and block positions are < 2^24"
-)]
-pub(crate) fn btlazy2_sequences(
-    data: &[u8],
-    params: &CParams,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let total = data.len();
-    let mls = params.min_match.clamp(4, 6);
-    let window_size = 1usize << params.window_log;
-    let iend = total;
-    let ilimit = iend.saturating_sub(8);
-    let anchor_start = 0usize;
-    let mut anchor = anchor_start;
-    let mut offset_1 = REP_START_1;
-    let mut offset_2 = REP_START_2;
+/// Mutable working state for the lazy2 loop.
+struct Lazy2Work<'a> {
+    data: &'a [u8],
+    iend: usize,
+    ilimit: usize,
+    mls: u32,
+    anchor: usize,
+    ip: usize,
+    offset_1: u32,
+    offset_2: u32,
+    state: BTState<'a>,
+    literals: Vec<u8>,
+    sequences: Vec<CompressSeq>,
+}
 
-    let mut ip = 1usize; // dictAndPrefixLength == 0
-    let (new_offset_1, new_offset_2) = initial_repcode_fixup(window_size, offset_1, offset_2, ip);
-    offset_1 = new_offset_1;
-    offset_2 = new_offset_2;
-
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
-    let mut state = BTState {
-        data,
-        hash_log: params.hash_log,
-        chain_log: params.chain_log,
-        window_log: params.window_log,
-        search_log: params.search_log,
-        hash_table: vec![0u32; 1usize << params.hash_log],
-        chain_table: vec![0u32; 1usize << params.chain_log],
-        next_to_update: 0,
-    };
-
-    while ip < ilimit {
+impl Lazy2Work<'_> {
+    /// First search (depth 0); returns `Some((match_length, offbase, start))`
+    /// or `None` when the position should be skipped (`ip += step; continue`).
+    fn first_match(&mut self) -> Option<(usize, u32, usize)> {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
-        let mut start = ip + 1;
+        let mut start = self.ip + 1;
 
-        // repcode check (noDict). depth!=0: does NOT store immediately.
-        let mut match_length = repcode_first_match(data, ip, offset_1, iend);
+        let mut match_length = repcode_first_match(self.data, self.ip, self.offset_1, self.iend);
 
-        // first search (depth 0)
-        let (ml, offbase_found) = state.bt_find_best_match(ip, iend, mls, 999_999_999);
+        let (ml, offbase_found) =
+            self.state.bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
         if ml > match_length {
             match_length = ml;
-            start = ip;
+            start = self.ip;
             offbase = offbase_found;
         }
 
         if match_length < 4 {
-            let step = ((ip - anchor) >> K_SEARCH_STRENGTH) + 1;
-            ip += step;
-            continue;
+            let step = ((self.ip - self.anchor) >> K_SEARCH_STRENGTH) + 1;
+            self.ip += step;
+            return None;
         }
+        Some((match_length, offbase, start))
+    }
 
-        // depth>=1 lazy loop
-        while ip < ilimit {
-            ip += 1;
-            // repcode search at ip
-            let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+    /// Depth >= 1 lazy loop: repeatedly tries repcode and search candidates.
+    /// Returns final `(match_length, offbase, start)`.
+    fn lazy_loop(
+        &mut self,
+        mut match_length: usize,
+        mut offbase: u32,
+        mut start: usize,
+    ) -> (usize, u32, usize) {
+        while self.ip < self.ilimit {
+            self.ip += 1;
+            let ml_rep = repcode_match_at(self.data, self.ip, self.offset_1, self.iend);
             if ml_rep > 0 {
                 let gain2 = i32::try_from(ml_rep).unwrap_or(i32::MAX) * 3;
                 let gain1 = gain(match_length, 3, offbase, 1);
                 if ml_rep >= 4 && gain2 > gain1 {
                     match_length = ml_rep;
                     offbase = 1;
-                    start = ip;
+                    start = self.ip;
                 }
             }
-            // search at ip
-            let (ml2, ofb_candidate) = state.bt_find_best_match(ip, iend, mls, 999_999_999);
+            let (ml2, ofb_candidate) = self.state.bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
             let gain2 = gain(
                 ml2,
                 4,
@@ -386,24 +368,23 @@ pub(crate) fn btlazy2_sequences(
             if ml2 >= 4 && gain2 > gain1 {
                 match_length = ml2;
                 offbase = ofb_candidate;
-                start = ip;
+                start = self.ip;
                 continue;
             }
 
-            // depth==2: one extra step
-            if ip < ilimit {
-                ip += 1;
-                let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+            if self.ip < self.ilimit {
+                self.ip += 1;
+                let ml_rep = repcode_match_at(self.data, self.ip, self.offset_1, self.iend);
                 if ml_rep > 0 {
                     let gain2 = i32::try_from(ml_rep).unwrap_or(i32::MAX) * 4;
                     let gain1 = gain(match_length, 4, offbase, 1);
                     if ml_rep >= 4 && gain2 > gain1 {
                         match_length = ml_rep;
                         offbase = 1;
-                        start = ip;
+                        start = self.ip;
                     }
                 }
-                let (ml2, ofb_candidate) = state.bt_find_best_match(ip, iend, mls, 999_999_999);
+                let (ml2, ofb_candidate) = self.state.bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
                 let gain2 = gain(
                     ml2,
                     4,
@@ -418,51 +399,119 @@ pub(crate) fn btlazy2_sequences(
                 if ml2 >= 4 && gain2 > gain1 {
                     match_length = ml2;
                     offbase = ofb_candidate;
-                    start = ip;
+                    start = self.ip;
                     continue;
                 }
             }
             break;
         }
+        (match_length, offbase, start)
+    }
 
-        // catch up (offset-based only)
+    /// Catch up the match start, store the sequence, drain repcodes.
+    #[expect(clippy::cast_possible_truncation, reason = "offsets and block positions are < 2^24")]
+    fn finish_stretch(
+        &mut self,
+        mut match_length: usize,
+        offbase: u32,
+        mut start: usize,
+    ) -> Result<(), Error> {
         if offbase_is_offset(offbase) {
             let offset = offbase_to_offset(offbase) as usize;
-            while start > anchor && start > offset && data[start - 1] == data[start - offset - 1] {
+            while start > self.anchor && start > offset && self.data[start - 1] == self.data[start - offset - 1] {
                 start -= 1;
                 match_length += 1;
             }
-            offset_2 = offset_1;
-            offset_1 = offset as u32;
+            self.offset_2 = self.offset_1;
+            self.offset_1 = offset as u32;
         }
 
-        // store sequence
-        anchor = emit_sequence(
-            &mut literals,
-            &mut sequences,
-            data,
-            anchor,
+        let new_anchor = emit_sequence(
+            &mut self.literals,
+            &mut self.sequences,
+            self.data,
+            self.anchor,
             start,
             offbase,
             match_length,
         )?;
-        ip = anchor;
+        self.anchor = new_anchor;
+        self.ip = self.anchor;
 
-        // immediate repcode drain (noDict)
-        ip = drain_repcodes(
-            data,
-            ilimit,
-            iend,
-            ip,
-            &mut offset_1,
-            &mut offset_2,
-            &mut sequences,
+        self.ip = drain_repcodes(
+            self.data,
+            self.ilimit,
+            self.iend,
+            self.ip,
+            &mut self.offset_1,
+            &mut self.offset_2,
+            &mut self.sequences,
         )?;
-        anchor = ip;
+        self.anchor = self.ip;
+        Ok(())
     }
 
-    literals.extend_from_slice(&data[anchor..iend]);
-    Ok((literals, sequences))
+    /// `while ip < ilimit` body.
+    fn run(&mut self) -> Result<(), Error> {
+        while self.ip < self.ilimit {
+            let Some((match_length, offbase, start)) = self.first_match() else {
+                continue;
+            };
+            let (match_length, offbase, start) =
+                self.lazy_loop(match_length, offbase, start);
+            self.finish_stretch(match_length, offbase, start)?;
+        }
+        self.literals.extend_from_slice(&self.data[self.anchor..self.iend]);
+        Ok(())
+    }
+}
+
+/// `BtLazy2` matchfinder: ported `ZSTD_compressBlock_btlazy2`.
+/// Returns `(literals, sequences)` mirroring the greedy port contract.
+pub(crate) fn btlazy2_sequences(
+    data: &[u8],
+    params: &CParams,
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let total = data.len();
+    let mls = params.min_match.clamp(4, 6);
+    let window_size = 1usize << params.window_log;
+    let iend = total;
+    let ilimit = iend.saturating_sub(8);
+    let anchor_start = 0usize;
+    let mut offset_1 = REP_START_1;
+    let mut offset_2 = REP_START_2;
+
+    let ip = 1usize; // dictAndPrefixLength == 0
+    let (new_offset_1, new_offset_2) = initial_repcode_fixup(window_size, offset_1, offset_2, ip);
+    offset_1 = new_offset_1;
+    offset_2 = new_offset_2;
+
+    let state = BTState {
+        data,
+        hash_log: params.hash_log,
+        chain_log: params.chain_log,
+        window_log: params.window_log,
+        search_log: params.search_log,
+        hash_table: vec![0u32; 1usize << params.hash_log],
+        chain_table: vec![0u32; 1usize << params.chain_log],
+        next_to_update: 0,
+    };
+
+    let mut work = Lazy2Work {
+        data,
+        iend,
+        ilimit,
+        mls,
+        anchor: anchor_start,
+        ip,
+        offset_1,
+        offset_2,
+        state,
+        literals: Vec::new(),
+        sequences: Vec::new(),
+    };
+    work.run()?;
+    Ok((work.literals, work.sequences))
 }
 
 #[cfg(test)]

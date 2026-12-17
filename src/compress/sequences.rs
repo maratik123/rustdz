@@ -450,9 +450,67 @@ pub(crate) fn build_table(
     }
 }
 
+struct TableJob<'a> {
+    codes: &'a [u8],
+    count_max: usize,
+    default_max: usize,
+    nb_seq: usize,
+    fse_log: u32,
+    default_norm: &'a [i16],
+    default_log: u32,
+    prev_table: &'a CTable,
+    next_table: &'a mut CTable,
+    repeat_mode: RepeatMode,
+    default_allowed: Option<bool>,
+    strategy: Strategy,
+}
+
+/// Mirrors one LL/OF/ML table construction: count, encode type selection,
+/// table build, header append, and the `last_count_size` bookkeeping.
+fn build_one_table(
+    job: &mut TableJob<'_>,
+    out: &mut Vec<u8>,
+    last_count_size: &mut usize,
+) -> Result<SymbolEncodingType, Error> {
+    let (count, max, most_frequent) = count_codes(job.codes, job.count_max);
+    let default_allowed = job.default_allowed.unwrap_or(max <= DEFAULTMAXOF);
+    let type_ = select_encoding_type(
+        &mut job.repeat_mode,
+        &count,
+        max,
+        most_frequent,
+        job.nb_seq,
+        job.fse_log,
+        job.prev_table,
+        job.default_norm,
+        job.default_log,
+        default_allowed,
+        job.strategy,
+    )?;
+    let mut header = Vec::new();
+    let size = build_table(
+        type_,
+        &count,
+        max,
+        job.codes,
+        job.nb_seq,
+        job.fse_log,
+        job.default_norm,
+        job.default_log,
+        job.default_max,
+        job.prev_table,
+        job.next_table,
+        &mut header,
+    )?;
+    if type_ == SymbolEncodingType::Compressed {
+        *last_count_size = size;
+    }
+    out.extend_from_slice(&header);
+    Ok(type_)
+}
+
 /// Mirrors C `ZSTD_buildSequencesStatistics` (`MEM_64bits`; writes LL/OF/ML table
 /// bodies into `out` and updates `next` tables + repeat modes).
-#[expect(clippy::too_many_lines, reason = "faithful port of the C function")]
 fn build_sequences_statistics(
     store: &SeqStore,
     nb_seq: usize,
@@ -460,15 +518,7 @@ fn build_sequences_statistics(
     next: &mut FseEntropy,
     strategy: Strategy,
     out: &mut Vec<u8>,
-) -> Result<
-    (
-        SymbolEncodingType,
-        SymbolEncodingType,
-        SymbolEncodingType,
-        usize,
-    ),
-    Error,
-> {
+) -> Result<(SymbolEncodingType, SymbolEncodingType, SymbolEncodingType, usize), Error> {
     let ll_codes = &store.ll_code;
     let of_codes = &store.of_code;
     let ml_codes = &store.ml_code;
@@ -476,117 +526,58 @@ fn build_sequences_statistics(
     let mut last_count_size = 0usize;
 
     // Literal length
-    let (count, max, most_frequent) = count_codes(ll_codes, MAXLL);
-
-    let mut ll_repeat = prev.litlength_repeat_mode;
-    let ll_type = select_encoding_type(
-        &mut ll_repeat,
-        &count,
-        max,
-        most_frequent,
+    let mut job = TableJob {
+        codes: ll_codes,
+        count_max: MAXLL,
+        default_max: MAXLL,
         nb_seq,
-        LL_FSE_LOG,
-        &prev.litlength_c_table,
-        LL_DEFAULT_NORM,
-        LL_DEFAULT_LOG,
-        true,
+        fse_log: LL_FSE_LOG,
+        default_norm: LL_DEFAULT_NORM,
+        default_log: LL_DEFAULT_LOG,
+        default_allowed: Some(true),
+        prev_table: &prev.litlength_c_table,
+        next_table: &mut next.litlength_c_table,
+        repeat_mode: prev.litlength_repeat_mode,
         strategy,
-    )?;
-    next.litlength_repeat_mode = ll_repeat;
-    let mut header = Vec::new();
-    let ll_size = build_table(
-        ll_type,
-        &count,
-        max,
-        ll_codes,
-        nb_seq,
-        LL_FSE_LOG,
-        LL_DEFAULT_NORM,
-        LL_DEFAULT_LOG,
-        MAXLL,
-        &prev.litlength_c_table,
-        &mut next.litlength_c_table,
-        &mut header,
-    )?;
-    if ll_type == SymbolEncodingType::Compressed {
-        last_count_size = ll_size;
-    }
-    out.extend_from_slice(&header);
+    };
+    let ll_type = build_one_table(&mut job, out, &mut last_count_size)?;
+    next.litlength_repeat_mode = job.repeat_mode;
 
     // Offset bits
-    let (count, max, most_frequent) = count_codes(of_codes, MAXOF);
-    let default_allowed = max <= DEFAULTMAXOF;
-    let mut of_repeat = prev.offcode_repeat_mode;
-    let of_type = select_encoding_type(
-        &mut of_repeat,
-        &count,
-        max,
-        most_frequent,
+    let mut job = TableJob {
+        codes: of_codes,
+        count_max: MAXOF,
+        default_max: DEFAULTMAXOF,
         nb_seq,
-        OF_FSE_LOG,
-        &prev.offcode_c_table,
-        OF_DEFAULT_NORM,
-        OF_DEFAULT_LOG,
-        default_allowed,
+        fse_log: OF_FSE_LOG,
+        default_norm: OF_DEFAULT_NORM,
+        default_log: OF_DEFAULT_LOG,
+        default_allowed: None,
+        prev_table: &prev.offcode_c_table,
+        next_table: &mut next.offcode_c_table,
+        repeat_mode: prev.offcode_repeat_mode,
         strategy,
-    )?;
-    next.offcode_repeat_mode = of_repeat;
-    let mut header = Vec::new();
-    let of_size = build_table(
-        of_type,
-        &count,
-        max,
-        of_codes,
-        nb_seq,
-        OF_FSE_LOG,
-        OF_DEFAULT_NORM,
-        OF_DEFAULT_LOG,
-        DEFAULTMAXOF,
-        &prev.offcode_c_table,
-        &mut next.offcode_c_table,
-        &mut header,
-    )?;
-    if of_type == SymbolEncodingType::Compressed {
-        last_count_size = of_size;
-    }
-    out.extend_from_slice(&header);
+    };
+    let of_type = build_one_table(&mut job, out, &mut last_count_size)?;
+    next.offcode_repeat_mode = job.repeat_mode;
 
     // Match length
-    let (count, max, most_frequent) = count_codes(ml_codes, MAXML);
-    let mut ml_repeat = prev.matchlength_repeat_mode;
-    let ml_type = select_encoding_type(
-        &mut ml_repeat,
-        &count,
-        max,
-        most_frequent,
+    let mut job = TableJob {
+        codes: ml_codes,
+        count_max: MAXML,
+        default_max: MAXML,
         nb_seq,
-        ML_FSE_LOG,
-        &prev.matchlength_c_table,
-        ML_DEFAULT_NORM,
-        ML_DEFAULT_LOG,
-        true,
+        fse_log: ML_FSE_LOG,
+        default_norm: ML_DEFAULT_NORM,
+        default_log: ML_DEFAULT_LOG,
+        default_allowed: Some(true),
+        prev_table: &prev.matchlength_c_table,
+        next_table: &mut next.matchlength_c_table,
+        repeat_mode: prev.matchlength_repeat_mode,
         strategy,
-    )?;
-    next.matchlength_repeat_mode = ml_repeat;
-    let mut header = Vec::new();
-    let ml_size = build_table(
-        ml_type,
-        &count,
-        max,
-        ml_codes,
-        nb_seq,
-        ML_FSE_LOG,
-        ML_DEFAULT_NORM,
-        ML_DEFAULT_LOG,
-        MAXML,
-        &prev.matchlength_c_table,
-        &mut next.matchlength_c_table,
-        &mut header,
-    )?;
-    if ml_type == SymbolEncodingType::Compressed {
-        last_count_size = ml_size;
-    }
-    out.extend_from_slice(&header);
+    };
+    let ml_type = build_one_table(&mut job, out, &mut last_count_size)?;
+    next.matchlength_repeat_mode = job.repeat_mode;
 
     Ok((ll_type, of_type, ml_type, last_count_size))
 }

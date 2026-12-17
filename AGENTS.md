@@ -1,6 +1,6 @@
 # rustdz
 
-Pure-Rust port of the C reference implementation of zstd (in `zstd-rs/zstd-safe/zstd-sys/zstd`). API-compatible with `zstd-rs` (the `zstd` crate).
+Pure-Rust port of the C reference implementation of zstd (in `zstd-rs/zstd-safe/zstd-sys/zstd`). API-compatible in spirit with `zstd-rs` (the `zstd` crate).
 
 **Faithful port rule:** preserve the visible behavior of the C reference (parameter values, strategy decisions, resulting frames), not its literal code. Pure Rust may remove branches types make impossible (e.g. clamping values an enum guarantees valid) and dead code.
 
@@ -36,7 +36,7 @@ Work TDD: write/port the failing test first, then implement.
 
 ## Conventions
 
-- Keep the public API identical to zstd-rs; do not invent new names.
+- Keep the public API close to zstd-rs; do not invent new names.
 - The library is not published on crates.io/docs.rs yet — it has no consumers, so the internal API is not stabilized. Breaking changes are allowed; do not add compat shims.
 - No C/FFI in rustdz itself — pure Rust only.
 - zstd-rs is a read-only reference for API shape and behavior; port its tests rather than copying code.

@@ -97,45 +97,47 @@ struct StepContext<'a> {
     larger_ptr: usize,
 }
 
+/// Caller's tracking state for `tree_byte_step`: mutable references to the
+/// `common_*`/`*_ptr`/`*_dummy` variables and the current match index.
+struct Tracking<'a> {
+    common_smaller: &'a mut usize,
+    common_larger: &'a mut usize,
+    smaller_ptr: &'a mut usize,
+    larger_ptr: &'a mut usize,
+    smaller_dummy: &'a mut bool,
+    larger_dummy: &'a mut bool,
+    match_index: &'a mut usize,
+}
+
 /// Outcome of `tree_byte_step` applied to the caller's tracking state:
 /// `Smaller`/`Larger` continue (the caller re-reads the advanced pointers
 /// from `ctx` and the new match index), `Break(true/false)` sets the dummy
 /// flag and breaks the loop. Returns `Some(true)` for the smaller-dummy
 /// break, `Some(false)` for the larger-dummy break, `None` to continue.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "carries the full step-tracking state"
-)]
 fn step_and_track(
     chain_table: &mut [u32],
     ctx: &mut StepContext<'_>,
-    common_smaller: &mut usize,
-    common_larger: &mut usize,
-    smaller_ptr: &mut usize,
-    larger_ptr: &mut usize,
-    smaller_dummy: &mut bool,
-    larger_dummy: &mut bool,
-    match_index: &mut usize,
+    tracking: &mut Tracking<'_>,
 ) -> Option<bool> {
     let match_length = ctx.match_length;
     match tree_byte_step(chain_table, ctx) {
         ByteStep::Smaller { match_index: mi } => {
-            *common_smaller = match_length;
-            *smaller_ptr = ctx.smaller_ptr;
-            *match_index = mi;
+            *tracking.common_smaller = match_length;
+            *tracking.smaller_ptr = ctx.smaller_ptr;
+            *tracking.match_index = mi;
             None
         }
         ByteStep::Larger { match_index: mi } => {
-            *common_larger = match_length;
-            *larger_ptr = ctx.larger_ptr;
-            *match_index = mi;
+            *tracking.common_larger = match_length;
+            *tracking.larger_ptr = ctx.larger_ptr;
+            *tracking.match_index = mi;
             None
         }
         ByteStep::Break(smaller) => {
             if smaller {
-                *smaller_dummy = true;
+                *tracking.smaller_dummy = true;
             } else {
-                *larger_dummy = true;
+                *tracking.larger_dummy = true;
             }
             Some(smaller)
         }
@@ -153,6 +155,80 @@ enum ByteStep {
     },
     /// `true` = smaller dummy, `false` = larger dummy.
     Break(bool),
+}
+
+/// Bundled context for the `insert_bt_and_get_all_matches` pass: shared
+/// match-finder state (`data`/`ip_idx`/`i_limit`/`rep`/`ll0`/`length_to_beat`/
+/// `mls`) plus everything the repcode check, HC3 match and BT-chain walk
+/// phases mutate in place.
+pub(crate) struct MatchSearchCtx<'a> {
+    data: &'a [u8],
+    ip_idx: usize,
+    i_limit: usize,
+    rep: [u32; REP_NUM as usize],
+    ll0: u32,
+    length_to_beat: u32,
+    mls: u32,
+    curr: usize,
+    bt_mask: usize,
+    bt_low: usize,
+    window_low: usize,
+    match_low: usize,
+    min_match: u32,
+    sufficient_len: usize,
+    nb_compares: usize,
+    match_index: usize,
+    match_end_idx: u32,
+    common_smaller: usize,
+    common_larger: usize,
+    smaller_ptr: usize,
+    larger_ptr: usize,
+    smaller_dummy: bool,
+    larger_dummy: bool,
+    best_length: usize,
+    matches: Vec<FoundMatch>,
+    mnum: usize,
+}
+
+impl<'a> MatchSearchCtx<'a> {
+    pub(crate) const fn new(
+        data: &'a [u8],
+        ip_idx: usize,
+        i_limit: usize,
+        rep: [u32; REP_NUM as usize],
+        ll0: u32,
+        length_to_beat: u32,
+        mls: u32,
+    ) -> Self {
+        Self {
+            data,
+            ip_idx,
+            i_limit,
+            rep,
+            ll0,
+            length_to_beat,
+            mls,
+            curr: 0,
+            bt_mask: 0,
+            bt_low: 0,
+            window_low: 0,
+            match_low: 0,
+            min_match: 0,
+            sufficient_len: 0,
+            nb_compares: 0,
+            match_index: 0,
+            match_end_idx: 0,
+            common_smaller: 0,
+            common_larger: 0,
+            smaller_ptr: 0,
+            larger_ptr: 0,
+            smaller_dummy: false,
+            larger_dummy: false,
+            best_length: 0,
+            matches: Vec::new(),
+            mnum: 0,
+        }
+    }
 }
 
 /// Mirrors the byte-comparison block of the two binary-tree search loops:
@@ -350,13 +426,15 @@ impl BtOptFinder {
             if step_and_track(
                 &mut self.chain_table,
                 &mut ctx,
-                &mut common_smaller,
-                &mut common_larger,
-                &mut smaller_ptr,
-                &mut larger_ptr,
-                &mut smaller_dummy,
-                &mut larger_dummy,
-                &mut match_index,
+                &mut Tracking {
+                    common_smaller: &mut common_smaller,
+                    common_larger: &mut common_larger,
+                    smaller_ptr: &mut smaller_ptr,
+                    larger_ptr: &mut larger_ptr,
+                    smaller_dummy: &mut smaller_dummy,
+                    larger_dummy: &mut larger_dummy,
+                    match_index: &mut match_index,
+                },
             )
             .is_some()
             {
@@ -390,58 +468,45 @@ impl BtOptFinder {
     /// repcode check first phase: pushes repcode matches into `matches`.
     /// Returns `true` when an early return is required by C (sufficient length
     /// or match reaching `i_limit`); otherwise `false`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "carries the match-finder context"
-    )]
-    fn repcode_check(
-        &self,
-        data: &[u8],
-        ip_idx: usize,
-        i_limit: usize,
-        rep: [u32; REP_NUM as usize],
-        ll0: u32,
-        curr: usize,
-        min_match: u32,
-        window_low: usize,
-        sufficient_len: usize,
-        best_length: &mut usize,
-        matches: &mut Vec<FoundMatch>,
-        mnum: &mut usize,
-    ) -> bool {
-        let last_r = REP_NUM as usize + ll0 as usize;
-        let mut rep_code = ll0 as usize;
+    fn repcode_check(&self, ctx: &mut MatchSearchCtx<'_>) -> bool {
+        let last_r = REP_NUM as usize + ctx.ll0 as usize;
+        let mut rep_code = ctx.ll0 as usize;
         while rep_code < last_r {
             let rep_offset = if rep_code as u32 == REP_NUM {
-                rep[0].saturating_sub(1)
+                ctx.rep[0].saturating_sub(1)
             } else {
-                rep[rep_code]
+                ctx.rep[rep_code]
             };
-            let rep_index = curr.saturating_sub(rep_offset as usize);
+            let rep_index = ctx.curr.saturating_sub(rep_offset as usize);
             // intentional unsigned semantics: repOffset-1 < curr-dictLimit
             let rep_len = if (rep_offset.wrapping_sub(1) as usize)
-                < curr.saturating_sub(WINDOW_START_INDEX + self.base_shift)
-                && rep_index >= window_low
-                && read_min_match(data, ip_idx, min_match)
-                    == read_min_match(data, ip_idx.saturating_sub(rep_offset as usize), min_match)
-            {
+                < ctx
+                    .curr
+                    .saturating_sub(WINDOW_START_INDEX + self.base_shift)
+                && rep_index >= ctx.window_low
+                && read_min_match(ctx.data, ctx.ip_idx, ctx.min_match)
+                    == read_min_match(
+                        ctx.data,
+                        ctx.ip_idx.saturating_sub(rep_offset as usize),
+                        ctx.min_match,
+                    ) {
                 count_match(
-                    data,
-                    ip_idx + min_match as usize,
-                    ip_idx + min_match as usize - rep_offset as usize,
-                    i_limit,
-                ) + min_match as usize
+                    ctx.data,
+                    ctx.ip_idx + ctx.min_match as usize,
+                    ctx.ip_idx + ctx.min_match as usize - rep_offset as usize,
+                    ctx.i_limit,
+                ) + ctx.min_match as usize
             } else {
                 0 // noDict: the else branch leaves rep_len = 0
             };
-            if rep_len > *best_length {
-                *best_length = rep_len;
-                matches.push(FoundMatch {
-                    off: (rep_code - ll0 as usize + 1) as u32,
+            if rep_len > ctx.best_length {
+                ctx.best_length = rep_len;
+                ctx.matches.push(FoundMatch {
+                    off: (rep_code - ctx.ll0 as usize + 1) as u32,
                     len: rep_len as u32,
                 });
-                *mnum += 1;
-                if rep_len > sufficient_len || ip_idx + rep_len == i_limit {
+                ctx.mnum += 1;
+                if rep_len > ctx.sufficient_len || ctx.ip_idx + rep_len == ctx.i_limit {
                     return true;
                 }
             }
@@ -451,24 +516,8 @@ impl BtOptFinder {
     }
 
     /// HC3 match finder (mls == 3) phase. Returns `true` on early return.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "carries the match-finder context"
-    )]
-    fn hc3_match(
-        &mut self,
-        data: &[u8],
-        ip_idx: usize,
-        i_limit: usize,
-        curr: usize,
-        match_low: usize,
-        mls: u32,
-        sufficient_len: usize,
-        best_length: &mut usize,
-        matches: &mut Vec<FoundMatch>,
-        mnum: &mut usize,
-    ) -> bool {
-        if mls != 3 || *best_length >= 3 {
+    fn hc3_match(&mut self, ctx: &mut MatchSearchCtx<'_>) -> bool {
+        if ctx.mls != 3 || ctx.best_length >= 3 {
             return false;
         }
         let mut idx = self.next_to_update3;
@@ -479,31 +528,31 @@ impl BtOptFinder {
         if idx < min_idx {
             idx = min_idx;
         }
-        while idx < curr {
+        while idx < ctx.curr {
             let h3 = hash_ptr(
-                &data[idx - WINDOW_START_INDEX - self.base_shift..],
+                &ctx.data[idx - WINDOW_START_INDEX - self.base_shift..],
                 self.hash_log3,
                 3,
             ) as usize;
             self.hash_table3[h3] = idx as u32;
             idx += 1;
         }
-        self.next_to_update3 = curr;
-        let h3 = hash_ptr(&data[ip_idx..], self.hash_log3, 3) as usize;
+        self.next_to_update3 = ctx.curr;
+        let h3 = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log3, 3) as usize;
         let match_index3 = self.hash_table3[h3] as usize;
-        if match_index3 >= match_low && curr - match_index3 < (1 << 18) {
+        if match_index3 >= ctx.match_low && ctx.curr - match_index3 < (1 << 18) {
             let match_idx = match_index3 - WINDOW_START_INDEX - self.base_shift;
-            let mlen = count_match(data, ip_idx, match_idx, i_limit);
+            let mlen = count_match(ctx.data, ctx.ip_idx, match_idx, ctx.i_limit);
             if mlen >= 3 {
-                *best_length = mlen;
-                matches.push(FoundMatch {
-                    off: offset_to_offbase((curr - match_index3) as u32),
+                ctx.best_length = mlen;
+                ctx.matches.push(FoundMatch {
+                    off: offset_to_offbase((ctx.curr - match_index3) as u32),
                     len: mlen as u32,
                 });
-                *mnum = 1;
-                if mlen > sufficient_len || ip_idx + mlen == i_limit {
+                ctx.mnum = 1;
+                if mlen > ctx.sufficient_len || ctx.ip_idx + mlen == ctx.i_limit {
                     // skip insertion
-                    self.next_to_update = curr + 1;
+                    self.next_to_update = ctx.curr + 1;
                     return true;
                 }
             }
@@ -512,84 +561,57 @@ impl BtOptFinder {
     }
 
     /// BT-chain walk: iterates the candidate tree updating matches.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "carries the match-finder context"
-    )]
-    fn bt_chain_walk(
-        &mut self,
-        data: &[u8],
-        ip_idx: usize,
-        i_limit: usize,
-        curr: usize,
-        bt_mask: usize,
-        bt_low: usize,
-        match_low: usize,
-        nb_compares: usize,
-        common_smaller: &mut usize,
-        common_larger: &mut usize,
-        smaller_ptr: &mut usize,
-        larger_ptr: &mut usize,
-        smaller_dummy: &mut bool,
-        larger_dummy: &mut bool,
-        match_index: &mut usize,
-        match_end_idx: &mut u32,
-        best_length: &mut usize,
-        matches: &mut Vec<FoundMatch>,
-        mnum: &mut usize,
-    ) {
-        let mut nb_compares = nb_compares;
-        while nb_compares > 0 && *match_index >= match_low {
+    fn bt_chain_walk(&mut self, ctx: &mut MatchSearchCtx<'_>) {
+        let mut nb_compares = ctx.nb_compares;
+        while nb_compares > 0 && ctx.match_index >= ctx.match_low {
             nb_compares -= 1;
-            let next_ptr = 2 * (*match_index & bt_mask);
-            let mut match_length = (*common_smaller).min(*common_larger);
-            let match_idx = *match_index - WINDOW_START_INDEX - self.base_shift;
+            let next_ptr = 2 * (ctx.match_index & ctx.bt_mask);
+            let mut match_length = ctx.common_smaller.min(ctx.common_larger);
+            let match_idx = ctx.match_index - WINDOW_START_INDEX - self.base_shift;
             match_length += count_match(
-                data,
-                ip_idx + match_length,
+                ctx.data,
+                ctx.ip_idx + match_length,
                 match_idx + match_length,
-                i_limit,
+                ctx.i_limit,
             );
 
-            if match_length > *best_length {
-                if match_length > match_end_idx.saturating_sub(*match_index as u32) as usize {
-                    *match_end_idx = *match_index as u32 + match_length as u32;
+            if match_length > ctx.best_length {
+                if match_length > ctx.match_end_idx.saturating_sub(ctx.match_index as u32) as usize
+                {
+                    ctx.match_end_idx = ctx.match_index as u32 + match_length as u32;
                 }
-                *best_length = match_length;
-                matches.push(FoundMatch {
-                    off: offset_to_offbase((curr - *match_index) as u32),
+                ctx.best_length = match_length;
+                ctx.matches.push(FoundMatch {
+                    off: offset_to_offbase((ctx.curr - ctx.match_index) as u32),
                     len: match_length as u32,
                 });
-                *mnum += 1;
-                if match_length > ZSTD_OPT_NUM || ip_idx + match_length == i_limit {
+                ctx.mnum += 1;
+                if match_length > ZSTD_OPT_NUM || ctx.ip_idx + match_length == ctx.i_limit {
                     break;
                 }
             }
 
-            let mut ctx = StepContext {
-                data,
-                ip_idx,
+            let mut step_ctx = StepContext {
+                data: ctx.data,
+                ip_idx: ctx.ip_idx,
                 match_idx,
-                match_index: *match_index,
+                match_index: ctx.match_index,
                 match_length,
                 next_ptr,
-                bt_low,
-                smaller_ptr: *smaller_ptr,
-                larger_ptr: *larger_ptr,
+                bt_low: ctx.bt_low,
+                smaller_ptr: ctx.smaller_ptr,
+                larger_ptr: ctx.larger_ptr,
             };
-            if step_and_track(
-                &mut self.chain_table,
-                &mut ctx,
-                common_smaller,
-                common_larger,
-                smaller_ptr,
-                larger_ptr,
-                smaller_dummy,
-                larger_dummy,
-                match_index,
-            )
-            .is_some()
-            {
+            let mut tracking = Tracking {
+                common_smaller: &mut ctx.common_smaller,
+                common_larger: &mut ctx.common_larger,
+                smaller_ptr: &mut ctx.smaller_ptr,
+                larger_ptr: &mut ctx.larger_ptr,
+                smaller_dummy: &mut ctx.smaller_dummy,
+                larger_dummy: &mut ctx.larger_dummy,
+                match_index: &mut ctx.match_index,
+            };
+            if step_and_track(&mut self.chain_table, &mut step_ctx, &mut tracking).is_some() {
                 break;
             }
         }
@@ -599,142 +621,72 @@ impl BtOptFinder {
     /// is the data index being searched; `i_limit` is the data-relative buffer
     /// end. Returns the found matches (off = offBase, len in bytes); may early
     /// return without updating `next_to_update`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors ZSTD_insertBtAndGetAllMatches argument set"
-    )]
     fn insert_bt_and_get_all_matches(
         &mut self,
-        data: &[u8],
-        ip_idx: usize,
-        i_limit: usize,
-        rep: [u32; REP_NUM as usize],
-        ll0: u32,
-        length_to_beat: u32,
-        mls: u32,
+        ctx: &mut MatchSearchCtx<'_>,
     ) -> (Vec<FoundMatch>, usize) {
-        let bt_mask = self.bt_mask();
-        let curr = ip_idx + WINDOW_START_INDEX + self.base_shift;
-        let min_match = if mls == 3 { 3 } else { 4 };
-        let sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
-        let h = hash_ptr(&data[ip_idx..], self.hash_log, mls) as usize;
-        let mut match_index = self.hash_table[h] as usize;
-        let bt_low = curr.saturating_sub(bt_mask);
-        let window_low = get_lowest_match_index(curr, self.window_low_limit, self.window_log);
-        let match_low = if window_low == 0 { 1 } else { window_low };
-        let smaller_ptr = 2 * (curr & bt_mask);
-        let larger_ptr = smaller_ptr + 1;
-        let mut match_end_idx = curr as u32 + 8 + 1;
-        let mut mnum = 0usize;
-        let nb_compares = 1usize << self.search_log;
-        let mut common_smaller = 0usize;
-        let mut common_larger = 0usize;
-        let mut best_length = length_to_beat.saturating_sub(1) as usize;
-        let mut matches = Vec::new();
+        ctx.bt_mask = self.bt_mask();
+        ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
+        ctx.min_match = if ctx.mls == 3 { 3 } else { 4 };
+        ctx.sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
+        let h = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log, ctx.mls) as usize;
+        ctx.match_index = self.hash_table[h] as usize;
+        ctx.bt_low = ctx.curr.saturating_sub(ctx.bt_mask);
+        ctx.window_low = get_lowest_match_index(ctx.curr, self.window_low_limit, self.window_log);
+        ctx.match_low = if ctx.window_low == 0 {
+            1
+        } else {
+            ctx.window_low
+        };
+        ctx.smaller_ptr = 2 * (ctx.curr & ctx.bt_mask);
+        ctx.larger_ptr = ctx.smaller_ptr + 1;
+        ctx.match_end_idx = ctx.curr as u32 + 8 + 1;
+        ctx.mnum = 0;
+        ctx.nb_compares = 1usize << self.search_log;
+        ctx.common_smaller = 0;
+        ctx.common_larger = 0;
+        ctx.best_length = ctx.length_to_beat.saturating_sub(1) as usize;
+        ctx.matches = Vec::new();
+        ctx.smaller_dummy = false;
+        ctx.larger_dummy = false;
 
-        if self.repcode_check(
-            data,
-            ip_idx,
-            i_limit,
-            rep,
-            ll0,
-            curr,
-            min_match,
-            window_low,
-            sufficient_len,
-            &mut best_length,
-            &mut matches,
-            &mut mnum,
-        ) {
-            return (matches, mnum);
+        if self.repcode_check(ctx) {
+            return (std::mem::take(&mut ctx.matches), ctx.mnum);
         }
 
-        if self.hc3_match(
-            data,
-            ip_idx,
-            i_limit,
-            curr,
-            match_low,
-            mls,
-            sufficient_len,
-            &mut best_length,
-            &mut matches,
-            &mut mnum,
-        ) {
-            return (matches, mnum);
+        if self.hc3_match(ctx) {
+            return (std::mem::take(&mut ctx.matches), ctx.mnum);
         }
 
         // hashTable[h] = curr (Update Hash Table)
-        self.hash_table[h] = curr as u32;
+        self.hash_table[h] = ctx.curr as u32;
 
-        let mut smaller_ptr = smaller_ptr;
-        let mut larger_ptr = larger_ptr;
-        let mut smaller_dummy = false;
-        let mut larger_dummy = false;
+        self.bt_chain_walk(ctx);
 
-        self.bt_chain_walk(
-            data,
-            ip_idx,
-            i_limit,
-            curr,
-            bt_mask,
-            bt_low,
-            match_low,
-            nb_compares,
-            &mut common_smaller,
-            &mut common_larger,
-            &mut smaller_ptr,
-            &mut larger_ptr,
-            &mut smaller_dummy,
-            &mut larger_dummy,
-            &mut match_index,
-            &mut match_end_idx,
-            &mut best_length,
-            &mut matches,
-            &mut mnum,
+        self.zero_chain_tail(
+            ctx.smaller_ptr,
+            ctx.larger_ptr,
+            ctx.smaller_dummy,
+            ctx.larger_dummy,
         );
 
-        self.zero_chain_tail(smaller_ptr, larger_ptr, smaller_dummy, larger_dummy);
-
-        self.next_to_update = match_end_idx
+        self.next_to_update = ctx
+            .match_end_idx
             .saturating_sub(8)
             .max(WINDOW_START_INDEX as u32) as usize;
-        (matches, mnum)
+        (std::mem::take(&mut ctx.matches), ctx.mnum)
     }
 
     /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
-    /// data-relative buffer end (`iend` in C).
-    /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
     /// data-relative buffer end (`iend` in C); `data` is the window slice
     /// (frame-relative positions).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors ZSTD_btGetAllMatches_internal argument set"
-    )]
-    pub(crate) fn get_all_matches(
-        &mut self,
-        data: &[u8],
-        ip_idx: usize,
-        i_limit: usize,
-        rep: [u32; REP_NUM as usize],
-        ll0: u32,
-        length_to_beat: u32,
-        mls: u32,
-    ) -> Vec<FoundMatch> {
-        let curr = ip_idx + WINDOW_START_INDEX + self.base_shift;
-        if curr < self.next_to_update {
+    pub(crate) fn get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) -> Vec<FoundMatch> {
+        ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
+        if ctx.curr < self.next_to_update {
             return Vec::new(); // skipped area
         }
-        self.update_tree(data, ip_idx, i_limit, mls);
-        let (matches, _mnum) = self.insert_bt_and_get_all_matches(
-            data,
-            ip_idx,
-            i_limit,
-            rep,
-            ll0,
-            length_to_beat,
-            mls,
-        );
+        self.update_tree(ctx.data, ctx.ip_idx, ctx.i_limit, ctx.mls);
+        let (matches, _mnum) = self.insert_bt_and_get_all_matches(ctx);
         matches
     }
 }
@@ -844,7 +796,7 @@ mod tests {
         let mls = 5u32;
 
         for (i, blk) in expected.iter().enumerate() {
-            let matches = finder.get_all_matches(
+            let mut ctx = MatchSearchCtx::new(
                 &data,
                 blk.pos,
                 BLOCK_BYTES,
@@ -853,6 +805,7 @@ mod tests {
                 blk.length_to_beat,
                 mls,
             );
+            let matches = finder.get_all_matches(&mut ctx);
             assert_eq!(
                 matches.len(),
                 blk.matches.len(),

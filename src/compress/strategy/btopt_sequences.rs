@@ -27,7 +27,7 @@ use crate::compress::ldm::{
 };
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::btopt_finder::BtOptFinder;
+use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx};
 use crate::compress::strategy::btopt_price::{
     Match, OptPriceState, PriceTable, REP_START, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
 };
@@ -172,25 +172,28 @@ pub(crate) fn btopt_sequences_frame(
     shared: &mut BtOptShared,
     enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    run_opt(
+    let mut opt = PriceTable::new();
+    let ldm_store = ldm_store_for(
+        data,
+        block_start,
+        block_end,
+        params,
+        &mut shared.ldm_state,
+        enable_ldm,
+    )?;
+    let mut run = RunOptCtx {
         data,
         block_start,
         block_end,
         params,
         opt_level,
-        &mut PriceTable::new(),
-        &mut shared.state,
-        &mut shared.finder,
-        &mut shared.rep,
-        ldm_store_for(
-            data,
-            block_start,
-            block_end,
-            params,
-            &mut shared.ldm_state,
-            enable_ldm,
-        )?,
-    )
+        opt: &mut opt,
+        state: &mut shared.state,
+        finder: &mut shared.finder,
+        rep: &mut shared.rep,
+        ldm_store,
+    };
+    run_opt(&mut run)
 }
 
 /// `BtUltra2` (`ZSTD_compressBlock_btultra2`): same opt parser as `BtUltra`
@@ -260,34 +263,36 @@ pub(crate) fn btultra2_sequences_frame(
         let mut tmp_rep = shared.rep;
         let seed_store = ldm_store.clone();
         let src_size = block_end - block_start;
-        let _ = run_opt(
+        let mut run = RunOptCtx {
             data,
             block_start,
             block_end,
             params,
-            2,
-            &mut opt,
-            &mut shared.state,
-            &mut shared.finder,
-            &mut tmp_rep,
-            seed_store,
-        )?;
+            opt_level: 2,
+            opt: &mut opt,
+            state: &mut shared.state,
+            finder: &mut shared.finder,
+            rep: &mut tmp_rep,
+            ldm_store: seed_store,
+        };
+        let _ = run_opt(&mut run)?;
         shared.finder.apply_init_stats_mutations(src_size);
         // window.lowLimit = window.dictLimit (C referential).
         shared.window_low_limit = shared.finder.base_shift() + 2;
     }
-    run_opt(
+    let mut run = RunOptCtx {
         data,
         block_start,
         block_end,
         params,
-        2,
-        &mut opt,
-        &mut shared.state,
-        &mut shared.finder,
-        &mut shared.rep,
+        opt_level: 2,
+        opt: &mut opt,
+        state: &mut shared.state,
+        finder: &mut shared.finder,
+        rep: &mut shared.rep,
         ldm_store,
-    )
+    };
+    run_opt(&mut run)
 }
 
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
@@ -323,19 +328,27 @@ fn ldm_store_for(
     Ok(Some(store))
 }
 
-/// Mirrors the `fix current position with one literal` improvement block.
-/// Returns the possibly-extended `last_pos`.
-#[expect(clippy::too_many_arguments, reason = "mirrors the C literal-fix block")]
-fn fix_with_one_literal(
-    opt: &mut PriceTable,
-    data: &[u8],
-    state: &OptPriceState,
+/// Context for the `fix current position with one literal` block.
+struct LiteralFixCtx<'a> {
+    opt: &'a mut PriceTable,
+    data: &'a [u8],
+    state: &'a OptPriceState,
     opt_level: i32,
     cur: usize,
     inr: usize,
     iend: usize,
-    last_pos: u32,
-) -> u32 {
+}
+
+/// Mirrors the `fix current position with one literal` improvement block.
+/// Returns the possibly-extended `last_pos`.
+fn fix_with_one_literal(ctx: &mut LiteralFixCtx<'_>, last_pos: u32) -> u32 {
+    let opt = &mut *ctx.opt;
+    let state = ctx.state;
+    let opt_level = ctx.opt_level;
+    let cur = ctx.cur;
+    let inr = ctx.inr;
+    let iend = ctx.iend;
+    let data = ctx.data;
     let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
     if opt_level < 1 {
         return last_pos;
@@ -397,15 +410,13 @@ struct ForwardOutcome {
     cur: usize,
 }
 
-/// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
-/// updating prices and rep history for each current position.
-#[expect(clippy::too_many_arguments, reason = "mirrors the C forward pass")]
-fn forward_pass(
-    opt: &mut PriceTable,
-    state: &OptPriceState,
-    data: &[u8],
-    finder: &mut BtOptFinder,
-    opt_ldm: &mut OptLdm,
+/// Context for the forward-pass loop of the noDict opt block.
+struct ForwardCtx<'a> {
+    opt: &'a mut PriceTable,
+    state: &'a OptPriceState,
+    data: &'a [u8],
+    finder: &'a mut BtOptFinder,
+    opt_ldm: &'a mut OptLdm,
     block_start: usize,
     ip: usize,
     iend: usize,
@@ -415,8 +426,25 @@ fn forward_pass(
     mls: u32,
     opt_level: i32,
     last_pos: u32,
-) -> ForwardOutcome {
-    let mut last_pos = last_pos;
+}
+
+/// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
+/// updating prices and rep history for each current position.
+fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
+    let opt = &mut *ctx.opt;
+    let state = ctx.state;
+    let data = ctx.data;
+    let finder = &mut *ctx.finder;
+    let opt_ldm = &mut *ctx.opt_ldm;
+    let block_start = ctx.block_start;
+    let ip = ctx.ip;
+    let iend = ctx.iend;
+    let ilimit = ctx.ilimit;
+    let sufficient_len = ctx.sufficient_len;
+    let min_match = ctx.min_match;
+    let mls = ctx.mls;
+    let opt_level = ctx.opt_level;
+    let mut last_pos = ctx.last_pos;
     let mut cur = 1usize;
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
@@ -424,7 +452,18 @@ fn forward_pass(
     while cur as u32 <= last_pos {
         let inr = ip + cur;
 
-        last_pos = fix_with_one_literal(opt, data, state, opt_level, cur, inr, iend, last_pos);
+        last_pos = fix_with_one_literal(
+            &mut LiteralFixCtx {
+                opt,
+                data,
+                state,
+                opt_level,
+                cur,
+                inr,
+                iend,
+            },
+            last_pos,
+        );
         update_rep_for_confirmed_stretch(opt, cur);
 
         // last match must start at a minimum distance of 8 from the end
@@ -445,7 +484,7 @@ fn forward_pass(
 
         let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
 
-        let matches_cur = finder.get_all_matches(
+        let matches_cur = finder.get_all_matches(&mut MatchSearchCtx::new(
             data,
             inr,
             iend,
@@ -453,7 +492,7 @@ fn forward_pass(
             ll0_cur,
             min_match,
             mls,
-        );
+        ));
         let mut matches_cur: Vec<Match> = matches_cur
             .into_iter()
             .map(|m| Match {
@@ -531,7 +570,7 @@ impl OptCtx<'_> {
     fn find_first_match(&mut self) -> Option<(u32, Vec<Match>)> {
         let litlen = (self.ip - self.anchor) as u32;
         let ll0 = u32::from(litlen == 0);
-        let matches_found = self.finder.get_all_matches(
+        let matches_found = self.finder.get_all_matches(&mut MatchSearchCtx::new(
             self.data,
             self.ip,
             self.iend,
@@ -539,7 +578,7 @@ impl OptCtx<'_> {
             ll0,
             self.min_match,
             self.mls,
-        );
+        ));
         let mut matches: Vec<Match> = matches_found
             .into_iter()
             .map(|m| Match {
@@ -591,17 +630,19 @@ impl OptCtx<'_> {
             u32::from(self.opt.stretch(0).litlen == 0),
         );
         emit_sequences(
-            &mut *self.opt,
-            &mut *self.state,
-            &mut self.sequences,
-            &mut self.literals,
-            self.data,
-            &mut self.anchor,
-            &mut self.ip,
+            &mut EmitSeqCtx {
+                opt: &mut *self.opt,
+                state: &mut *self.state,
+                sequences: &mut self.sequences,
+                literals: &mut self.literals,
+                data: self.data,
+                anchor: &mut self.anchor,
+                ip: &mut self.ip,
+                opt_level: self.opt_level,
+            },
             last_stretch,
             cur,
             last_pos,
-            self.opt_level,
         )?;
         Ok(true)
     }
@@ -619,22 +660,22 @@ impl OptCtx<'_> {
             self.opt
                 .set_initial_match_prices(matches, self.min_match, self.state, self.opt_level);
 
-        let outcome = forward_pass(
-            self.opt,
-            self.state,
-            self.data,
-            self.finder,
-            &mut self.opt_ldm,
-            self.block_start,
-            self.ip,
-            self.iend,
-            self.ilimit,
-            self.sufficient_len,
-            self.min_match,
-            self.mls,
-            self.opt_level,
+        let outcome = forward_pass(&mut ForwardCtx {
+            opt: &mut *self.opt,
+            state: &*self.state,
+            data: self.data,
+            finder: &mut *self.finder,
+            opt_ldm: &mut self.opt_ldm,
+            block_start: self.block_start,
+            ip: self.ip,
+            iend: self.iend,
+            ilimit: self.ilimit,
+            sufficient_len: self.sufficient_len,
+            min_match: self.min_match,
+            mls: self.mls,
+            opt_level: self.opt_level,
             last_pos,
-        );
+        });
 
         if outcome.goto_shortest_path {
             let last_stretch = outcome.goto_last_stretch.unwrap_or(Stretch {
@@ -652,17 +693,19 @@ impl OptCtx<'_> {
                 u32::from(self.opt.stretch(cur).litlen == 0),
             );
             emit_sequences(
-                &mut *self.opt,
-                &mut *self.state,
-                &mut self.sequences,
-                &mut self.literals,
-                self.data,
-                &mut self.anchor,
-                &mut self.ip,
+                &mut EmitSeqCtx {
+                    opt: &mut *self.opt,
+                    state: &mut *self.state,
+                    sequences: &mut self.sequences,
+                    literals: &mut self.literals,
+                    data: self.data,
+                    anchor: &mut self.anchor,
+                    ip: &mut self.ip,
+                    opt_level: self.opt_level,
+                },
                 last_stretch,
                 cur,
                 last_pos,
-                self.opt_level,
             )?;
             return Ok(());
         }
@@ -687,13 +730,16 @@ impl OptCtx<'_> {
         }
 
         emit_sequences(
-            &mut *self.opt,
-            &mut *self.state,
-            &mut self.sequences,
-            &mut self.literals,
-            self.data,
-            &mut self.anchor,
-            &mut self.ip,
+            &mut EmitSeqCtx {
+                opt: &mut *self.opt,
+                state: &mut *self.state,
+                sequences: &mut self.sequences,
+                literals: &mut self.literals,
+                data: self.data,
+                anchor: &mut self.anchor,
+                ip: &mut self.ip,
+                opt_level: self.opt_level,
+            },
             last_stretch,
             if last_stretch.litlen == 0 {
                 cur
@@ -701,7 +747,6 @@ impl OptCtx<'_> {
                 cur.saturating_sub(last_stretch.litlen as usize)
             },
             outcome.last_pos,
-            self.opt_level,
         )?;
         Ok(())
     }
@@ -723,23 +768,32 @@ impl OptCtx<'_> {
     }
 }
 
-/// Mirrors C `ZSTD_compressBlock_opt_generic`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors C ZSTD_compressBlock_opt_generic argument set"
-)]
-fn run_opt(
-    data: &[u8],
+/// Bundled inputs for C `ZSTD_compressBlock_opt_generic`.
+struct RunOptCtx<'a> {
+    data: &'a [u8],
     block_start: usize,
     block_end: usize,
-    params: &CParams,
+    params: &'a CParams,
     opt_level: i32,
-    opt: &mut PriceTable,
-    state: &mut OptPriceState,
-    finder: &mut BtOptFinder,
-    rep: &mut [u32; 3],
+    opt: &'a mut PriceTable,
+    state: &'a mut OptPriceState,
+    finder: &'a mut BtOptFinder,
+    rep: &'a mut [u32; 3],
     ldm_store: Option<RawSeqStore>,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+}
+
+/// Mirrors C `ZSTD_compressBlock_opt_generic`.
+fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let data = ctx.data;
+    let block_start = ctx.block_start;
+    let block_end = ctx.block_end;
+    let params = ctx.params;
+    let opt_level = ctx.opt_level;
+    let opt = &mut *ctx.opt;
+    let state = &mut *ctx.state;
+    let finder = &mut *ctx.finder;
+    let rep = &mut *ctx.rep;
+    let ldm_store = ctx.ldm_store.take();
     let iend = block_end;
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(3, 6);
@@ -784,25 +838,35 @@ fn run_opt(
     Ok((ctx.literals, ctx.sequences))
 }
 
+/// Context for the `_shortestPath` save phase: the stores, the anchor/ip
+/// cursors and the entropy stats that the save loop updates.
+struct EmitSeqCtx<'a> {
+    opt: &'a mut PriceTable,
+    state: &'a mut OptPriceState,
+    sequences: &'a mut Vec<CompressSeq>,
+    literals: &'a mut Vec<u8>,
+    data: &'a [u8],
+    anchor: &'a mut usize,
+    ip: &'a mut usize,
+    opt_level: i32,
+}
+
 /// `_shortestPath` save phase: rewrites the price table into sequences
 /// (storeStart..=storeEnd), emitting stored sequences and the final literals run.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors C _shortestPath save phase"
-)]
 fn emit_sequences(
-    opt: &mut PriceTable,
-    state: &mut OptPriceState,
-    sequences: &mut Vec<CompressSeq>,
-    literals: &mut Vec<u8>,
-    data: &[u8],
-    anchor: &mut usize,
-    ip: &mut usize,
+    ctx: &mut EmitSeqCtx<'_>,
     last_stretch: Stretch,
     cur: usize,
     _last_pos: u32,
-    opt_level: i32,
 ) -> Result<(), Error> {
+    let opt = &mut *ctx.opt;
+    let state = &mut *ctx.state;
+    let sequences = &mut *ctx.sequences;
+    let literals = &mut *ctx.literals;
+    let anchor = &mut *ctx.anchor;
+    let ip = &mut *ctx.ip;
+    let data = ctx.data;
+    let opt_level = ctx.opt_level;
     // Reverse traversal: opt[storeEnd] = lastStretch (litlen fixed in loop).
     let store_end = cur + 2;
     opt.stretch_mut(store_end).mlen = last_stretch.mlen;

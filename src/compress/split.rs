@@ -140,61 +140,70 @@ fn estimate_literals_section(
     est + header
 }
 
-/// Shared LL/ML/OF estimate skeleton: counts codes, selects the encoding
-/// type, builds the FSE table/header and folds in the additional-bit cost.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "carries the full estimate context (mirrors the original inline block)"
-)]
-fn estimate_section(
-    codes: &[u8],
+/// Shared estimate-section context: the codes plus the per-section parameters
+/// (FSE log/default metadata, bits table, strategy/bounds) and the mutable
+/// size accumulators.
+struct EstimateSectionCtx<'a> {
+    codes: &'a [u8],
     max_code: usize,
     fse_log: u32,
-    default_norm: &[i16],
+    default_norm: &'a [i16],
     default_log: u32,
-    bits_table: &[u8],
+    bits_table: &'a [u8],
     default_allowed_limit: Option<usize>,
     strategy: Strategy,
     nb_seq: usize,
-    fse_tables_size: &mut usize,
-    section_size: &mut usize,
-) -> Result<(), Error> {
-    let (count, max, most_frequent) = count_codes(codes, max_code);
-    let default_allowed = default_allowed_limit.is_none_or(|limit| max <= limit);
+    fse_tables_size: &'a mut usize,
+    section_size: &'a mut usize,
+}
+
+/// Shared LL/ML/OF estimate skeleton: counts codes, selects the encoding
+/// type, builds the FSE table/header and folds in the additional-bit cost.
+fn estimate_section(ctx: &mut EstimateSectionCtx<'_>) -> Result<(), Error> {
+    let (count, max, most_frequent) = count_codes(ctx.codes, ctx.max_code);
+    let default_allowed = ctx.default_allowed_limit.is_none_or(|limit| max <= limit);
     let mut repeat = FseRepeatMode::None;
-    let ctx = EntropyContext {
+    let entropy_ctx = EntropyContext {
         count: &count,
         max,
-        nb_seq,
-        fse_log,
+        nb_seq: ctx.nb_seq,
+        fse_log: ctx.fse_log,
         prev_ctable: &CTable::default(),
-        default_norm,
-        default_log,
+        default_norm: ctx.default_norm,
+        default_log: ctx.default_log,
     };
-    let encoding_type =
-        select_encoding_type(&ctx, &mut repeat, most_frequent, default_allowed, strategy)?;
+    let encoding_type = select_encoding_type(
+        &entropy_ctx,
+        &mut repeat,
+        most_frequent,
+        default_allowed,
+        ctx.strategy,
+    )?;
     let mut table = CTable::default();
     let size = build_fse_table(
-        &ctx,
+        &entropy_ctx,
         encoding_type,
-        codes,
-        max_code,
+        ctx.codes,
+        ctx.max_code,
         &mut table,
         &mut Vec::new(),
     )?;
-    *fse_tables_size += size;
+    *ctx.fse_tables_size += size;
     let mut bits = match encoding_type {
-        SymbolEncodingType::Basic => cross_entropy_cost(default_norm, default_log, &count, max),
+        SymbolEncodingType::Basic => {
+            cross_entropy_cost(ctx.default_norm, ctx.default_log, &count, max)
+        }
         SymbolEncodingType::Rle => 0,
         SymbolEncodingType::Compressed | SymbolEncodingType::Repeat => {
             fse_bit_cost(&table, &count, max)?
         }
     };
-    bits += codes
+    bits += ctx
+        .codes
         .iter()
-        .map(|&c| usize::from(bits_table[usize::from(c)]))
+        .map(|&c| usize::from(ctx.bits_table[usize::from(c)]))
         .sum::<usize>();
-    *section_size += bits >> 3;
+    *ctx.section_size += bits >> 3;
     Ok(())
 }
 
@@ -223,49 +232,49 @@ fn estimate_sequences(seqs: &[CompressSeq], strategy: Strategy) -> Result<usize,
     let mut section_size = 0usize;
 
     // LL
-    estimate_section(
-        &ll_codes,
-        MAXLL,
-        LL_FSE_LOG,
-        LL_DEFAULT_NORM,
-        LL_DEFAULT_LOG,
-        LL_BITS,
-        None,
+    estimate_section(&mut EstimateSectionCtx {
+        codes: &ll_codes,
+        max_code: MAXLL,
+        fse_log: LL_FSE_LOG,
+        default_norm: LL_DEFAULT_NORM,
+        default_log: LL_DEFAULT_LOG,
+        bits_table: LL_BITS,
+        default_allowed_limit: None,
         strategy,
         nb_seq,
-        &mut fse_tables_size,
-        &mut section_size,
-    )?;
+        fse_tables_size: &mut fse_tables_size,
+        section_size: &mut section_size,
+    })?;
 
     // OF (defaultPolicy disallowed when max > DefaultMaxOff)
-    estimate_section(
-        &of_codes,
-        DEFAULTMAXOF,
-        OF_FSE_LOG,
-        OF_DEFAULT_NORM,
-        OF_DEFAULT_LOG,
-        OF_BITS,
-        Some(DEFAULTMAXOF),
+    estimate_section(&mut EstimateSectionCtx {
+        codes: &of_codes,
+        max_code: DEFAULTMAXOF,
+        fse_log: OF_FSE_LOG,
+        default_norm: OF_DEFAULT_NORM,
+        default_log: OF_DEFAULT_LOG,
+        bits_table: OF_BITS,
+        default_allowed_limit: Some(DEFAULTMAXOF),
         strategy,
         nb_seq,
-        &mut fse_tables_size,
-        &mut section_size,
-    )?;
+        fse_tables_size: &mut fse_tables_size,
+        section_size: &mut section_size,
+    })?;
 
     // ML
-    estimate_section(
-        &ml_codes,
-        MAXML,
-        ML_FSE_LOG,
-        ML_DEFAULT_NORM,
-        ML_DEFAULT_LOG,
-        ML_BITS,
-        None,
+    estimate_section(&mut EstimateSectionCtx {
+        codes: &ml_codes,
+        max_code: MAXML,
+        fse_log: ML_FSE_LOG,
+        default_norm: ML_DEFAULT_NORM,
+        default_log: ML_DEFAULT_LOG,
+        bits_table: ML_BITS,
+        default_allowed_limit: None,
         strategy,
         nb_seq,
-        &mut fse_tables_size,
-        &mut section_size,
-    )?;
+        fse_tables_size: &mut fse_tables_size,
+        section_size: &mut section_size,
+    })?;
 
     // C: writeEntropy=1 (always) — add fseTablesSize, then the header.
     Ok(nb_seq_header_bytes(nb_seq) + section_size + fse_tables_size)

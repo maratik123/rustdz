@@ -64,6 +64,19 @@ impl DoubleFastShared {
     }
 }
 
+/// Shared match-search context for the `check_*_match` arms: the mutable
+/// output vectors plus the search position/bookkeeping.
+struct MatchSearchCtx<'a> {
+    sequences: &'a mut Vec<CompressSeq>,
+    literals: &'a mut Vec<u8>,
+    ip: &'a mut usize,
+    ip1: usize,
+    hl1: usize,
+    prefix_start: usize,
+    step: usize,
+    curr: usize,
+}
+
 struct DoubleFastState<'a> {
     data: &'a [u8],
     hash_long: &'a mut Vec<u32>,
@@ -183,78 +196,66 @@ impl DoubleFastState<'_> {
     }
 
     /// First matchFound: long-hash match (using a dummy address if idx < `prefix_start`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "carries the shared match-search context"
-    )]
     fn check_long_match(
         &mut self,
-        sequences: &mut Vec<CompressSeq>,
-        literals: &mut Vec<u8>,
-        data: &[u8],
-        ip: &mut usize,
-        ip1: usize,
+        ctx: &mut MatchSearchCtx<'_>,
         long_idx0: usize,
-        hl1: usize,
-        prefix_start: usize,
-        step: usize,
-        curr: usize,
     ) -> Result<bool, Error> {
-        if long_idx0 > prefix_start && read_le64(data, long_idx0) == read_le64(data, *ip) {
-            let mut m_length = count_match(data, *ip + 8, long_idx0 + 8, self.iend) + 8;
-            let offset = u32::try_from(*ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
+        let data = self.data;
+        if long_idx0 > ctx.prefix_start && read_le64(data, long_idx0) == read_le64(data, *ctx.ip) {
+            let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
+            let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let mut match_pos = long_idx0;
-            let mut ip_e = *ip;
+            let mut ip_e = *ctx.ip;
             while ip_e > self.anchor
-                && match_pos > prefix_start
+                && match_pos > ctx.prefix_start
                 && data[ip_e - 1] == data[match_pos - 1]
             {
                 ip_e -= 1;
                 match_pos -= 1;
                 m_length += 1;
             }
-            *ip = ip_e;
-            self.store_seq(sequences, literals, *ip, offset.saturating_add(3), m_length)?; // OFFSET_TO_OFFBASE
+            *ctx.ip = ip_e;
+            self.store_seq(
+                ctx.sequences,
+                ctx.literals,
+                *ctx.ip,
+                offset.saturating_add(3),
+                m_length,
+            )?; // OFFSET_TO_OFFBASE
             self.offset_2 = self.offset_1;
             self.offset_1 = offset;
-            if step < 4 {
-                self.hash_long[hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
+            if ctx.step < 4 {
+                self.hash_long[ctx.hl1] =
+                    u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
             }
-            self.anchor = *ip + m_length;
-            *ip = self.anchor;
-            self.finish_match(sequences, curr, *ip)?;
-            *ip = self.anchor;
+            self.anchor = *ctx.ip + m_length;
+            *ctx.ip = self.anchor;
+            self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
+            *ctx.ip = self.anchor;
             return Ok(true);
         }
         Ok(false)
     }
 
     /// Second matchFound: short-hash match (with optional long-hash prefix extension).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "carries the shared match-search context"
-    )]
     fn check_short_match(
         &mut self,
-        sequences: &mut Vec<CompressSeq>,
-        literals: &mut Vec<u8>,
-        data: &[u8],
-        ip: &mut usize,
-        ip1: usize,
+        ctx: &mut MatchSearchCtx<'_>,
         small_idx0: usize,
         idx_l1: usize,
-        hl1: usize,
-        prefix_start: usize,
-        step: usize,
-        curr: usize,
     ) -> Result<bool, Error> {
-        if small_idx0 > prefix_start && read_le32(data, small_idx0) == read_le32(data, *ip) {
-            let mut m_length = count_match(data, *ip + 4, small_idx0 + 4, self.iend) + 4;
-            let mut offset = u32::try_from(*ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
+        let data = self.data;
+        if small_idx0 > ctx.prefix_start && read_le32(data, small_idx0) == read_le32(data, *ctx.ip)
+        {
+            let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
+            let mut offset =
+                u32::try_from(*ctx.ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
             let mut match_pos = small_idx0;
-            let mut ip_e = *ip;
+            let mut ip_e = *ctx.ip;
+            let ip1 = ctx.ip1;
 
-            if idx_l1 > prefix_start && read_le64(data, idx_l1) == read_le64(data, ip1) {
+            if idx_l1 > ctx.prefix_start && read_le64(data, idx_l1) == read_le64(data, ip1) {
                 let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
                 if l1_len > m_length {
                     ip_e = ip1;
@@ -265,7 +266,7 @@ impl DoubleFastState<'_> {
             }
 
             while ip_e > self.anchor
-                && match_pos > prefix_start
+                && match_pos > ctx.prefix_start
                 && data[ip_e - 1] == data[match_pos - 1]
             {
                 ip_e -= 1;
@@ -273,17 +274,23 @@ impl DoubleFastState<'_> {
                 m_length += 1;
             }
 
-            *ip = ip_e;
-            self.store_seq(sequences, literals, *ip, offset.saturating_add(3), m_length)?;
+            *ctx.ip = ip_e;
+            self.store_seq(
+                ctx.sequences,
+                ctx.literals,
+                *ctx.ip,
+                offset.saturating_add(3),
+                m_length,
+            )?;
             self.offset_2 = self.offset_1;
             self.offset_1 = offset;
-            if step < 4 {
-                self.hash_long[hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
+            if ctx.step < 4 {
+                self.hash_long[ctx.hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
             }
-            self.anchor = *ip + m_length;
-            *ip = self.anchor;
-            self.finish_match(sequences, curr, *ip)?;
-            *ip = self.anchor;
+            self.anchor = *ctx.ip + m_length;
+            *ctx.ip = self.anchor;
+            self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
+            *ctx.ip = self.anchor;
             return Ok(true);
         }
         Ok(false)
@@ -350,48 +357,51 @@ struct SharedUpdates<'a> {
     offset_saved2: &'a mut u32,
 }
 
-/// Finalizes the block: appends trailing literals, runs the decode-simulation
-/// repair pass, mutates the retained history, and rotates saved offsets.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "carries the block-encoding context"
-)]
-fn finish_block(
-    data: &[u8],
+/// Block-encoding context for finishing a block: the byte range/params plus
+/// the mutable literal/sequence outputs.
+struct BlockEncodingCtx<'a> {
+    data: &'a [u8],
     block_start: usize,
     block_end: usize,
-    params: &CParams,
-    state: &mut DoubleFastState<'_>,
-    history: &mut SharedUpdates<'_>,
-    literals: &mut Vec<u8>,
-    sequences: &mut [CompressSeq],
+    params: CParams,
     iend: usize,
     max_block_size: usize,
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut [CompressSeq],
+}
+
+/// Finalizes the block: appends trailing literals, runs the decode-simulation
+/// repair pass, mutates the retained history, and rotates saved offsets.
+fn finish_block(
+    state: &mut DoubleFastState<'_>,
+    history: &mut SharedUpdates<'_>,
+    ctx: &mut BlockEncodingCtx<'_>,
 ) {
-    if state.anchor < iend {
-        literals.extend_from_slice(&data[state.anchor..iend]);
+    if state.anchor < ctx.iend {
+        ctx.literals
+            .extend_from_slice(&ctx.data[state.anchor..ctx.iend]);
     }
     // Decode simulation + repcode repair pass (C `ZSTD_seqStore_resolveOffCodes`):
     // replaces invalid repcodes in the seqStore with the compression-resolved
     // plain offsets, and yields the decode-simulated rep history (dRep) the
     // decoder would reconstruct from the emitted seqs.
     let initial_rep = [*history.offset_1, *history.offset_2, *history.offset_3];
-    let d_rep = resolve_off_codes(sequences, initial_rep);
+    let d_rep = resolve_off_codes(ctx.sequences, initial_rep);
     // Only a compressed block mutates the retained history (C:
     // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
     // emission). The matcher doesn't know whether the caller will compress this
     // block, so it replays the exact same decision deterministically.
     let mut probe_body = Vec::new();
     let compressed = encode_compressed_body(
-        &data[block_start..block_end],
-        literals,
-        sequences.to_vec(),
+        &ctx.data[ctx.block_start..ctx.block_end],
+        ctx.literals,
+        ctx.sequences.to_vec(),
         &mut probe_body,
         &EncodeBodyCtx {
-            params: *params,
+            params: ctx.params,
             prev_huf: None,
             prev_fse: &FseEntropy::default(),
-            max_block_size,
+            max_block_size: ctx.max_block_size,
         },
     )
     .is_ok();
@@ -469,36 +479,35 @@ fn run_outer(
 
             let hl1 = hash_long(data, ip1, hlog_long);
 
-            if state.check_long_match(
+            let mut match_ctx = MatchSearchCtx {
                 sequences,
                 literals,
-                data,
                 ip,
                 ip1,
-                long_idx0,
                 hl1,
                 prefix_start,
                 step,
                 curr,
-            )? {
+            };
+
+            if state.check_long_match(&mut match_ctx, long_idx0)? {
                 continue 'outer;
             }
 
             let idx_l1 = state.hash_long[hl1] as usize;
 
-            if state.check_short_match(
+            let mut match_ctx = MatchSearchCtx {
                 sequences,
                 literals,
-                data,
                 ip,
                 ip1,
-                small_idx0,
-                idx_l1,
                 hl1,
                 prefix_start,
                 step,
                 curr,
-            )? {
+            };
+
+            if state.check_short_match(&mut match_ctx, small_idx0, idx_l1)? {
                 continue 'outer;
             }
 
@@ -587,16 +596,18 @@ pub(crate) fn double_fast_sequences(
         offset_saved2: &mut shared.offset_saved2,
     };
     finish_block(
-        data,
-        block_start,
-        block_end,
-        params,
         &mut state,
         &mut history,
-        &mut literals,
-        &mut sequences,
-        iend,
-        max_block_size,
+        &mut BlockEncodingCtx {
+            data,
+            block_start,
+            block_end,
+            params: *params,
+            iend,
+            max_block_size,
+            literals: &mut literals,
+            sequences: &mut sequences,
+        },
     );
 
     Ok((literals, sequences))
@@ -752,35 +763,33 @@ mod tests {
     /// on an encoding failure the real encoder falls back to a raw block, which carries
     /// the literal bytes unchanged and updates no rep history (the decoder never decodes
     /// a raw block, so the decode-simulated history is unchanged). Savings then is -3.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "carries the block-encoding context"
-    )]
-    fn block_savings_delta(
-        data: &[u8],
+    struct SavingsCtx<'a> {
+        data: &'a [u8],
         base: usize,
         block_end: usize,
-        literals: &[u8],
-        sequences: &[CompressSeq],
+        literals: &'a [u8],
+        sequences: &'a [CompressSeq],
         params: crate::compress::params::CParams,
         block_size: usize,
         block_size_max: usize,
-    ) -> (isize, bool) {
+    }
+
+    fn block_savings_delta(ctx: &SavingsCtx<'_>) -> (isize, bool) {
         let mut body = Vec::new();
         match encode_compressed_body(
-            &data[base..block_end],
-            literals,
-            sequences.to_vec(),
+            &ctx.data[ctx.base..ctx.block_end],
+            ctx.literals,
+            ctx.sequences.to_vec(),
             &mut body,
             &EncodeBodyCtx {
-                params,
+                params: ctx.params,
                 prev_huf: None,
                 prev_fse: &FseEntropy::default(),
-                max_block_size: block_size_max,
+                max_block_size: ctx.block_size_max,
             },
         ) {
             Ok(section) => (
-                block_size.cast_signed() - (section.size.cast_signed() + 3),
+                ctx.block_size.cast_signed() - (section.size.cast_signed() + 3),
                 true,
             ),
             Err(_) => (-3isize, false),
@@ -822,16 +831,16 @@ mod tests {
                 0usize,
             )
             .unwrap();
-            let (savings_delta, compressed) = block_savings_delta(
-                &data,
+            let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
+                data: &data,
                 base,
                 block_end,
-                &literals,
-                &sequences,
+                literals: &literals,
+                sequences: &sequences,
                 params,
                 block_size,
                 block_size_max,
-            );
+            });
             savings += savings_delta;
             if compressed {
                 let (sim_p0, sim_p1, sim_p2) =
@@ -920,16 +929,16 @@ mod tests {
                 0usize,
             )
             .unwrap();
-            let (savings_delta, compressed) = block_savings_delta(
-                &data,
+            let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
+                data: &data,
                 base,
                 block_end,
-                &literals,
-                &sequences,
+                literals: &literals,
+                sequences: &sequences,
                 params,
                 block_size,
                 block_size_max,
-            );
+            });
             savings += savings_delta;
             let repcode_count = sequences.iter().filter(|s| s.off_base < 4).count();
             let plain_count = sequences.len() - repcode_count;

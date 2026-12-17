@@ -120,40 +120,39 @@ pub(crate) const fn lazy_catch_up(
     );
 }
 
+/// Store context for the catch-up-and-store arm.
+pub(crate) struct StoreCtx<'a> {
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
+    data: &'a [u8],
+    anchor: usize,
+    start: &'a mut usize,
+    offbase: u32,
+    match_length: &'a mut usize,
+    offset_1: &'a mut u32,
+    offset_2: &'a mut u32,
+}
+
 /// Catches an offset-based match backward up to `anchor`, keeping the rep
 /// history in sync, then stores the sequence. Returns the new `anchor`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "carries the full sequence-store context"
-)]
-pub(crate) fn catch_up_and_store(
-    literals: &mut Vec<u8>,
-    sequences: &mut Vec<CompressSeq>,
-    data: &[u8],
-    anchor: usize,
-    start: &mut usize,
-    offbase: u32,
-    match_length: &mut usize,
-    offset_1: &mut u32,
-    offset_2: &mut u32,
-) -> Result<usize, Error> {
+pub(crate) fn catch_up_and_store(ctx: &mut StoreCtx<'_>) -> Result<usize, Error> {
     backtrack_offset_match(
-        data,
-        anchor,
-        start,
-        offbase,
-        match_length,
-        offset_1,
-        offset_2,
+        ctx.data,
+        ctx.anchor,
+        ctx.start,
+        ctx.offbase,
+        ctx.match_length,
+        ctx.offset_1,
+        ctx.offset_2,
     );
     emit_sequence(
-        literals,
-        sequences,
-        data,
-        anchor,
-        *start,
-        offbase,
-        *match_length,
+        ctx.literals,
+        ctx.sequences,
+        ctx.data,
+        ctx.anchor,
+        *ctx.start,
+        ctx.offbase,
+        *ctx.match_length,
     )
 }
 
@@ -347,17 +346,17 @@ pub(crate) fn greedy_sequences(
             continue;
         }
 
-        anchor = catch_up_and_store(
-            &mut literals,
-            &mut sequences,
+        anchor = catch_up_and_store(&mut StoreCtx {
+            literals: &mut literals,
+            sequences: &mut sequences,
             data,
             anchor,
-            &mut start,
+            start: &mut start,
             offbase,
-            &mut match_length,
-            &mut offset_1,
-            &mut offset_2,
-        )?;
+            match_length: &mut match_length,
+            offset_1: &mut offset_1,
+            offset_2: &mut offset_2,
+        })?;
         ip = anchor;
         if state.lazy_skipping {
             state.lazy_skipping = false;

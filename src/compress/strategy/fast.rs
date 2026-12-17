@@ -125,18 +125,7 @@ impl FastBlock<'_> {
                 current0,
                 self.anchor,
             )?;
-            drain_repcodes(
-                self.state,
-                self.data,
-                self.hlog,
-                self.mls,
-                self.ilimit,
-                self.iend,
-                &mut self.sequences,
-                &mut self.rep_offset1,
-                &mut self.rep_offset2,
-                &mut self.anchor,
-            )?;
+            self.drain_repcodes()?;
         }
         Ok(())
     }
@@ -181,18 +170,7 @@ impl FastBlock<'_> {
                 current0,
                 self.anchor,
             )?;
-            drain_repcodes(
-                self.state,
-                self.data,
-                self.hlog,
-                self.mls,
-                self.ilimit,
-                self.iend,
-                &mut self.sequences,
-                &mut self.rep_offset1,
-                &mut self.rep_offset2,
-                &mut self.anchor,
-            )?;
+            self.drain_repcodes()?;
         }
         Ok(())
     }
@@ -295,6 +273,39 @@ impl FastBlock<'_> {
                 }
             }
             break 'restart;
+        }
+        Ok(())
+    }
+
+    /// Immediate repcode drain (faithful to the C `_match` arm). Advances
+    /// `anchor` to the end of the last drained sequence.
+    fn drain_repcodes(&mut self) -> Result<(), Error> {
+        if self.rep_offset2 == 0 {
+            return Ok(());
+        }
+        let mut ip0 = self.anchor;
+        while ip0 <= self.ilimit
+            && read_le32(self.data, ip0)
+                == read_le32(self.data, ip0.saturating_sub(self.rep_offset2 as usize))
+        {
+            let r_length = count_match(
+                self.data,
+                ip0 + 4,
+                ip0 + 4 - self.rep_offset2 as usize,
+                self.iend,
+            ) + 4;
+            std::mem::swap(&mut self.rep_offset2, &mut self.rep_offset1);
+            self.state.table_set(
+                hash_at(self.data, ip0, self.hlog, self.mls),
+                u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?,
+            );
+            ip0 += r_length;
+            self.sequences.push(CompressSeq {
+                literals_length: 0,
+                off_base: 1, // REPCODE1_TO_OFFBASE
+                match_length: u32::try_from(r_length).map_err(|_| Error::InvalidBlock)?,
+            });
+            self.anchor = ip0;
         }
         Ok(())
     }
@@ -468,48 +479,6 @@ fn fill_positions(
             hash_at(data, ip0 - 2, hlog, mls),
             u32::try_from(ip0 - 2).map_err(|_| Error::InvalidBlock)?,
         );
-    }
-    Ok(())
-}
-
-/// Immediate repcode drain (faithful to the C `_match` arm). Advances
-/// `anchor` to the end of the last drained sequence.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "direct mirror of C repcode drain"
-)]
-fn drain_repcodes(
-    state: &mut FastState,
-    data: &[u8],
-    hlog: u32,
-    mls: u32,
-    ilimit: usize,
-    iend: usize,
-    sequences: &mut Vec<CompressSeq>,
-    rep_offset1: &mut u32,
-    rep_offset2: &mut u32,
-    anchor: &mut usize,
-) -> Result<(), Error> {
-    if *rep_offset2 == 0 {
-        return Ok(());
-    }
-    let mut ip0 = *anchor;
-    while ip0 <= ilimit
-        && read_le32(data, ip0) == read_le32(data, ip0.saturating_sub(*rep_offset2 as usize))
-    {
-        let r_length = count_match(data, ip0 + 4, ip0 + 4 - *rep_offset2 as usize, iend) + 4;
-        std::mem::swap(rep_offset2, rep_offset1);
-        state.table_set(
-            hash_at(data, ip0, hlog, mls),
-            u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?,
-        );
-        ip0 += r_length;
-        sequences.push(CompressSeq {
-            literals_length: 0,
-            off_base: 1, // REPCODE1_TO_OFFBASE
-            match_length: u32::try_from(r_length).map_err(|_| Error::InvalidBlock)?,
-        });
-        *anchor = ip0;
     }
     Ok(())
 }

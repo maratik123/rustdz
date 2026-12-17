@@ -38,7 +38,7 @@ use crate::parallel::SequentialExecutor;
 use crate::parallel::queue::RingBuffer;
 use crate::parameters::Strategy;
 
-use super::frame::{encode_frame_with_window, encode_job_blocks};
+use super::frame::{JobBlocksInput, encode_frame_with_window, encode_job_blocks};
 use super::params::params_for_level_with_window;
 
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
@@ -200,16 +200,16 @@ fn run_mt_jobs(
         } else {
             &chunk[offset.saturating_sub(overlap_size)..offset]
         };
-        let blocks = encode_job_blocks(
-            job_chunk,
+        let blocks = encode_job_blocks(&JobBlocksInput {
+            data: job_chunk,
             prefix,
             level,
             window_log,
-            Some(SUB_CHUNK_SIZE),
-            i == n_jobs - 1,
-            i == 0,
+            sub_chunk_size: Some(SUB_CHUNK_SIZE),
+            job_last: i == n_jobs - 1,
+            job_first: i == 0,
             cancel,
-        )?;
+        })?;
         out.extend_from_slice(&blocks);
     }
     Ok(out)
@@ -247,16 +247,16 @@ fn compress_mt_parallel(
         let cancel_arc = Arc::clone(cancel);
         let handle = ring.wait_free_slot_sync();
         ring.dispatch(handle, move || {
-            encode_job_blocks(
-                &job_chunk,
-                &prefix,
+            encode_job_blocks(&JobBlocksInput {
+                data: &job_chunk,
+                prefix: &prefix,
                 level,
-                encode_window_log,
-                Some(SUB_CHUNK_SIZE),
+                window_log: encode_window_log,
+                sub_chunk_size: Some(SUB_CHUNK_SIZE),
                 job_last,
                 job_first,
-                &cancel_arc,
-            )
+                cancel: &cancel_arc,
+            })
         });
         handles.push(handle);
     }

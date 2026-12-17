@@ -403,22 +403,34 @@ fn encode_blocks(work: &mut BlockWork<'_>) -> Result<Vec<Vec<u8>>, Error> {
     Ok(blocks)
 }
 
-/// Core frame encoding: computes the header, blocks, and content to write.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "signature mirrors C frame worker inputs; core kept for fidelity"
-)]
-fn encode_frame_core(
-    data: &[u8],
+/// Inputs for the core frame-encoding worker: the data, the encoder's
+/// frame settings, and the job-framing knobs (sub-chunk size, and whether
+/// this is the job's first/last chunk, which governs header/checksum emission).
+struct FrameCoreInput<'a> {
+    data: &'a [u8],
     with_checksum: bool,
     level: i32,
     window_log: u32,
-    settings: &FrameSettings<'_>,
-    cancel: &CancelFlag,
+    settings: &'a FrameSettings<'a>,
+    cancel: &'a CancelFlag,
     sub_chunk_size: Option<usize>,
     job_last: bool,
     job_first: bool,
-) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
+}
+
+/// Core frame encoding: computes the header, blocks, and content to write.
+fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
+    let FrameCoreInput {
+        data,
+        with_checksum,
+        level,
+        window_log,
+        settings,
+        cancel,
+        sub_chunk_size,
+        job_last,
+        job_first,
+    } = *input;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -551,17 +563,17 @@ pub(crate) fn encode_frame_with_settings(
     settings: &FrameSettings<'_>,
     cancel: &CancelFlag,
 ) -> Result<Vec<u8>, Error> {
-    let (header, blocks) = encode_frame_core(
+    let (header, blocks) = encode_frame_core(&FrameCoreInput {
         data,
         with_checksum,
         level,
         window_log,
         settings,
         cancel,
-        None,
-        true,
-        true,
-    )?;
+        sub_chunk_size: None,
+        job_last: true,
+        job_first: true,
+    })?;
     let mut out = vec![0u8; crate::compress_bound(data.len())];
     let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
     out.truncate(n);
@@ -585,20 +597,31 @@ pub(crate) fn encode_frame_with_settings(
 /// limited to the within-window prefix range), deterministicRefPrefix=0
 /// (prefix treated as raw content, no magic/dictID header emitted). The
 /// repcodes and window bounds are handled inside the Fast matcher.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "job-blocks contract mirrors C worker inputs"
-)]
-pub(crate) fn encode_job_blocks(
-    data: &[u8],
-    prefix: &[u8],
-    level: i32,
-    window_log: u32,
-    sub_chunk_size: Option<usize>,
-    job_last: bool,
-    job_first: bool,
-    cancel: &CancelFlag,
-) -> Result<Vec<u8>, Error> {
+/// Inputs for a single MT job's block-encoding worker: the chunk and its
+/// raw overlap prefix, the encoder settings, and the sub-chunk/job framing
+/// knobs.
+pub(crate) struct JobBlocksInput<'a> {
+    pub data: &'a [u8],
+    pub prefix: &'a [u8],
+    pub level: i32,
+    pub window_log: u32,
+    pub sub_chunk_size: Option<usize>,
+    pub job_last: bool,
+    pub job_first: bool,
+    pub cancel: &'a CancelFlag,
+}
+
+pub(crate) fn encode_job_blocks(input: &JobBlocksInput<'_>) -> Result<Vec<u8>, Error> {
+    let JobBlocksInput {
+        data,
+        prefix,
+        level,
+        window_log,
+        sub_chunk_size,
+        job_last,
+        job_first,
+        cancel,
+    } = *input;
     let settings = FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
         magicbytes: None,
@@ -610,17 +633,17 @@ pub(crate) fn encode_job_blocks(
         dict_id: None,
         strategy: None,
     };
-    let (_header, blocks) = encode_frame_core(
+    let (_header, blocks) = encode_frame_core(&FrameCoreInput {
         data,
-        false,
+        with_checksum: false,
         level,
         window_log,
-        &settings,
+        settings: &settings,
         cancel,
         sub_chunk_size,
         job_last,
         job_first,
-    )?;
+    })?;
     let mut out = Vec::new();
     for block in blocks {
         out.extend_from_slice(&block);
@@ -641,17 +664,17 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     destination: &mut C,
     cancel: &CancelFlag,
 ) -> Result<usize, Error> {
-    let (header, blocks) = encode_frame_core(
+    let (header, blocks) = encode_frame_core(&FrameCoreInput {
         data,
         with_checksum,
         level,
         window_log,
         settings,
         cancel,
-        None,
-        true,
-        true,
-    )?;
+        sub_chunk_size: None,
+        job_last: true,
+        job_first: true,
+    })?;
     assemble_frame(&header, &blocks, settings, data, destination)
 }
 

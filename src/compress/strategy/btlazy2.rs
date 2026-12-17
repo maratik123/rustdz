@@ -63,10 +63,6 @@ struct BTState<'a> {
     next_to_update: usize,
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "block positions are always < 2^24 (128 KiB blocks)"
-)]
 impl BTState<'_> {
     const fn bt_mask(&self) -> usize {
         (1usize << (self.chain_log - 1)) - 1
@@ -78,6 +74,10 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_updateDUBT`: insert all positions from `next_to_update`
     /// up to (but not including) `target`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions are always < 2^17 (128 KiB blocks)"
+    )]
     fn update_ds(&mut self, target: usize, mls: u32) {
         let bt_mask = self.bt_mask();
         let mut idx = self.next_to_update;
@@ -151,6 +151,10 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_DUBT_findBestMatch` (noDict). Returns the match length
     /// and the updated offBase (only overwritten on improvement).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions are always < 2^17 (128 KiB blocks)"
+    )]
     fn find_best_match(
         &mut self,
         ip: usize,

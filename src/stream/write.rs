@@ -8,6 +8,7 @@ use crate::cancel::CancelFlag;
 use crate::compress::encode_frame_with_settings;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
+use crate::frame_toggles::FrameToggles;
 #[cfg(feature = "rayon")]
 use crate::parallel::RayonExecutor;
 #[cfg(feature = "parallel")]
@@ -54,24 +55,15 @@ macro_rules! do_finish {
 }
 
 /// A writer-side encoder.
-// Scaffold wrapper holds the same parameters the C stream encoder owns; collapsing them
-// into a table would change the public shape.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "scaffold wrapper keeps the same params as the C stream encoder"
-)]
 pub struct Encoder<'a, W> {
     writer: W,
     level: i32,
     #[cfg(not(feature = "parallel"))]
     buffer: Vec<u8>,
     dictionary: Option<DictState<'a>>,
-    checksum: bool,
+    toggles: FrameToggles,
     window_log: u32,
-    magicbytes: bool,
     pledged_src_size: Option<u64>,
-    include_contentsize: bool,
-    include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
     strategy: Option<crate::parameters::Strategy>,
@@ -333,12 +325,9 @@ fn new_state<W: Write>(
         level,
         buffer: reserved_buffer()?,
         dictionary,
-        checksum: false,
+        toggles: FrameToggles::default_on(),
         window_log: 0,
-        magicbytes: true,
         pledged_src_size: None,
-        include_contentsize: true,
-        include_dictid: true,
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
@@ -361,12 +350,9 @@ fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>)
             Arc::new(CancelFlag::new()),
             dictionary_bytes,
         )),
-        checksum: false,
+        toggles: FrameToggles::default_on(),
         window_log: 0,
-        magicbytes: true,
         pledged_src_size: None,
-        include_contentsize: true,
-        include_dictid: true,
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
@@ -385,12 +371,9 @@ impl<'a, W: Write> Encoder<'a, W> {
             #[cfg(not(feature = "parallel"))]
             buffer: Vec::new(),
             dictionary: None,
-            checksum: false,
+            toggles: FrameToggles::default_on(),
             window_log: 0,
-            magicbytes: true,
             pledged_src_size: None,
-            include_contentsize: true,
-            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -516,12 +499,9 @@ impl<'a, W: Write> Encoder<'a, W> {
             writer,
             level,
             dictionary: None,
-            checksum: false,
+            toggles: FrameToggles::default_on(),
             window_log: 0,
-            magicbytes: true,
             pledged_src_size: None,
-            include_contentsize: true,
-            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -681,12 +661,12 @@ impl<'a, W: Write> Encoder<'a, W> {
         let chunk = std::mem::take(&mut state.buffered);
         let total = chunk.len();
         let settings = sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
-            magicbytes: self.magicbytes,
-            include_contentsize: self.include_contentsize,
+            magicbytes: self.toggles.magicbytes,
+            include_contentsize: self.toggles.include_contentsize,
             pledged: self.pledged_src_size,
             len: total,
             dictionary_bytes: state.dictionary_bytes.clone(),
-            include_dictid: self.include_dictid,
+            include_dictid: self.toggles.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
@@ -695,7 +675,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             &state.queue,
             &state.cancel,
             chunk.clone(),
-            self.checksum,
+            self.toggles.checksum,
             self.level,
             self.window_log,
             settings,
@@ -750,12 +730,12 @@ impl<'a, W: Write> Encoder<'a, W> {
                 }
                 self.window_log = log;
             }
-            CParameter::ChecksumFlag(enabled) => self.checksum = enabled,
-            CParameter::ContentSizeFlag(enabled) => self.include_contentsize = enabled,
+            CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
+            CParameter::ContentSizeFlag(enabled) => self.toggles.include_contentsize = enabled,
             CParameter::Format(format) => {
-                self.magicbytes = matches!(format, FrameFormat::One);
+                self.toggles.magicbytes = matches!(format, FrameFormat::One);
             }
-            CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
+            CParameter::DictIdFlag(enabled) => self.toggles.include_dictid = enabled,
             CParameter::EnableLongDistanceMatching(enabled) => {
                 self.enable_ldm = Some(enabled);
             }
@@ -778,7 +758,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
     pub const fn include_checksum(&mut self, include_checksum: bool) {
-        self.checksum = include_checksum;
+        self.toggles.checksum = include_checksum;
     }
 
     /// Enables multithreaded compression.
@@ -800,7 +780,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables or disables storing of the dict id.
     pub const fn include_dictid(&mut self, include_dictid: bool) {
-        self.include_dictid = include_dictid;
+        self.toggles.include_dictid = include_dictid;
     }
 
     /// Enables or disables storing of the contentsize.
@@ -808,7 +788,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Has no effect on single-segment frames, which always encode the content
     /// size (it doubles as the window size).
     pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.include_contentsize = include_contentsize;
+        self.toggles.include_contentsize = include_contentsize;
     }
 
     /// Enables or disables long-distance matching.
@@ -836,7 +816,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     /// Enables or disables the magic bytes at the beginning of each frame.
     pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
-        self.magicbytes = include_magicbytes;
+        self.toggles.magicbytes = include_magicbytes;
     }
 }
 
@@ -917,12 +897,12 @@ impl<W: Write> Write for Encoder<'_, W> {
                 let chunk = std::mem::take(&mut state.buffered);
                 let len = chunk.len();
                 let settings = owned_frame_settings(
-                    self.magicbytes,
-                    self.include_contentsize,
+                    self.toggles.magicbytes,
+                    self.toggles.include_contentsize,
                     self.pledged_src_size,
                     len,
                     state.dictionary_bytes.clone(),
-                    self.include_dictid,
+                    self.toggles.include_dictid,
                     self.enable_ldm,
                     self.target_cblock_size,
                     self.strategy,
@@ -931,7 +911,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                     &state.queue,
                     &state.cancel,
                     chunk.clone(),
-                    self.checksum,
+                    self.toggles.checksum,
                     self.level,
                     self.window_log,
                     settings,
@@ -1026,12 +1006,12 @@ impl<W: Write> Write for Encoder<'_, W> {
             let chunk = std::mem::take(&mut state.buffered);
             let len = chunk.len();
             let settings = owned_frame_settings(
-                self.magicbytes,
-                self.include_contentsize,
+                self.toggles.magicbytes,
+                self.toggles.include_contentsize,
                 self.pledged_src_size,
                 len,
                 state.dictionary_bytes.clone(),
-                self.include_dictid,
+                self.toggles.include_dictid,
                 self.enable_ldm,
                 self.target_cblock_size,
                 self.strategy,
@@ -1040,7 +1020,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                 &state.queue,
                 &state.cancel,
                 chunk.clone(),
-                self.checksum,
+                self.toggles.checksum,
                 self.level,
                 self.window_log,
                 settings,
@@ -1083,20 +1063,20 @@ impl<W: Write> Write for Encoder<'_, W> {
                     }
                 } else {
                     let content_size = content_size_for(
-                        self.include_contentsize,
+                        self.toggles.include_contentsize,
                         self.pledged_src_size,
                         data.len(),
                     );
                     encode_frame_with_settings(
                         &data,
-                        self.checksum,
+                        self.toggles.checksum,
                         self.level,
                         self.window_log,
                         &frame_settings(
-                            self.magicbytes,
+                            self.toggles.magicbytes,
                             content_size,
                             self.dictionary.clone(),
-                            self.include_dictid,
+                            self.toggles.include_dictid,
                             self.enable_ldm,
                             self.target_cblock_size,
                             self.strategy,

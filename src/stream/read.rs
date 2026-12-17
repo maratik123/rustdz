@@ -8,6 +8,7 @@ use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
+use crate::frame_toggles::FrameToggles;
 use crate::parameters::{CParameter, DParameter, validate_level};
 use crate::stream::{check_pledged_size, content_size_for, frame_settings};
 
@@ -320,21 +321,12 @@ impl<R: BufRead> Read for Decoder<'_, R> {
 /// Eager read-all: the whole input is read into memory and compressed on the
 /// first `flush` call, then served from the compressed buffer. True streaming
 /// lands in Phase 5.
-// The nine-field shape mirrors zstd-rs's Encoder: each flag is a distinct zstd
-// frame setting that the pure-Rust core applies independently.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "mirrors zstd-rs's Encoder: each flag is a distinct zstd frame setting that the pure-Rust core applies independently"
-)]
 pub struct Encoder<'a, R> {
     reader: R,
     level: i32,
     dictionary: Option<DictState<'a>>,
-    checksum: bool,
+    toggles: FrameToggles,
     window_log: u32,
-    magicbytes: bool,
-    include_contentsize: bool,
-    include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
     strategy: Option<crate::parameters::Strategy>,
@@ -382,11 +374,8 @@ impl<R: BufRead> Encoder<'static, R> {
             } else {
                 Some(DictState::Raw(Cow::Owned(dictionary.to_owned())))
             },
-            checksum: false,
+            toggles: FrameToggles::default_on(),
             window_log: 0,
-            magicbytes: true,
-            include_contentsize: true,
-            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -418,11 +407,8 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             reader,
             level: dictionary.level(),
             dictionary: Some(DictState::Prepared(dictionary)),
-            checksum: false,
+            toggles: FrameToggles::default_on(),
             window_log: 0,
-            magicbytes: true,
-            include_contentsize: true,
-            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -471,12 +457,12 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                 }
                 self.window_log = log;
             }
-            CParameter::ChecksumFlag(enabled) => self.checksum = enabled,
-            CParameter::ContentSizeFlag(enabled) => self.include_contentsize = enabled,
+            CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
+            CParameter::ContentSizeFlag(enabled) => self.toggles.include_contentsize = enabled,
             CParameter::Format(format) => {
-                self.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
+                self.toggles.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
             }
-            CParameter::DictIdFlag(enabled) => self.include_dictid = enabled,
+            CParameter::DictIdFlag(enabled) => self.toggles.include_dictid = enabled,
             CParameter::EnableLongDistanceMatching(enabled) => {
                 self.enable_ldm = Some(enabled);
             }
@@ -499,17 +485,17 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
     pub const fn include_checksum(&mut self, include_checksum: bool) {
-        self.checksum = include_checksum;
+        self.toggles.checksum = include_checksum;
     }
 
     /// Enables or disables storing of the dict id.
     pub const fn include_dictid(&mut self, include_dictid: bool) {
-        self.include_dictid = include_dictid;
+        self.toggles.include_dictid = include_dictid;
     }
 
     /// Enables or disables storing of the contentsize.
     pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.include_contentsize = include_contentsize;
+        self.toggles.include_contentsize = include_contentsize;
     }
 
     /// Enables or disables long-distance matching.
@@ -522,7 +508,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     /// Enables or disables the magic bytes at the beginning of each frame.
     pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
-        self.magicbytes = include_magicbytes;
+        self.toggles.magicbytes = include_magicbytes;
     }
 
     /// Sets the target size for compressed blocks.
@@ -555,18 +541,21 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
             check_pledged_size(self.pledged_src_size, input.len())?;
-            let content_size =
-                content_size_for(self.include_contentsize, self.pledged_src_size, input.len());
+            let content_size = content_size_for(
+                self.toggles.include_contentsize,
+                self.pledged_src_size,
+                input.len(),
+            );
             self.pending = encode_frame_with_settings(
                 &input,
-                self.checksum,
+                self.toggles.checksum,
                 self.level,
                 self.window_log,
                 &frame_settings(
-                    self.magicbytes,
+                    self.toggles.magicbytes,
                     content_size,
                     self.dictionary.clone(),
-                    self.include_dictid,
+                    self.toggles.include_dictid,
                     self.enable_ldm,
                     self.target_cblock_size,
                     self.strategy,

@@ -105,16 +105,16 @@ fn try_with_dictionary_returns_reader_and_err_on_invalid_dict() {
 }
 
 #[test]
-fn try_with_prepared_dictionary_accepts_valid_prepared_dict() {
+fn with_prepared_dictionary_accepts_valid_prepared_dict() {
     let dict = train_dict(b'x', 1024);
     let encoder_dict = EncoderDictionary::try_copy(&dict, 3).unwrap();
     let decoder_dict = DecoderDictionary::try_copy(&dict).unwrap();
-    let data = b"payload through try_with_prepared_dictionary".to_vec();
+    let data = b"payload through with_prepared_dictionary".to_vec();
     let mut encoder = Encoder::with_prepared_dictionary(Vec::new(), &encoder_dict).unwrap();
     encoder.write_all(&data).unwrap();
     let compressed = encoder.finish().unwrap();
 
-    let result = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
+    let result = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     let mut d = result;
     let mut back = Vec::new();
     d.read_to_end(&mut back).unwrap();
@@ -197,23 +197,23 @@ fn stream_auto_finish_with_raw_dict_roundtrips_via_on_finish() {
 }
 
 #[test]
-fn try_with_prepared_dictionary_failure_path_is_unreachable_for_valid_dict() {
+fn with_prepared_dictionary_failure_path_is_unreachable_for_valid_dict() {
     // A DecoderDictionary is fully validated at construction time, so
-    // `try_with_prepared_dictionary` cannot fail through the public API.
+    // `with_prepared_dictionary` cannot fail through the public API.
     // zstd-rs's failure path is context-allocation failure of the C DCtx,
     // which is not reproducible in rustdz (no allocation-failure injection).
     let dict = train_dict(b'z', 1024);
     let decoder_dict = DecoderDictionary::try_copy(&dict).unwrap();
     let compressed = b"payload";
-    let decoder = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
+    let decoder = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     assert_eq!(*decoder.get_ref(), compressed);
 }
 
 #[test]
-fn try_with_prepared_dictionary_preserves_reader_for_raw_prepared_dict() {
+fn with_prepared_dictionary_preserves_reader_for_raw_prepared_dict() {
     // Raw-content prepared dict: accepted, reader preserved.
     let decoder_dict = DecoderDictionary::try_copy(b"raw prepared dict").unwrap();
     let compressed = b"payload";
-    let decoder = Decoder::try_with_prepared_dictionary(&compressed[..], &decoder_dict);
+    let decoder = Decoder::with_prepared_dictionary(&compressed[..], &decoder_dict);
     assert_eq!(*decoder.get_ref(), compressed);
 }

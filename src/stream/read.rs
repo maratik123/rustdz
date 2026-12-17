@@ -39,11 +39,6 @@ pub struct Decoder<'a, R> {
 impl<R: Read> Decoder<'static, BufReader<R>> {
     /// Creates a new decoder.
     pub fn new(reader: R) -> Self {
-        Self::try_new(reader)
-    }
-
-    /// Creates a new decoder, returning the original reader on error.
-    pub fn try_new(reader: R) -> Self {
         let reader = BufReader::with_capacity(IN_BUFFER_SIZE, reader);
         Self {
             reader,
@@ -61,11 +56,6 @@ impl<R: Read> Decoder<'static, BufReader<R>> {
 impl<R: BufRead> Decoder<'static, R> {
     /// Creates a new decoder around a `BufRead`.
     pub const fn with_buffer(reader: R) -> Self {
-        Self::try_with_buffer(reader)
-    }
-
-    /// Creates a decoder around a `BufRead`, returning the reader on error.
-    pub const fn try_with_buffer(reader: R) -> Self {
         Self {
             reader,
             single_frame: false,
@@ -123,19 +113,6 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     ///
     /// The dictionary must be the same one used during compression.
     pub const fn with_prepared_dictionary<'b>(
-        reader: R,
-        dictionary: &'a DecoderDictionary<'b>,
-    ) -> Self
-    where
-        'b: 'a,
-    {
-        Self::try_with_prepared_dictionary(reader, dictionary)
-    }
-
-    /// Creates a decoder using a prepared dictionary, returning the reader on error.
-    ///
-    /// The dictionary must be the same one used during compression.
-    pub const fn try_with_prepared_dictionary<'b>(
         reader: R,
         dictionary: &'a DecoderDictionary<'b>,
     ) -> Self
@@ -853,20 +830,6 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let buf = prepared_dict_frame(&bytes, data);
         let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &dec_dict);
-        let mut out = Vec::new();
-        d.read_to_end(&mut out).unwrap();
-        assert_eq!(out, data);
-    }
-
-    #[test]
-    fn try_with_prepared_dictionary_round_trip_smoke() {
-        use crate::dict::DecoderDictionary;
-        use std::io::Read as _;
-        let bytes = full_dict_bytes(0xCAFE_BABE);
-        let dec_dict = DecoderDictionary::try_copy(&bytes).unwrap();
-        let data = b"some full-dictionary content shared by the data";
-        let buf = prepared_dict_frame(&bytes, data);
-        let mut d = Decoder::try_with_prepared_dictionary(io::Cursor::new(buf), &dec_dict);
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);

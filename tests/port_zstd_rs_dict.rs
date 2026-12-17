@@ -101,13 +101,13 @@ fn issue_382_new_and_buffered_constructors_decode_successfully() {
     let payload = b"a valid compressed entry";
     let frame = rustdz::encode_all(&payload[..], 3).unwrap();
 
-    let mut decoder = Decoder::try_new(Cursor::new(&frame));
+    let mut decoder = Decoder::new(Cursor::new(&frame));
     assert_eq!(decoder.get_ref().get_ref().position(), 0);
     let mut output = Vec::new();
     decoder.read_to_end(&mut output).unwrap();
     assert_eq!(output, payload);
 
-    let mut decoder = Decoder::try_with_buffer(&frame[..]);
+    let mut decoder = Decoder::with_buffer(&frame[..]);
     assert_eq!(decoder.get_ref().len(), frame.len());
     let mut output = Vec::new();
     decoder.read_to_end(&mut output).unwrap();
@@ -138,7 +138,7 @@ fn issue_382_prefix_constructor_decodes_successfully() {
 #[test]
 fn issue_382_invalid_compressed_input_fails_on_read_and_keeps_the_reader() {
     let (reader, dropped) = tracked_reader();
-    let mut decoder = Decoder::try_with_buffer(reader);
+    let mut decoder = Decoder::with_buffer(reader);
     assert_eq!(decoder.get_ref().calls, 0);
     assert!(decoder.read(&mut [0u8; 16]).is_err());
     assert!(!dropped.get());

@@ -762,7 +762,10 @@ fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value: u32) {
 }
 
 /// Searches a bucket for the best entry (forward + backward match total).
-#[expect(clippy::too_many_arguments, reason = "mirrors the C bucket-search loop one-to-one")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the C bucket-search loop one-to-one"
+)]
 fn find_best(
     state: &LdState,
     src: &[u8],
@@ -886,8 +889,7 @@ fn generate_sequences_internal(
                 min_match_length,
                 iend,
                 ents_per_bucket,
-            )
-            else {
+            ) else {
                 insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
                 continue;
             };

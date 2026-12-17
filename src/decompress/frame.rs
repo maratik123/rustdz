@@ -217,7 +217,8 @@ fn decode_compressed_block<'a>(
         (Vec::new(), seq_rest)
     } else {
         let (sequences, rest_after, resolved) =
-            decode_sequences(seq_rest, seq_count, modes, last.as_ref()).map_err(|_| Error::InvalidBlock)?;
+            decode_sequences(seq_rest, seq_count, modes, last.as_ref())
+                .map_err(|_| Error::InvalidBlock)?;
         *last = Some(resolved);
         (sequences, rest_after)
     };
@@ -229,9 +230,8 @@ fn decode_compressed_block<'a>(
         None => Vec::new(),
     };
     prev.extend_from_slice(out);
-    let block_out =
-        execute_with_prev(&prev, &literals, &sequences, effective_window(header))
-            .map_err(|_| Error::InvalidBlock)?;
+    let block_out = execute_with_prev(&prev, &literals, &sequences, effective_window(header))
+        .map_err(|_| Error::InvalidBlock)?;
     out.extend_from_slice(&block_out);
     Ok(&rest[consumed..])
 }
@@ -292,7 +292,13 @@ pub(crate) fn decompress_frame_with_dict(
             }
             BlockKind::Compressed => {
                 rest = decode_compressed_block(
-                    rest, consumed, &header, dict, &mut last, &mut prev_weights, out,
+                    rest,
+                    consumed,
+                    &header,
+                    dict,
+                    &mut last,
+                    &mut prev_weights,
+                    out,
                 )?;
             }
         }

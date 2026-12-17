@@ -438,8 +438,7 @@ pub(crate) fn parse_ncount_body(
     };
     let istart = 0usize;
     let iend = src.len();
-    let bit_stream =
-        u32::from_le_bytes(src[0..4].try_into().map_err(|_| Error::UnexpectedEof)?);
+    let bit_stream = u32::from_le_bytes(src[0..4].try_into().map_err(|_| Error::UnexpectedEof)?);
     let nb_bits = (bit_stream & 0xF) as usize + 5;
     if nb_bits > 12 {
         return Err(Error::InvalidHuffmanTable);

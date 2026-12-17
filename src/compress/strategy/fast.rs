@@ -87,9 +87,11 @@ impl FastBlock<'_> {
         current0: usize,
     ) -> Result<(), Error> {
         if write_hash1 {
-            self.state.table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
+            self.state
+                .table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
         }
-        let raw_offset = u32::try_from(ip0.saturating_sub(match_idx)).map_err(|_| Error::InvalidBlock)?;
+        let raw_offset =
+            u32::try_from(ip0.saturating_sub(match_idx)).map_err(|_| Error::InvalidBlock)?;
         self.rep_offset2 = self.rep_offset1;
         self.rep_offset1 = raw_offset;
         let mut ip0_e = ip0;
@@ -104,7 +106,8 @@ impl FastBlock<'_> {
         let backward = ip0 - ip0_e;
         let total = backward + 4 + count_match(self.data, ip0 + 4, match_idx + 4, self.iend);
         let lit_len = ip0_e - self.anchor;
-        self.literals.extend_from_slice(&self.data[self.anchor..ip0_e]);
+        self.literals
+            .extend_from_slice(&self.data[self.anchor..ip0_e]);
         let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
         let lit_len_u32 = u32::try_from(lit_len).map_err(|_| Error::InvalidBlock)?;
         self.sequences.push(CompressSeq {
@@ -114,10 +117,25 @@ impl FastBlock<'_> {
         });
         self.anchor = ip0_e + total;
         if self.anchor <= self.ilimit {
-            fill_positions(self.state, self.data, self.hlog, self.mls, current0, self.anchor)?;
+            fill_positions(
+                self.state,
+                self.data,
+                self.hlog,
+                self.mls,
+                current0,
+                self.anchor,
+            )?;
             drain_repcodes(
-                self.state, self.data, self.hlog, self.mls, self.ilimit, self.iend,
-                &mut self.sequences, &mut self.rep_offset1, &mut self.rep_offset2, &mut self.anchor,
+                self.state,
+                self.data,
+                self.hlog,
+                self.mls,
+                self.ilimit,
+                self.iend,
+                &mut self.sequences,
+                &mut self.rep_offset1,
+                &mut self.rep_offset2,
+                &mut self.anchor,
             )?;
         }
         Ok(())
@@ -134,12 +152,15 @@ impl FastBlock<'_> {
     ) -> Result<(), Error> {
         let ip0_start = ip2;
         let match0_start = ip0_start - rep_offset1_match as usize;
-        let backward =
-            usize::from(match0_start >= 1 && self.data[ip0_start - 1] == self.data[match0_start - 1]);
+        let backward = usize::from(
+            match0_start >= 1 && self.data[ip0_start - 1] == self.data[match0_start - 1],
+        );
         let ip0_e = ip0_start - backward;
-        let total = backward + 4 + count_match(self.data, ip0_start + 4, match0_start + 4, self.iend);
+        let total =
+            backward + 4 + count_match(self.data, ip0_start + 4, match0_start + 4, self.iend);
         let lit_len = ip0_e - self.anchor;
-        self.literals.extend_from_slice(&self.data[self.anchor..ip0_e]);
+        self.literals
+            .extend_from_slice(&self.data[self.anchor..ip0_e]);
         let total_u32 = u32::try_from(total).map_err(|_| Error::InvalidBlock)?;
         let lit_len_u32 = u32::try_from(lit_len).map_err(|_| Error::InvalidBlock)?;
         self.sequences.push(CompressSeq {
@@ -147,13 +168,30 @@ impl FastBlock<'_> {
             off_base: 1, // REPCODE1_TO_OFFBASE
             match_length: total_u32,
         });
-        self.state.table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
-        self.anchor = ip0_start + 4 + count_match(self.data, ip0_start + 4, match0_start + 4, self.iend);
+        self.state
+            .table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
+        self.anchor =
+            ip0_start + 4 + count_match(self.data, ip0_start + 4, match0_start + 4, self.iend);
         if self.anchor <= self.ilimit {
-            fill_positions(self.state, self.data, self.hlog, self.mls, current0, self.anchor)?;
+            fill_positions(
+                self.state,
+                self.data,
+                self.hlog,
+                self.mls,
+                current0,
+                self.anchor,
+            )?;
             drain_repcodes(
-                self.state, self.data, self.hlog, self.mls, self.ilimit, self.iend,
-                &mut self.sequences, &mut self.rep_offset1, &mut self.rep_offset2, &mut self.anchor,
+                self.state,
+                self.data,
+                self.hlog,
+                self.mls,
+                self.ilimit,
+                self.iend,
+                &mut self.sequences,
+                &mut self.rep_offset1,
+                &mut self.rep_offset2,
+                &mut self.anchor,
             )?;
         }
         Ok(())
@@ -192,7 +230,8 @@ impl FastBlock<'_> {
                 };
 
                 // Write back hash table entry.
-                self.state.table_set(hash0, u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?);
+                self.state
+                    .table_set(hash0, u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?);
 
                 // Check repcode at ip2.
                 if self.rep_offset1 > 0
@@ -224,7 +263,8 @@ impl FastBlock<'_> {
 
                 // Write back hash table entry.
                 current0 = *ip0;
-                self.state.table_set(hash0, u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?);
+                self.state
+                    .table_set(hash0, u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?);
 
                 // Second matchFound branch: check ip0 with the post-advance matchIdx.
                 if match_found(self.data, *ip0, match_idx, self.prefix_start) {

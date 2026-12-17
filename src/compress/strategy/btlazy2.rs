@@ -318,7 +318,8 @@ impl Lazy2Work<'_> {
         let mut match_length = repcode_first_match(self.data, self.ip, self.offset_1, self.iend);
 
         let (ml, offbase_found) =
-            self.state.bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
+            self.state
+                .bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
         if ml > match_length {
             match_length = ml;
             start = self.ip;
@@ -353,7 +354,9 @@ impl Lazy2Work<'_> {
                     start = self.ip;
                 }
             }
-            let (ml2, ofb_candidate) = self.state.bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
+            let (ml2, ofb_candidate) =
+                self.state
+                    .bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
             let gain2 = gain(
                 ml2,
                 4,
@@ -384,7 +387,9 @@ impl Lazy2Work<'_> {
                         start = self.ip;
                     }
                 }
-                let (ml2, ofb_candidate) = self.state.bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
+                let (ml2, ofb_candidate) =
+                    self.state
+                        .bt_find_best_match(self.ip, self.iend, self.mls, 999_999_999);
                 let gain2 = gain(
                     ml2,
                     4,
@@ -409,7 +414,10 @@ impl Lazy2Work<'_> {
     }
 
     /// Catch up the match start, store the sequence, drain repcodes.
-    #[expect(clippy::cast_possible_truncation, reason = "offsets and block positions are < 2^24")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "offsets and block positions are < 2^24"
+    )]
     fn finish_stretch(
         &mut self,
         mut match_length: usize,
@@ -418,7 +426,10 @@ impl Lazy2Work<'_> {
     ) -> Result<(), Error> {
         if offbase_is_offset(offbase) {
             let offset = offbase_to_offset(offbase) as usize;
-            while start > self.anchor && start > offset && self.data[start - 1] == self.data[start - offset - 1] {
+            while start > self.anchor
+                && start > offset
+                && self.data[start - 1] == self.data[start - offset - 1]
+            {
                 start -= 1;
                 match_length += 1;
             }
@@ -457,11 +468,11 @@ impl Lazy2Work<'_> {
             let Some((match_length, offbase, start)) = self.first_match() else {
                 continue;
             };
-            let (match_length, offbase, start) =
-                self.lazy_loop(match_length, offbase, start);
+            let (match_length, offbase, start) = self.lazy_loop(match_length, offbase, start);
             self.finish_stretch(match_length, offbase, start)?;
         }
-        self.literals.extend_from_slice(&self.data[self.anchor..self.iend]);
+        self.literals
+            .extend_from_slice(&self.data[self.anchor..self.iend]);
         Ok(())
     }
 }

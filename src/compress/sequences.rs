@@ -518,7 +518,15 @@ fn build_sequences_statistics(
     next: &mut FseEntropy,
     strategy: Strategy,
     out: &mut Vec<u8>,
-) -> Result<(SymbolEncodingType, SymbolEncodingType, SymbolEncodingType, usize), Error> {
+) -> Result<
+    (
+        SymbolEncodingType,
+        SymbolEncodingType,
+        SymbolEncodingType,
+        usize,
+    ),
+    Error,
+> {
     let ll_codes = &store.ll_code;
     let of_codes = &store.of_code;
     let ml_codes = &store.ml_code;

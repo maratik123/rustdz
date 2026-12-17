@@ -872,8 +872,7 @@ impl<W: Write> Encoder<'_, W> {
                 }
             }
         }
-        check_pledged_size(self.pledged_src_size, state.buffered.len())
-            .map_err(io::Error::from)?;
+        check_pledged_size(self.pledged_src_size, state.buffered.len()).map_err(io::Error::from)?;
         if let Some(n_workers) = self.nb_workers {
             let chunk = std::mem::take(&mut state.buffered);
             let frame = match crate::compress::mt::mt_encode(
@@ -1291,8 +1290,6 @@ impl<W: Write> Write for Encoder<'_, W> {
             self.flush_serial()
         }
     }
-
-
 }
 
 impl<W: Write> Write for Decoder<'_, W> {

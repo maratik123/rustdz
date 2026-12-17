@@ -59,7 +59,15 @@ fn lazy_search(
     while *ip < ilimit {
         *ip += 1;
         // repcode search at ip
-        lazy_repcode_at(data, *ip, offset_1, iend, &mut match_length, &mut offbase, &mut start)?;
+        lazy_repcode_at(
+            data,
+            *ip,
+            offset_1,
+            iend,
+            &mut match_length,
+            &mut offbase,
+            &mut start,
+        )?;
         // search at ip
         let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, iend, 3, mls);
         let gain2 = gain(
@@ -175,14 +183,8 @@ pub(crate) fn lazy2_sequences(
             mls,
             offset_1,
         };
-        let (match_length_out, offbase_out, start_out) = lazy_search(
-            &ctx,
-            &mut state,
-            &mut ip,
-            match_length,
-            offbase,
-            start,
-        )?;
+        let (match_length_out, offbase_out, start_out) =
+            lazy_search(&ctx, &mut state, &mut ip, match_length, offbase, start)?;
         match_length = match_length_out;
         offbase = offbase_out;
         start = start_out;

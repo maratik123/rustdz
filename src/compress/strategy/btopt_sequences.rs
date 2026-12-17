@@ -340,7 +340,9 @@ fn fix_with_one_literal(
     if opt_level < 1 {
         return last_pos;
     }
-    let Some(prev_match) = prev_match else { return last_pos; };
+    let Some(prev_match) = prev_match else {
+        return last_pos;
+    };
     if prev_match.litlen != 0 || ll_inc_price(1, state, opt_level) >= 0 || inr >= iend {
         return last_pos;
     }
@@ -348,7 +350,8 @@ fn fix_with_one_literal(
     let lit_price_cur = literal_price(data[inr], state, opt_level).cast_signed();
     let with1literal = prev_match.price + lit_price_cur + ll_inc_price(1, state, opt_level);
     let price_cur = opt.stretch(cur).price;
-    let with_more_literals = price_cur + lit_price_cur + ll_inc_price(lit_len + 1, state, opt_level);
+    let with_more_literals =
+        price_cur + lit_price_cur + ll_inc_price(lit_len + 1, state, opt_level);
     if with1literal < with_more_literals && with1literal < opt.stretch(cur + 1).price {
         let prev = cur - prev_match.mlen as usize;
         let prev_litlen = opt.stretch(prev).litlen;
@@ -421,16 +424,7 @@ fn forward_pass(
     while cur as u32 <= last_pos {
         let inr = ip + cur;
 
-        last_pos = fix_with_one_literal(
-            opt,
-            data,
-            state,
-            opt_level,
-            cur,
-            inr,
-            iend,
-            last_pos,
-        );
+        last_pos = fix_with_one_literal(opt, data, state, opt_level, cur, inr, iend, last_pos);
         update_rep_for_confirmed_stretch(opt, cur);
 
         // last match must start at a minimum distance of 8 from the end
@@ -537,12 +531,21 @@ impl OptCtx<'_> {
     fn find_first_match(&mut self) -> Option<(u32, Vec<Match>)> {
         let litlen = (self.ip - self.anchor) as u32;
         let ll0 = u32::from(litlen == 0);
-        let matches_found =
-            self.finder
-                .get_all_matches(self.data, self.ip, self.iend, *self.rep, ll0, self.min_match, self.mls);
+        let matches_found = self.finder.get_all_matches(
+            self.data,
+            self.ip,
+            self.iend,
+            *self.rep,
+            ll0,
+            self.min_match,
+            self.mls,
+        );
         let mut matches: Vec<Match> = matches_found
             .into_iter()
-            .map(|m| Match { off: m.off, len: m.len })
+            .map(|m| Match {
+                off: m.off,
+                len: m.len,
+            })
             .collect();
         opt_ldm_process_match_candidate(
             &mut self.opt_ldm,
@@ -557,7 +560,10 @@ impl OptCtx<'_> {
         }
         self.opt.stretch_mut(0).mlen = 0;
         self.opt.stretch_mut(0).litlen = litlen;
-        self.opt.stretch_mut(0).price = self.state.lit_length_price(litlen, self.opt_level).cast_signed();
+        self.opt.stretch_mut(0).price = self
+            .state
+            .lit_length_price(litlen, self.opt_level)
+            .cast_signed();
         self.opt.stretch_mut(0).rep = *self.rep;
         Some((litlen, matches))
     }
@@ -602,8 +608,16 @@ impl OptCtx<'_> {
 
     /// Normal path: initialize opt[0], run the forward pass, then emit.
     fn normal_path(&mut self, litlen: u32, matches: &[Match]) -> Result<(), Error> {
-        self.opt.init_first_stretch(litlen, self.state, self.opt_level, self.min_match, *self.rep);
-        let last_pos = self.opt.set_initial_match_prices(matches, self.min_match, self.state, self.opt_level);
+        self.opt.init_first_stretch(
+            litlen,
+            self.state,
+            self.opt_level,
+            self.min_match,
+            *self.rep,
+        );
+        let last_pos =
+            self.opt
+                .set_initial_match_prices(matches, self.min_match, self.state, self.opt_level);
 
         let outcome = forward_pass(
             self.opt,
@@ -703,7 +717,8 @@ impl OptCtx<'_> {
             }
             self.normal_path(litlen, &matches)?;
         }
-        self.literals.extend_from_slice(&self.data[self.anchor..self.iend]);
+        self.literals
+            .extend_from_slice(&self.data[self.anchor..self.iend]);
         Ok(())
     }
 }
@@ -724,7 +739,8 @@ fn run_opt(
     finder: &mut BtOptFinder,
     rep: &mut [u32; 3],
     ldm_store: Option<RawSeqStore>,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {    let iend = block_end;
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    let iend = block_end;
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(3, 6);
     let min_match = if params.min_match == 3 { 3 } else { 4 };

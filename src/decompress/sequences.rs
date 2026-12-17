@@ -221,7 +221,9 @@ fn initial_states(
     match_decoder: &FseDecoder,
 ) -> Result<(u16, u16, u16), Error> {
     let mut read = |decoder: &FseDecoder| -> Result<u16, Error> {
-        let value = reader.read_bits(decoder.table_log).ok_or(Error::UnexpectedEof)?;
+        let value = reader
+            .read_bits(decoder.table_log)
+            .ok_or(Error::UnexpectedEof)?;
         let _ = reader.is_unfinished();
         u16::try_from(value).map_err(|_| Error::InvalidHuffmanCode)
     };
@@ -252,8 +254,16 @@ fn resolve_offset(
     let ll0 = u32::from(ll_base == 0);
     if of_bits == 0 {
         // `offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset;`
-        let value = if ll0 == 0 { *prev_offset0 } else { *prev_offset1 };
-        *prev_offset1 = if ll0 == 0 { *prev_offset1 } else { *prev_offset0 };
+        let value = if ll0 == 0 {
+            *prev_offset0
+        } else {
+            *prev_offset1
+        };
+        *prev_offset1 = if ll0 == 0 {
+            *prev_offset1
+        } else {
+            *prev_offset0
+        };
         *prev_offset0 = value;
         return Ok(value);
     }
@@ -302,8 +312,12 @@ pub fn decode_sequences<'a>(
 
     let mut reader = StreamBitReader::new(rest)?;
 
-    let (mut literals_state, mut offset_state, mut match_state) =
-        initial_states(&mut reader, &literals_decoder, &offsets_decoder, &match_decoder)?;
+    let (mut literals_state, mut offset_state, mut match_state) = initial_states(
+        &mut reader,
+        &literals_decoder,
+        &offsets_decoder,
+        &match_decoder,
+    )?;
 
     let mut sequences = Vec::with_capacity(number as usize);
     let (mut prev_offset0, mut prev_offset1, mut prev_offset2) = rep;

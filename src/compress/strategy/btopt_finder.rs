@@ -390,7 +390,10 @@ impl BtOptFinder {
     /// repcode check first phase: pushes repcode matches into `matches`.
     /// Returns `true` when an early return is required by C (sufficient length
     /// or match reaching `i_limit`); otherwise `false`.
-    #[expect(clippy::too_many_arguments, reason = "carries the match-finder context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries the match-finder context"
+    )]
     fn repcode_check(
         &self,
         data: &[u8],
@@ -420,11 +423,8 @@ impl BtOptFinder {
                 < curr.saturating_sub(WINDOW_START_INDEX + self.base_shift)
                 && rep_index >= window_low
                 && read_min_match(data, ip_idx, min_match)
-                    == read_min_match(
-                        data,
-                        ip_idx.saturating_sub(rep_offset as usize),
-                        min_match,
-                    ) {
+                    == read_min_match(data, ip_idx.saturating_sub(rep_offset as usize), min_match)
+            {
                 count_match(
                     data,
                     ip_idx + min_match as usize,
@@ -451,7 +451,10 @@ impl BtOptFinder {
     }
 
     /// HC3 match finder (mls == 3) phase. Returns `true` on early return.
-    #[expect(clippy::too_many_arguments, reason = "carries the match-finder context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries the match-finder context"
+    )]
     fn hc3_match(
         &mut self,
         data: &[u8],
@@ -509,7 +512,10 @@ impl BtOptFinder {
     }
 
     /// BT-chain walk: iterates the candidate tree updating matches.
-    #[expect(clippy::too_many_arguments, reason = "carries the match-finder context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries the match-finder context"
+    )]
     fn bt_chain_walk(
         &mut self,
         data: &[u8],

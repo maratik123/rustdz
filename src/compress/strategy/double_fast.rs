@@ -183,7 +183,10 @@ impl DoubleFastState<'_> {
     }
 
     /// First matchFound: long-hash match (using a dummy address if idx < `prefix_start`).
-    #[expect(clippy::too_many_arguments, reason = "carries the shared match-search context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries the shared match-search context"
+    )]
     fn check_long_match(
         &mut self,
         sequences: &mut Vec<CompressSeq>,
@@ -227,7 +230,10 @@ impl DoubleFastState<'_> {
     }
 
     /// Second matchFound: short-hash match (with optional long-hash prefix extension).
-    #[expect(clippy::too_many_arguments, reason = "carries the shared match-search context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "carries the shared match-search context"
+    )]
     fn check_short_match(
         &mut self,
         sequences: &mut Vec<CompressSeq>,
@@ -332,7 +338,10 @@ const fn cleanup_offsets(state: &mut DoubleFastState<'_>) {
 
 /// Mutable access to the retained history fields of a `DoubleFastShared` —
 /// disjoint from the hash tables held by the matcher state.
-#[expect(clippy::struct_field_names, reason = "mirrors the shared rep-history field naming")]
+#[expect(
+    clippy::struct_field_names,
+    reason = "mirrors the shared rep-history field naming"
+)]
 struct SharedUpdates<'a> {
     offset_1: &'a mut u32,
     offset_2: &'a mut u32,
@@ -343,7 +352,10 @@ struct SharedUpdates<'a> {
 
 /// Finalizes the block: appends trailing literals, runs the decode-simulation
 /// repair pass, mutates the retained history, and rotates saved offsets.
-#[expect(clippy::too_many_arguments, reason = "carries the block-encoding context")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries the block-encoding context"
+)]
 fn finish_block(
     data: &[u8],
     block_start: usize,
@@ -456,7 +468,16 @@ fn run_outer(
             let hl1 = hash_long(data, ip1, hlog_long);
 
             if state.check_long_match(
-                sequences, literals, data, ip, ip1, long_idx0, hl1, prefix_start, step, curr,
+                sequences,
+                literals,
+                data,
+                ip,
+                ip1,
+                long_idx0,
+                hl1,
+                prefix_start,
+                step,
+                curr,
             )? {
                 continue 'outer;
             }
@@ -464,7 +485,17 @@ fn run_outer(
             let idx_l1 = state.hash_long[hl1] as usize;
 
             if state.check_short_match(
-                sequences, literals, data, ip, ip1, small_idx0, idx_l1, hl1, prefix_start, step, curr,
+                sequences,
+                literals,
+                data,
+                ip,
+                ip1,
+                small_idx0,
+                idx_l1,
+                hl1,
+                prefix_start,
+                step,
+                curr,
             )? {
                 continue 'outer;
             }
@@ -536,7 +567,15 @@ pub(crate) fn double_fast_sequences(
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
 
-    run_outer(&mut state, &mut ip, &mut literals, &mut sequences, data, hlog_long, prefix_start)?;
+    run_outer(
+        &mut state,
+        &mut ip,
+        &mut literals,
+        &mut sequences,
+        data,
+        hlog_long,
+        prefix_start,
+    )?;
 
     let mut history = SharedUpdates {
         offset_1: &mut shared.offset_1,

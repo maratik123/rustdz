@@ -323,10 +323,392 @@ fn ldm_store_for(
     Ok(Some(store))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C reference structure one-to-one"
-)]
+/// Mirrors the `fix current position with one literal` improvement block.
+/// Returns the possibly-extended `last_pos`.
+#[expect(clippy::too_many_arguments, reason = "mirrors the C literal-fix block")]
+fn fix_with_one_literal(
+    opt: &mut PriceTable,
+    data: &[u8],
+    state: &OptPriceState,
+    opt_level: i32,
+    cur: usize,
+    inr: usize,
+    iend: usize,
+    last_pos: u32,
+) -> u32 {
+    if opt_level < 1 {
+        return last_pos;
+    }
+    let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
+    let Some(prev_match) = prev_match else { return last_pos; };
+    if prev_match.litlen != 0 || ll_inc_price(1, state, opt_level) >= 0 || inr >= iend {
+        return last_pos;
+    }
+    let lit_len = opt.stretch(cur - 1).litlen + 1;
+    let lit_price_cur = literal_price(data[inr], state, opt_level).cast_signed();
+    let with1literal = prev_match.price + lit_price_cur + ll_inc_price(1, state, opt_level);
+    let price_cur = opt.stretch(cur).price;
+    let with_more_literals = price_cur + lit_price_cur + ll_inc_price(lit_len + 1, state, opt_level);
+    if with1literal < with_more_literals && with1literal < opt.stretch(cur + 1).price {
+        let prev = cur - prev_match.mlen as usize;
+        let prev_litlen = opt.stretch(prev).litlen;
+        let new_reps = new_rep(
+            opt.stretch(prev).rep,
+            prev_match.off,
+            u32::from(prev_litlen == 0),
+        );
+        let s = opt.stretch_mut(cur + 1);
+        s.mlen = prev_match.mlen;
+        s.off = prev_match.off;
+        s.litlen = 1;
+        s.rep = new_reps;
+        s.price = with1literal;
+        if last_pos < (cur + 1) as u32 {
+            return (cur + 1) as u32;
+        }
+    }
+    last_pos
+}
+
+/// Offset history update for the confirmed stretch at `cur` (litlen == 0 only).
+fn update_rep_for_confirmed_stretch(opt: &mut PriceTable, cur: usize) {
+    if opt.stretch(cur).litlen == 0 {
+        let mlen = opt.stretch(cur).mlen as usize;
+        let prev = cur - mlen;
+        let prev_litlen = opt.stretch(prev).litlen;
+        let new_reps = new_rep(
+            opt.stretch(prev).rep,
+            opt.stretch(cur).off,
+            u32::from(prev_litlen == 0),
+        );
+        opt.stretch_mut(cur).rep = new_reps;
+    }
+}
+
+/// An `opt-level`-aware forward-pass result: goto-shortest or settled `last_pos`.
+struct ForwardOutcome {
+    goto_shortest_path: bool,
+    goto_last_stretch: Option<Stretch>,
+    goto_last_pos: u32,
+    last_pos: u32,
+    cur: usize,
+}
+
+/// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
+/// updating prices and rep history for each current position.
+#[expect(clippy::too_many_arguments, reason = "mirrors the C forward pass")]
+fn forward_pass(
+    opt: &mut PriceTable,
+    state: &OptPriceState,
+    data: &[u8],
+    finder: &mut BtOptFinder,
+    opt_ldm: &mut OptLdm,
+    block_start: usize,
+    ip: usize,
+    iend: usize,
+    ilimit: usize,
+    sufficient_len: u32,
+    min_match: u32,
+    mls: u32,
+    opt_level: i32,
+    last_pos: u32,
+) -> ForwardOutcome {
+    let mut last_pos = last_pos;
+    let mut cur = 1usize;
+    let mut goto_shortest_path = false;
+    let mut goto_last_stretch: Option<Stretch> = None;
+    let mut goto_last_pos = 0u32;
+    while cur as u32 <= last_pos {
+        let inr = ip + cur;
+
+        last_pos = fix_with_one_literal(
+            opt,
+            data,
+            state,
+            opt_level,
+            cur,
+            inr,
+            iend,
+            last_pos,
+        );
+        update_rep_for_confirmed_stretch(opt, cur);
+
+        // last match must start at a minimum distance of 8 from the end
+        if inr > ilimit {
+            cur += 1;
+            continue;
+        }
+        if cur as u32 == last_pos {
+            break;
+        }
+        // early update abort (optLevel 0 only)
+        if opt_level == 0
+            && opt.stretch(cur + 1).price <= opt.stretch(cur).price + BITCOST_MULTIPLIER / 2
+        {
+            cur += 1;
+            continue;
+        }
+
+        let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
+
+        let matches_cur = finder.get_all_matches(
+            data,
+            inr,
+            iend,
+            opt.stretch(cur).rep,
+            ll0_cur,
+            min_match,
+            mls,
+        );
+        let mut matches_cur: Vec<Match> = matches_cur
+            .into_iter()
+            .map(|m| Match {
+                off: m.off,
+                len: m.len,
+            })
+            .collect();
+        opt_ldm_process_match_candidate(
+            opt_ldm,
+            &mut matches_cur,
+            (inr - block_start) as u32,
+            (iend - inr) as u32,
+            min_match,
+        );
+        if matches_cur.is_empty() {
+            cur += 1;
+            continue;
+        }
+
+        let longest_ml = matches_cur[matches_cur.len() - 1].len;
+        if longest_ml > sufficient_len
+            || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
+            || (ip + cur + longest_ml as usize) >= iend
+        {
+            goto_last_stretch = Some(Stretch {
+                price: 0,
+                off: matches_cur[matches_cur.len() - 1].off,
+                mlen: longest_ml,
+                litlen: 0,
+                rep: [0, 0, 0],
+            });
+            goto_last_pos = (cur + longest_ml as usize) as u32;
+            goto_shortest_path = true;
+            break;
+        }
+
+        last_pos = opt.set_match_prices(cur, &matches_cur, min_match, state, opt_level, last_pos);
+        cur += 1;
+    }
+
+    ForwardOutcome {
+        goto_shortest_path,
+        goto_last_stretch,
+        goto_last_pos,
+        last_pos,
+        cur,
+    }
+}
+
+/// `opt` table context for the forward-pass loop of the noDict opt block.
+struct OptCtx<'a> {
+    data: &'a [u8],
+    block_start: usize,
+    opt: &'a mut PriceTable,
+    state: &'a mut OptPriceState,
+    finder: &'a mut BtOptFinder,
+    rep: &'a mut [u32; 3],
+    opt_ldm: OptLdm,
+    sequences: Vec<CompressSeq>,
+    literals: Vec<u8>,
+    anchor: usize,
+    ip: usize,
+    iend: usize,
+    ilimit: usize,
+    sufficient_len: u32,
+    min_match: u32,
+    mls: u32,
+    opt_level: i32,
+}
+
+impl OptCtx<'_> {
+    /// Finds the first match for the current position and initializes opt[0].
+    /// Returns `Some((litlen, matches))` or `None` when ip advanced past the
+    /// unmatchable region (no match found) — the caller must `continue`.
+    fn find_first_match(&mut self) -> Option<(u32, Vec<Match>)> {
+        let litlen = (self.ip - self.anchor) as u32;
+        let ll0 = u32::from(litlen == 0);
+        let matches_found =
+            self.finder
+                .get_all_matches(self.data, self.ip, self.iend, *self.rep, ll0, self.min_match, self.mls);
+        let mut matches: Vec<Match> = matches_found
+            .into_iter()
+            .map(|m| Match { off: m.off, len: m.len })
+            .collect();
+        opt_ldm_process_match_candidate(
+            &mut self.opt_ldm,
+            &mut matches,
+            (self.ip - self.block_start) as u32,
+            (self.iend - self.ip) as u32,
+            self.min_match,
+        );
+        if matches.is_empty() {
+            self.ip += 1;
+            return None;
+        }
+        self.opt.stretch_mut(0).mlen = 0;
+        self.opt.stretch_mut(0).litlen = litlen;
+        self.opt.stretch_mut(0).price = self.state.lit_length_price(litlen, self.opt_level).cast_signed();
+        self.opt.stretch_mut(0).rep = *self.rep;
+        Some((litlen, matches))
+    }
+
+    /// Large-match fast path: immediate encoding without a forward pass.
+    /// Returns `true` when the stretch was already emitted.
+    fn handle_large_match(&mut self, matches: &[Match]) -> Result<bool, Error> {
+        let max_ml = matches[matches.len() - 1].len;
+        let max_off_base = matches[matches.len() - 1].off;
+        if max_ml <= self.sufficient_len {
+            return Ok(false);
+        }
+        let last_stretch = Stretch {
+            price: 0,
+            off: max_off_base,
+            mlen: max_ml,
+            litlen: 0,
+            rep: [0, 0, 0],
+        };
+        let cur = 0usize;
+        let last_pos = max_ml;
+        *self.rep = new_rep(
+            self.opt.stretch(0).rep,
+            last_stretch.off,
+            u32::from(self.opt.stretch(0).litlen == 0),
+        );
+        emit_sequences(
+            &mut *self.opt,
+            &mut *self.state,
+            &mut self.sequences,
+            &mut self.literals,
+            self.data,
+            &mut self.anchor,
+            &mut self.ip,
+            last_stretch,
+            cur,
+            last_pos,
+            self.opt_level,
+        )?;
+        Ok(true)
+    }
+
+    /// Normal path: initialize opt[0], run the forward pass, then emit.
+    fn normal_path(&mut self, litlen: u32, matches: &[Match]) -> Result<(), Error> {
+        self.opt.init_first_stretch(litlen, self.state, self.opt_level, self.min_match, *self.rep);
+        let last_pos = self.opt.set_initial_match_prices(matches, self.min_match, self.state, self.opt_level);
+
+        let outcome = forward_pass(
+            self.opt,
+            self.state,
+            self.data,
+            self.finder,
+            &mut self.opt_ldm,
+            self.block_start,
+            self.ip,
+            self.iend,
+            self.ilimit,
+            self.sufficient_len,
+            self.min_match,
+            self.mls,
+            self.opt_level,
+            last_pos,
+        );
+
+        if outcome.goto_shortest_path {
+            let last_stretch = outcome.goto_last_stretch.unwrap_or(Stretch {
+                price: 0,
+                off: 0,
+                mlen: 0,
+                litlen: 0,
+                rep: [0, 0, 0],
+            });
+            let last_pos = outcome.goto_last_pos;
+            let cur = outcome.cur;
+            *self.rep = new_rep(
+                self.opt.stretch(cur).rep,
+                last_stretch.off,
+                u32::from(self.opt.stretch(cur).litlen == 0),
+            );
+            emit_sequences(
+                &mut *self.opt,
+                &mut *self.state,
+                &mut self.sequences,
+                &mut self.literals,
+                self.data,
+                &mut self.anchor,
+                &mut self.ip,
+                last_stretch,
+                cur,
+                last_pos,
+                self.opt_level,
+            )?;
+            return Ok(());
+        }
+
+        let last_stretch = *self.opt.stretch(outcome.last_pos as usize);
+        let cur = (outcome.last_pos as usize).saturating_sub(last_stretch.mlen as usize);
+
+        if last_stretch.mlen == 0 {
+            // no solution: all matches converted into literals
+            self.ip += outcome.last_pos as usize;
+            return Ok(());
+        }
+
+        if last_stretch.litlen == 0 {
+            *self.rep = new_rep(
+                self.opt.stretch(cur).rep,
+                last_stretch.off,
+                u32::from(self.opt.stretch(cur).litlen == 0),
+            );
+        } else {
+            *self.rep = last_stretch.rep;
+        }
+
+        emit_sequences(
+            &mut *self.opt,
+            &mut *self.state,
+            &mut self.sequences,
+            &mut self.literals,
+            self.data,
+            &mut self.anchor,
+            &mut self.ip,
+            last_stretch,
+            if last_stretch.litlen == 0 {
+                cur
+            } else {
+                cur.saturating_sub(last_stretch.litlen as usize)
+            },
+            outcome.last_pos,
+            self.opt_level,
+        )?;
+        Ok(())
+    }
+
+    /// The `while ip < ilimit` loop.
+    fn run(&mut self) -> Result<(), Error> {
+        while self.ip < self.ilimit {
+            let Some((litlen, matches)) = self.find_first_match() else {
+                continue;
+            };
+            if self.handle_large_match(&matches)? {
+                continue;
+            }
+            self.normal_path(litlen, &matches)?;
+        }
+        self.literals.extend_from_slice(&self.data[self.anchor..self.iend]);
+        Ok(())
+    }
+}
+
+/// Mirrors C `ZSTD_compressBlock_opt_generic`.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors C ZSTD_compressBlock_opt_generic argument set"
@@ -342,8 +724,7 @@ fn run_opt(
     finder: &mut BtOptFinder,
     rep: &mut [u32; 3],
     ldm_store: Option<RawSeqStore>,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let iend = block_end;
+) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {    let iend = block_end;
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(3, 6);
     let min_match = if params.min_match == 3 { 3 } else { 4 };
@@ -358,299 +739,33 @@ fn run_opt(
     }
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, (iend - block_start) as u32);
 
-    let mut sequences = Vec::new();
-    let mut literals = Vec::new();
-
-    // Mirror C: ip starts at istart (== prefixStart == base + dictLimit) and
-    // only advances by one when ip == prefixStart (i.e. when the block start
-    // equals the window base — block 0 of a fresh frame).
-    let mut ip = if block_start == 0 {
+    let ip = if block_start == 0 {
         block_start + 1
     } else {
         block_start
     };
-    let mut anchor = block_start;
 
-    while ip < ilimit {
-        // find first match
-        let litlen = (ip - anchor) as u32;
-        let ll0 = u32::from(litlen == 0);
-        let matches_found = finder.get_all_matches(data, ip, iend, *rep, ll0, min_match, mls);
-        let mut matches: Vec<Match> = matches_found
-            .into_iter()
-            .map(|m| Match {
-                off: m.off,
-                len: m.len,
-            })
-            .collect();
-        opt_ldm_process_match_candidate(
-            &mut opt_ldm,
-            &mut matches,
-            (ip - block_start) as u32,
-            (iend - ip) as u32,
-            min_match,
-        );
-        if matches.is_empty() {
-            ip += 1;
-            continue;
-        }
-        // initialize opt[0] (stretch: match with litlen literals before it)
-        opt.stretch_mut(0).mlen = 0;
-        opt.stretch_mut(0).litlen = litlen;
-        opt.stretch_mut(0).price = state.lit_length_price(litlen, opt_level).cast_signed();
-        opt.stretch_mut(0).rep = *rep;
-
-        // large match -> immediate encoding
-        let max_ml = matches[matches.len() - 1].len;
-        let max_off_base = matches[matches.len() - 1].off;
-        if max_ml > sufficient_len {
-            let last_stretch = Stretch {
-                price: 0,
-                off: max_off_base,
-                mlen: max_ml,
-                litlen: 0,
-                rep: [0, 0, 0],
-            };
-            let cur = 0usize;
-            let last_pos = max_ml;
-
-            // history update (litlen == 0 -> newReps from confirmed stretch)
-            *rep = new_rep(
-                opt.stretch(0).rep,
-                last_stretch.off,
-                u32::from(opt.stretch(0).litlen == 0),
-            );
-
-            emit_sequences(
-                &mut *opt,
-                &mut *state,
-                &mut sequences,
-                &mut literals,
-                data,
-                &mut anchor,
-                &mut ip,
-                last_stretch,
-                cur,
-                last_pos,
-                opt_level,
-            )?;
-            continue;
-        }
-
-        // set prices for first matches starting position == 0
-        opt.init_first_stretch(litlen, state, opt_level, min_match, *rep);
-        let mut last_pos = opt.set_initial_match_prices(&matches, min_match, state, opt_level);
-
-        // check further positions
-        let mut cur = 1usize;
-        let mut goto_shortest_path = false;
-        let mut goto_last_stretch: Option<Stretch> = None;
-        let mut goto_last_pos = 0u32;
-        while cur as u32 <= last_pos {
-            let inr = ip + cur;
-
-            // Fix current position with one literal if cheaper
-            let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
-            // `with1literal` match+1-literal improvement (optLevel >= 1 only)
-            if opt_level >= 1
-                && let Some(prev_match) = prev_match
-                && prev_match.litlen == 0
-                && ll_inc_price(1, state, opt_level) < 0
-                && inr < iend
-            {
-                {
-                    let lit_len = opt.stretch(cur - 1).litlen + 1;
-                    let lit_price_cur = literal_price(data[inr], state, opt_level).cast_signed();
-                    let with1literal =
-                        prev_match.price + lit_price_cur + ll_inc_price(1, state, opt_level);
-                    let price_cur = opt.stretch(cur).price;
-                    let with_more_literals =
-                        price_cur + lit_price_cur + ll_inc_price(lit_len + 1, state, opt_level);
-                    if with1literal < with_more_literals
-                        && with1literal < opt.stretch(cur + 1).price
-                    {
-                        let prev = cur - prev_match.mlen as usize;
-                        let prev_litlen = opt.stretch(prev).litlen;
-                        let new_reps = new_rep(
-                            opt.stretch(prev).rep,
-                            prev_match.off,
-                            u32::from(prev_litlen == 0),
-                        );
-                        {
-                            let s = opt.stretch_mut(cur + 1);
-                            s.mlen = prev_match.mlen;
-                            s.off = prev_match.off;
-                            s.litlen = 1;
-                            s.rep = new_reps;
-                            s.price = with1literal;
-                        }
-                        if last_pos < (cur + 1) as u32 {
-                            last_pos = (cur + 1) as u32;
-                        }
-                    }
-                }
-            }
-
-            // Offset history update (confirmed stretch)
-            {
-                let cur_litlen = opt.stretch(cur).litlen;
-                if cur_litlen == 0 {
-                    let mlen = opt.stretch(cur).mlen as usize;
-                    let prev = cur - mlen;
-                    let prev_litlen = opt.stretch(prev).litlen;
-                    let new_reps = new_rep(
-                        opt.stretch(prev).rep,
-                        opt.stretch(cur).off,
-                        u32::from(prev_litlen == 0),
-                    );
-                    opt.stretch_mut(cur).rep = new_reps;
-                }
-            }
-
-            // last match must start at a minimum distance of 8 from the end
-            if inr > ilimit {
-                cur += 1;
-                continue;
-            }
-            if cur as u32 == last_pos {
-                break;
-            }
-            // early update abort (optLevel 0 only)
-            if opt_level == 0
-                && opt.stretch(cur + 1).price <= opt.stretch(cur).price + BITCOST_MULTIPLIER / 2
-            {
-                cur += 1;
-                continue;
-            }
-
-            let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
-
-            let matches_cur = finder.get_all_matches(
-                data,
-                inr,
-                iend,
-                opt.stretch(cur).rep,
-                ll0_cur,
-                min_match,
-                mls,
-            );
-            let mut matches_cur: Vec<Match> = matches_cur
-                .into_iter()
-                .map(|m| Match {
-                    off: m.off,
-                    len: m.len,
-                })
-                .collect();
-            opt_ldm_process_match_candidate(
-                &mut opt_ldm,
-                &mut matches_cur,
-                (inr - block_start) as u32,
-                (iend - inr) as u32,
-                min_match,
-            );
-            if matches_cur.is_empty() {
-                cur += 1;
-                continue;
-            }
-
-            let longest_ml = matches_cur[matches_cur.len() - 1].len;
-            if longest_ml > sufficient_len
-                || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
-                || (ip + cur + longest_ml as usize) >= iend
-            {
-                goto_last_stretch = Some(Stretch {
-                    price: 0,
-                    off: matches_cur[matches_cur.len() - 1].off,
-                    mlen: longest_ml,
-                    litlen: 0,
-                    rep: [0, 0, 0],
-                });
-                goto_last_pos = (cur + longest_ml as usize) as u32;
-                goto_shortest_path = true;
-                break;
-            }
-
-            last_pos =
-                opt.set_match_prices(cur, &matches_cur, min_match, state, opt_level, last_pos);
-            cur += 1;
-        }
-
-        if goto_shortest_path {
-            let last_stretch = goto_last_stretch.unwrap_or(Stretch {
-                price: 0,
-                off: 0,
-                mlen: 0,
-                litlen: 0,
-                rep: [0, 0, 0],
-            });
-            let last_pos = goto_last_pos;
-            // cur is the current position in the forward loop
-            // history update
-            *rep = new_rep(
-                opt.stretch(cur).rep,
-                last_stretch.off,
-                u32::from(opt.stretch(cur).litlen == 0),
-            );
-
-            emit_sequences(
-                &mut *opt,
-                &mut *state,
-                &mut sequences,
-                &mut literals,
-                data,
-                &mut anchor,
-                &mut ip,
-                last_stretch,
-                cur,
-                last_pos,
-                opt_level,
-            )?;
-            continue;
-        }
-
-        // normal end of forward pass
-        let last_stretch = *opt.stretch(last_pos as usize);
-        let cur = (last_pos as usize).saturating_sub(last_stretch.mlen as usize);
-
-        if last_stretch.mlen == 0 {
-            // no solution: all matches converted into literals
-            ip += last_pos as usize;
-            continue;
-        }
-
-        // history update
-        if last_stretch.litlen == 0 {
-            *rep = new_rep(
-                opt.stretch(cur).rep,
-                last_stretch.off,
-                u32::from(opt.stretch(cur).litlen == 0),
-            );
-        } else {
-            *rep = last_stretch.rep;
-            // cur adjusted below
-        }
-
-        emit_sequences(
-            &mut *opt,
-            &mut *state,
-            &mut sequences,
-            &mut literals,
-            data,
-            &mut anchor,
-            &mut ip,
-            last_stretch,
-            if last_stretch.litlen == 0 {
-                cur
-            } else {
-                cur.saturating_sub(last_stretch.litlen as usize)
-            },
-            last_pos,
-            opt_level,
-        )?;
-    }
-
-    literals.extend_from_slice(&data[anchor..iend]);
-    Ok((literals, sequences))
+    let mut ctx = OptCtx {
+        data,
+        block_start,
+        opt,
+        state,
+        finder,
+        rep,
+        opt_ldm,
+        sequences: Vec::new(),
+        literals: Vec::new(),
+        anchor: block_start,
+        ip,
+        iend,
+        ilimit,
+        sufficient_len,
+        min_match,
+        mls,
+        opt_level,
+    };
+    ctx.run()?;
+    Ok((ctx.literals, ctx.sequences))
 }
 
 /// `_shortestPath` save phase: rewrites the price table into sequences

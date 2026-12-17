@@ -152,13 +152,342 @@ impl DoubleFastState<'_> {
         }
         Ok(())
     }
+
+    /// Repcode check (`offset_1`): emit a `REPCODE1` match.
+    fn check_repcode(
+        &mut self,
+        sequences: &mut Vec<CompressSeq>,
+        literals: &mut Vec<u8>,
+        data: &[u8],
+        ip: &mut usize,
+        curr: usize,
+    ) -> Result<bool, Error> {
+        if self.offset_1 > 0
+            && read_le32(data, *ip + 1 - self.offset_1 as usize) == read_le32(data, *ip + 1)
+        {
+            let m_length = count_match(
+                data,
+                *ip + 1 + 4,
+                *ip + 1 + 4 - self.offset_1 as usize,
+                self.iend,
+            ) + 4;
+            *ip += 1;
+            self.store_seq(sequences, literals, *ip, 1, m_length)?; // REPCODE1_TO_OFFBASE = 1
+            self.anchor = *ip + m_length;
+            *ip = self.anchor;
+            self.finish_match(sequences, curr, *ip)?;
+            *ip = self.anchor;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// First matchFound: long-hash match (using a dummy address if idx < `prefix_start`).
+    #[expect(clippy::too_many_arguments, reason = "carries the shared match-search context")]
+    fn check_long_match(
+        &mut self,
+        sequences: &mut Vec<CompressSeq>,
+        literals: &mut Vec<u8>,
+        data: &[u8],
+        ip: &mut usize,
+        ip1: usize,
+        long_idx0: usize,
+        hl1: usize,
+        prefix_start: usize,
+        step: usize,
+        curr: usize,
+    ) -> Result<bool, Error> {
+        if long_idx0 > prefix_start && read_le64(data, long_idx0) == read_le64(data, *ip) {
+            let mut m_length = count_match(data, *ip + 8, long_idx0 + 8, self.iend) + 8;
+            let offset = u32::try_from(*ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
+            let mut match_pos = long_idx0;
+            let mut ip_e = *ip;
+            while ip_e > self.anchor
+                && match_pos > prefix_start
+                && data[ip_e - 1] == data[match_pos - 1]
+            {
+                ip_e -= 1;
+                match_pos -= 1;
+                m_length += 1;
+            }
+            *ip = ip_e;
+            self.store_seq(sequences, literals, *ip, offset.saturating_add(3), m_length)?; // OFFSET_TO_OFFBASE
+            self.offset_2 = self.offset_1;
+            self.offset_1 = offset;
+            if step < 4 {
+                self.hash_long[hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
+            }
+            self.anchor = *ip + m_length;
+            *ip = self.anchor;
+            self.finish_match(sequences, curr, *ip)?;
+            *ip = self.anchor;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Second matchFound: short-hash match (with optional long-hash prefix extension).
+    #[expect(clippy::too_many_arguments, reason = "carries the shared match-search context")]
+    fn check_short_match(
+        &mut self,
+        sequences: &mut Vec<CompressSeq>,
+        literals: &mut Vec<u8>,
+        data: &[u8],
+        ip: &mut usize,
+        ip1: usize,
+        small_idx0: usize,
+        idx_l1: usize,
+        hl1: usize,
+        prefix_start: usize,
+        step: usize,
+        curr: usize,
+    ) -> Result<bool, Error> {
+        if small_idx0 > prefix_start && read_le32(data, small_idx0) == read_le32(data, *ip) {
+            let mut m_length = count_match(data, *ip + 4, small_idx0 + 4, self.iend) + 4;
+            let mut offset = u32::try_from(*ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
+            let mut match_pos = small_idx0;
+            let mut ip_e = *ip;
+
+            if idx_l1 > prefix_start && read_le64(data, idx_l1) == read_le64(data, ip1) {
+                let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
+                if l1_len > m_length {
+                    ip_e = ip1;
+                    m_length = l1_len;
+                    offset = u32::try_from(ip_e - idx_l1).map_err(|_| Error::InvalidBlock)?;
+                    match_pos = idx_l1;
+                }
+            }
+
+            while ip_e > self.anchor
+                && match_pos > prefix_start
+                && data[ip_e - 1] == data[match_pos - 1]
+            {
+                ip_e -= 1;
+                match_pos -= 1;
+                m_length += 1;
+            }
+
+            *ip = ip_e;
+            self.store_seq(sequences, literals, *ip, offset.saturating_add(3), m_length)?;
+            self.offset_2 = self.offset_1;
+            self.offset_1 = offset;
+            if step < 4 {
+                self.hash_long[hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
+            }
+            self.anchor = *ip + m_length;
+            *ip = self.anchor;
+            self.finish_match(sequences, curr, *ip)?;
+            *ip = self.anchor;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+/// Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
+/// mirror the C reference worker path: rep=[0,0,0] (`ZSTD_invalidateRepCodes`),
+/// forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
+/// deterministicRefPrefix=0 (prefix treated as raw content). Only the
+/// no-prefix case keeps the repStartValue seeding from `new`.
+fn init_job_state(
+    shared: &mut DoubleFastShared,
+    data: &[u8],
+    hlog_long: u32,
+    hlog_small: u32,
+    mls: u32,
+    prefix_len: usize,
+) -> Result<(), Error> {
+    if shared.initialized {
+        return Ok(());
+    }
+    if prefix_len > 0 {
+        shared.offset_1 = 0;
+        shared.offset_2 = 0;
+        shared.offset_3 = 0;
+        // Seed the hash tables with prefix positions (C fill loop,
+        // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
+        // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
+        let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+        let mut ip = 0usize;
+        while ip + 2 <= fi_end {
+            let lg = hash_long(data, ip, hlog_long);
+            let ls = hash_small(data, ip, hlog_small, mls);
+            shared.hash_long[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+            shared.hash_small[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+            ip += 3;
+        }
+    }
+    shared.initialized = true;
+    Ok(())
+}
+
+/// C `_cleanup` rotation on offsets (saved offsets move forward).
+const fn cleanup_offsets(state: &mut DoubleFastState<'_>) {
+    state.offset_saved2 = if state.offset_saved1 != 0 && state.offset_1 != 0 {
+        state.offset_saved1
+    } else {
+        state.offset_saved2
+    };
+}
+
+/// Mutable access to the retained history fields of a `DoubleFastShared` —
+/// disjoint from the hash tables held by the matcher state.
+#[expect(clippy::struct_field_names, reason = "mirrors the shared rep-history field naming")]
+struct SharedUpdates<'a> {
+    offset_1: &'a mut u32,
+    offset_2: &'a mut u32,
+    offset_3: &'a mut u32,
+    offset_saved1: &'a mut u32,
+    offset_saved2: &'a mut u32,
+}
+
+/// Finalizes the block: appends trailing literals, runs the decode-simulation
+/// repair pass, mutates the retained history, and rotates saved offsets.
+#[expect(clippy::too_many_arguments, reason = "carries the block-encoding context")]
+fn finish_block(
+    data: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: &CParams,
+    state: &mut DoubleFastState<'_>,
+    history: &mut SharedUpdates<'_>,
+    literals: &mut Vec<u8>,
+    sequences: &mut [CompressSeq],
+    iend: usize,
+    max_block_size: usize,
+) {
+    if state.anchor < iend {
+        literals.extend_from_slice(&data[state.anchor..iend]);
+    }
+    // Decode simulation + repcode repair pass (C `ZSTD_seqStore_resolveOffCodes`):
+    // replaces invalid repcodes in the seqStore with the compression-resolved
+    // plain offsets, and yields the decode-simulated rep history (dRep) the
+    // decoder would reconstruct from the emitted seqs.
+    let initial_rep = [*history.offset_1, *history.offset_2, *history.offset_3];
+    let d_rep = resolve_off_codes(sequences, initial_rep);
+    // Only a compressed block mutates the retained history (C:
+    // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
+    // emission). The matcher doesn't know whether the caller will compress this
+    // block, so it replays the exact same decision deterministically.
+    let mut probe_body = Vec::new();
+    let compressed = encode_compressed_body(
+        &data[block_start..block_end],
+        literals,
+        sequences.to_vec(),
+        *params,
+        &mut probe_body,
+        None,
+        &FseEntropy::default(),
+        max_block_size,
+    )
+    .is_ok();
+    if compressed {
+        *history.offset_1 = d_rep[0];
+        *history.offset_2 = d_rep[1];
+        // rep[2] is never carried forward: C's single-block path never calls
+        // `resolveOffCodes` and `_cleanup` never writes rep[2] (rep[0..1] only),
+        // so the inherited rep[2] (repStartValue[2] = 8) is carried unchanged.
+        // (L2)
+    }
+    // _cleanup (C zstd_double_fast.c:241-251): rotate saved offsets. The
+    // rotation moves offsetSaved1 into offsetSaved2 when offset_1 became
+    // valid during this block. The next block is still handed the decode-sim
+    // history above (deliberately replacing the matcher's raw cleanup rep,
+    // see the 3.4.5 decode-history design); offsetSaved1/2 are block-local and
+    // never leaked into the next block, matching C's fresh per-block init.
+    cleanup_offsets(state);
+    *history.offset_saved1 = state.offset_saved1;
+    *history.offset_saved2 = state.offset_saved2;
+}
+
+/// Clamps rep offsets beyond the window (C init); saves the overflow into saved1/2.
+fn clamp_rep_offsets(
+    state: &mut DoubleFastState<'_>,
+    ip: usize,
+    window_size: usize,
+) -> Result<(), Error> {
+    let window_low = ip.saturating_sub(window_size);
+    let max_rep = ip - window_low;
+    if state.offset_2 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+        state.offset_saved2 = state.offset_2;
+        state.offset_2 = 0;
+    }
+    if state.offset_1 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+        state.offset_saved1 = state.offset_1;
+        state.offset_1 = 0;
+    }
+    Ok(())
+}
+
+/// The outer double-fast match loop (C `ZSTD_compressBlock_doubleFast_noDict_generic`).
+fn run_outer(
+    state: &mut DoubleFastState<'_>,
+    ip: &mut usize,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+    data: &[u8],
+    hlog_long: u32,
+    prefix_start: usize,
+) -> Result<(), Error> {
+    'outer: loop {
+        let mut step = 1usize;
+        let mut next_step = *ip + K_STEP_INCR;
+        let mut ip1 = *ip + step;
+        if ip1 > state.ilimit {
+            break 'outer;
+        }
+
+        let mut hl0 = hash_long(data, *ip, hlog_long);
+        let mut long_idx0 = state.hash_long[hl0] as usize;
+
+        loop {
+            let hs0 = hash_small(data, *ip, state.hlog_small, state.mls);
+            let small_idx0 = state.hash_small[hs0] as usize;
+            let curr = *ip;
+
+            let curr_u32 = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
+            state.hash_long[hl0] = curr_u32;
+            state.hash_small[hs0] = curr_u32;
+
+            if state.check_repcode(sequences, literals, data, ip, curr)? {
+                continue 'outer;
+            }
+
+            let hl1 = hash_long(data, ip1, hlog_long);
+
+            if state.check_long_match(
+                sequences, literals, data, ip, ip1, long_idx0, hl1, prefix_start, step, curr,
+            )? {
+                continue 'outer;
+            }
+
+            let idx_l1 = state.hash_long[hl1] as usize;
+
+            if state.check_short_match(
+                sequences, literals, data, ip, ip1, small_idx0, idx_l1, hl1, prefix_start, step, curr,
+            )? {
+                continue 'outer;
+            }
+
+            if ip1 >= next_step {
+                step += 1;
+                next_step += K_STEP_INCR;
+            }
+            *ip = ip1;
+            ip1 += step;
+            hl0 = hl1;
+            long_idx0 = idx_l1;
+
+            if ip1 > state.ilimit {
+                break;
+            }
+        }
+        break 'outer;
+    }
+    Ok(())
 }
 
 /// Runs the double-fast matchfinder on one block and returns `(literals, sequences)`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C double-fast loop structure; splitting would obscure the branch shape"
-)]
 pub(crate) fn double_fast_sequences(
     data: &[u8],
     block_start: usize,
@@ -177,31 +506,7 @@ pub(crate) fn double_fast_sequences(
     let mls = params.min_match;
     let window_size = 1usize << params.window_log;
 
-    // Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
-    // mirror the C reference worker path: rep=[0,0,0] (ZSTD_invalidateRepCodes),
-    // forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
-    // deterministicRefPrefix=0 (prefix treated as raw content). Only the
-    // no-prefix case keeps the repStartValue seeding from `new`.
-    if !shared.initialized {
-        if prefix_len > 0 {
-            shared.offset_1 = 0;
-            shared.offset_2 = 0;
-            shared.offset_3 = 0;
-            // Seed the hash tables with prefix positions (C fill loop,
-            // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
-            // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
-            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-            let mut ip = 0usize;
-            while ip + 2 <= fi_end {
-                let lg = hash_long(data, ip, hlog_long);
-                let ls = hash_small(data, ip, hlog_small, mls);
-                shared.hash_long[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-                shared.hash_small[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-                ip += 3;
-            }
-        }
-        shared.initialized = true;
-    }
+    init_job_state(shared, data, hlog_long, hlog_small, mls, prefix_len)?;
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
@@ -222,204 +527,37 @@ pub(crate) fn double_fast_sequences(
         iend,
         ilimit,
     };
-
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
-
     let mut ip = block_start;
     if ip == prefix_start {
         ip += 1;
     }
-    {
-        let window_low = ip.saturating_sub(window_size);
-        let max_rep = ip - window_low;
-        if state.offset_2 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-            state.offset_saved2 = state.offset_2;
-            state.offset_2 = 0;
-        }
-        if state.offset_1 > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-            state.offset_saved1 = state.offset_1;
-            state.offset_1 = 0;
-        }
-    }
+    clamp_rep_offsets(&mut state, ip, window_size)?;
 
-    'outer: loop {
-        let mut step = 1usize;
-        let mut next_step = ip + K_STEP_INCR;
-        let mut ip1 = ip + step;
-        if ip1 > ilimit {
-            break 'outer;
-        }
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
 
-        let mut hl0 = hash_long(data, ip, hlog_long);
-        let mut long_idx0 = state.hash_long[hl0] as usize;
+    run_outer(&mut state, &mut ip, &mut literals, &mut sequences, data, hlog_long, prefix_start)?;
 
-        loop {
-            let hs0 = hash_small(data, ip, hlog_small, mls);
-            let small_idx0 = state.hash_small[hs0] as usize;
-            let curr = ip;
-
-            let curr_u32 = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
-            state.hash_long[hl0] = curr_u32;
-            state.hash_small[hs0] = curr_u32;
-
-            // noDict repcode check (offset_1)
-            if state.offset_1 > 0
-                && read_le32(data, ip + 1 - state.offset_1 as usize) == read_le32(data, ip + 1)
-            {
-                let m_length =
-                    count_match(data, ip + 1 + 4, ip + 1 + 4 - state.offset_1 as usize, iend) + 4;
-                ip += 1;
-                state.store_seq(&mut sequences, &mut literals, ip, 1, m_length)?; // REPCODE1_TO_OFFBASE = 1
-                state.anchor = ip + m_length;
-                ip = state.anchor;
-                state.finish_match(&mut sequences, curr, ip)?;
-                ip = state.anchor;
-                continue 'outer;
-            }
-
-            let hl1 = hash_long(data, ip1, hlog_long);
-
-            // First matchFound: prefix long match (uses dummy address if long_idx0 < prefix_start)
-            if long_idx0 > prefix_start && read_le64(data, long_idx0) == read_le64(data, ip) {
-                let mut m_length = count_match(data, ip + 8, long_idx0 + 8, iend) + 8;
-                let offset = u32::try_from(ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
-                while ip > state.anchor
-                    && long_idx0 > prefix_start
-                    && data[ip - 1] == data[long_idx0 - 1]
-                {
-                    ip -= 1;
-                    long_idx0 -= 1;
-                    m_length += 1;
-                }
-                state.store_seq(
-                    &mut sequences,
-                    &mut literals,
-                    ip,
-                    offset.saturating_add(3),
-                    m_length,
-                )?; // OFFSET_TO_OFFBASE
-                state.offset_2 = state.offset_1;
-                state.offset_1 = offset;
-                if step < 4 {
-                    state.hash_long[hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
-                }
-                state.anchor = ip + m_length;
-                ip = state.anchor;
-                state.finish_match(&mut sequences, curr, ip)?;
-                ip = state.anchor;
-                continue 'outer;
-            }
-
-            let idx_l1 = state.hash_long[hl1] as usize;
-
-            // Second matchFound: prefix short match
-            if small_idx0 > prefix_start && read_le32(data, small_idx0) == read_le32(data, ip) {
-                // short match found; check long match at +1
-                let mut m_length = count_match(data, ip + 4, small_idx0 + 4, iend) + 4;
-                let mut offset = u32::try_from(ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
-                let mut match_pos = small_idx0;
-
-                if idx_l1 > prefix_start && read_le64(data, idx_l1) == read_le64(data, ip1) {
-                    let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, iend) + 8;
-                    if l1_len > m_length {
-                        ip = ip1;
-                        m_length = l1_len;
-                        offset = u32::try_from(ip - idx_l1).map_err(|_| Error::InvalidBlock)?;
-                        match_pos = idx_l1;
-                    }
-                }
-
-                while ip > state.anchor
-                    && match_pos > prefix_start
-                    && data[ip - 1] == data[match_pos - 1]
-                {
-                    ip -= 1;
-                    match_pos -= 1;
-                    m_length += 1;
-                }
-
-                state.store_seq(
-                    &mut sequences,
-                    &mut literals,
-                    ip,
-                    offset.saturating_add(3),
-                    m_length,
-                )?;
-                state.offset_2 = state.offset_1;
-                state.offset_1 = offset;
-                if step < 4 {
-                    state.hash_long[hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
-                }
-                state.anchor = ip + m_length;
-                ip = state.anchor;
-                state.finish_match(&mut sequences, curr, ip)?;
-                ip = state.anchor;
-                continue 'outer;
-            }
-
-            if ip1 >= next_step {
-                step += 1;
-                next_step += K_STEP_INCR;
-            }
-            ip = ip1;
-            ip1 += step;
-            hl0 = hl1;
-            long_idx0 = idx_l1;
-
-            if ip1 > ilimit {
-                break;
-            }
-        }
-        break 'outer;
-    }
-
-    if state.anchor < iend {
-        literals.extend_from_slice(&data[state.anchor..iend]);
-    }
-    // Decode simulation + repcode repair pass (C `ZSTD_seqStore_resolveOffCodes`):
-    // replaces invalid repcodes in the seqStore with the compression-resolved
-    // plain offsets, and yields the decode-simulated rep history (dRep) the
-    // decoder would reconstruct from the emitted seqs.
-    let initial_rep = [shared.offset_1, shared.offset_2, shared.offset_3];
-    let d_rep = resolve_off_codes(&mut sequences, initial_rep);
-    // Only a compressed block mutates the retained history (C:
-    // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
-    // emission). The matcher doesn't know whether the caller will compress this
-    // block, so it replays the exact same decision deterministically.
-    let mut probe_body = Vec::new();
-    let compressed = encode_compressed_body(
-        &data[block_start..block_end],
-        &literals,
-        sequences.clone(),
-        *params,
-        &mut probe_body,
-        None,
-        &FseEntropy::default(),
-        max_block_size,
-    )
-    .is_ok();
-    if compressed {
-        shared.offset_1 = d_rep[0];
-        shared.offset_2 = d_rep[1];
-        // rep[2] is never carried forward: C's single-block path never calls
-        // `resolveOffCodes` and `_cleanup` never writes rep[2] (rep[0..1] only),
-        // so the inherited rep[2] (repStartValue[2] = 8) is carried unchanged.
-        // (L2)
-    }
-    // _cleanup (C zstd_double_fast.c:241-251): rotate saved offsets. The
-    // rotation moves offsetSaved1 into offsetSaved2 when offset_1 became
-    // valid during this block. The next block is still handed the decode-sim
-    // history above (deliberately replacing the matcher's raw cleanup rep,
-    // see the 3.4.5 decode-history design); offsetSaved1/2 are block-local and
-    // never leaked into the next block, matching C's fresh per-block init.
-    state.offset_saved2 = if state.offset_saved1 != 0 && state.offset_1 != 0 {
-        state.offset_saved1
-    } else {
-        state.offset_saved2
+    let mut history = SharedUpdates {
+        offset_1: &mut shared.offset_1,
+        offset_2: &mut shared.offset_2,
+        offset_3: &mut shared.offset_3,
+        offset_saved1: &mut shared.offset_saved1,
+        offset_saved2: &mut shared.offset_saved2,
     };
-    shared.offset_saved1 = state.offset_saved1;
-    shared.offset_saved2 = state.offset_saved2;
+    finish_block(
+        data,
+        block_start,
+        block_end,
+        params,
+        &mut state,
+        &mut history,
+        &mut literals,
+        &mut sequences,
+        iend,
+        max_block_size,
+    );
+
     Ok((literals, sequences))
 }
 

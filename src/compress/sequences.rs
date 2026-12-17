@@ -304,21 +304,33 @@ pub(crate) fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, u
     (count, max, most_frequent)
 }
 
+/// Shared entropy-context args for the LL/OF/ML table construction
+/// (counts, table bounds, FSE log, previous table and default metadata).
+pub(crate) struct EntropyContext<'a> {
+    pub count: &'a [u32],
+    pub max: usize,
+    pub nb_seq: usize,
+    pub fse_log: u32,
+    pub prev_ctable: &'a CTable,
+    pub default_norm: &'a [i16],
+    pub default_log: u32,
+}
+
 /// Mirrors C `ZSTD_selectEncodingType`.
-#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
 pub(crate) fn select_encoding_type(
+    ctx: &EntropyContext<'_>,
     repeat_mode: &mut RepeatMode,
-    count: &[u32],
-    max: usize,
     most_frequent: usize,
-    nb_seq: usize,
-    fse_log: u32,
-    prev_ctable: &CTable,
-    default_norm: &[i16],
-    default_log: u32,
     default_allowed: bool,
     strategy: Strategy,
 ) -> Result<SymbolEncodingType, Error> {
+    let count = ctx.count;
+    let max = ctx.max;
+    let nb_seq = ctx.nb_seq;
+    let fse_log = ctx.fse_log;
+    let prev_ctable = ctx.prev_ctable;
+    let default_norm = ctx.default_norm;
+    let default_log = ctx.default_log;
     if most_frequent == nb_seq {
         *repeat_mode = RepeatMode::None;
         if default_allowed && nb_seq <= 2 {
@@ -376,21 +388,21 @@ pub(crate) fn select_encoding_type(
 /// On success, `next` holds the table and `header` is appended with the serialized
 /// table description (1 byte for `set_rle`, 0 bytes for basic/repeat, the
 /// `NCount` header for `set_compressed`).
-#[expect(clippy::too_many_arguments, reason = "faithful port of the C function")]
 pub(crate) fn build_table(
+    ctx: &EntropyContext<'_>,
     type_: SymbolEncodingType,
-    count: &[u32],
-    max: usize,
     code_table: &[u8],
-    nb_seq: usize,
-    fse_log: u32,
-    default_norm: &[i16],
-    default_log: u32,
     default_max: usize,
-    prev_ctable: &CTable,
     next: &mut CTable,
     header: &mut Vec<u8>,
 ) -> Result<usize, Error> {
+    let count = ctx.count;
+    let max = ctx.max;
+    let nb_seq = ctx.nb_seq;
+    let fse_log = ctx.fse_log;
+    let prev_ctable = ctx.prev_ctable;
+    let default_norm = ctx.default_norm;
+    let default_log = ctx.default_log;
     match type_ {
         SymbolEncodingType::Rle => {
             let table = rle_c_table(u8::try_from(max).map_err(|_| Error::InvalidBlock)?);
@@ -474,31 +486,28 @@ fn build_one_table(
 ) -> Result<SymbolEncodingType, Error> {
     let (count, max, most_frequent) = count_codes(job.codes, job.count_max);
     let default_allowed = job.default_allowed.unwrap_or(max <= DEFAULTMAXOF);
-    let type_ = select_encoding_type(
-        &mut job.repeat_mode,
-        &count,
+    let ctx = EntropyContext {
+        count: &count,
         max,
+        nb_seq: job.nb_seq,
+        fse_log: job.fse_log,
+        prev_ctable: job.prev_table,
+        default_norm: job.default_norm,
+        default_log: job.default_log,
+    };
+    let type_ = select_encoding_type(
+        &ctx,
+        &mut job.repeat_mode,
         most_frequent,
-        job.nb_seq,
-        job.fse_log,
-        job.prev_table,
-        job.default_norm,
-        job.default_log,
         default_allowed,
         job.strategy,
     )?;
     let mut header = Vec::new();
     let size = build_table(
+        &ctx,
         type_,
-        &count,
-        max,
         job.codes,
-        job.nb_seq,
-        job.fse_log,
-        job.default_norm,
-        job.default_log,
         job.default_max,
-        job.prev_table,
         job.next_table,
         &mut header,
     )?;

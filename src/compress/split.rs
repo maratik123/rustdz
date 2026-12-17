@@ -8,8 +8,9 @@
 //! to decide final output — output comes from the real encoding path.
 
 use super::block::{
-    EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH, RepeatMode as HufRepeatMode,
-    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
+    EncodeBodyCtx, EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH,
+    RepeatMode as HufRepeatMode, block_header_bytes, encode_compressed_body, encode_raw_block,
+    encode_rle_block, min_gain,
 };
 use super::fse::CTable;
 use super::histogram::histogram;
@@ -20,8 +21,8 @@ use super::huffman::{
 use super::params::CParams;
 use super::sequences::RepeatMode as FseRepeatMode;
 use super::sequences::{
-    CompressSeq, DEFAULTMAXOF, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML, ML_DEFAULT_LOG,
-    ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM,
+    CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML,
+    ML_DEFAULT_LOG, ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, SymbolEncodingType, ZSTD_REP_NUM,
     build_table as build_fse_table, count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode,
     ofcode, select_encoding_type,
 };
@@ -161,31 +162,23 @@ fn estimate_section(
     let (count, max, most_frequent) = count_codes(codes, max_code);
     let default_allowed = default_allowed_limit.is_none_or(|limit| max <= limit);
     let mut repeat = FseRepeatMode::None;
-    let encoding_type = select_encoding_type(
-        &mut repeat,
-        &count,
+    let ctx = EntropyContext {
+        count: &count,
         max,
-        most_frequent,
         nb_seq,
         fse_log,
-        &CTable::default(),
+        prev_ctable: &CTable::default(),
         default_norm,
         default_log,
-        default_allowed,
-        strategy,
-    )?;
+    };
+    let encoding_type =
+        select_encoding_type(&ctx, &mut repeat, most_frequent, default_allowed, strategy)?;
     let mut table = CTable::default();
     let size = build_fse_table(
+        &ctx,
         encoding_type,
-        &count,
-        max,
         codes,
-        nb_seq,
-        fse_log,
-        default_norm,
-        default_log,
         max_code,
-        &CTable::default(),
         &mut table,
         &mut Vec::new(),
     )?;
@@ -483,11 +476,13 @@ fn encode_single_block(
         data,
         input.literals,
         repaired,
-        input.params,
         &mut body,
-        shared.prev_huf.as_ref(),
-        &shared.fse,
-        max_block_size,
+        &EncodeBodyCtx {
+            params: input.params,
+            prev_huf: shared.prev_huf.as_ref(),
+            prev_fse: &shared.fse,
+            max_block_size,
+        },
     )?;
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
@@ -566,11 +561,13 @@ fn encode_partition(
         data,
         &partition_literals,
         repaired,
-        input.params,
         &mut body,
-        shared.prev_huf.as_ref(),
-        &shared.fse,
-        max_block_size,
+        &EncodeBodyCtx {
+            params: input.params,
+            prev_huf: shared.prev_huf.as_ref(),
+            prev_fse: &shared.fse,
+            max_block_size,
+        },
     );
     match section {
         Ok(section) => {

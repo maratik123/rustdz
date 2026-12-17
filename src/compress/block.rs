@@ -635,19 +635,21 @@ fn huf_compress(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors encode_job_blocks block-body contract"
-)]
+/// Context for one compressed-body encoding: block params, previous entropy
+/// state, and the size cap. Callers pass sequences and literals directly.
+pub(crate) struct EncodeBodyCtx<'a> {
+    pub params: CParams,
+    pub prev_huf: Option<&'a PrevHufTable>,
+    pub prev_fse: &'a FseEntropy,
+    pub max_block_size: usize,
+}
+
 pub(crate) fn encode_compressed_body(
     data: &[u8],
     literals: &[u8],
     sequences: Vec<CompressSeq>,
-    params: CParams,
     out: &mut Vec<u8>,
-    prev_huf: Option<&PrevHufTable>,
-    prev_fse: &FseEntropy,
-    max_block_size: usize,
+    ctx: &EncodeBodyCtx<'_>,
 ) -> Result<EncodedLiteralSection, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
@@ -655,23 +657,23 @@ pub(crate) fn encode_compressed_body(
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
     // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).
-    let shift = match params.strategy {
+    let shift = match ctx.params.strategy {
         Strategy::BtOpt => 2,
         Strategy::BtUltra => 1,
         Strategy::BtUltra2 => 0,
         _ => 3,
     };
-    let repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
+    let repeat = ctx.prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
     let mintc = if repeat == RepeatMode::Valid {
         6
     } else {
         8usize << shift
     };
     if src_size < mintc {
-        return raw_literals_section(literals, sequences, params, out, prev_fse);
+        return raw_literals_section(literals, sequences, ctx.params, out, ctx.prev_fse);
     }
 
-    let outcome = huf_compress(literals, &sequences, params, prev_huf)?;
+    let outcome = huf_compress(literals, &sequences, ctx.params, ctx.prev_huf)?;
     let c_lit_size: u32 = match &outcome {
         HufOutcome::Raw => 0,
         HufOutcome::Rle => 1,
@@ -687,9 +689,9 @@ pub(crate) fn encode_compressed_body(
 
     // minGain check (C `ZSTD_compressLiterals`): emit raw when the section
     // does not beat the raw literals section.
-    let min_gain_c = min_gain(src_size, params.strategy);
+    let min_gain_c = min_gain(src_size, ctx.params.strategy);
     if c_lit_size == 0 || c_lit_size as usize >= src_size.saturating_sub(min_gain_c) {
-        return raw_literals_section(literals, sequences, params, out, prev_fse);
+        return raw_literals_section(literals, sequences, ctx.params, out, ctx.prev_fse);
     }
 
     // Single-symbol literals: RLE section (C `ZSTD_compressRleLiteralsBlock`).
@@ -700,9 +702,9 @@ pub(crate) fn encode_compressed_body(
                 out,
                 literals,
                 sequences,
-                params,
+                ctx.params,
                 src_size_u32,
-                prev_fse,
+                ctx.prev_fse,
             );
         }
     }
@@ -745,9 +747,9 @@ pub(crate) fn encode_compressed_body(
             fresh_table = Some(*table);
         }
     }
-    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse)?;
+    let next_fse = encode_sequences_tail(sequences, ctx.params, out, ctx.prev_fse)?;
     let size = out.len() - start;
-    if size > max_block_size {
+    if size > ctx.max_block_size {
         return Err(Error::InvalidBlock);
     }
     Ok(EncodedLiteralSection {
@@ -803,11 +805,13 @@ pub(crate) fn encode_block(
         data,
         &literals,
         sequences,
-        params,
         &mut body,
-        shared.prev_huf.as_ref(),
-        &shared.fse,
-        max_block_size,
+        &EncodeBodyCtx {
+            params,
+            prev_huf: shared.prev_huf.as_ref(),
+            prev_fse: &shared.fse,
+            max_block_size,
+        },
     );
     match compressed {
         Err(e) => Err(e),
@@ -909,11 +913,13 @@ mod tests {
             &data,
             &literals,
             sequences,
-            params,
             &mut body,
-            None,
-            &FseEntropy::default(),
-            131_072usize,
+            &EncodeBodyCtx {
+                params,
+                prev_huf: None,
+                prev_fse: &FseEntropy::default(),
+                max_block_size: 131_072usize,
+            },
         )
         .expect("single-symbol literals must encode, not error");
         // flSize=2 for 32..4095 literals; header starts with set_rle (bits 0-1).

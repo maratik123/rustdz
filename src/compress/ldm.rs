@@ -761,14 +761,9 @@ fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value: u32) {
     }
 }
 
-/// Searches a bucket for the best entry (forward + backward match total).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C bucket-search loop one-to-one"
-)]
-fn find_best(
-    state: &LdState,
-    src: &[u8],
+/// Params for a single bucket search in the Ldm matcher.
+struct BucketSearchParams<'a> {
+    src: &'a [u8],
     split: usize,
     checksum: u32,
     hash: usize,
@@ -778,7 +773,22 @@ fn find_best(
     min_match_length: usize,
     iend: usize,
     ents_per_bucket: usize,
-) -> Option<(LdEntry, usize, usize)> {
+}
+
+/// Searches a bucket for the best entry (forward + backward match total).
+fn find_best(state: &LdState, params: &BucketSearchParams<'_>) -> Option<(LdEntry, usize, usize)> {
+    let BucketSearchParams {
+        src,
+        split,
+        checksum,
+        hash,
+        anchor,
+        lowest_index,
+        low_prefix_raw,
+        min_match_length,
+        iend,
+        ents_per_bucket,
+    } = *params;
     let bucket_start = hash * ents_per_bucket;
     let mut best_entry: Option<LdEntry> = None;
     let mut best_forward_match_length = 0usize;
@@ -879,16 +889,18 @@ fn generate_sequences_internal(
 
             let Some((best_entry, forward_match_length, backward_match_length)) = find_best(
                 state,
-                src,
-                split,
-                checksum,
-                hash as usize,
-                anchor,
-                lowest_index,
-                low_prefix_raw,
-                min_match_length,
-                iend,
-                ents_per_bucket,
+                &BucketSearchParams {
+                    src,
+                    split,
+                    checksum,
+                    hash: hash as usize,
+                    anchor,
+                    lowest_index,
+                    low_prefix_raw,
+                    min_match_length,
+                    iend,
+                    ents_per_bucket,
+                },
             ) else {
                 insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
                 continue;

@@ -11,7 +11,7 @@
 use crate::common::{count_match, read_le32, read_le64};
 use crate::error::Error;
 
-use crate::compress::block::encode_compressed_body;
+use crate::compress::block::{EncodeBodyCtx, encode_compressed_body};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::CParams;
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
@@ -386,11 +386,13 @@ fn finish_block(
         &data[block_start..block_end],
         literals,
         sequences.to_vec(),
-        *params,
         &mut probe_body,
-        None,
-        &FseEntropy::default(),
-        max_block_size,
+        &EncodeBodyCtx {
+            params: *params,
+            prev_huf: None,
+            prev_fse: &FseEntropy::default(),
+            max_block_size,
+        },
     )
     .is_ok();
     if compressed {
@@ -602,7 +604,7 @@ pub(crate) fn double_fast_sequences(
 
 #[cfg(test)]
 mod tests {
-    use crate::compress::block::{encode_compressed_body, max_block_size};
+    use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
     use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
     use crate::compress::sequences::{CompressSeq, FseEntropy};
@@ -769,11 +771,13 @@ mod tests {
             &data[base..block_end],
             literals,
             sequences.to_vec(),
-            params,
             &mut body,
-            None,
-            &FseEntropy::default(),
-            block_size_max,
+            &EncodeBodyCtx {
+                params,
+                prev_huf: None,
+                prev_fse: &FseEntropy::default(),
+                max_block_size: block_size_max,
+            },
         ) {
             Ok(section) => (
                 block_size.cast_signed() - (section.size.cast_signed() + 3),
@@ -1008,11 +1012,13 @@ mod tests {
                 &data[base..block_end],
                 &literals,
                 sequences,
-                params,
                 &mut body,
-                None,
-                &FseEntropy::default(),
-                block_size_max,
+                &EncodeBodyCtx {
+                    params,
+                    prev_huf: None,
+                    prev_fse: &FseEntropy::default(),
+                    max_block_size: block_size_max,
+                },
             )
             .is_ok();
             assert_eq!(

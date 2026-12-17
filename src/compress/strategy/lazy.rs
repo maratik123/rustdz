@@ -17,14 +17,14 @@
 use crate::error::Error;
 
 use crate::compress::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match,
+    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, initial_repcode_fixup,
+    repcode_first_match,
 };
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, gain, lazy_catch_up, lazy_repcode_at,
 };
-use crate::compress::strategy::lazy2::OFFSET_BASE_CANDIDATE;
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
 /// Returns `(literals, sequences)` where literals include the final pending

@@ -21,13 +21,13 @@
 //! plus the final `data[anchor..iend]` run, and each `CompressSeq` carries
 //! the raw C `offBase` (1..3 for repcodes, `offset + 3` for plain offsets).
 
-use crate::common::{REP_START, REP_START_LEN, RepStartType};
+use crate::common::{REP_START, RepStartType};
 use crate::compress::ldm::{
     LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate, resolve_enable_ldm,
 };
 use crate::compress::params::CParams;
-use crate::compress::sequences::CompressSeq;
+use crate::compress::sequences::{CompressSeq, update_rep};
 use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx};
 use crate::compress::strategy::btopt_price::{
     Match, OptPriceState, PriceTable, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
@@ -35,30 +35,6 @@ use crate::compress::strategy::btopt_price::{
 use crate::error::Error;
 
 const BITCOST_MULTIPLIER: i32 = 1 << 8;
-
-/// Mirrors C `ZSTD_updateRep` (`zstd_compress_internal.h`): updates the
-/// offset history in place. `offBase` uses `ZSTD_storeSeq()` sumtype format
-/// (repcode 1..3, or `offset + REP_NUM`).
-const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) {
-    if off_base > REP_START_LEN {
-        // full offset
-        let t = std::mem::replace(&mut rep[0], off_base - REP_START_LEN);
-        rep[2] = std::mem::replace(&mut rep[1], t);
-    } else {
-        // repcode
-        let rep_code = off_base - 1 + ll0;
-        if rep_code > 0 {
-            let current_offset = if rep_code == REP_START_LEN {
-                rep[0].wrapping_sub(1)
-            } else {
-                rep[rep_code as usize]
-            };
-            rep[2] = rep[if rep_code >= 2 { 1 } else { 2 }];
-            rep[1] = rep[0];
-            rep[0] = current_offset;
-        }
-    }
-}
 
 /// Mirrors C `ZSTD_newRep` (`zstd_compress_internal.h`): returns the updated
 /// history (copy + update).

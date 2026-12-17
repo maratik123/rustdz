@@ -18,12 +18,12 @@ use crate::error::Error;
 use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
+    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, initial_repcode_fixup,
+    repcode_first_match, repcode_match_at,
 };
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::K_SEARCH_STRENGTH;
-use crate::compress::strategy::lazy2::OFFSET_BASE_CANDIDATE;
 
 /// Mirrors C `ZSTD_DUBT_UNSORTED_MARK` (for the btlazy2 strategy, the unsorted
 /// mark is encoded as `1`).
@@ -339,16 +339,7 @@ impl Lazy2Work<'_> {
                 }
             }
             let (ml2, ofb_candidate) = self.state.bt_find_best_match(self.ip, self.iend, self.mls);
-            let gain2 = gain(
-                ml2,
-                4,
-                if ofb_candidate == u32::MAX {
-                    OFFSET_BASE_CANDIDATE
-                } else {
-                    ofb_candidate
-                },
-                0,
-            );
+            let gain2 = gain(ml2, 4, ofb_candidate, 0);
             let gain1 = gain(match_length, 4, offbase, 4);
             if ml2 >= 4 && gain2 > gain1 {
                 match_length = ml2;
@@ -371,16 +362,7 @@ impl Lazy2Work<'_> {
                 }
                 let (ml2, ofb_candidate) =
                     self.state.bt_find_best_match(self.ip, self.iend, self.mls);
-                let gain2 = gain(
-                    ml2,
-                    4,
-                    if ofb_candidate == u32::MAX {
-                        OFFSET_BASE_CANDIDATE
-                    } else {
-                        ofb_candidate
-                    },
-                    0,
-                );
+                let gain2 = gain(ml2, 4, ofb_candidate, 0);
                 let gain1 = gain(match_length, 4, offbase, 7);
                 if ml2 >= 4 && gain2 > gain1 {
                     match_length = ml2;

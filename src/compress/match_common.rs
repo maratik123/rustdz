@@ -4,6 +4,9 @@
 
 use super::sequences::CompressSeq;
 use crate::common::{REP_START, count_match, read_ne32};
+
+/// Sentinel used when no search candidate improved the current match (mirrors the missing-candidate case in the C reference).
+pub(crate) const OFFSET_BASE_CANDIDATE: u32 = 999_999_999;
 use crate::error::Error;
 
 /// Initial noDict repcode fixup before the match loop (ip starts at 1).

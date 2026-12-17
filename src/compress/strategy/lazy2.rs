@@ -21,15 +21,14 @@
 use crate::error::Error;
 
 use crate::compress::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
+    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, initial_repcode_fixup,
+    repcode_first_match, repcode_match_at,
 };
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, gain, lazy_catch_up, lazy_repcode_at,
 };
-
-pub(crate) const OFFSET_BASE_CANDIDATE: u32 = 999_999_999;
 
 /// Repcodes + search in the depth-2 lazy loop. Returns the updated
 /// `(match_length, offbase, start)`.

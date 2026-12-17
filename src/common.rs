@@ -61,7 +61,7 @@ pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit:
         let m_val = u64::from_ne_bytes(*m);
         let diff = s_val ^ m_val;
         if diff != 0 {
-            // На little-endian trailing_zeros() / 8 даёт точное число совпавших байт
+            // On little-endian, trailing_zeros() / 8 (big-endian: leading_zeros() / 8) gives the exact number of matching bytes
             return matched
                 + cfg_select! {
                     target_endian = "little" => {

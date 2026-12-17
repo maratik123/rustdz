@@ -178,15 +178,69 @@ const fn check_window_log_max(
     Ok(())
 }
 
+/// Decodes a compressed block: literals, sequences, and match expansion.
+/// Returns the stream after this block.
+fn decode_compressed_block<'a>(
+    rest: &'a [u8],
+    consumed: usize,
+    header: &crate::format::header::FrameHeader,
+    dict: Option<&DictState<'_>>,
+    last: &mut Option<RepeatTables>,
+    prev_weights: &mut Option<Vec<u8>>,
+    out: &mut Vec<u8>,
+) -> Result<&'a [u8], Error> {
+    let block_src = &rest[..consumed];
+    let (lit_kind, size_format, regenerated, compressed, lit_rest) =
+        parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
+    let (literals, seq_rest) = match lit_kind {
+        LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
+        LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
+        LiteralBlockKind::Compressed => {
+            decode_compressed_literals(lit_rest, regenerated, compressed, size_format).map(
+                |(literals, rest, weights)| {
+                    *prev_weights = Some(weights);
+                    (literals, rest)
+                },
+            )
+        }
+        LiteralBlockKind::Treeless => {
+            // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
+            // from the previous block, which is not present here.
+            let weights = prev_weights.as_ref().ok_or(Error::InvalidBlock)?;
+            decode_treeless_literals(lit_rest, regenerated, compressed, weights, size_format)
+        }
+    }
+    .map_err(|_| Error::InvalidBlock)?;
+    let (seq_count, modes, seq_rest) =
+        parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
+    let (sequences, rest_after) = if seq_count == 0 {
+        (Vec::new(), seq_rest)
+    } else {
+        let (sequences, rest_after, resolved) =
+            decode_sequences(seq_rest, seq_count, modes, last.as_ref()).map_err(|_| Error::InvalidBlock)?;
+        *last = Some(resolved);
+        (sequences, rest_after)
+    };
+    if !rest_after.is_empty() {
+        return Err(Error::InvalidBlock);
+    }
+    let mut prev = match dict {
+        Some(d) => dict_prefix(d).to_vec(),
+        None => Vec::new(),
+    };
+    prev.extend_from_slice(out);
+    let block_out =
+        execute_with_prev(&prev, &literals, &sequences, effective_window(header))
+            .map_err(|_| Error::InvalidBlock)?;
+    out.extend_from_slice(&block_out);
+    Ok(&rest[consumed..])
+}
+
 /// Decompresses `data`, verifying the frame header's dictId (if present)
 /// against `expected_dict_id`. A raw dictionary carries no dictId check.
 /// `dict` supplies the reference window prefix (raw bytes or prepared-dict
 /// content) used for match expansion; entropy tables are not consulted.
 /// `window_log_max` (when set) rejects frames whose window size exceeds the bound.
-#[expect(
-    clippy::too_many_lines,
-    reason = "frame-walk loop mirrors the C reference structure; splitting it would churn the ported control flow"
-)]
 pub(crate) fn decompress_frame_with_dict(
     data: &[u8],
     out: &mut Vec<u8>,
@@ -237,57 +291,9 @@ pub(crate) fn decompress_frame_with_dict(
                 out.extend(std::iter::repeat_n(byte, block.size as usize));
             }
             BlockKind::Compressed => {
-                let block_src = &rest[..consumed];
-                rest = &rest[consumed..];
-                let (lit_kind, size_format, regenerated, compressed, lit_rest) =
-                    parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
-                let (literals, seq_rest) = match lit_kind {
-                    LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
-                    LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
-                    LiteralBlockKind::Compressed => {
-                        decode_compressed_literals(lit_rest, regenerated, compressed, size_format)
-                            .map(|(literals, rest, weights)| {
-                                prev_weights = Some(weights);
-                                (literals, rest)
-                            })
-                    }
-                    LiteralBlockKind::Treeless => {
-                        // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
-                        // from the previous block, which is not present here.
-                        let weights = prev_weights.as_ref().ok_or(Error::InvalidBlock)?;
-                        decode_treeless_literals(
-                            lit_rest,
-                            regenerated,
-                            compressed,
-                            weights,
-                            size_format,
-                        )
-                    }
-                }
-                .map_err(|_| Error::InvalidBlock)?;
-                let (seq_count, modes, seq_rest) =
-                    parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-                let (sequences, rest_after) = if seq_count == 0 {
-                    (Vec::new(), seq_rest)
-                } else {
-                    let (sequences, rest_after, resolved) =
-                        decode_sequences(seq_rest, seq_count, modes, last.as_ref())
-                            .map_err(|_| Error::InvalidBlock)?;
-                    last = Some(resolved);
-                    (sequences, rest_after)
-                };
-                if !rest_after.is_empty() {
-                    return Err(Error::InvalidBlock);
-                }
-                let mut prev = match dict {
-                    Some(d) => dict_prefix(d).to_vec(),
-                    None => Vec::new(),
-                };
-                prev.extend_from_slice(out);
-                let block_out =
-                    execute_with_prev(&prev, &literals, &sequences, effective_window(&header))
-                        .map_err(|_| Error::InvalidBlock)?;
-                out.extend_from_slice(&block_out);
+                rest = decode_compressed_block(
+                    rest, consumed, &header, dict, &mut last, &mut prev_weights, out,
+                )?;
             }
         }
         if block.last_block {

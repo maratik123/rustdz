@@ -213,6 +213,71 @@ fn build_decoders(
     Ok((literals_decoder, offsets_decoder, match_decoder))
 }
 
+/// Initial states: literals, offset, match (RFC 8878 §3.1.1.3.2.1.2).
+fn initial_states(
+    reader: &mut StreamBitReader<'_>,
+    literals_decoder: &FseDecoder,
+    offsets_decoder: &FseDecoder,
+    match_decoder: &FseDecoder,
+) -> Result<(u16, u16, u16), Error> {
+    let mut read = |decoder: &FseDecoder| -> Result<u16, Error> {
+        let value = reader.read_bits(decoder.table_log).ok_or(Error::UnexpectedEof)?;
+        let _ = reader.is_unfinished();
+        u16::try_from(value).map_err(|_| Error::InvalidHuffmanCode)
+    };
+    Ok((
+        read(literals_decoder)?,
+        read(offsets_decoder)?,
+        read(match_decoder)?,
+    ))
+}
+
+// Offset resolution (RFC 8878 §3.1.1.3.2.1.2).
+fn resolve_offset(
+    of_bits: u8,
+    of_base: u32,
+    ll_base: u32,
+    reader: &mut StreamBitReader<'_>,
+    prev_offset0: &mut u32,
+    prev_offset1: &mut u32,
+    prev_offset2: &mut u32,
+) -> Result<u32, Error> {
+    if of_bits > 1 {
+        let value = of_base + reader.read_bits(of_bits).ok_or(Error::UnexpectedEof)?;
+        *prev_offset2 = *prev_offset1;
+        *prev_offset1 = *prev_offset0;
+        *prev_offset0 = value;
+        return Ok(value);
+    }
+    let ll0 = u32::from(ll_base == 0);
+    if of_bits == 0 {
+        // `offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset;`
+        let value = if ll0 == 0 { *prev_offset0 } else { *prev_offset1 };
+        *prev_offset1 = if ll0 == 0 { *prev_offset1 } else { *prev_offset0 };
+        *prev_offset0 = value;
+        return Ok(value);
+    }
+    // of_bits == 1
+    let internal = of_base + ll0 + reader.read_bits(1).ok_or(Error::UnexpectedEof)?;
+    let temp = if internal == 1 {
+        *prev_offset1
+    } else if internal == 3 {
+        prev_offset0.wrapping_sub(1)
+    } else if internal >= 2 {
+        *prev_offset2
+    } else {
+        *prev_offset0
+    };
+    // `temp -= !temp`: an invalid offset signals corruption.
+    let temp = temp.wrapping_sub(u32::from(temp == 0));
+    if internal != 1 {
+        *prev_offset2 = *prev_offset1;
+    }
+    *prev_offset1 = *prev_offset0;
+    *prev_offset0 = temp;
+    Ok(temp)
+}
+
 /// Decodes a sequences section, returning the decoded sequences, the rest of the
 /// section, and the resolved decoders for the NEXT block (for mode-3 reuse).
 ///
@@ -224,8 +289,6 @@ fn build_decoders(
 /// Returns `InvalidBlock` for mode 3 without previous tables,
 /// `InvalidHuffmanTable` for a corrupt table description, or
 /// `UnexpectedEof`/`InvalidHuffmanCode` from the FSE decoder.
-// A faithful RFC 8878 sequence-decoding loop; splitting it would obscure the state machine.
-#[expect(clippy::too_many_lines, reason = "mirrors the RFC 8878 sequence loop")]
 pub fn decode_sequences<'a>(
     src: &'a [u8],
     number: u32,
@@ -239,28 +302,8 @@ pub fn decode_sequences<'a>(
 
     let mut reader = StreamBitReader::new(rest)?;
 
-    // Initial states: literals, offset, match (RFC 8878 §3.1.1.3.2.1.2).
-    let mut literals_state = u16::try_from(
-        reader
-            .read_bits(literals_decoder.table_log)
-            .ok_or(Error::UnexpectedEof)?,
-    )
-    .map_err(|_| Error::InvalidHuffmanCode)?;
-    let _ = reader.is_unfinished();
-    let mut offset_state = u16::try_from(
-        reader
-            .read_bits(offsets_decoder.table_log)
-            .ok_or(Error::UnexpectedEof)?,
-    )
-    .map_err(|_| Error::InvalidHuffmanCode)?;
-    let _ = reader.is_unfinished();
-    let mut match_state = u16::try_from(
-        reader
-            .read_bits(match_decoder.table_log)
-            .ok_or(Error::UnexpectedEof)?,
-    )
-    .map_err(|_| Error::InvalidHuffmanCode)?;
-    let _ = reader.is_unfinished();
+    let (mut literals_state, mut offset_state, mut match_state) =
+        initial_states(&mut reader, &literals_decoder, &offsets_decoder, &match_decoder)?;
 
     let mut sequences = Vec::with_capacity(number as usize);
     let (mut prev_offset0, mut prev_offset1, mut prev_offset2) = rep;
@@ -293,42 +336,15 @@ pub fn decode_sequences<'a>(
         let mut literals_length = ll_base;
 
         // Offset resolution (RFC 8878 §3.1.1.3.2.1.2, C ZSTD_decodeSequence).
-        let offset_resolved = if of_bits > 1 {
-            let value = of_base + reader.read_bits(of_bits).ok_or(Error::UnexpectedEof)?;
-            prev_offset2 = prev_offset1;
-            prev_offset1 = prev_offset0;
-            prev_offset0 = value;
-            value
-        } else {
-            let ll0 = u32::from(ll_base == 0);
-            if of_bits == 0 {
-                // `offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset;`
-                let value = if ll0 == 0 { prev_offset0 } else { prev_offset1 };
-                prev_offset1 = if ll0 == 0 { prev_offset1 } else { prev_offset0 };
-                prev_offset0 = value;
-                value
-            } else {
-                // of_bits == 1
-                let internal = of_base + ll0 + reader.read_bits(1).ok_or(Error::UnexpectedEof)?;
-                let temp = if internal == 1 {
-                    prev_offset1
-                } else if internal == 3 {
-                    prev_offset0.wrapping_sub(1)
-                } else if internal >= 2 {
-                    prev_offset2
-                } else {
-                    prev_offset0
-                };
-                // `temp -= !temp`: an invalid offset signals corruption.
-                let temp = temp.wrapping_sub(u32::from(temp == 0));
-                if internal != 1 {
-                    prev_offset2 = prev_offset1;
-                }
-                prev_offset1 = prev_offset0;
-                prev_offset0 = temp;
-                temp
-            }
-        };
+        let offset_resolved = resolve_offset(
+            of_bits,
+            of_base,
+            ll_base,
+            &mut reader,
+            &mut prev_offset0,
+            &mut prev_offset1,
+            &mut prev_offset2,
+        )?;
 
         if ml_bits > 0 {
             match_length += reader.read_bits(ml_bits).ok_or(Error::UnexpectedEof)?;

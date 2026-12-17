@@ -302,12 +302,116 @@ fn advance_stream(
     Ok(bit_stream)
 }
 
+// Faithful port of the `previous0` branch in C FSE_readNCount_body. Returns
+// `true` when the loop should terminate (charnum >= max_sv1).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+)]
+fn handle_previous0(
+    src: &[u8],
+    ip: &mut usize,
+    bit_count: &mut i32,
+    iend: usize,
+    bit_stream: &mut u32,
+    charnum: &mut usize,
+    max_sv1: usize,
+) -> Result<bool, Error> {
+    let mut repeats = (!*bit_stream | 0x8000_0000).trailing_zeros() >> 1;
+    while repeats >= 12 {
+        *charnum += 3 * 12;
+        if *ip <= iend - 7 {
+            *ip += 3;
+        } else {
+            *bit_count -= 8 * (iend as i32 - 7 - *ip as i32);
+            *bit_count &= 31;
+            *ip = iend - 4;
+        }
+        *bit_stream = u32::from_le_bytes(
+            src[*ip..*ip + 4]
+                .try_into()
+                .map_err(|_| Error::UnexpectedEof)?,
+        ) >> *bit_count;
+        repeats = (!*bit_stream | 0x8000_0000).trailing_zeros() >> 1;
+    }
+    *charnum += 3 * repeats as usize;
+    *bit_stream >>= 2 * repeats;
+    *bit_count += 2 * repeats as i32;
+    *charnum += (*bit_stream & 3) as usize;
+    *bit_count += 2;
+    if *charnum >= max_sv1 {
+        return Ok(true);
+    }
+    *bit_stream = advance_stream(src, ip, bit_count, iend)?;
+    Ok(false)
+}
+
+// Faithful port of the count-update branch in C FSE_readNCount_body. Returns
+// `true` when the loop should terminate.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+)]
+fn process_count(state: &mut NCountState<'_>) -> Result<bool, Error> {
+    let max = (2 * state.threshold - 1) - state.remaining;
+    let count = if (state.bit_stream & (state.threshold as u32 - 1)) < max as u32 {
+        let c = (state.bit_stream & (state.threshold as u32 - 1)) as i32;
+        state.bit_count += state.nb_bits as i32 - 1;
+        c
+    } else {
+        let mut c = (state.bit_stream & (2 * state.threshold - 1) as u32) as i32;
+        if c >= state.threshold {
+            c -= max;
+        }
+        state.bit_count += state.nb_bits as i32;
+        c
+    };
+    let count = count - 1;
+    if count >= 0 {
+        state.remaining -= count;
+    } else {
+        state.remaining += count;
+    }
+    state.normalized_counter[state.charnum] = count as i16;
+    state.charnum += 1;
+    state.previous0 = count == 0;
+    if state.remaining < state.threshold {
+        if state.remaining <= 1 {
+            return Ok(true);
+        }
+        state.nb_bits = (state.remaining.ilog2() + 1) as usize;
+        state.threshold = 1 << (state.nb_bits - 1);
+    }
+    if state.charnum >= state.max_sv1 {
+        return Ok(true);
+    }
+    state.bit_stream = advance_stream(state.src, &mut state.ip, &mut state.bit_count, state.iend)?;
+    Ok(false)
+}
+
+// Mutable state threaded through the `FSE_readNCount_body` loop.
+struct NCountState<'a> {
+    src: &'a [u8],
+    iend: usize,
+    ip: usize,
+    bit_stream: u32,
+    bit_count: i32,
+    nb_bits: usize,
+    remaining: i32,
+    threshold: i32,
+    normalized_counter: Vec<i16>,
+    charnum: usize,
+    previous0: bool,
+    max_sv1: usize,
+}
+
 // Faithful port of the C FSE_readNCount_body control flow; casts mirror the
 // C reference (small, bounded indices).
 #[expect(
-    clippy::too_many_lines,
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
     reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
 )]
@@ -334,93 +438,56 @@ pub(crate) fn parse_ncount_body(
     };
     let istart = 0usize;
     let iend = src.len();
-    let mut ip = istart;
-    let mut normalized_counter = vec![0i16; usize::from(max_symbol_value) + 1];
-    let mut bit_stream =
+    let bit_stream =
         u32::from_le_bytes(src[0..4].try_into().map_err(|_| Error::UnexpectedEof)?);
-    let mut nb_bits = (bit_stream & 0xF) as usize + 5;
+    let nb_bits = (bit_stream & 0xF) as usize + 5;
     if nb_bits > 12 {
         return Err(Error::InvalidHuffmanTable);
     }
-    bit_stream >>= 4;
-    let mut bit_count = 4i32;
+    let bit_stream = bit_stream >> 4;
     let table_log = nb_bits as u8;
-    let mut remaining = (1i32 << nb_bits) + 1;
-    let mut threshold = 1i32 << nb_bits;
-    nb_bits += 1;
-    let max_sv1 = usize::from(max_symbol_value) + 1;
-    let mut charnum = 0usize;
-    let mut previous0 = false;
+    let mut state = NCountState {
+        src,
+        iend,
+        ip: istart,
+        bit_stream,
+        bit_count: 4,
+        nb_bits: nb_bits + 1,
+        remaining: (1i32 << nb_bits) + 1,
+        threshold: 1i32 << nb_bits,
+        normalized_counter: vec![0i16; usize::from(max_symbol_value) + 1],
+        charnum: 0,
+        previous0: false,
+        max_sv1: usize::from(max_symbol_value) + 1,
+    };
 
     loop {
-        if previous0 {
-            let mut repeats = (!bit_stream | 0x8000_0000).trailing_zeros() >> 1;
-            while repeats >= 12 {
-                charnum += 3 * 12;
-                if ip <= iend - 7 {
-                    ip += 3;
-                } else {
-                    bit_count -= 8 * (iend as i32 - 7 - ip as i32);
-                    bit_count &= 31;
-                    ip = iend - 4;
-                }
-                bit_stream = u32::from_le_bytes(
-                    src[ip..ip + 4]
-                        .try_into()
-                        .map_err(|_| Error::UnexpectedEof)?,
-                ) >> bit_count;
-                repeats = (!bit_stream | 0x8000_0000).trailing_zeros() >> 1;
-            }
-            charnum += 3 * repeats as usize;
-            bit_stream >>= 2 * repeats;
-            bit_count += 2 * repeats as i32;
-            charnum += (bit_stream & 3) as usize;
-            bit_count += 2;
-            if charnum >= max_sv1 {
-                break;
-            }
-            bit_stream = advance_stream(src, &mut ip, &mut bit_count, iend)?;
-        }
+        if state.previous0
+            && handle_previous0(
+                state.src,
+                &mut state.ip,
+                &mut state.bit_count,
+                state.iend,
+                &mut state.bit_stream,
+                &mut state.charnum,
+                state.max_sv1,
+            )?
         {
-            let max = (2 * threshold - 1) - remaining;
-            let count = if (bit_stream & (threshold as u32 - 1)) < max as u32 {
-                let c = (bit_stream & (threshold as u32 - 1)) as i32;
-                bit_count += nb_bits as i32 - 1;
-                c
-            } else {
-                let mut c = (bit_stream & (2 * threshold - 1) as u32) as i32;
-                if c >= threshold {
-                    c -= max;
-                }
-                bit_count += nb_bits as i32;
-                c
-            };
-            let count = count - 1;
-            if count >= 0 {
-                remaining -= count;
-            } else {
-                remaining += count;
-            }
-            normalized_counter[charnum] = count as i16;
-            charnum += 1;
-            previous0 = count == 0;
-            if remaining < threshold {
-                if remaining <= 1 {
-                    break;
-                }
-                nb_bits = (remaining.ilog2() + 1) as usize;
-                threshold = 1 << (nb_bits - 1);
-            }
-            if charnum >= max_sv1 {
-                break;
-            }
-            bit_stream = advance_stream(src, &mut ip, &mut bit_count, iend)?;
+            break;
+        }
+        if process_count(&mut state)? {
+            break;
         }
     }
+    let mut ip = state.ip;
+    let bit_count = state.bit_count;
+    let remaining = state.remaining;
+    let charnum = state.charnum;
+    let normalized_counter = state.normalized_counter;
     if remaining != 1 {
         return Err(Error::InvalidHuffmanTable);
     }
-    if charnum > max_sv1 {
+    if charnum > state.max_sv1 {
         return Err(Error::InvalidHuffmanTable);
     }
     if bit_count > 32 {

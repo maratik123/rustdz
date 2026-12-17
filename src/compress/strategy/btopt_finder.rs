@@ -387,14 +387,212 @@ impl BtOptFinder {
         self.next_to_update = target_c;
     }
 
+    /// repcode check first phase: pushes repcode matches into `matches`.
+    /// Returns `true` when an early return is required by C (sufficient length
+    /// or match reaching `i_limit`); otherwise `false`.
+    #[expect(clippy::too_many_arguments, reason = "carries the match-finder context")]
+    fn repcode_check(
+        &self,
+        data: &[u8],
+        ip_idx: usize,
+        i_limit: usize,
+        rep: [u32; REP_NUM as usize],
+        ll0: u32,
+        curr: usize,
+        min_match: u32,
+        window_low: usize,
+        sufficient_len: usize,
+        best_length: &mut usize,
+        matches: &mut Vec<FoundMatch>,
+        mnum: &mut usize,
+    ) -> bool {
+        let last_r = REP_NUM as usize + ll0 as usize;
+        let mut rep_code = ll0 as usize;
+        while rep_code < last_r {
+            let rep_offset = if rep_code as u32 == REP_NUM {
+                rep[0].saturating_sub(1)
+            } else {
+                rep[rep_code]
+            };
+            let rep_index = curr.saturating_sub(rep_offset as usize);
+            // intentional unsigned semantics: repOffset-1 < curr-dictLimit
+            let rep_len = if (rep_offset.wrapping_sub(1) as usize)
+                < curr.saturating_sub(WINDOW_START_INDEX + self.base_shift)
+                && rep_index >= window_low
+                && read_min_match(data, ip_idx, min_match)
+                    == read_min_match(
+                        data,
+                        ip_idx.saturating_sub(rep_offset as usize),
+                        min_match,
+                    ) {
+                count_match(
+                    data,
+                    ip_idx + min_match as usize,
+                    ip_idx + min_match as usize - rep_offset as usize,
+                    i_limit,
+                ) + min_match as usize
+            } else {
+                0 // noDict: the else branch leaves rep_len = 0
+            };
+            if rep_len > *best_length {
+                *best_length = rep_len;
+                matches.push(FoundMatch {
+                    off: (rep_code - ll0 as usize + 1) as u32,
+                    len: rep_len as u32,
+                });
+                *mnum += 1;
+                if rep_len > sufficient_len || ip_idx + rep_len == i_limit {
+                    return true;
+                }
+            }
+            rep_code += 1;
+        }
+        false
+    }
+
+    /// HC3 match finder (mls == 3) phase. Returns `true` on early return.
+    #[expect(clippy::too_many_arguments, reason = "carries the match-finder context")]
+    fn hc3_match(
+        &mut self,
+        data: &[u8],
+        ip_idx: usize,
+        i_limit: usize,
+        curr: usize,
+        match_low: usize,
+        mls: u32,
+        sufficient_len: usize,
+        best_length: &mut usize,
+        matches: &mut Vec<FoundMatch>,
+        mnum: &mut usize,
+    ) -> bool {
+        if mls != 3 || *best_length >= 3 {
+            return false;
+        }
+        let mut idx = self.next_to_update3;
+        // Fill entries stale from before the base shift (ZSTD_initStats_ultra)
+        // would reference positions before the window start — skip them;
+        // C's hashTable3 stale entries are filtered by `match_low` anyway.
+        let min_idx = WINDOW_START_INDEX + self.base_shift;
+        if idx < min_idx {
+            idx = min_idx;
+        }
+        while idx < curr {
+            let h3 = hash_ptr(
+                &data[idx - WINDOW_START_INDEX - self.base_shift..],
+                self.hash_log3,
+                3,
+            ) as usize;
+            self.hash_table3[h3] = idx as u32;
+            idx += 1;
+        }
+        self.next_to_update3 = curr;
+        let h3 = hash_ptr(&data[ip_idx..], self.hash_log3, 3) as usize;
+        let match_index3 = self.hash_table3[h3] as usize;
+        if match_index3 >= match_low && curr - match_index3 < (1 << 18) {
+            let match_idx = match_index3 - WINDOW_START_INDEX - self.base_shift;
+            let mlen = count_match(data, ip_idx, match_idx, i_limit);
+            if mlen >= 3 {
+                *best_length = mlen;
+                matches.push(FoundMatch {
+                    off: offset_to_offbase((curr - match_index3) as u32),
+                    len: mlen as u32,
+                });
+                *mnum = 1;
+                if mlen > sufficient_len || ip_idx + mlen == i_limit {
+                    // skip insertion
+                    self.next_to_update = curr + 1;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// BT-chain walk: iterates the candidate tree updating matches.
+    #[expect(clippy::too_many_arguments, reason = "carries the match-finder context")]
+    fn bt_chain_walk(
+        &mut self,
+        data: &[u8],
+        ip_idx: usize,
+        i_limit: usize,
+        curr: usize,
+        bt_mask: usize,
+        bt_low: usize,
+        match_low: usize,
+        nb_compares: usize,
+        common_smaller: &mut usize,
+        common_larger: &mut usize,
+        smaller_ptr: &mut usize,
+        larger_ptr: &mut usize,
+        smaller_dummy: &mut bool,
+        larger_dummy: &mut bool,
+        match_index: &mut usize,
+        match_end_idx: &mut u32,
+        best_length: &mut usize,
+        matches: &mut Vec<FoundMatch>,
+        mnum: &mut usize,
+    ) {
+        let mut nb_compares = nb_compares;
+        while nb_compares > 0 && *match_index >= match_low {
+            nb_compares -= 1;
+            let next_ptr = 2 * (*match_index & bt_mask);
+            let mut match_length = (*common_smaller).min(*common_larger);
+            let match_idx = *match_index - WINDOW_START_INDEX - self.base_shift;
+            match_length += count_match(
+                data,
+                ip_idx + match_length,
+                match_idx + match_length,
+                i_limit,
+            );
+
+            if match_length > *best_length {
+                if match_length > match_end_idx.saturating_sub(*match_index as u32) as usize {
+                    *match_end_idx = *match_index as u32 + match_length as u32;
+                }
+                *best_length = match_length;
+                matches.push(FoundMatch {
+                    off: offset_to_offbase((curr - *match_index) as u32),
+                    len: match_length as u32,
+                });
+                *mnum += 1;
+                if match_length > ZSTD_OPT_NUM || ip_idx + match_length == i_limit {
+                    break;
+                }
+            }
+
+            let mut ctx = StepContext {
+                data,
+                ip_idx,
+                match_idx,
+                match_index: *match_index,
+                match_length,
+                next_ptr,
+                bt_low,
+                smaller_ptr: *smaller_ptr,
+                larger_ptr: *larger_ptr,
+            };
+            if step_and_track(
+                &mut self.chain_table,
+                &mut ctx,
+                common_smaller,
+                common_larger,
+                smaller_ptr,
+                larger_ptr,
+                smaller_dummy,
+                larger_dummy,
+                match_index,
+            )
+            .is_some()
+            {
+                break;
+            }
+        }
+    }
+
     /// Mirrors C `ZSTD_insertBtAndGetAllMatches` (noDict, mls != 3). `ip_idx`
     /// is the data index being searched; `i_limit` is the data-relative buffer
     /// end. Returns the found matches (off = offBase, len in bytes); may early
     /// return without updating `next_to_update`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "faithful port of ZSTD_insertBtAndGetAllMatches"
-    )]
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors ZSTD_insertBtAndGetAllMatches argument set"
@@ -422,96 +620,42 @@ impl BtOptFinder {
         let larger_ptr = smaller_ptr + 1;
         let mut match_end_idx = curr as u32 + 8 + 1;
         let mut mnum = 0usize;
-        let mut nb_compares = 1usize << self.search_log;
+        let nb_compares = 1usize << self.search_log;
         let mut common_smaller = 0usize;
         let mut common_larger = 0usize;
         let mut best_length = length_to_beat.saturating_sub(1) as usize;
         let mut matches = Vec::new();
 
-        // repcode check first
-        {
-            let last_r = REP_NUM as usize + ll0 as usize;
-            let mut rep_code = ll0 as usize;
-            while rep_code < last_r {
-                let rep_offset = if rep_code as u32 == REP_NUM {
-                    rep[0].saturating_sub(1)
-                } else {
-                    rep[rep_code]
-                };
-                let rep_index = curr.saturating_sub(rep_offset as usize);
-                // intentional unsigned semantics: repOffset-1 < curr-dictLimit
-                let rep_len = if (rep_offset.wrapping_sub(1) as usize)
-                    < curr.saturating_sub(WINDOW_START_INDEX + self.base_shift)
-                    && rep_index >= window_low
-                    && read_min_match(data, ip_idx, min_match)
-                        == read_min_match(
-                            data,
-                            ip_idx.saturating_sub(rep_offset as usize),
-                            min_match,
-                        ) {
-                    count_match(
-                        data,
-                        ip_idx + min_match as usize,
-                        ip_idx + min_match as usize - rep_offset as usize,
-                        i_limit,
-                    ) + min_match as usize
-                } else {
-                    0 // noDict: the else branch leaves rep_len = 0
-                };
-                if rep_len > best_length {
-                    best_length = rep_len;
-                    matches.push(FoundMatch {
-                        off: (rep_code - ll0 as usize + 1) as u32,
-                        len: rep_len as u32,
-                    });
-                    mnum += 1;
-                    if rep_len > sufficient_len || ip_idx + rep_len == i_limit {
-                        return (matches, mnum);
-                    }
-                }
-                rep_code += 1;
-            }
+        if self.repcode_check(
+            data,
+            ip_idx,
+            i_limit,
+            rep,
+            ll0,
+            curr,
+            min_match,
+            window_low,
+            sufficient_len,
+            &mut best_length,
+            &mut matches,
+            &mut mnum,
+        ) {
+            return (matches, mnum);
         }
 
-        // HC3 match finder (mls == 3)
-        if mls == 3 && best_length < 3 {
-            let mut idx = self.next_to_update3;
-            // Fill entries stale from before the base shift (ZSTD_initStats_ultra)
-            // would reference positions before the window start — skip them;
-            // C's hashTable3 stale entries are filtered by `match_low` anyway.
-            let min_idx = WINDOW_START_INDEX + self.base_shift;
-            if idx < min_idx {
-                idx = min_idx;
-            }
-            while idx < curr {
-                let h3 = hash_ptr(
-                    &data[idx - WINDOW_START_INDEX - self.base_shift..],
-                    self.hash_log3,
-                    3,
-                ) as usize;
-                self.hash_table3[h3] = idx as u32;
-                idx += 1;
-            }
-            self.next_to_update3 = curr;
-            let h3 = hash_ptr(&data[ip_idx..], self.hash_log3, 3) as usize;
-            let match_index3 = self.hash_table3[h3] as usize;
-            if match_index3 >= match_low && curr - match_index3 < (1 << 18) {
-                let match_idx = match_index3 - WINDOW_START_INDEX - self.base_shift;
-                let mlen = count_match(data, ip_idx, match_idx, i_limit);
-                if mlen >= 3 {
-                    best_length = mlen;
-                    matches.push(FoundMatch {
-                        off: offset_to_offbase((curr - match_index3) as u32),
-                        len: mlen as u32,
-                    });
-                    mnum = 1;
-                    if mlen > sufficient_len || ip_idx + mlen == i_limit {
-                        // skip insertion
-                        self.next_to_update = curr + 1;
-                        return (matches, mnum);
-                    }
-                }
-            }
+        if self.hc3_match(
+            data,
+            ip_idx,
+            i_limit,
+            curr,
+            match_low,
+            mls,
+            sufficient_len,
+            &mut best_length,
+            &mut matches,
+            &mut mnum,
+        ) {
+            return (matches, mnum);
         }
 
         // hashTable[h] = curr (Update Hash Table)
@@ -522,60 +666,27 @@ impl BtOptFinder {
         let mut smaller_dummy = false;
         let mut larger_dummy = false;
 
-        while nb_compares > 0 && match_index >= match_low {
-            nb_compares -= 1;
-            let next_ptr = 2 * (match_index & bt_mask);
-            let mut match_length = common_smaller.min(common_larger);
-            let match_idx = match_index - WINDOW_START_INDEX - self.base_shift;
-            match_length += count_match(
-                data,
-                ip_idx + match_length,
-                match_idx + match_length,
-                i_limit,
-            );
-
-            if match_length > best_length {
-                if match_length > match_end_idx.saturating_sub(match_index as u32) as usize {
-                    match_end_idx = match_index as u32 + match_length as u32;
-                }
-                best_length = match_length;
-                matches.push(FoundMatch {
-                    off: offset_to_offbase((curr - match_index) as u32),
-                    len: match_length as u32,
-                });
-                mnum += 1;
-                if match_length > ZSTD_OPT_NUM || ip_idx + match_length == i_limit {
-                    break;
-                }
-            }
-
-            let mut ctx = StepContext {
-                data,
-                ip_idx,
-                match_idx,
-                match_index,
-                match_length,
-                next_ptr,
-                bt_low,
-                smaller_ptr,
-                larger_ptr,
-            };
-            if step_and_track(
-                &mut self.chain_table,
-                &mut ctx,
-                &mut common_smaller,
-                &mut common_larger,
-                &mut smaller_ptr,
-                &mut larger_ptr,
-                &mut smaller_dummy,
-                &mut larger_dummy,
-                &mut match_index,
-            )
-            .is_some()
-            {
-                break;
-            }
-        }
+        self.bt_chain_walk(
+            data,
+            ip_idx,
+            i_limit,
+            curr,
+            bt_mask,
+            bt_low,
+            match_low,
+            nb_compares,
+            &mut common_smaller,
+            &mut common_larger,
+            &mut smaller_ptr,
+            &mut larger_ptr,
+            &mut smaller_dummy,
+            &mut larger_dummy,
+            &mut match_index,
+            &mut match_end_idx,
+            &mut best_length,
+            &mut matches,
+            &mut mnum,
+        );
 
         self.zero_chain_tail(smaller_ptr, larger_ptr, smaller_dummy, larger_dummy);
 

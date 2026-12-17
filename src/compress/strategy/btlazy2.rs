@@ -57,6 +57,18 @@ struct BTState<'a> {
     next_to_update: usize,
 }
 
+#[derive(Clone, Copy)]
+struct SearchInput {
+    ip: usize,
+    iend: usize,
+    h: usize,
+    curr: usize,
+    window_low: usize,
+    bt_low: usize,
+    nb_compares: usize,
+    off_base_found: u32,
+}
+
 impl BTState<'_> {
     const fn bt_mask(&self) -> usize {
         (1usize << (self.chain_log - 1)) - 1
@@ -145,14 +157,10 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_DUBT_findBestMatch` (noDict). Returns the match length
     /// and the updated offBase (only overwritten on improvement).
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions are always < 2^17 (128 KiB blocks)"
-    )]
     fn find_best_match(&mut self, ip: usize, iend: usize, mls: u32) -> (usize, u32) {
-        let mut off_base_found = OFFSET_BASE_CANDIDATE;
+        let off_base_found = OFFSET_BASE_CANDIDATE;
         let h = hash_ptr(&self.data[ip..], self.hash_log, mls) as usize;
-        let mut match_index = self.hash_table[h] as usize;
+        let match_index0 = self.hash_table[h] as usize;
         let curr = ip; // base is istart; positions are relative
         let max_distance = self.max_distance();
         let window_valid = 0usize;
@@ -162,11 +170,47 @@ impl BTState<'_> {
         let bt_low = curr.saturating_sub(bt_mask);
         let unsort_limit = bt_low.max(window_low);
 
-        let mut next_candidate_idx = 2 * (match_index & bt_mask);
-        let mut unsorted_mark_idx = next_candidate_idx + 1;
-        let mut nb_compares = 1usize << self.search_log;
+        let (_match_index, previous_candidate, mut nb_candidates, nb_compares) =
+            self.sweep_unsorted(match_index0, unsort_limit, bt_mask);
+
+        let mut match_index = previous_candidate;
+        self.sort_stacked_candidates(&mut match_index, bt_mask, &mut nb_candidates, iend, bt_low);
+
+        let (best_length, off_base_found, match_end_idx) = self.search_longest_match(SearchInput {
+            ip,
+            iend,
+            h,
+            curr,
+            window_low,
+            bt_low,
+            nb_compares,
+            off_base_found,
+        });
+
+        // ensure nextToUpdate is increased
+        self.next_to_update = match_end_idx - 8;
+        (best_length, off_base_found)
+    }
+
+    /// Phase 1: walk the chain to the end of the unsorted candidates list,
+    /// nullifying the last unsorted candidate if present. Returns
+    /// `(match_index, previous_candidate, nb_candidates, nb_compares)`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions are always < 2^17 (128 KiB blocks)"
+    )]
+    fn sweep_unsorted(
+        &mut self,
+        mut match_index: usize,
+        unsort_limit: usize,
+        bt_mask: usize,
+    ) -> (usize, usize, usize, usize) {
+        let nb_compares = 1usize << self.search_log;
         let mut nb_candidates = nb_compares;
         let mut previous_candidate = 0usize;
+
+        let mut next_candidate_idx = 2 * (match_index & bt_mask);
+        let mut unsorted_mark_idx = next_candidate_idx + 1;
 
         // reach end of unsorted candidates list
         while match_index > unsort_limit
@@ -189,25 +233,57 @@ impl BTState<'_> {
             self.chain_table[unsorted_mark_idx] = 0;
         }
 
-        // batch sort stacked candidates
-        match_index = previous_candidate;
-        while match_index > 0 {
-            let next_candidate_idx_ptr = 2 * (match_index & bt_mask) + 1;
-            let next_candidate_idx = self.chain_table[next_candidate_idx_ptr] as usize;
-            self.insert_ds1(match_index, iend, nb_candidates as u32, bt_low);
-            match_index = next_candidate_idx;
-            nb_candidates += 1;
-        }
+        (match_index, previous_candidate, nb_candidates, nb_compares)
+    }
 
-        // find the longest match
+    /// Phase 2: batch sort of the stacked candidates.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions are always < 2^17 (128 KiB blocks)"
+    )]
+    fn sort_stacked_candidates(
+        &mut self,
+        match_index: &mut usize,
+        bt_mask: usize,
+        nb_candidates: &mut usize,
+        iend: usize,
+        bt_low: usize,
+    ) {
+        while *match_index > 0 {
+            let next_candidate_idx_ptr = 2 * (*match_index & bt_mask) + 1;
+            let next_candidate_idx = self.chain_table[next_candidate_idx_ptr] as usize;
+            self.insert_ds1(*match_index, iend, *nb_candidates as u32, bt_low);
+            *match_index = next_candidate_idx;
+            *nb_candidates += 1;
+        }
+    }
+
+    /// Phase 3: find the longest match, updating the unsorted markers.
+    /// Returns `(best_length, off_base_found, match_end_idx)`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions are always < 2^17 (128 KiB blocks)"
+    )]
+    fn search_longest_match(&mut self, input: SearchInput) -> (usize, u32, usize) {
+        let SearchInput {
+            ip,
+            iend,
+            h,
+            curr,
+            window_low,
+            bt_low,
+            mut nb_compares,
+            mut off_base_found,
+        } = input;
         let mut common_smaller = 0usize;
         let mut common_larger = 0usize;
+        let bt_mask = self.bt_mask();
         let mut smaller_ptr = 2 * (curr & bt_mask);
         let mut larger_ptr = smaller_ptr + 1;
         let mut match_end_idx = curr + 8 + 1;
         let mut best_length = 0usize;
 
-        match_index = self.hash_table[h] as usize;
+        let mut match_index = self.hash_table[h] as usize;
         self.hash_table[h] = curr as u32;
 
         while nb_compares > 0 && match_index > window_low {
@@ -265,9 +341,7 @@ impl BTState<'_> {
             self.chain_table[larger_ptr] = 0;
         }
 
-        // ensure nextToUpdate is increased
-        self.next_to_update = match_end_idx - 8;
-        (best_length, off_base_found)
+        (best_length, off_base_found, match_end_idx)
     }
 
     /// Mirrors C `ZSTD_BtFindBestMatch`. If `ip` is in the skipped area, returns 0.

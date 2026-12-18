@@ -458,13 +458,10 @@ fn encode_rle_literals_section(
             lit_header
                 .push(1u8 + (u8::try_from(src_size_u32).map_err(|_| Error::InvalidBlock)? << 3));
         }
-        2 => {
-            let v = 1u32 + (1u32 << 2) + (src_size_u32 << 4);
-            lit_header.extend_from_slice(&v.to_le_bytes()[..2]);
-        }
-        _ => {
-            let v = 1u32 + (3u32 << 2) + (src_size_u32 << 4);
-            lit_header.extend_from_slice(&v.to_le_bytes()[..3]);
+        fl_size => {
+            let shift = if fl_size == 2 { 1 } else { 3 };
+            let v = 1u32 + (shift << 2) + (src_size_u32 << 4);
+            lit_header.extend_from_slice(&v.to_le_bytes()[..fl_size.min(3) as usize]);
         }
     }
     lit_header.push(literals[0]);
@@ -801,7 +798,7 @@ pub(crate) fn encode_block(
         return super::split::encode_split_block(&input, shared, max_block_size);
     }
     let mut body = Vec::new();
-    let compressed = encode_compressed_body(
+    let section = encode_compressed_body(
         data,
         &literals,
         sequences,
@@ -812,62 +809,57 @@ pub(crate) fn encode_block(
             prev_fse: &shared.fse,
             max_block_size,
         },
-    );
-    match compressed {
-        Err(e) => Err(e),
-        Ok(section) => {
-            // Fresh table produced by this block is retained for the next block
-            // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
-            if let Some(table) = section.fresh_table {
-                shared.prev_huf = Some(PrevHufTable {
-                    table,
-                    repeat_mode: RepeatMode::Check,
-                });
+    )?;
+    // Fresh table produced by this block is retained for the next block
+    // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
+    if let Some(table) = section.fresh_table {
+        shared.prev_huf = Some(PrevHufTable {
+            table,
+            repeat_mode: RepeatMode::Check,
+        });
+    }
+    let c_size = section.size;
+    let all_identical = data.iter().all(|&b| b == data[0]);
+    // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`
+    // and not the first block).
+    if !first_block && c_size < RLE_MAX_LENGTH && all_identical {
+        return Ok(encode_rle_block(
+            data[0],
+            u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
+            last_block,
+        ));
+    }
+    // Savings accounting (C reference: `ZSTD_minGain`).
+    let max_c_size = data.len() - min_gain(data.len(), params.strategy);
+    if c_size >= max_c_size {
+        return Ok(encode_raw_block(data, last_block));
+    }
+    let raw_len = data.len() + 3;
+    let compressed_len = body.len() + 3;
+    if compressed_len < raw_len {
+        // C reference: the compressed block header stores the compressed
+        // body size, not the regenerated size.
+        // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
+        if let Some(mut next) = section.next_fse {
+            // Mirror C's boundary: offcode demoted Valid->Check after a
+            // successful compressed block; ll/ml repeat modes reused as
+            // Valid for the next block (per task statement).
+            if next.offcode_repeat_mode == FseRepeatMode::Valid {
+                next.offcode_repeat_mode = FseRepeatMode::Check;
             }
-            let c_size = section.size;
-            let all_identical = data.iter().all(|&b| b == data[0]);
-            // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`
-            // and not the first block).
-            if !first_block && c_size < RLE_MAX_LENGTH && all_identical {
-                return Ok(encode_rle_block(
-                    data[0],
-                    u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
-                    last_block,
-                ));
+            if next.litlength_repeat_mode == FseRepeatMode::Check {
+                next.litlength_repeat_mode = FseRepeatMode::Valid;
             }
-            // Savings accounting (C reference: `ZSTD_minGain`).
-            let max_c_size = data.len() - min_gain(data.len(), params.strategy);
-            if c_size >= max_c_size {
-                return Ok(encode_raw_block(data, last_block));
+            if next.matchlength_repeat_mode == FseRepeatMode::Check {
+                next.matchlength_repeat_mode = FseRepeatMode::Valid;
             }
-            let raw_len = data.len() + 3;
-            let compressed_len = body.len() + 3;
-            if compressed_len < raw_len {
-                // C reference: the compressed block header stores the compressed
-                // body size, not the regenerated size.
-                // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
-                if let Some(mut next) = section.next_fse {
-                    // Mirror C's boundary: offcode demoted Valid->Check after a
-                    // successful compressed block; ll/ml repeat modes reused as
-                    // Valid for the next block (per task statement).
-                    if next.offcode_repeat_mode == FseRepeatMode::Valid {
-                        next.offcode_repeat_mode = FseRepeatMode::Check;
-                    }
-                    if next.litlength_repeat_mode == FseRepeatMode::Check {
-                        next.litlength_repeat_mode = FseRepeatMode::Valid;
-                    }
-                    if next.matchlength_repeat_mode == FseRepeatMode::Check {
-                        next.matchlength_repeat_mode = FseRepeatMode::Valid;
-                    }
-                    shared.fse = next;
-                }
-                let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
-                out.extend_from_slice(&body);
-                Ok(out)
-            } else {
-                Ok(encode_raw_block(data, last_block))
-            }
+            shared.fse = next;
         }
+        let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
+        out.extend_from_slice(&body);
+        Ok(out)
+    } else {
+        Ok(encode_raw_block(data, last_block))
     }
 }
 
@@ -1035,8 +1027,7 @@ mod tests {
             return None; // not a compressed block
         }
         let body = &block[3..];
-        let (kind, _size_format, _regenerated, compressed, rest) =
-            parse_literals_header(body).ok()?;
+        let (kind, _, _, compressed, rest) = parse_literals_header(body).ok()?;
         if kind != LiteralBlockKind::Compressed {
             return None;
         }

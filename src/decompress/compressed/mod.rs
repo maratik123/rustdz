@@ -96,34 +96,30 @@ pub fn parse_literals_header(
     };
     let size_format = read_bits(src, &mut pos, 2)?;
     let (regenerated, compressed) = match kind {
-        LiteralBlockKind::Raw | LiteralBlockKind::Rle => match size_format {
-            0 | 2 => {
-                // 1-bit format: the "?" bit is part of the size field
-                pos -= 1;
-                (read_bits(src, &mut pos, 5)?, 0)
-            }
-            1 => (read_bits(src, &mut pos, 12)?, 0),
-            3 => (read_bits(src, &mut pos, 20)?, 0),
-            _ => return Err(Error::InvalidBlock),
-        },
-        LiteralBlockKind::Compressed | LiteralBlockKind::Treeless => match size_format {
-            0 | 1 => {
-                let r = read_bits(src, &mut pos, 10)?;
-                let c = read_bits(src, &mut pos, 10)?;
-                (r, c)
-            }
-            2 => {
-                let r = read_bits(src, &mut pos, 14)?;
-                let c = read_bits(src, &mut pos, 14)?;
-                (r, c)
-            }
-            3 => {
-                let r = read_bits(src, &mut pos, 18)?;
-                let c = read_bits(src, &mut pos, 18)?;
-                (r, c)
-            }
-            _ => return Err(Error::InvalidBlock),
-        },
+        LiteralBlockKind::Raw | LiteralBlockKind::Rle => {
+            let n = match size_format {
+                0 | 2 => {
+                    // 1-bit format: the "?" bit is part of the size field
+                    pos -= 1;
+                    5
+                }
+                1 => 12,
+                3 => 20,
+                _ => return Err(Error::InvalidBlock),
+            };
+            (read_bits(src, &mut pos, n)?, 0)
+        }
+        LiteralBlockKind::Compressed | LiteralBlockKind::Treeless => {
+            let n = match size_format {
+                0 | 1 => 10,
+                2 => 14,
+                3 => 18,
+                _ => return Err(Error::InvalidBlock),
+            };
+            let r = read_bits(src, &mut pos, n)?;
+            let c = read_bits(src, &mut pos, n)?;
+            (r, c)
+        }
     };
     let consumed = pos / 8;
     Ok((kind, size_format, regenerated, compressed, &src[consumed..]))

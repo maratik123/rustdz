@@ -60,10 +60,10 @@ fn parse_frame_start(
     magicbytes: Option<bool>,
 ) -> Result<(crate::format::header::FrameHeader, &[u8]), Error> {
     let has_magic = data.starts_with(&crate::format::magic::MAGIC);
-    match magicbytes {
-        Some(true) if !has_magic => return Err(Error::InvalidHeader),
-        Some(false) if has_magic => return Err(Error::InvalidHeader),
-        _ => {}
+    if let Some(magicbytes) = magicbytes
+        && has_magic != magicbytes
+    {
+        return Err(Error::InvalidHeader);
     }
     if has_magic {
         parse_header(&data[4..])

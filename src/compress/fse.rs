@@ -288,10 +288,10 @@ pub(crate) fn build_c_table(
                     u8::try_from(s).map_err(|_| Error::InvalidHuffmanTable)?;
                 high_threshold -= 1;
             }
+            ..0 => {
+                return Err(Error::InvalidHuffmanTable);
+            }
             c => {
-                if c < 0 {
-                    return Err(Error::InvalidHuffmanTable);
-                }
                 cumul[s + 1] = cumul[s].saturating_add(c.cast_unsigned());
             }
         }

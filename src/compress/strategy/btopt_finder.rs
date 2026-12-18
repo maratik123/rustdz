@@ -131,13 +131,13 @@ fn step_and_track(
             *tracking.match_index = mi;
             None
         }
-        ByteStep::Break(smaller) => {
-            if smaller {
-                *tracking.smaller_dummy = true;
-            } else {
-                *tracking.larger_dummy = true;
-            }
-            Some(smaller)
+        ByteStep::Break(true) => {
+            *tracking.smaller_dummy = true;
+            Some(true)
+        }
+        ByteStep::Break(false) => {
+            *tracking.larger_dummy = true;
+            Some(false)
         }
     }
 }
@@ -253,11 +253,12 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
             chain_table[ctx.smaller_ptr] = ctx.match_index as u32;
         }
         if ctx.match_index <= ctx.bt_low {
-            return ByteStep::Break(true);
+            ByteStep::Break(true)
+        } else {
+            ctx.smaller_ptr = ctx.next_ptr + 1;
+            let match_index = chain_table[ctx.next_ptr + 1] as usize;
+            ByteStep::Smaller { match_index }
         }
-        ctx.smaller_ptr = ctx.next_ptr + 1;
-        let match_index = chain_table[ctx.next_ptr + 1] as usize;
-        ByteStep::Smaller { match_index }
     } else {
         #[expect(
             clippy::cast_possible_truncation,
@@ -267,11 +268,12 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
             chain_table[ctx.larger_ptr] = ctx.match_index as u32;
         }
         if ctx.match_index <= ctx.bt_low {
-            return ByteStep::Break(false);
+            ByteStep::Break(false)
+        } else {
+            ctx.larger_ptr = ctx.next_ptr;
+            let match_index = chain_table[ctx.next_ptr] as usize;
+            ByteStep::Larger { match_index }
         }
-        ctx.larger_ptr = ctx.next_ptr;
-        let match_index = chain_table[ctx.next_ptr] as usize;
-        ByteStep::Larger { match_index }
     }
 }
 

@@ -2,9 +2,9 @@
 
 use crate::error::Error;
 
-use super::super::read_fixed_le;
 use super::FCS_2BYTE_MIN;
 
+use crate::format::{read_fixed_le8, read_fixed_le16, read_fixed_le32, read_fixed_le64};
 #[cfg(test)]
 use std::assert_matches;
 
@@ -24,32 +24,21 @@ pub fn parse_content_size(
     bytes: &[u8],
 ) -> Result<(Option<u64>, &[u8]), Error> {
     match fcs_id {
+        0 if !single_segment => Ok((None, bytes)),
         0 => {
-            if single_segment {
-                let Some((v, rest)) = read_fixed_le::<1>(bytes) else {
-                    return Err(Error::InvalidContentSize);
-                };
-                Ok((Some(v), rest))
-            } else {
-                Ok((None, bytes))
-            }
+            let (v, rest) = read_fixed_le8(bytes).ok_or(Error::InvalidContentSize)?;
+            Ok((Some(u64::from(v)), rest))
         }
         1 => {
-            let Some((v, rest)) = read_fixed_le::<2>(bytes) else {
-                return Err(Error::InvalidContentSize);
-            };
-            Ok((Some(v + FCS_2BYTE_MIN), rest))
+            let (v, rest) = read_fixed_le16(bytes).ok_or(Error::InvalidContentSize)?;
+            Ok((Some(u64::from(v) + FCS_2BYTE_MIN), rest))
         }
         2 => {
-            let Some((v, rest)) = read_fixed_le::<4>(bytes) else {
-                return Err(Error::InvalidContentSize);
-            };
-            Ok((Some(v), rest))
+            let (v, rest) = read_fixed_le32(bytes).ok_or(Error::InvalidContentSize)?;
+            Ok((Some(u64::from(v)), rest))
         }
         3 => {
-            let Some((v, rest)) = read_fixed_le::<8>(bytes) else {
-                return Err(Error::InvalidContentSize);
-            };
+            let (v, rest) = read_fixed_le64(bytes).ok_or(Error::InvalidContentSize)?;
             Ok((Some(v), rest))
         }
         _ => Err(Error::InvalidContentSize),

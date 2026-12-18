@@ -2,7 +2,7 @@
 //! match counting and highest-set-bit.
 
 pub(crate) fn read_le32(data: &[u8], index: usize) -> u32 {
-    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<4>()) {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk()) {
         u32::from_le_bytes(*bytes)
     } else {
         0
@@ -10,7 +10,7 @@ pub(crate) fn read_le32(data: &[u8], index: usize) -> u32 {
 }
 
 pub(crate) fn read_ne32(data: &[u8], index: usize) -> u32 {
-    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<4>()) {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk()) {
         u32::from_ne_bytes(*bytes)
     } else {
         0
@@ -18,7 +18,7 @@ pub(crate) fn read_ne32(data: &[u8], index: usize) -> u32 {
 }
 
 pub(crate) fn read_le64(data: &[u8], index: usize) -> u64 {
-    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<8>()) {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk()) {
         u64::from_le_bytes(*bytes)
     } else {
         0
@@ -26,7 +26,7 @@ pub(crate) fn read_le64(data: &[u8], index: usize) -> u64 {
 }
 
 pub(crate) fn read_ne64(data: &[u8], index: usize) -> u64 {
-    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk::<8>()) {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk()) {
         u64::from_ne_bytes(*bytes)
     } else {
         0

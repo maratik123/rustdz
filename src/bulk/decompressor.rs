@@ -150,10 +150,10 @@ impl<'a> Decompressor<'a> {
         parameter: crate::parameters::DParameter,
     ) -> Result<(), Error> {
         match parameter {
+            crate::parameters::DParameter::WindowLogMax(log) if log > 31 => {
+                return Err(Error::InvalidArgument("invalid window log max"));
+            }
             crate::parameters::DParameter::WindowLogMax(log) => {
-                if log > 31 {
-                    return Err(Error::InvalidArgument("invalid window log max"));
-                }
                 self.window_log_max = Some(log);
             }
             crate::parameters::DParameter::Format(format) => {

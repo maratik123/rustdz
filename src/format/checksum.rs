@@ -16,11 +16,9 @@ pub const fn checksum_flag(descriptor: u8) -> bool {
 ///
 /// # Errors
 /// Returns an error if `bytes` is shorter than 4 bytes.
-pub const fn parse_checksum(bytes: &[u8]) -> Result<u32, Error> {
-    match bytes {
-        &[b0, b1, b2, b3, ..] => Ok(u32::from_le_bytes([b0, b1, b2, b3])),
-        _ => Err(Error::InvalidChecksum),
-    }
+pub fn parse_checksum(bytes: &[u8]) -> Result<u32, Error> {
+    let first = bytes.first_chunk().ok_or(Error::InvalidChecksum)?;
+    Ok(u32::from_le_bytes(*first))
 }
 
 /// Appends the checksum bytes to `out`.

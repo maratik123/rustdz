@@ -4,9 +4,9 @@ use crate::error::Error;
 
 use super::super::checksum::checksum_flag;
 use super::super::content_size::parse::parse_content_size;
-use super::super::read_fixed_le;
 use super::FrameHeader;
 
+use crate::format::{read_fixed_le8, read_fixed_le16, read_fixed_le32};
 #[cfg(test)]
 use std::assert_matches;
 
@@ -18,10 +18,7 @@ use std::assert_matches;
 /// # Errors
 /// Returns an error if the bytes are too short or malformed.
 pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
-    let [descriptor, bytes @ ..] = bytes else {
-        return Err(Error::InvalidHeader);
-    };
-    let descriptor = *descriptor;
+    let (&[descriptor], bytes) = bytes.split_first_chunk().ok_or(Error::InvalidHeader)?;
     if descriptor & 0x08 != 0 {
         return Err(Error::InvalidHeader);
     }
@@ -33,9 +30,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
     let (mut window_size, bytes) = if single_segment {
         (0u64, bytes)
     } else {
-        let [wl, bytes @ ..] = bytes else {
-            return Err(Error::InvalidHeader);
-        };
+        let ([wl], bytes) = bytes.split_first_chunk().ok_or(Error::InvalidHeader)?;
         let window_log = 10 + u32::from(wl >> 3);
         let window_base = 1u64 << window_log;
         (
@@ -46,31 +41,16 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
     let (dict_id, bytes) = match dict_code {
         0 => (None, bytes),
         1 => {
-            let Some((v, rest)) = read_fixed_le::<1>(bytes) else {
-                return Err(Error::InvalidHeader);
-            };
-            (
-                Some(u32::try_from(v).map_err(|_| Error::InvalidHeader)?),
-                rest,
-            )
+            let (v, rest) = read_fixed_le8(bytes).ok_or(Error::InvalidHeader)?;
+            (Some(u32::from(v)), rest)
         }
         2 => {
-            let Some((v, rest)) = read_fixed_le::<2>(bytes) else {
-                return Err(Error::InvalidHeader);
-            };
-            (
-                Some(u32::try_from(v).map_err(|_| Error::InvalidHeader)?),
-                rest,
-            )
+            let (v, rest) = read_fixed_le16(bytes).ok_or(Error::InvalidHeader)?;
+            (Some(u32::from(v)), rest)
         }
         3 => {
-            let Some((v, rest)) = read_fixed_le::<4>(bytes) else {
-                return Err(Error::InvalidHeader);
-            };
-            (
-                Some(u32::try_from(v).map_err(|_| Error::InvalidHeader)?),
-                rest,
-            )
+            let (v, rest) = read_fixed_le32(bytes).ok_or(Error::InvalidHeader)?;
+            (Some(v), rest)
         }
         _ => return Err(Error::InvalidHeader),
     };
@@ -78,10 +58,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
     let (content_size, bytes) = parse_content_size(single_segment, fcs_id, bytes)?;
 
     if single_segment {
-        let Some(size) = content_size else {
-            return Err(Error::InvalidHeader);
-        };
-        window_size = size;
+        window_size = content_size.ok_or(Error::InvalidHeader)?;
     }
 
     Ok((

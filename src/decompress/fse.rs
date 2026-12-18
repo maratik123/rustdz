@@ -66,9 +66,9 @@ impl FseDecoder {
         for &c in normalized_counter {
             match c {
                 -1 => sum += 1,
-                c if c > 0 => sum += i64::from(c),
                 0 => {}
-                _ => return Err(Error::InvalidHuffmanTable),
+                ..0 => return Err(Error::InvalidHuffmanTable),
+                c => sum += i64::from(c),
             }
         }
         if sum != i64::try_from(table_size).map_err(|_| Error::InvalidHuffmanTable)? {

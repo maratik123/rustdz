@@ -253,6 +253,10 @@ fn custom_block_executor_pool_multithread() {
         enc.flush().expect("flush failed");
     }
 
+    assert!(
+        executor.wait_idle(Duration::from_secs(10)),
+        "MT jobs did not finish"
+    );
     assert!(executor.submitted() > 0, "pool executor must run jobs");
 
     let capacity = rustdz::bulk::Decompressor::upper_bound(&buf).unwrap_or(usize::MAX);

@@ -2,19 +2,6 @@
 //! and of the `ZSTD_optLdm_*` helpers from `zstd_opt.c` (5.6.1.1 / 5.6.1.2).
 //! No enablement yet — see docs/5.6.1.3.
 
-#![expect(
-    clippy::cast_possible_truncation,
-    reason = "seq store positions and lengths are window-relative and fit in u32"
-)]
-#![expect(
-    clippy::cast_possible_wrap,
-    reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
-)]
-#![expect(
-    clippy::cast_sign_loss,
-    reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
-)]
-
 use xxhash_rust::xxh64::xxh64;
 
 const LDM_BATCH_SIZE: usize = 64;
@@ -426,6 +413,10 @@ impl OptLdm {
 
 /// Mirrors C `ZSTD_optLdm_skipRawSeqStoreBytes`.
 pub(crate) fn opt_ldm_skip_raw_seq_store_bytes(store: &mut RawSeqStore, nb_bytes: usize) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
     let mut curr_pos = (store.pos_in_sequence + nb_bytes) as u32;
     while curr_pos > 0 && store.pos < store.seq.len() {
         let curr_seq = &store.seq[store.pos];
@@ -457,9 +448,17 @@ pub(crate) fn opt_get_next_match_and_update_seq_store(
     }
     let curr_seq = &opt_ldm.seq_store.seq[opt_ldm.seq_store.pos];
     let curr_block_end_pos = curr_pos_in_block + block_bytes_remaining;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
     let literals_bytes_remaining = curr_seq
         .lit_length
         .saturating_sub(opt_ldm.seq_store.pos_in_sequence as u32);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
     let match_bytes_remaining = if literals_bytes_remaining == 0 {
         curr_seq.match_length - (opt_ldm.seq_store.pos_in_sequence as u32 - curr_seq.lit_length)
     } else {
@@ -616,11 +615,19 @@ pub(crate) fn generate_sequences(
 
         // 1. Overflow correction, if indices are getting too large.
         if window_need_overflow_correction(state, chunk_end_raw) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
             let correction = window_correct_overflow(state, chunk_start_raw, max_dist as u32);
             ldm_reduce_table(&mut state.hash_table, 1usize << params.hash_log, correction);
             state.loaded_dict_end = 0;
         }
         // 2. Enforce the maximum allowed distance.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "seq store positions and lengths are window-relative and fit in u32"
+        )]
         window_enforce_max_dist(state, chunk_end_raw, max_dist as u32);
         // 3. Generate the sequences for the chunk.
         let new_leftover =
@@ -628,7 +635,13 @@ pub(crate) fn generate_sequences(
         // 4. Append the new leftover literals to the first newly generated sequence.
         if prev_size < store.seq.len() {
             let seq = &mut store.seq[prev_size];
-            seq.lit_length = seq.lit_length.saturating_add(leftover_size as u32);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
+            {
+                seq.lit_length = seq.lit_length.saturating_add(leftover_size as u32);
+            }
             leftover_size = new_leftover;
         } else {
             leftover_size += chunk_size;
@@ -644,6 +657,14 @@ const HASH_READ_SIZE: usize = 8;
 // default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
 const ZSTD_CURRENT_MAX: u64 = 3500 * (1usize << 20) as u64; // ZSTD_CURRENT_MAX = 3500 MiB (64-bit)
 const fn window_need_overflow_correction(state: &LdState, chunk_end_raw: usize) -> bool {
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
+    )]
     let curr = (chunk_end_raw as i64 - state.base) as u64;
     curr > ZSTD_CURRENT_MAX
 }
@@ -654,6 +675,18 @@ const fn window_need_overflow_correction(state: &LdState, chunk_end_raw: usize) 
 fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist: u32) -> u32 {
     let cycle_size = 1u32 << 0;
     let cycle_mask = cycle_size - 1;
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
+    )]
     let curr = (chunk_start_raw as i64 - state.base) as u32;
     let current_cycle = curr & cycle_mask;
     let current_cycle_correction = if current_cycle < WINDOW_START_INDEX {
@@ -681,6 +714,18 @@ fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist
 
 // Mirrors `ZSTD_window_enforceMaxDist` (`zstd_window.h`), noDict (loadedDictEnd == 0).
 const fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_dist: u32) {
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
+    )]
     let block_end_idx = (chunk_end_raw as i64 - state.base) as u32;
     let loaded_dict_end = state.loaded_dict_end;
     if block_end_idx > max_dist.saturating_add(loaded_dict_end) {
@@ -763,6 +808,10 @@ fn find_best(state: &LdState, params: &BucketSearchParams<'_>) -> Option<(LdEntr
 // Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`), noDict path.
 // `src` is the full frame slice; positions are absolute raw coords. Returns the
 // leftover literal distance (bytes from the last generated sequence to `iend`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "scoped cast expectations pushed the function past the pedantic limit"
+)]
 fn generate_sequences_internal(
     state: &mut LdState,
     store: &mut RawSeqStore,
@@ -812,6 +861,10 @@ fn generate_sequences_internal(
         for n in 0..num_splits {
             let split = ip + splits[n] - min_match_length;
             let xxhash = xxh64(&src[split..split + min_match_length], 0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
             let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
             candidate_split[n] = split;
             candidate_hash[n] = hash;
@@ -822,6 +875,18 @@ fn generate_sequences_internal(
             let split = candidate_split[n];
             let checksum = candidate_checksum[n];
             let hash = candidate_hash[n];
+            #[expect(
+                clippy::cast_possible_wrap,
+                reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
+            )]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
+            )]
             let new_entry = LdEntry {
                 offset: (split as i64 - base) as u32,
                 checksum,
@@ -857,6 +922,10 @@ fn generate_sequences_internal(
                 return Err(Error::DestinationTooSmall);
             }
             let lit_length = split - backward_match_length - anchor;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
             store.seq.push(RawSeq {
                 offset: offset as u32,
                 lit_length: lit_length as u32,
@@ -1357,12 +1426,28 @@ mod ldm_c_behavior_tests {
         // Repetitive data: bytes 2..66 == bytes 100..164.
         let mut data = vec![0u8; 200];
         for i in 0..min_match {
-            data[2 + i] = (i % 251) as u8;
-            data[100 + i] = (i % 251) as u8;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
+            {
+                data[2 + i] = (i % 251) as u8;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
+            {
+                data[100 + i] = (i % 251) as u8;
+            }
         }
 
         let xxhash = xxh64(&data[2..66], 0);
         let h_bits = params.hash_log - params.bucket_size_log;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "seq store positions and lengths are window-relative and fit in u32"
+        )]
         let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
 
         let mut state = LdState::new(-2, &params);
@@ -1403,7 +1488,13 @@ mod ldm_c_behavior_tests {
         let min_match = params.min_match_length as usize;
         let mut data = vec![0u8; 128];
         for i in 0..min_match {
-            data[10 + i] = (i % 241) as u8;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "seq store positions and lengths are window-relative and fit in u32"
+            )]
+            {
+                data[10 + i] = (i % 241) as u8;
+            }
         }
         for i in 0..8usize {
             data[2 + i] = data[10 + i];

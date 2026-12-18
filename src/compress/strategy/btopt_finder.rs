@@ -15,11 +15,6 @@
 //! Scope: noDict only (no dictionary). HC3 match finder enabled for mls == 3.
 //! `mls` = clamp(minMatch, 3, 6).
 
-#![expect(
-    clippy::cast_possible_truncation,
-    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-)]
-
 use crate::common::{REP_START_LEN, RepStartType, count_match, offset_to_offbase, read_ne32};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::CParams;
@@ -250,7 +245,13 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
         .copied()
         .unwrap_or(0);
     if byte_match < byte_ip {
-        chain_table[ctx.smaller_ptr] = ctx.match_index as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            chain_table[ctx.smaller_ptr] = ctx.match_index as u32;
+        }
         if ctx.match_index <= ctx.bt_low {
             return ByteStep::Break(true);
         }
@@ -258,7 +259,13 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
         let match_index = chain_table[ctx.next_ptr + 1] as usize;
         ByteStep::Smaller { match_index }
     } else {
-        chain_table[ctx.larger_ptr] = ctx.match_index as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            chain_table[ctx.larger_ptr] = ctx.match_index as u32;
+        }
         if ctx.match_index <= ctx.bt_low {
             return ByteStep::Break(false);
         }
@@ -381,11 +388,21 @@ impl BtOptFinder {
         // windowLow is based on target (fill-to-target requirement)
         let window_low = get_lowest_match_index(target_c, self.window_low_limit, self.window_log);
         // C referential: curr+8+1
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         let mut match_end_idx = pos_c as u32 + 8 + 1;
         let mut best_length = 8usize;
         let mut nb_compares = 1usize << self.search_log;
 
-        self.hash_table[h] = pos_c as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            self.hash_table[h] = pos_c as u32;
+        }
 
         let mut smaller_ptr = 2 * (pos_c & bt_mask);
         let mut larger_ptr = smaller_ptr + 1;
@@ -406,8 +423,18 @@ impl BtOptFinder {
 
             if match_length > best_length {
                 best_length = match_length;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                )]
                 if match_length > match_end_idx.saturating_sub(match_index as u32) as usize {
-                    match_end_idx = match_index as u32 + match_length as u32;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                    )]
+                    {
+                        match_end_idx = match_index as u32 + match_length as u32;
+                    }
                 }
             }
 
@@ -452,6 +479,10 @@ impl BtOptFinder {
         } else {
             0
         };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         let forward = match_end_idx.saturating_sub((pos_c as u32) + 8) as usize;
         forward.max(positions)
     }
@@ -475,6 +506,10 @@ impl BtOptFinder {
         let last_r = REP_START_LEN as usize + ctx.ll0 as usize;
         let mut rep_code = ctx.ll0 as usize;
         while rep_code < last_r {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+            )]
             let rep_offset = if rep_code as u32 == REP_START_LEN {
                 ctx.rep[0].saturating_sub(1)
             } else {
@@ -504,6 +539,10 @@ impl BtOptFinder {
             };
             if rep_len > ctx.best_length {
                 ctx.best_length = rep_len;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                )]
                 ctx.matches.push(FoundMatch {
                     off: (rep_code - ctx.ll0 as usize + 1) as u32,
                     len: rep_len as u32,
@@ -537,7 +576,13 @@ impl BtOptFinder {
                 self.hash_log3,
                 3,
             ) as usize;
-            self.hash_table3[h3] = idx as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+            )]
+            {
+                self.hash_table3[h3] = idx as u32;
+            }
             idx += 1;
         }
         self.next_to_update3 = ctx.curr;
@@ -548,6 +593,10 @@ impl BtOptFinder {
             let mlen = count_match(ctx.data, ctx.ip_idx, match_idx, ctx.i_limit);
             if mlen >= 3 {
                 ctx.best_length = mlen;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                )]
                 ctx.matches.push(FoundMatch {
                     off: offset_to_offbase((ctx.curr - match_index3) as u32),
                     len: mlen as u32,
@@ -579,11 +628,25 @@ impl BtOptFinder {
             );
 
             if match_length > ctx.best_length {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                )]
                 if match_length > ctx.match_end_idx.saturating_sub(ctx.match_index as u32) as usize
                 {
-                    ctx.match_end_idx = ctx.match_index as u32 + match_length as u32;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                    )]
+                    {
+                        ctx.match_end_idx = ctx.match_index as u32 + match_length as u32;
+                    }
                 }
                 ctx.best_length = match_length;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                )]
                 ctx.matches.push(FoundMatch {
                     off: offset_to_offbase((ctx.curr - ctx.match_index) as u32),
                     len: match_length as u32,
@@ -631,7 +694,13 @@ impl BtOptFinder {
         ctx.bt_mask = self.bt_mask();
         ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
         ctx.min_match = if ctx.mls == 3 { 3 } else { 4 };
-        ctx.sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            ctx.sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
+        }
         let h = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log, ctx.mls) as usize;
         ctx.match_index = self.hash_table[h] as usize;
         ctx.bt_low = ctx.curr.saturating_sub(ctx.bt_mask);
@@ -643,7 +712,13 @@ impl BtOptFinder {
         };
         ctx.smaller_ptr = 2 * (ctx.curr & ctx.bt_mask);
         ctx.larger_ptr = ctx.smaller_ptr + 1;
-        ctx.match_end_idx = ctx.curr as u32 + 8 + 1;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            ctx.match_end_idx = ctx.curr as u32 + 8 + 1;
+        }
         ctx.mnum = 0;
         ctx.nb_compares = 1usize << self.search_log;
         ctx.common_smaller = 0;
@@ -662,7 +737,13 @@ impl BtOptFinder {
         }
 
         // hashTable[h] = curr (Update Hash Table)
-        self.hash_table[h] = ctx.curr as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            self.hash_table[h] = ctx.curr as u32;
+        }
 
         self.bt_chain_walk(ctx);
 
@@ -673,10 +754,16 @@ impl BtOptFinder {
             ctx.larger_dummy,
         );
 
-        self.next_to_update = ctx
-            .match_end_idx
-            .saturating_sub(8)
-            .max(WINDOW_START_INDEX as u32) as usize;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        {
+            self.next_to_update = ctx
+                .match_end_idx
+                .saturating_sub(8)
+                .max(WINDOW_START_INDEX as u32) as usize;
+        }
         (std::mem::take(&mut ctx.matches), ctx.mnum)
     }
 

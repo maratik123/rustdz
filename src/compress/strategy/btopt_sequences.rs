@@ -11,11 +11,6 @@
 //! is ported only for optLevel >= 1 (`BtUltra` uses optLevel 2); optLevel 0
 //! (`BtOpt`) skips it, matching the C reference.
 //!
-#![expect(
-    clippy::cast_possible_truncation,
-    reason = "block positions and lengths are < 2^24 (128 KiB blocks)"
-)]
-
 //! Contract mirrors `btlazy2_sequences`: `(literals, sequences)` where
 //! `literals` is the concatenation of every stored sequence's literal run
 //! plus the final `data[anchor..iend]` run, and each `CompressSeq` carries
@@ -353,7 +348,15 @@ fn fix_with_one_literal(ctx: &mut LiteralFixCtx<'_>, last_pos: u32) -> u32 {
         s.litlen = 1;
         s.rep = new_reps;
         s.price = with1literal;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         if last_pos < (cur + 1) as u32 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+            )]
             return (cur + 1) as u32;
         }
     }
@@ -404,6 +407,10 @@ struct ForwardCtx<'a> {
 
 /// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
 /// updating prices and rep history for each current position.
+#[expect(
+    clippy::too_many_lines,
+    reason = "adding scoped cast expectations pushed the function past the pedantic limit"
+)]
 fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
     let opt = &mut *ctx.opt;
     let state = ctx.state;
@@ -423,6 +430,10 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
     let mut goto_last_pos = 0u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+    )]
     while cur as u32 <= last_pos {
         let inr = ip + cur;
 
@@ -445,6 +456,10 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
             cur += 1;
             continue;
         }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         if cur as u32 == last_pos {
             break;
         }
@@ -474,6 +489,10 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
                 len: m.len,
             })
             .collect();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         opt_ldm_process_match_candidate(
             opt_ldm,
             &mut matches_cur,
@@ -487,6 +506,10 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
         }
 
         let longest_ml = matches_cur[matches_cur.len() - 1].len;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         if longest_ml > sufficient_len
             || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
             || (ip + cur + longest_ml as usize) >= iend
@@ -542,6 +565,10 @@ impl OptCtx<'_> {
     /// Returns `Some((litlen, matches))` or `None` when ip advanced past the
     /// unmatchable region (no match found) — the caller must `continue`.
     fn find_first_match(&mut self) -> Option<(u32, Vec<Match>)> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         let litlen = (self.ip - self.anchor) as u32;
         let ll0 = u32::from(litlen == 0);
         let matches_found = self.finder.get_all_matches(&mut MatchSearchCtx::new(
@@ -560,6 +587,10 @@ impl OptCtx<'_> {
                 len: m.len,
             })
             .collect();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         opt_ldm_process_match_candidate(
             &mut self.opt_ldm,
             &mut matches,
@@ -772,6 +803,10 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(3, 6);
     let min_match = if params.min_match == 3 { 3 } else { 4 };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+    )]
     let sufficient_len = params.target_length.min((ZSTD_OPT_NUM - 1) as u32);
 
     state.rescale_freqs(&data[block_start..block_end], opt_level);
@@ -781,6 +816,10 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
     if let Some(store) = ldm_store {
         opt_ldm.seq_store = store;
     }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+    )]
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, (iend - block_start) as u32);
 
     let ip = if block_start == 0 {
@@ -959,6 +998,10 @@ mod tests {
             window_log: 27,
             ..w17_params()
         };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         let data: Vec<u8> = (0..131_072usize).map(|i| (i / 64) as u8).collect();
 
         let (literals, sequences) =
@@ -1027,6 +1070,10 @@ mod tests {
 
     fn w27_two_block_data() -> Vec<u8> {
         // 2 blocks of 1024 bytes: repeated 64-byte period, identical intra-block structure
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "test helper values fit in the target type"
+        )]
         (0..2048usize).map(|i| (i % 64) as u8).collect()
     }
 
@@ -1162,6 +1209,10 @@ mod tests {
             window_log: 20,
             ..w17_params()
         };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
         let data: Vec<u8> = (0..4096usize).map(|i| (i / 37) as u8).collect();
         let mut shared = BtOptShared::new(&params);
         let store = ldm_store_for(

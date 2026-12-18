@@ -108,6 +108,23 @@ pub(crate) const fn try_offbase_to_offset(offbase: u32) -> Option<u32> {
     }
 }
 
+/// Adjusted repcode index from `off_base`/`ll0` (C: `ZSTD_updateRep` /
+/// `ZSTD_resolveRepcodeToRawOffset`).
+pub(crate) const fn adjusted_repcode(off_base: u32, ll0: u32) -> u32 {
+    off_base - 1 + ll0
+}
+
+/// Raw offset implied by a repcode index (C: `ZSTD_updateRep` /
+/// `ZSTD_resolveRepcodeToRawOffset` / `ZSTD_internalDecompress`).
+pub(crate) const fn repcode_value(rep: &RepStartType, rep_code: u32) -> u32 {
+    match rep_code {
+        0 => rep[0],
+        1 => rep[1],
+        REP_START_LEN => rep[0].wrapping_sub(1),
+        _ => rep[2],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

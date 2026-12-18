@@ -1,6 +1,6 @@
 //! Sequences section decoding.
 
-use crate::common::{REP_START, REP_START_LEN, RepStartType};
+use crate::common::{REP_START, RepStartType, repcode_value};
 use crate::decompress::fse::{FseDecoder, parse_ncount_body};
 use crate::decompress::huffman::{BitReader, StreamBitReader};
 use crate::decompress::literals::Sequence;
@@ -260,12 +260,7 @@ fn resolve_offset(
     }
     // of_bits == 1
     let internal = of_base + ll0 + reader.read_bits(1).ok_or(Error::UnexpectedEof)?;
-    let temp = match internal {
-        1 => prev_offset[1],
-        REP_START_LEN => prev_offset[0].wrapping_sub(1),
-        2 | 4.. => prev_offset[2],
-        _ => prev_offset[0],
-    };
+    let temp = repcode_value(prev_offset, internal);
     // `temp -= !temp`: an invalid offset signals corruption.
     let temp = temp.wrapping_sub(u32::from(temp == 0));
     if internal != 1 {

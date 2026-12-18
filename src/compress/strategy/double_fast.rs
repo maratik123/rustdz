@@ -588,7 +588,7 @@ pub(crate) fn double_fast_sequences(
 
 #[cfg(test)]
 mod tests {
-    use crate::common::{REP_START, REP_START_LEN, RepStartType};
+    use crate::common::{REP_START, RepStartType};
     use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
     use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
@@ -700,26 +700,11 @@ mod tests {
     /// before handing the history to the next block.
     fn simulate_decode_history(sequences: &[CompressSeq], p: &mut RepStartType) {
         for seq in sequences {
-            let ll0 = u32::from(seq.literals_length == 0);
-            let off_base = seq.off_base;
-            if off_base >= 4 {
-                p[2] = p[1];
-                p[1] = p[0];
-                p[0] = off_base - 3;
-            } else {
-                let rep_code = off_base - 1 + ll0;
-                let current_offset = match rep_code {
-                    0 => {
-                        continue;
-                    }
-                    REP_START_LEN => p[0].wrapping_sub(1),
-                    1 => p[1],
-                    _ => p[2],
-                };
-                p[2] = if rep_code >= 2 { p[1] } else { p[2] };
-                p[1] = p[0];
-                p[0] = current_offset;
-            }
+            crate::compress::sequences::update_rep(
+                p,
+                seq.off_base,
+                u32::from(seq.literals_length == 0),
+            );
         }
     }
 

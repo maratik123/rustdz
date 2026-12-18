@@ -5,7 +5,7 @@
 //! `ZSTD_buildCTable` / `ZSTD_encodeSequences_body` (`MEM_64bits`, no
 //! long-offset splits).
 
-use crate::common::{REP_START_LEN, RepStartType, highbit32};
+use crate::common::{REP_START_LEN, RepStartType, adjusted_repcode, highbit32, repcode_value};
 use crate::compress::fse::{
     BitCStream, CState, CTable, bit_cost, build_c_table, encode_symbol, flush_c_state,
     init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table,
@@ -754,15 +754,11 @@ pub(crate) const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) 
         rep[0] = off_base - REP_START_LEN;
         return;
     }
-    let rep_code = off_base - 1 + ll0;
+    let rep_code = adjusted_repcode(off_base, ll0);
     if rep_code == 0 {
         return; // nothing to do
     }
-    let current_offset = if rep_code == REP_START_LEN {
-        rep[0].wrapping_sub(1)
-    } else {
-        rep[rep_code as usize]
-    };
+    let current_offset = repcode_value(rep, rep_code);
     rep[2] = if rep_code >= 2 { rep[1] } else { rep[2] };
     rep[1] = rep[0];
     rep[0] = current_offset;
@@ -774,13 +770,7 @@ pub(crate) const fn resolve_repcode_to_raw_offset(
     off_base: u32,
     ll0: u32,
 ) -> u32 {
-    let adjusted_rep_code = off_base - 1 + ll0;
-    if adjusted_rep_code == REP_START_LEN {
-        // rep[0] - 1 (only valid when ll0)
-        rep[0].wrapping_sub(1)
-    } else {
-        rep[adjusted_rep_code as usize]
-    }
+    repcode_value(rep, adjusted_repcode(off_base, ll0))
 }
 
 /// Mirrors C `ZSTD_seqStore_resolveOffCodes`. Mutates `sequences` in place:

@@ -834,9 +834,7 @@ pub(crate) fn encode_block(
     if c_size >= max_c_size {
         return Ok(encode_raw_block(data, last_block));
     }
-    let raw_len = data.len() + 3;
-    let compressed_len = body.len() + 3;
-    if compressed_len < raw_len {
+    if body.len() < data.len() {
         // C reference: the compressed block header stores the compressed
         // body size, not the regenerated size.
         // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.

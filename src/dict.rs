@@ -200,25 +200,6 @@ pub struct EncoderDictionary<'a> {
 }
 
 impl EncoderDictionary<'static> {
-    /// Creates a prepared dictionary for compression.
-    ///
-    /// This will copy the dictionary internally.
-    ///
-    /// # Panics
-    ///
-    /// If zstd cannot load the dictionary - for instance, it starts with the
-    /// dictionary magic number but its header is corrupt. Use
-    /// [`EncoderDictionary::try_copy`] for a dictionary you did not make
-    /// yourself.
-    #[expect(
-        clippy::expect_used,
-        reason = "compatibility layer: panic-version of try_copy, mirrors zstd-rs"
-    )]
-    #[must_use]
-    pub fn copy(dictionary: &[u8], level: i32) -> Self {
-        Self::try_copy(dictionary, level).expect("zstd returned null pointer when creating dict")
-    }
-
     /// Creates a prepared dictionary for compression, or an error if zstd
     /// cannot load it.
     ///
@@ -243,26 +224,6 @@ impl EncoderDictionary<'static> {
 }
 
 impl<'a> EncoderDictionary<'a> {
-    /// Creates a prepared dictionary for compression, referencing `dictionary`
-    /// without copying it.
-    ///
-    /// Experimental API (always available; zstd-rs gates behind an `experimental` feature).
-    ///
-    /// # Panics
-    ///
-    /// If zstd cannot load the dictionary - for instance, it starts with the
-    /// dictionary magic number but its header is corrupt. Use
-    /// [`EncoderDictionary::try_new`] for a dictionary you did not make
-    /// yourself.
-    #[expect(
-        clippy::expect_used,
-        reason = "compatibility layer: panic-version of try_new, mirrors zstd-rs"
-    )]
-    #[must_use]
-    pub fn new(dictionary: &'a [u8], level: i32) -> Self {
-        Self::try_new(dictionary, level).expect("zstd returned null pointer")
-    }
-
     /// Creates a prepared dictionary for compression, referencing `dictionary`
     /// without copying it, or an error if zstd cannot load it.
     ///
@@ -320,25 +281,6 @@ pub struct DecoderDictionary<'a> {
 }
 
 impl DecoderDictionary<'static> {
-    /// Creates a prepared dictionary for decompression.
-    ///
-    /// This will copy the dictionary internally.
-    ///
-    /// # Panics
-    ///
-    /// If zstd cannot load the dictionary - for instance, it starts with the
-    /// dictionary magic number but its header is corrupt. Use
-    /// [`DecoderDictionary::try_copy`] for a dictionary you did not make
-    /// yourself.
-    #[expect(
-        clippy::expect_used,
-        reason = "compatibility layer: panic-version of try_copy, mirrors zstd-rs"
-    )]
-    #[must_use]
-    pub fn copy(dictionary: &[u8]) -> Self {
-        Self::try_copy(dictionary).expect("zstd returned null pointer when creating dict")
-    }
-
     /// Creates a prepared dictionary for decompression, or an error if zstd
     /// cannot load it.
     ///
@@ -362,24 +304,6 @@ impl DecoderDictionary<'static> {
 }
 
 impl<'a> DecoderDictionary<'a> {
-    /// Creates a prepared dictionary for decompression, referencing `dict`
-    /// without copying it.
-    ///
-    /// Experimental API (always available; zstd-rs gates behind an `experimental` feature).
-    ///
-    /// # Panics
-    ///
-    /// If zstd cannot load the dictionary. Use [`DecoderDictionary::try_new`]
-    /// for a dictionary you did not make yourself.
-    #[expect(
-        clippy::expect_used,
-        reason = "compatibility layer: panic-version of try_new, mirrors zstd-rs"
-    )]
-    #[must_use]
-    pub fn new(dict: &'a [u8]) -> Self {
-        Self::try_new(dict).expect("zstd returned null pointer")
-    }
-
     /// Creates a prepared dictionary for decompression, referencing `dict`
     /// without copying it, or an error if zstd cannot load it.
     ///
@@ -891,7 +815,7 @@ mod tests {
     #[test]
     fn encoder_copy_is_owned_and_static() {
         let content = valid_full_dict(0x42, &[0xAB; 16]);
-        let dict: EncoderDictionary<'static> = EncoderDictionary::copy(&content, 3);
+        let dict: EncoderDictionary<'static> = EncoderDictionary::try_copy(&content, 3).unwrap();
         match &dict.cdict.inner.bytes {
             DictBytes::Owned(b) => assert_eq!(b.as_slice(), content.as_slice()),
             DictBytes::Borrowed(_) => panic!("copy variant must own bytes"),

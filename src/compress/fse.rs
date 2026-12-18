@@ -596,10 +596,6 @@ impl BitCStream {
     }
 
     /// Mirrors C `BIT_addBits` (safe variant, masks to `nb_bits`).
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "nb_bits is at most 32, bit_pos stays < 64"
-    )]
     pub(crate) fn add_bits(&mut self, value: u32, nb_bits: u32) {
         let mask = if nb_bits >= 64 {
             u64::MAX
@@ -608,7 +604,13 @@ impl BitCStream {
         };
         let value = u64::from(value) & mask;
         self.container |= value << self.bit_pos;
-        self.bit_pos += nb_bits as u8;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "nb_bits is at most 32, bit_pos stays < 64"
+        )]
+        {
+            self.bit_pos += nb_bits as u8;
+        }
     }
 
     /// Mirrors C `BIT_flushBits`: writes the full 8-byte container, advances
@@ -680,23 +682,20 @@ pub(crate) fn compress_using_c_table(
     let mut c_state2 = CState::default();
 
     let mut ip = src_size; // index of the next symbol to consume (from the back)
-    #[expect(
-        clippy::branches_sharing_code,
-        reason = "C's control flow mirrors the odd/even srcSize fork"
-    )]
+    let mut init_c_state_fn = |c_state1, c_state2| -> Result<(), Error> {
+        ip -= 1;
+        init_c_state2(c_state1, ct, u32::from(src[ip]))?;
+        ip -= 1;
+        init_c_state2(c_state2, ct, u32::from(src[ip]))?;
+        Ok(())
+    };
     if src_size & 1 != 0 {
-        ip -= 1;
-        init_c_state2(&mut c_state1, ct, u32::from(src[ip]))?;
-        ip -= 1;
-        init_c_state2(&mut c_state2, ct, u32::from(src[ip]))?;
+        init_c_state_fn(&mut c_state1, &mut c_state2)?;
         ip -= 1;
         encode_symbol(&mut stream, &mut c_state1, u32::from(src[ip]))?;
         flush_stream(&mut stream, fast);
     } else {
-        ip -= 1;
-        init_c_state2(&mut c_state2, ct, u32::from(src[ip]))?;
-        ip -= 1;
-        init_c_state2(&mut c_state1, ct, u32::from(src[ip]))?;
+        init_c_state_fn(&mut c_state2, &mut c_state1)?;
     }
 
     let src_size_remaining = src_size - 2;

@@ -80,10 +80,6 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_updateDUBT`: insert all positions from `next_to_update`
     /// up to (but not including) `target`.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions are always < 2^17 (128 KiB blocks)"
-    )]
     fn update_ds(&mut self, target: usize, mls: u32) {
         let bt_mask = self.bt_mask();
         let mut idx = self.next_to_update;
@@ -92,7 +88,13 @@ impl BTState<'_> {
             let match_index = self.hash_table[h];
             let next_candidate_idx = 2 * (idx & bt_mask);
             let sort_mark_idx = next_candidate_idx + 1;
-            self.hash_table[h] = idx as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "block positions are always < 2^17 (128 KiB blocks)"
+            )]
+            {
+                self.hash_table[h] = idx as u32;
+            }
             self.chain_table[next_candidate_idx] = match_index;
             self.chain_table[sort_mark_idx] = ZSTD_DUBT_UNSORTED_MARK;
             idx += 1;
@@ -195,10 +197,6 @@ impl BTState<'_> {
     /// Phase 1: walk the chain to the end of the unsorted candidates list,
     /// nullifying the last unsorted candidate if present. Returns
     /// `(match_index, previous_candidate, nb_candidates, nb_compares)`.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions are always < 2^17 (128 KiB blocks)"
-    )]
     fn sweep_unsorted(
         &mut self,
         mut match_index: usize,
@@ -217,7 +215,13 @@ impl BTState<'_> {
             && self.chain_table[unsorted_mark_idx] == ZSTD_DUBT_UNSORTED_MARK
             && nb_candidates > 1
         {
-            self.chain_table[unsorted_mark_idx] = previous_candidate as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "block positions are always < 2^17 (128 KiB blocks)"
+            )]
+            {
+                self.chain_table[unsorted_mark_idx] = previous_candidate as u32;
+            }
             previous_candidate = match_index;
             match_index = self.chain_table[next_candidate_idx] as usize;
             next_candidate_idx = 2 * (match_index & bt_mask);
@@ -237,10 +241,6 @@ impl BTState<'_> {
     }
 
     /// Phase 2: batch sort of the stacked candidates.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions are always < 2^17 (128 KiB blocks)"
-    )]
     fn sort_stacked_candidates(
         &mut self,
         match_index: &mut usize,
@@ -252,7 +252,13 @@ impl BTState<'_> {
         while *match_index > 0 {
             let next_candidate_idx_ptr = 2 * (*match_index & bt_mask) + 1;
             let next_candidate_idx = self.chain_table[next_candidate_idx_ptr] as usize;
-            self.insert_ds1(*match_index, iend, *nb_candidates as u32, bt_low);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "block positions are always < 2^17 (128 KiB blocks)"
+            )]
+            {
+                self.insert_ds1(*match_index, iend, *nb_candidates as u32, bt_low);
+            }
             *match_index = next_candidate_idx;
             *nb_candidates += 1;
         }
@@ -284,7 +290,13 @@ impl BTState<'_> {
         let mut best_length = 0usize;
 
         let mut match_index = self.hash_table[h] as usize;
-        self.hash_table[h] = curr as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions are always < 2^17 (128 KiB blocks)"
+        )]
+        {
+            self.hash_table[h] = curr as u32;
+        }
 
         while nb_compares > 0 && match_index > window_low {
             let next_ptr = 2 * (match_index & bt_mask);
@@ -451,10 +463,6 @@ impl Lazy2Work<'_> {
     }
 
     /// Catch up the match start, store the sequence, drain repcodes.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "offsets and block positions are < 2^24"
-    )]
     fn finish_stretch(
         &mut self,
         mut match_length: usize,
@@ -462,15 +470,14 @@ impl Lazy2Work<'_> {
         mut start: usize,
     ) -> Result<(), Error> {
         if let Some(offset) = try_offbase_to_offset(offbase) {
-            let offset = offset as usize;
             while start > self.anchor
-                && start > offset
-                && self.data[start - 1] == self.data[start - offset - 1]
+                && start > offset as usize
+                && self.data[start - 1] == self.data[start - offset as usize - 1]
             {
                 start -= 1;
                 match_length += 1;
             }
-            self.offset[1] = std::mem::replace(&mut self.offset[0], offset as u32);
+            self.offset[1] = std::mem::replace(&mut self.offset[0], offset);
         }
 
         let new_anchor = emit_sequence(

@@ -524,7 +524,7 @@ impl PriceTable {
     ) -> u32 {
         let base_price =
             self.stretches[cur].price + state.lit_length_price(0, opt_level).cast_signed();
-        let mut last_pos = last_pos;
+        let mut last_pos = last_pos as usize;
         for (match_nb, &m) in matches.iter().enumerate() {
             let offset = m.off;
             let last_ml = m.len;
@@ -541,19 +541,11 @@ impl PriceTable {
                 }
                 let price =
                     base_price + state.get_match_price(offset, mlen, opt_level).cast_signed();
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-                )]
-                if (pos as u32 > last_pos) || (price < self.stretches[pos].price) {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-                    )]
-                    while last_pos < pos as u32 {
+                if (pos > last_pos) || (price < self.stretches[pos].price) {
+                    while last_pos < pos {
                         last_pos += 1;
-                        self.stretches[last_pos as usize].price = ZSTD_MAX_PRICE;
-                        self.stretches[last_pos as usize].litlen = 1;
+                        self.stretches[last_pos].price = ZSTD_MAX_PRICE;
+                        self.stretches[last_pos].litlen = 1;
                     }
                     let s = &mut self.stretches[pos];
                     s.mlen = mlen;
@@ -566,14 +558,16 @@ impl PriceTable {
                 mlen = mlen.saturating_sub(1);
             }
         }
+        if last_pos < OPT_SIZE - 1 {
+            self.stretches[last_pos + 1].price = ZSTD_MAX_PRICE;
+        }
         #[expect(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
         )]
-        if last_pos < OPT_SIZE as u32 - 1 {
-            self.stretches[(last_pos + 1) as usize].price = ZSTD_MAX_PRICE;
+        {
+            last_pos as u32
         }
-        last_pos
     }
 }
 

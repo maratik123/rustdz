@@ -655,17 +655,9 @@ const HASH_READ_SIZE: usize = 8;
 
 // Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
 // default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
-const ZSTD_CURRENT_MAX: u64 = 3500 * (1usize << 20) as u64; // ZSTD_CURRENT_MAX = 3500 MiB (64-bit)
+const ZSTD_CURRENT_MAX: u64 = 3500 * (1 << 20); // ZSTD_CURRENT_MAX = 3500 MiB
 const fn window_need_overflow_correction(state: &LdState, chunk_end_raw: usize) -> bool {
-    #[expect(
-        clippy::cast_possible_wrap,
-        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
-    )]
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
-    )]
-    let curr = (chunk_end_raw as i64 - state.base) as u64;
+    let curr = (chunk_end_raw as u64).wrapping_sub_signed(state.base);
     curr > ZSTD_CURRENT_MAX
 }
 
@@ -676,18 +668,10 @@ fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist
     let cycle_size = 1u32 << 0;
     let cycle_mask = cycle_size - 1;
     #[expect(
-        clippy::cast_possible_wrap,
-        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
-    )]
-    #[expect(
         clippy::cast_possible_truncation,
         reason = "seq store positions and lengths are window-relative and fit in u32"
     )]
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
-    )]
-    let curr = (chunk_start_raw as i64 - state.base) as u32;
+    let curr = (chunk_start_raw as u64).wrapping_sub_signed(state.base) as u32;
     let current_cycle = curr & cycle_mask;
     let current_cycle_correction = if current_cycle < WINDOW_START_INDEX {
         cycle_size.max(WINDOW_START_INDEX)
@@ -715,18 +699,10 @@ fn window_correct_overflow(state: &mut LdState, chunk_start_raw: usize, max_dist
 // Mirrors `ZSTD_window_enforceMaxDist` (`zstd_window.h`), noDict (loadedDictEnd == 0).
 const fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_dist: u32) {
     #[expect(
-        clippy::cast_possible_wrap,
-        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
-    )]
-    #[expect(
         clippy::cast_possible_truncation,
         reason = "seq store positions and lengths are window-relative and fit in u32"
     )]
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
-    )]
-    let block_end_idx = (chunk_end_raw as i64 - state.base) as u32;
+    let block_end_idx = (chunk_end_raw as u64).wrapping_sub_signed(state.base) as u32;
     let loaded_dict_end = state.loaded_dict_end;
     if block_end_idx > max_dist.saturating_add(loaded_dict_end) {
         let new_low_limit = block_end_idx - max_dist;
@@ -890,19 +866,11 @@ fn process_candidate(
     let iend = ctx.iend;
     let ents_per_bucket = ctx.ents_per_bucket;
     #[expect(
-        clippy::cast_possible_wrap,
-        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
-    )]
-    #[expect(
         clippy::cast_possible_truncation,
         reason = "seq store positions and lengths are window-relative and fit in u32"
     )]
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
-    )]
     let new_entry = LdEntry {
-        offset: (split as i64 - base) as u32,
+        offset: (split as u64).wrapping_sub_signed(base) as u32,
         checksum,
     };
 

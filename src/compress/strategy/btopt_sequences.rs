@@ -348,11 +348,7 @@ fn fix_with_one_literal(ctx: &mut LiteralFixCtx<'_>, last_pos: u32) -> u32 {
         s.litlen = 1;
         s.rep = new_reps;
         s.price = with1literal;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        if last_pos < (cur + 1) as u32 {
+        if (last_pos as usize) < cur + 1 {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -475,7 +471,7 @@ const fn maybe_goto_last(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
         )]
-        let goto_last_pos = (cur + longest_ml as usize) as u32;
+        let goto_last_pos = cur as u32 + longest_ml;
         return Some((stretch, goto_last_pos));
     }
     None
@@ -502,11 +498,7 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
     let mut goto_last_pos = 0u32;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-    )]
-    while cur as u32 <= last_pos {
+    while cur <= last_pos as usize {
         let inr = ip + cur;
 
         last_pos = fix_with_one_literal(
@@ -528,11 +520,7 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
             cur += 1;
             continue;
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        if cur as u32 == last_pos {
+        if cur == last_pos as usize {
             break;
         }
         // early update abort (optLevel 0 only)
@@ -852,7 +840,7 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
     )]
-    let sufficient_len = params.target_length.min((ZSTD_OPT_NUM - 1) as u32);
+    let sufficient_len = params.target_length.min(ZSTD_OPT_NUM as u32 - 1);
 
     state.rescale_freqs(&data[block_start..block_end], opt_level);
     state.set_base_prices(opt_level);

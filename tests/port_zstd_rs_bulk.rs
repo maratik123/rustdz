@@ -212,7 +212,7 @@ fn compressor_is_reusable_after_a_failed_job() {
     c.set_dictionary(3, b"some dictionary").unwrap();
 
     fail(&mut c);
-    let dict = EncoderDictionary::copy(b"another", 3);
+    let dict = EncoderDictionary::try_copy(b"another", 3).unwrap();
     c.set_prepared_dictionary(&dict).unwrap();
 
     fail(&mut c);
@@ -261,7 +261,7 @@ fn prefix_uses_the_compressors_own_level() {
     let text = datagen::mixed_data(0.5, 8192);
     let text = text.as_slice();
     let (prefix, data) = text.split_at(text.len() / 2);
-    let dictionary = EncoderDictionary::copy(b"another", 19);
+    let dictionary = EncoderDictionary::try_copy(b"another", 19).unwrap();
 
     // NOTE: rustdz's with_prepared_dictionary adopts the dictionary's level as
     // the compressor's own level (reference: default 3 is used for the prefix

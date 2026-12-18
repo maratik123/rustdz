@@ -41,14 +41,6 @@ fn try_copy_accepts_a_valid_dictionary() {
     assert_eq!(back, data);
 }
 
-#[test]
-#[should_panic(expected = "zstd returned null pointer when creating dict")]
-fn copy_still_panics_on_an_invalid_encoder_dictionary() {
-    let _ = EncoderDictionary::copy(&CORRUPT, 3);
-}
-
-#[test]
-#[should_panic(expected = "zstd returned null pointer when creating dict")]
-fn copy_still_panics_on_an_invalid_decoder_dictionary() {
-    let _ = DecoderDictionary::copy(&CORRUPT);
-}
+// zstd-rs panics on an invalid dictionary via the compatibility `copy` constructor.
+// rustdz has no panic-version constructors; the error path is `try_copy` (covered
+// by try_copy_rejects_an_invalid_dictionary above).

@@ -423,11 +423,7 @@ impl BtOptFinder {
 
             if match_length > best_length {
                 best_length = match_length;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-                )]
-                if match_length > match_end_idx.saturating_sub(match_index as u32) as usize {
+                if match_length > (match_end_idx as usize).saturating_sub(match_index) {
                     #[expect(
                         clippy::cast_possible_truncation,
                         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -479,11 +475,7 @@ impl BtOptFinder {
         } else {
             0
         };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        let forward = match_end_idx.saturating_sub((pos_c as u32) + 8) as usize;
+        let forward = (match_end_idx as usize).saturating_sub(pos_c + 8);
         forward.max(positions)
     }
 
@@ -506,11 +498,7 @@ impl BtOptFinder {
         let last_r = REP_START_LEN as usize + ctx.ll0 as usize;
         let mut rep_code = ctx.ll0 as usize;
         while rep_code < last_r {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-            )]
-            let rep_offset = if rep_code as u32 == REP_START_LEN {
+            let rep_offset = if rep_code == REP_START_LEN as usize {
                 ctx.rep[0].saturating_sub(1)
             } else {
                 ctx.rep[rep_code]
@@ -628,12 +616,7 @@ impl BtOptFinder {
             );
 
             if match_length > ctx.best_length {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-                )]
-                if match_length > ctx.match_end_idx.saturating_sub(ctx.match_index as u32) as usize
-                {
+                if match_length > (ctx.match_end_idx as usize).saturating_sub(ctx.match_index) {
                     #[expect(
                         clippy::cast_possible_truncation,
                         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -694,22 +677,12 @@ impl BtOptFinder {
         ctx.bt_mask = self.bt_mask();
         ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
         ctx.min_match = if ctx.mls == 3 { 3 } else { 4 };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        {
-            ctx.sufficient_len = self.target_length.min((ZSTD_OPT_NUM - 1) as u32) as usize;
-        }
+        ctx.sufficient_len = (self.target_length as usize).min(ZSTD_OPT_NUM - 1);
         let h = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log, ctx.mls) as usize;
         ctx.match_index = self.hash_table[h] as usize;
         ctx.bt_low = ctx.curr.saturating_sub(ctx.bt_mask);
         ctx.window_low = get_lowest_match_index(ctx.curr, self.window_low_limit, self.window_log);
-        ctx.match_low = if ctx.window_low == 0 {
-            1
-        } else {
-            ctx.window_low
-        };
+        ctx.match_low = ctx.window_low.max(1);
         ctx.smaller_ptr = 2 * (ctx.curr & ctx.bt_mask);
         ctx.larger_ptr = ctx.smaller_ptr + 1;
         #[expect(
@@ -754,16 +727,9 @@ impl BtOptFinder {
             ctx.larger_dummy,
         );
 
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        {
-            self.next_to_update = ctx
-                .match_end_idx
-                .saturating_sub(8)
-                .max(WINDOW_START_INDEX as u32) as usize;
-        }
+        self.next_to_update = (ctx.match_end_idx as usize)
+            .saturating_sub(8)
+            .max(WINDOW_START_INDEX);
         (std::mem::take(&mut ctx.matches), ctx.mnum)
     }
 

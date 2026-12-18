@@ -17,21 +17,21 @@ const fn fse_table_step(table_size: u32) -> u32 {
 }
 
 /// Mirrors C `FSE_minTableLog`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "src_size and max_symbol_value are bounded to u32 by callers"
-)]
 fn min_table_log(src_size: usize, max_symbol_value: usize) -> u32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "src_size is bounded to u32 by callers"
+    )]
     let min_bits_src = highbit32(src_size as u32) + 1;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "max_symbol_value is bounded to u32 by callers"
+    )]
     let min_bits_symbols = highbit32(max_symbol_value as u32) + 2;
     min_bits_src.min(min_bits_symbols)
 }
 
 /// Mirrors C `FSE_optimalTableLog` (minus = 2).
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "src_size and max_symbol_value are bounded to u32 by callers"
-)]
 pub(crate) fn optimal_table_log(
     max_table_log: u32,
     src_size: usize,
@@ -40,6 +40,10 @@ pub(crate) fn optimal_table_log(
     if src_size < 2 {
         return FSE_MIN_TABLELOG;
     }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "src_size is bounded to u32 by callers"
+    )]
     let max_bits_src = highbit32(src_size as u32 - 1).saturating_sub(2);
     let mut table_log = max_table_log;
     if table_log == 0 {

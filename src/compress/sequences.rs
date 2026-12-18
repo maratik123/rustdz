@@ -96,26 +96,30 @@ const ML_CODE: [u8; 128] = [
 ];
 
 /// Mirrors C `ZSTD_LLcode` (litLength > 63 → highbit32 + 19).
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "code is at most 60 by construction"
-)]
 pub(crate) const fn llcode(lit_length: u32) -> u8 {
     if lit_length > 63 {
-        (highbit32(lit_length) + 19) as u8
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "code is at most 60 by construction"
+        )]
+        {
+            (highbit32(lit_length) + 19) as u8
+        }
     } else {
         LL_CODE[lit_length as usize]
     }
 }
 
 /// Mirrors C `ZSTD_MLcode` (mlBase > 127 → highbit32 + 36).
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "code is at most 61 by construction"
-)]
 pub(crate) const fn mlcode(ml_base: u32) -> u8 {
     if ml_base > 127 {
-        (highbit32(ml_base) + 36) as u8
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "code is at most 61 by construction"
+        )]
+        {
+            (highbit32(ml_base) + 36) as u8
+        }
     } else {
         ML_CODE[ml_base as usize]
     }
@@ -123,12 +127,14 @@ pub(crate) const fn mlcode(ml_base: u32) -> u8 {
 
 /// Compressed offset code (`MEM_64bits`, no longOffsets): the FSE code IS the
 /// bit count. Mirrors C `ZSTD_highbit32(offBase)`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "highbit32 output is at most 31"
-)]
 pub(crate) const fn ofcode(off_base: u32) -> u8 {
-    highbit32(off_base) as u8
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "highbit32 output is at most 31"
+    )]
+    {
+        highbit32(off_base) as u8
+    }
 }
 
 /// Symbol encoding types (mirror C `SymbolEncodingType_e`).

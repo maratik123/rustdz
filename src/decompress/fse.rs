@@ -274,25 +274,27 @@ impl FseDecoder {
 /// Advances `ip` past the low bytes of `bit_count` and reloads the
 /// little-endian stream at the new position. Returns the 4-byte read at the
 /// new position shifted by the remaining `bit_count`.
-#[expect(
-    clippy::cast_possible_wrap,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "i/ip/iend are small, bounded indices mirroring C FSE_readNCount_body"
-)]
 fn advance_stream(
     src: &[u8],
     ip: &mut usize,
     bit_count: &mut i32,
     iend: usize,
 ) -> Result<u32, Error> {
-    if *ip <= iend - 7 || *ip as i32 + (*bit_count >> 3) <= iend as i32 - 4 {
-        *ip += (*bit_count >> 3) as usize;
-        *bit_count &= 7;
-    } else {
-        *bit_count -= 8 * (iend as i32 - 4 - *ip as i32);
-        *bit_count &= 31;
-        *ip = iend - 4;
+    #[expect(
+        clippy::cast_possible_wrap,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "i/ip/iend are small, bounded indices mirroring C FSE_readNCount_body"
+    )]
+    {
+        if *ip <= iend - 7 || *ip as i32 + (*bit_count >> 3) <= iend as i32 - 4 {
+            *ip += (*bit_count >> 3) as usize;
+            *bit_count &= 7;
+        } else {
+            *bit_count -= 8 * (iend as i32 - 4 - *ip as i32);
+            *bit_count &= 31;
+            *ip = iend - 4;
+        }
     }
     let bit_stream = u32::from_le_bytes(
         src[*ip..*ip + 4]
@@ -304,11 +306,6 @@ fn advance_stream(
 
 // Faithful port of the `previous0` branch in C FSE_readNCount_body. Returns
 // `true` when the loop should terminate (charnum >= max_sv1).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
-)]
 fn handle_previous0(
     src: &[u8],
     ip: &mut usize,
@@ -320,13 +317,20 @@ fn handle_previous0(
 ) -> Result<bool, Error> {
     let mut repeats = (!*bit_stream | 0x8000_0000).trailing_zeros() >> 1;
     while repeats >= 12 {
-        *charnum += 3 * 12;
-        if *ip <= iend - 7 {
-            *ip += 3;
-        } else {
-            *bit_count -= 8 * (iend as i32 - 7 - *ip as i32);
-            *bit_count &= 31;
-            *ip = iend - 4;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+        )]
+        {
+            *charnum += 3 * 12;
+            if *ip <= iend - 7 {
+                *ip += 3;
+            } else {
+                *bit_count -= 8 * (iend as i32 - 7 - *ip as i32);
+                *bit_count &= 31;
+                *ip = iend - 4;
+            }
         }
         *bit_stream = u32::from_le_bytes(
             src[*ip..*ip + 4]
@@ -335,11 +339,17 @@ fn handle_previous0(
         ) >> *bit_count;
         repeats = (!*bit_stream | 0x8000_0000).trailing_zeros() >> 1;
     }
-    *charnum += 3 * repeats as usize;
-    *bit_stream >>= 2 * repeats;
-    *bit_count += 2 * repeats as i32;
-    *charnum += (*bit_stream & 3) as usize;
-    *bit_count += 2;
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+    )]
+    {
+        *charnum += 3 * repeats as usize;
+        *bit_stream >>= 2 * repeats;
+        *bit_count += 2 * repeats as i32;
+        *charnum += (*bit_stream & 3) as usize;
+        *bit_count += 2;
+    }
     if *charnum >= max_sv1 {
         return Ok(true);
     }
@@ -349,14 +359,14 @@ fn handle_previous0(
 
 // Faithful port of the count-update branch in C FSE_readNCount_body. Returns
 // `true` when the loop should terminate.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
-)]
 fn process_count(state: &mut NCountState<'_>) -> Result<bool, Error> {
     let max = (2 * state.threshold - 1) - state.remaining;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
+    )]
     let count = if (state.bit_stream & (state.threshold as u32 - 1)) < max as u32 {
         let c = (state.bit_stream & (state.threshold as u32 - 1)) as i32;
         state.bit_count += state.nb_bits as i32 - 1;
@@ -375,7 +385,13 @@ fn process_count(state: &mut NCountState<'_>) -> Result<bool, Error> {
     } else {
         state.remaining += count;
     }
-    state.normalized_counter[state.charnum] = count as i16;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "normalized counts fit in i16"
+    )]
+    {
+        state.normalized_counter[state.charnum] = count as i16;
+    }
     state.charnum += 1;
     state.previous0 = count == 0;
     if state.remaining < state.threshold {
@@ -410,11 +426,6 @@ struct NCountState<'a> {
 
 // Faithful port of the C FSE_readNCount_body control flow; casts mirror the
 // C reference (small, bounded indices).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "faithful port of C FSE_readNCount_body; indices are small and bounded"
-)]
 /// Parses an FSE `NCount` header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
 ///
 /// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
@@ -444,6 +455,10 @@ pub(crate) fn parse_ncount_body(
         return Err(Error::InvalidHuffmanTable);
     }
     let bit_stream = bit_stream >> 4;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "nb_bits is bounded to <= 12 by the earlier check"
+    )]
     let table_log = nb_bits as u8;
     let mut state = NCountState {
         src,
@@ -493,12 +508,23 @@ pub(crate) fn parse_ncount_body(
         return Err(Error::InvalidHuffmanTable);
     }
     let max_sv = charnum - 1;
-    ip += (bit_count as usize + 7) >> 3;
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "bit_count is non-negative by construction"
+    )]
+    {
+        ip += (bit_count as usize + 7) >> 3;
+    }
     let consumed = ip - istart;
     if consumed > orig_len {
         return Err(Error::InvalidHuffmanTable);
     }
-    Ok((table_log, max_sv as u8, normalized_counter, consumed))
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "max_sv is a byte-bounded symbol index"
+    )]
+    let max_sv_u8 = max_sv as u8;
+    Ok((table_log, max_sv_u8, normalized_counter, consumed))
 }
 
 #[cfg(test)]

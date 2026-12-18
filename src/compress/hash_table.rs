@@ -2,12 +2,6 @@
 
 use crate::common::{read_le32, read_le64};
 
-// Scaffold: result is at most `h_bits` wide (h_bits clamped to <= 32), so the
-// u64 -> u32 cast is never truncating.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "h_bits is clamped to <= 32"
-)]
 pub(crate) fn hash_ptr(data: &[u8], h_bits: u32, mls: u32) -> u32 {
     let bits = h_bits.min(32);
     let value: u64 = match mls {
@@ -38,7 +32,15 @@ pub(crate) fn hash_ptr(data: &[u8], h_bits: u32, mls: u32) -> u32 {
             u64::from(u.wrapping_mul(2_654_435_761) >> (32 - bits))
         }
     };
-    value as u32
+    // Result is at most `h_bits` wide (h_bits clamped to <= 32), so the
+    // u64 -> u32 cast is never truncating.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "h_bits is clamped to <= 32"
+    )]
+    {
+        value as u32
+    }
 }
 
 /// Positional hash table: `hash` indexes a slot holding the latest position

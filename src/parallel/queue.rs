@@ -1,4 +1,3 @@
-#![allow(dead_code, reason = "primitives wired into Encoder in 6.5/6.6")]
 //! Job-slot ring buffer: non-blocking transport of compressed chunks
 //! between workers and the consumer (Phase 6.4).
 
@@ -59,11 +58,10 @@ fn take_ready_result(slot: &JobSlot) -> Option<Result<CompressedChunk, Error>> {
 ///
 /// Producer claims a free slot (`submit`), a worker fills it and the consumer
 /// takes the result (`wait_ready_sync`/`release_slot`). All methods take an
-/// explicit slot index; the caller owns the head/tail bookkeeping.
+/// explicit slot index; the caller owns the tail bookkeeping.
 pub(crate) struct RingBuffer {
     slots: Vec<Arc<JobSlot>>,
     head: AtomicUsize,
-    tail: AtomicUsize,
     free_slot_waker: AtomicWaker,
     free_slot_sync: Mutex<Option<std::thread::Thread>>,
     cancel_flag: Arc<CancelFlag>,
@@ -73,6 +71,7 @@ pub(crate) struct RingBuffer {
 impl RingBuffer {
     /// Creates a ring buffer with `num_threads * 2` slots (default cancellation
     /// flag).
+    #[cfg(test)]
     pub(crate) fn new(executor: SharedExecutor) -> Self {
         Self::with_cancel_flag(executor, Arc::new(CancelFlag::new()))
     }
@@ -85,7 +84,6 @@ impl RingBuffer {
         Self {
             slots: (0..n).map(|_| Arc::new(JobSlot::new())).collect(),
             head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
             free_slot_waker: AtomicWaker::new(),
             free_slot_sync: Mutex::new(None),
             cancel_flag,
@@ -94,11 +92,13 @@ impl RingBuffer {
     }
 
     /// Number of slots.
+    #[cfg(test)]
     pub(crate) const fn capacity(&self) -> usize {
         self.slots.len()
     }
 
     /// The shared cancellation flag, reachable for Drop/consumers.
+    #[cfg(test)]
     pub(crate) const fn cancel_flag(&self) -> &Arc<CancelFlag> {
         &self.cancel_flag
     }
@@ -144,6 +144,7 @@ impl RingBuffer {
     ///
     /// The worker checks the cancellation flag before running `job`, writes the
     /// result into the slot, marks it READY and wakes the consumer.
+    #[cfg(test)]
     pub(crate) fn submit(
         &self,
         job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
@@ -154,6 +155,7 @@ impl RingBuffer {
     }
 
     /// Submit a job and return its result (sync consumer).
+    #[cfg(test)]
     pub(crate) fn submit_and_wait(
         &self,
         job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
@@ -227,20 +229,6 @@ impl RingBuffer {
             return std::task::Poll::Ready(idx);
         }
         std::task::Poll::Pending
-    }
-
-    #[cfg(feature = "async")]
-    pub(crate) fn poll_submit(
-        &self,
-        cx: &std::task::Context<'_>,
-        job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
-    ) -> std::task::Poll<usize> {
-        let idx = match self.poll_free_slot(cx) {
-            std::task::Poll::Ready(idx) => idx,
-            std::task::Poll::Pending => return std::task::Poll::Pending,
-        };
-        self.dispatch(idx, job);
-        std::task::Poll::Ready(idx)
     }
 
     #[cfg(feature = "async")]

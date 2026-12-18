@@ -215,7 +215,8 @@ impl DoubleFastState<'_> {
                 offset.saturating_add(3),
                 m_length,
             )?; // OFFSET_TO_OFFBASE
-            self.offset[1] = std::mem::replace(&mut self.offset[0], offset);
+            self.offset[1] = self.offset[0];
+            self.offset[0] = offset;
             if ctx.step < 4 {
                 self.hash_long[ctx.hl1] =
                     u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
@@ -273,7 +274,8 @@ impl DoubleFastState<'_> {
                 offset.saturating_add(3),
                 m_length,
             )?;
-            self.offset[1] = std::mem::replace(&mut self.offset[0], offset);
+            self.offset[1] = self.offset[0];
+            self.offset[0] = offset;
             if ctx.step < 4 {
                 self.hash_long[ctx.hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
             }
@@ -405,18 +407,21 @@ fn finish_block(
 }
 
 /// Clamps rep offsets beyond the window (C init); saves the overflow into saved1/2.
-fn clamp_rep_offsets(
-    state: &mut DoubleFastState<'_>,
+pub(crate) fn clamp_rep_offsets(
+    offset: &mut [u32; 2],
+    offset_saved: &mut [u32; 2],
     ip: usize,
     window_size: usize,
 ) -> Result<(), Error> {
     let window_low = ip.saturating_sub(window_size);
     let max_rep = ip - window_low;
-    if state.offset[1] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-        state.offset_saved[1] = std::mem::replace(&mut state.offset[1], 0);
+    if offset[1] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+        offset_saved[1] = offset[1];
+        offset[1] = 0;
     }
-    if state.offset[0] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-        state.offset_saved[0] = std::mem::replace(&mut state.offset[0], 0);
+    if offset[0] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
+        offset_saved[0] = offset[0];
+        offset[0] = 0;
     }
     Ok(())
 }
@@ -545,11 +550,8 @@ pub(crate) fn double_fast_sequences(
         iend,
         ilimit,
     };
-    let mut ip = block_start;
-    if ip == prefix_start {
-        ip += 1;
-    }
-    clamp_rep_offsets(&mut state, ip, window_size)?;
+    let mut ip = block_start + usize::from(block_start == prefix_start);
+    clamp_rep_offsets(&mut state.offset, &mut state.offset_saved, ip, window_size)?;
 
     let mut literals = Vec::new();
     let mut sequences = Vec::new();

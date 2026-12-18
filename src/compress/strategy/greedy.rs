@@ -77,7 +77,8 @@ const fn backtrack_offset_match(
             *start -= 1;
             *match_length += 1;
         }
-        offsets[1] = std::mem::replace(&mut offsets[0], offset);
+        offsets[1] = offsets[0];
+        offsets[0] = offset;
     }
 }
 

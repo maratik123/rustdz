@@ -266,7 +266,8 @@ fn resolve_offset(
     if internal != 1 {
         prev_offset[2] = prev_offset[1];
     }
-    prev_offset[1] = std::mem::replace(&mut prev_offset[0], temp);
+    prev_offset[1] = prev_offset[0];
+    prev_offset[0] = temp;
     Ok(temp)
 }
 

@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::CParams;
 use crate::compress::sequences::CompressSeq;
+use crate::compress::strategy::double_fast::clamp_rep_offsets;
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 7; // 1 << (kSearchStrength - 1); kSearchStrength = 8
@@ -89,7 +90,8 @@ impl FastBlock<'_> {
         }
         let raw_offset =
             u32::try_from(ip0.saturating_sub(match_idx)).map_err(|_| Error::InvalidBlock)?;
-        self.rep_offset[1] = std::mem::replace(&mut self.rep_offset[0], raw_offset);
+        self.rep_offset[1] = self.rep_offset[0];
+        self.rep_offset[0] = raw_offset;
         let mut ip0_e = ip0;
         let mut match0_e = match_idx;
         while ip0_e > self.anchor
@@ -394,21 +396,8 @@ pub(crate) fn fast_sequences(
     let mut rep_offset = state.rep_offset;
     let mut offset_saved = [0u32, 0u32];
 
-    let mut ip0 = block_start;
-    if ip0 == prefix_start {
-        ip0 += 1;
-    }
-    {
-        let curr = ip0;
-        let window_low = curr.saturating_sub(window_size);
-        let max_rep = curr.saturating_sub(window_low);
-        if rep_offset[1] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-            offset_saved[1] = std::mem::replace(&mut rep_offset[1], 0);
-        }
-        if rep_offset[0] > u32::try_from(max_rep).map_err(|_| Error::InvalidBlock)? {
-            offset_saved[0] = std::mem::replace(&mut rep_offset[0], 0);
-        }
-    }
+    let mut ip = block_start + usize::from(block_start == prefix_start);
+    clamp_rep_offsets(&mut rep_offset, &mut offset_saved, ip, window_size)?;
 
     let mut block = FastBlock {
         data,
@@ -423,7 +412,7 @@ pub(crate) fn fast_sequences(
         hlog,
         mls,
     };
-    block.run(step_size, &mut ip0)?;
+    block.run(step_size, &mut ip)?;
 
     if block.anchor < iend {
         block.literals.extend_from_slice(&data[block.anchor..iend]);

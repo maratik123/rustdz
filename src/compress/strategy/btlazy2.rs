@@ -495,7 +495,8 @@ impl Lazy2Work<'_> {
                 start -= 1;
                 match_length += 1;
             }
-            self.offset[1] = std::mem::replace(&mut self.offset[0], offset);
+            self.offset[1] = self.offset[0];
+            self.offset[0] = offset;
         }
 
         let new_anchor = emit_sequence(

@@ -765,7 +765,9 @@ pub(crate) const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) 
         return; // nothing to do
     }
     let current_offset = repcode_value(rep, rep_code);
-    rep[2] = if rep_code >= 2 { rep[1] } else { rep[2] };
+    if rep_code >= 2 {
+        rep[2] = rep[1];
+    }
     rep[1] = rep[0];
     rep[0] = current_offset;
 }

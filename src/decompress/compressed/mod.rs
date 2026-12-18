@@ -129,22 +129,28 @@ pub fn parse_literals_header(
     Ok((kind, size_format, regenerated, compressed, &src[consumed..]))
 }
 
+/// Decoded compressed-literals block: literals, remaining source and the Huffman tree weights.
+#[derive(Debug)]
+pub struct CompressedBlock<'a> {
+    /// Decoded literal bytes.
+    pub literals: Vec<u8>,
+    /// Remaining source after the literals section.
+    pub rest: &'a [u8],
+    /// Huffman tree weights.
+    pub weights: Vec<u8>,
+}
+
 /// Decodes Huffman-coded literals (1-stream when lhlCode == 0, 4-stream otherwise).
 ///
 /// # Errors
 /// Returns `InvalidHuffmanTable` for a bad tree, `UnexpectedEof`/`InvalidHuffmanCode`
 /// for truncated or invalid streams.
-// The 3-tuple mirrors the decoder's own state (literals + rest + Huffman tree weights).
-#[expect(
-    clippy::type_complexity,
-    reason = "mirrors the decoded state; a named alias would invent a new public type"
-)]
 pub fn decode_compressed_literals(
     src: &[u8],
     regenerated_size: u32,
     compressed_size: u32,
     size_format: u32,
-) -> Result<(Vec<u8>, &[u8], Vec<u8>), Error> {
+) -> Result<CompressedBlock<'_>, Error> {
     let (_log, weights, rest) = parse_huffman_tree(src)?;
     let tree_size = src.len() - rest.len();
     let compressed_size = compressed_size as usize;
@@ -160,7 +166,7 @@ pub fn decode_compressed_literals(
     } else {
         decode_stream_4(&decoder, stream, regenerated_size as usize)?
     };
-    Ok((literals, &src[compressed_size..], weights))
+    Ok(CompressedBlock { literals, rest: &src[compressed_size..], weights })
 }
 
 /// Decodes Treeless Huffman-coded literals using the Huffman tree from the
@@ -520,10 +526,9 @@ mod tests {
         let mut src = tree;
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
-        let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 4, compressed_size, 0).unwrap();
-        assert_eq!(literals, vec![0, 1, 0, 1]);
-        assert_eq!(rest, []);
+        let block = decode_compressed_literals(&src, 4, compressed_size, 0).unwrap();
+        assert_eq!(block.literals, vec![0, 1, 0, 1]);
+        assert_eq!(block.rest, []);
     }
 
     #[test]
@@ -535,10 +540,9 @@ mod tests {
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
         src.extend_from_slice(&[0xAA, 0xBB]); // sequences section
-        let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 2, compressed_size, 0).unwrap();
-        assert_eq!(literals, vec![0, 1]);
-        assert_eq!(rest, &[0xAA, 0xBB]);
+        let block = decode_compressed_literals(&src, 2, compressed_size, 0).unwrap();
+        assert_eq!(block.literals, vec![0, 1]);
+        assert_eq!(block.rest, &[0xAA, 0xBB]);
     }
 
     #[test]
@@ -553,10 +557,9 @@ mod tests {
         let mut src = tree;
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
-        let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
-        assert_eq!(literals.len(), 129);
-        assert_eq!(rest, []);
+        let block = decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
+        assert_eq!(block.literals.len(), 129);
+        assert_eq!(block.rest, []);
     }
 
     #[test]
@@ -572,10 +575,9 @@ mod tests {
         src.extend_from_slice(&stream);
         let compressed_size = u32::try_from(src.len()).unwrap();
         src.extend_from_slice(&[0xAA, 0xBB]);
-        let (literals, rest, _weights) =
-            decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
-        assert_eq!(literals.len(), 129);
-        assert_eq!(rest, &[0xAA, 0xBB]);
+        let block = decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
+        assert_eq!(block.literals.len(), 129);
+        assert_eq!(block.rest, &[0xAA, 0xBB]);
     }
 
     #[test]

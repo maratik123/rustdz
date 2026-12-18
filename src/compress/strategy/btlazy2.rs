@@ -266,10 +266,6 @@ impl BTState<'_> {
 
     /// Phase 3: find the longest match, updating the unsorted markers.
     /// Returns `(best_length, off_base_found, match_end_idx)`.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions are always < 2^17 (128 KiB blocks)"
-    )]
     fn search_longest_match(&mut self, input: SearchInput) -> (usize, u32, usize) {
         let SearchInput {
             ip,
@@ -311,12 +307,22 @@ impl BTState<'_> {
                 if match_length > match_end_idx - match_index {
                     match_end_idx = match_index + match_length;
                 }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions are always < 2^17 (128 KiB blocks)"
+                )]
                 if 4 * i32::try_from(match_length - best_length).unwrap_or(i32::MAX)
                     > i32::try_from(highbit32((curr - match_index + 1) as u32)).unwrap_or(0)
                         - i32::try_from(highbit32(off_base_found)).unwrap_or(0)
                 {
                     best_length = match_length;
-                    off_base_found = offset_to_offbase((curr - match_index) as u32);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "block positions are always < 2^17 (128 KiB blocks)"
+                    )]
+                    {
+                        off_base_found = offset_to_offbase((curr - match_index) as u32);
+                    }
                 }
                 if ip + match_length == iend {
                     break;
@@ -324,7 +330,13 @@ impl BTState<'_> {
             }
             if self.data[match_index + match_length] < self.data[ip + match_length] {
                 // match is smaller than current
-                self.chain_table[smaller_ptr] = match_index as u32;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions are always < 2^17 (128 KiB blocks)"
+                )]
+                {
+                    self.chain_table[smaller_ptr] = match_index as u32;
+                }
                 common_smaller = match_length;
                 if match_index <= bt_low {
                     smaller_ptr = usize::MAX; // &dummy32
@@ -334,7 +346,13 @@ impl BTState<'_> {
                 match_index = self.chain_table[next_ptr + 1] as usize;
             } else {
                 // match is larger than current
-                self.chain_table[larger_ptr] = match_index as u32;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions are always < 2^17 (128 KiB blocks)"
+                )]
+                {
+                    self.chain_table[larger_ptr] = match_index as u32;
+                }
                 common_larger = match_length;
                 if match_index <= bt_low {
                     larger_ptr = usize::MAX; // &dummy32

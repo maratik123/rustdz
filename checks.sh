@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-shellcheck checks.sh tests/data/scripts/*.sh
+shellcheck checks.sh coverage.sh tests/data/scripts/*.sh
 
 cargo fmt --all -- --check
 

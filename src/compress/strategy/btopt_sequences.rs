@@ -405,12 +405,84 @@ struct ForwardCtx<'a> {
     last_pos: u32,
 }
 
+struct ForwardMatchSearchCtx<'a> {
+    opt: &'a mut PriceTable,
+    finder: &'a mut BtOptFinder,
+    opt_ldm: &'a mut OptLdm,
+    data: &'a [u8],
+    inr: usize,
+    iend: usize,
+    block_start: usize,
+    min_match: u32,
+    mls: u32,
+}
+
+fn search_matches(ctx: &mut ForwardMatchSearchCtx<'_>, cur: usize) -> Vec<Match> {
+    let opt = &mut *ctx.opt;
+    let finder = &mut *ctx.finder;
+    let opt_ldm = &mut *ctx.opt_ldm;
+    let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
+    let matches_cur = finder.get_all_matches(&mut MatchSearchCtx::new(
+        ctx.data,
+        ctx.inr,
+        ctx.iend,
+        opt.stretch(cur).rep,
+        ll0_cur,
+        ctx.min_match,
+        ctx.mls,
+    ));
+    let mut matches_cur: Vec<Match> = matches_cur
+        .into_iter()
+        .map(|m| Match {
+            off: m.off,
+            len: m.len,
+        })
+        .collect();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+    )]
+    opt_ldm_process_match_candidate(
+        opt_ldm,
+        &mut matches_cur,
+        (ctx.inr - ctx.block_start) as u32,
+        (ctx.iend - ctx.inr) as u32,
+        ctx.min_match,
+    );
+    matches_cur
+}
+
+const fn maybe_goto_last(
+    matches_cur: &[Match],
+    cur: usize,
+    ip: usize,
+    iend: usize,
+    sufficient_len: u32,
+) -> Option<(Stretch, u32)> {
+    let longest_ml = matches_cur[matches_cur.len() - 1].len;
+    if longest_ml > sufficient_len
+        || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
+        || (ip + cur + longest_ml as usize) >= iend
+    {
+        let stretch = Stretch {
+            price: 0,
+            off: matches_cur[matches_cur.len() - 1].off,
+            mlen: longest_ml,
+            litlen: 0,
+            rep: [0, 0, 0],
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+        )]
+        let goto_last_pos = (cur + longest_ml as usize) as u32;
+        return Some((stretch, goto_last_pos));
+    }
+    None
+}
+
 /// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
 /// updating prices and rep history for each current position.
-#[expect(
-    clippy::too_many_lines,
-    reason = "adding scoped cast expectations pushed the function past the pedantic limit"
-)]
 fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
     let opt = &mut *ctx.opt;
     let state = ctx.state;
@@ -471,57 +543,30 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
             continue;
         }
 
-        let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
-
-        let matches_cur = finder.get_all_matches(&mut MatchSearchCtx::new(
-            data,
-            inr,
-            iend,
-            opt.stretch(cur).rep,
-            ll0_cur,
-            min_match,
-            mls,
-        ));
-        let mut matches_cur: Vec<Match> = matches_cur
-            .into_iter()
-            .map(|m| Match {
-                off: m.off,
-                len: m.len,
-            })
-            .collect();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        opt_ldm_process_match_candidate(
-            opt_ldm,
-            &mut matches_cur,
-            (inr - block_start) as u32,
-            (iend - inr) as u32,
-            min_match,
+        let matches_cur = search_matches(
+            &mut ForwardMatchSearchCtx {
+                opt,
+                finder,
+                opt_ldm,
+                data,
+                inr,
+                iend,
+                block_start,
+                min_match,
+                mls,
+            },
+            cur,
         );
         if matches_cur.is_empty() {
             cur += 1;
             continue;
         }
 
-        let longest_ml = matches_cur[matches_cur.len() - 1].len;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        if longest_ml > sufficient_len
-            || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
-            || (ip + cur + longest_ml as usize) >= iend
+        if let Some((stretch, goto_pos)) =
+            maybe_goto_last(&matches_cur, cur, ip, iend, sufficient_len)
         {
-            goto_last_stretch = Some(Stretch {
-                price: 0,
-                off: matches_cur[matches_cur.len() - 1].off,
-                mlen: longest_ml,
-                litlen: 0,
-                rep: [0, 0, 0],
-            });
-            goto_last_pos = (cur + longest_ml as usize) as u32;
+            goto_last_stretch = Some(stretch);
+            goto_last_pos = goto_pos;
             goto_shortest_path = true;
             break;
         }

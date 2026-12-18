@@ -808,10 +808,173 @@ fn find_best(state: &LdState, params: &BucketSearchParams<'_>) -> Option<(LdEntr
 // Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`), noDict path.
 // `src` is the full frame slice; positions are absolute raw coords. Returns the
 // leftover literal distance (bytes from the last generated sequence to `iend`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "scoped cast expectations pushed the function past the pedantic limit"
-)]
+struct CandidateOutcome {
+    anchor: usize,
+    ip: usize,
+    skip_ahead: bool,
+}
+
+struct CandidateBuffers<'a> {
+    splits: &'a mut [usize],
+    candidate_split: &'a mut [usize],
+    candidate_hash: &'a mut [u32],
+    candidate_checksum: &'a mut [u32],
+}
+
+fn record_candidates(
+    src: &[u8],
+    ip: usize,
+    ilimit: usize,
+    min_match_length: usize,
+    h_bits: u32,
+    hash_state: &mut RollingHashState,
+    buffers: &mut CandidateBuffers<'_>,
+) -> (usize, usize) {
+    let mut num_splits = 0usize;
+    let hashed = gear_feed(
+        hash_state,
+        &src[ip..ilimit],
+        buffers.splits,
+        &mut num_splits,
+    );
+    for n in 0..num_splits {
+        let split = ip + buffers.splits[n] - min_match_length;
+        let xxhash = xxh64(&src[split..split + min_match_length], 0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "seq store positions and lengths are window-relative and fit in u32"
+        )]
+        let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+        buffers.candidate_split[n] = split;
+        buffers.candidate_hash[n] = hash;
+        buffers.candidate_checksum[n] = (xxhash >> 32) as u32;
+    }
+    (hashed, num_splits)
+}
+
+struct ProcessContext<'a> {
+    state: &'a mut LdState,
+    store: &'a mut RawSeqStore,
+    params: &'a LdmParams,
+    src: &'a [u8],
+    hash_state: &'a mut RollingHashState,
+    anchor: usize,
+    ip: usize,
+    hashed: usize,
+    base: i64,
+    lowest_index: u32,
+    low_prefix_raw: usize,
+    min_match_length: usize,
+    iend: usize,
+    ents_per_bucket: usize,
+}
+
+fn process_candidate(
+    ctx: &mut ProcessContext<'_>,
+    split: usize,
+    checksum: u32,
+    hash: u32,
+) -> Result<CandidateOutcome, Error> {
+    let state = &mut *ctx.state;
+    let store = &mut *ctx.store;
+    let params = ctx.params;
+    let src = ctx.src;
+    let hash_state = &mut *ctx.hash_state;
+    let anchor = ctx.anchor;
+    let ip = ctx.ip;
+    let hashed = ctx.hashed;
+    let base = ctx.base;
+    let lowest_index = ctx.lowest_index;
+    let low_prefix_raw = ctx.low_prefix_raw;
+    let min_match_length = ctx.min_match_length;
+    let iend = ctx.iend;
+    let ents_per_bucket = ctx.ents_per_bucket;
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
+    )]
+    let new_entry = LdEntry {
+        offset: (split as i64 - base) as u32,
+        checksum,
+    };
+
+    if split < anchor {
+        insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
+        return Ok(CandidateOutcome {
+            anchor,
+            ip,
+            skip_ahead: false,
+        });
+    }
+
+    let Some((best_entry, forward_match_length, backward_match_length)) = find_best(
+        state,
+        &BucketSearchParams {
+            src,
+            split,
+            checksum,
+            hash: hash as usize,
+            anchor,
+            lowest_index,
+            low_prefix_raw,
+            min_match_length,
+            iend,
+            ents_per_bucket,
+        },
+    ) else {
+        insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
+        return Ok(CandidateOutcome {
+            anchor,
+            ip,
+            skip_ahead: false,
+        });
+    };
+
+    let m_length = forward_match_length + backward_match_length;
+    let offset = split - best_entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
+
+    if store.seq.len() >= store.capacity {
+        return Err(Error::DestinationTooSmall);
+    }
+    let lit_length = split - backward_match_length - anchor;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
+    store.seq.push(RawSeq {
+        offset: offset as u32,
+        lit_length: lit_length as u32,
+        match_length: m_length as u32,
+    });
+
+    insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
+
+    let anchor = split + forward_match_length;
+
+    // Repeating/overlapping pattern: skip ahead.
+    if anchor > ip + hashed {
+        gear_reset(hash_state, &src[anchor - min_match_length..anchor]);
+        return Ok(CandidateOutcome {
+            anchor,
+            ip: anchor - hashed,
+            skip_ahead: true,
+        });
+    }
+    Ok(CandidateOutcome {
+        anchor,
+        ip,
+        skip_ahead: false,
+    })
+}
+
 fn generate_sequences_internal(
     state: &mut LdState,
     store: &mut RawSeqStore,
@@ -850,96 +1013,46 @@ fn generate_sequences_internal(
     let mut candidate_checksum = [0u32; LDM_BATCH_SIZE];
 
     while ip < ilimit {
-        let mut num_splits = 0usize;
-        let hashed = gear_feed(
+        let (hashed, num_splits) = record_candidates(
+            src,
+            ip,
+            ilimit,
+            min_match_length,
+            h_bits,
             &mut hash_state,
-            &src[ip..ilimit],
-            &mut splits,
-            &mut num_splits,
+            &mut CandidateBuffers {
+                splits: &mut splits,
+                candidate_split: &mut candidate_split,
+                candidate_hash: &mut candidate_hash,
+                candidate_checksum: &mut candidate_checksum,
+            },
         );
 
         for n in 0..num_splits {
-            let split = ip + splits[n] - min_match_length;
-            let xxhash = xxh64(&src[split..split + min_match_length], 0);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
-            candidate_split[n] = split;
-            candidate_hash[n] = hash;
-            candidate_checksum[n] = (xxhash >> 32) as u32;
-        }
-
-        for n in 0..num_splits {
-            let split = candidate_split[n];
-            let checksum = candidate_checksum[n];
-            let hash = candidate_hash[n];
-            #[expect(
-                clippy::cast_possible_wrap,
-                reason = "window positions are derived from small non-negative usize values; wrap cannot occur"
-            )]
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "window-relative offsets are non-negative by construction (C reference uses the same casts)"
-            )]
-            let new_entry = LdEntry {
-                offset: (split as i64 - base) as u32,
-                checksum,
-            };
-
-            if split < anchor {
-                insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
-                continue;
-            }
-
-            let Some((best_entry, forward_match_length, backward_match_length)) = find_best(
-                state,
-                &BucketSearchParams {
+            let outcome = process_candidate(
+                &mut ProcessContext {
+                    state,
+                    store,
+                    params,
                     src,
-                    split,
-                    checksum,
-                    hash: hash as usize,
+                    hash_state: &mut hash_state,
                     anchor,
+                    ip,
+                    hashed,
+                    base,
                     lowest_index,
                     low_prefix_raw,
                     min_match_length,
                     iend,
                     ents_per_bucket,
                 },
-            ) else {
-                insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
-                continue;
-            };
-            let m_length = forward_match_length + backward_match_length;
-            let offset = split - best_entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
-
-            if store.seq.len() >= store.capacity {
-                return Err(Error::DestinationTooSmall);
-            }
-            let lit_length = split - backward_match_length - anchor;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            store.seq.push(RawSeq {
-                offset: offset as u32,
-                lit_length: lit_length as u32,
-                match_length: m_length as u32,
-            });
-
-            insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
-
-            anchor = split + forward_match_length;
-
-            // Repeating/overlapping pattern: skip ahead.
-            if anchor > ip + hashed {
-                gear_reset(&mut hash_state, &src[anchor - min_match_length..anchor]);
-                ip = anchor - hashed;
+                candidate_split[n],
+                candidate_checksum[n],
+                candidate_hash[n],
+            )?;
+            anchor = outcome.anchor;
+            if outcome.skip_ahead {
+                ip = outcome.ip;
                 break;
             }
         }

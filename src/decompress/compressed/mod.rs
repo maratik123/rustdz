@@ -166,7 +166,11 @@ pub fn decode_compressed_literals(
     } else {
         decode_stream_4(&decoder, stream, regenerated_size as usize)?
     };
-    Ok(CompressedBlock { literals, rest: &src[compressed_size..], weights })
+    Ok(CompressedBlock {
+        literals,
+        rest: &src[compressed_size..],
+        weights,
+    })
 }
 
 /// Decodes Treeless Huffman-coded literals using the Huffman tree from the

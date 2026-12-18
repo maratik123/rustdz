@@ -4,8 +4,7 @@ use crate::cancel::CancelFlag;
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::compressed::{
     CompressedBlock, LiteralBlockKind, decode_compressed_literals, decode_raw_literals,
-    decode_rle_literals,
-    decode_treeless_literals, parse_literals_header, parse_sequences_header,
+    decode_rle_literals, decode_treeless_literals, parse_literals_header, parse_sequences_header,
 };
 use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
@@ -199,7 +198,11 @@ fn decode_compressed_block<'a>(
         LiteralBlockKind::Compressed => {
             decode_compressed_literals(lit_rest, regenerated, compressed, size_format).map(
                 |block| {
-                    let CompressedBlock { literals, rest, weights } = block;
+                    let CompressedBlock {
+                        literals,
+                        rest,
+                        weights,
+                    } = block;
                     *prev_weights = Some(weights);
                     (literals, rest)
                 },

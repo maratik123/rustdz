@@ -1248,7 +1248,7 @@ impl TrainingStats {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only in tests"))]
+    #[cfg(test)]
     fn total_count(&self) -> u64 {
         self.count_lit.iter().map(|&c| u64::from(c)).sum::<u64>()
             + self
@@ -1258,12 +1258,12 @@ impl TrainingStats {
                 .sum::<u64>()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only in tests"))]
+    #[cfg(test)]
     fn match_length_total(&self) -> u64 {
         self.match_length_count.iter().map(|&c| u64::from(c)).sum()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only in tests"))]
+    #[cfg(test)]
     fn lit_length_total(&self) -> u64 {
         self.lit_length_count.iter().map(|&c| u64::from(c)).sum()
     }

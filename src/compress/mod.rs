@@ -10,10 +10,6 @@ pub(crate) mod fse;
 pub(crate) mod hash_table;
 mod histogram;
 pub(crate) mod huffman;
-#[expect(
-    dead_code,
-    reason = "gear hash infrastructure is scaffold; no enablement until 5.6.1.3 — see docs/5.6.1.1-gear-hash.md"
-)]
 pub(crate) mod ldm;
 pub(crate) mod match_common;
 pub(crate) mod match_finding;

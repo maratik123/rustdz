@@ -284,7 +284,6 @@ pub(crate) const GEAR_TAB: [u64; 256] = [
 
 #[derive(Clone)]
 pub(crate) struct LdmParams {
-    pub(crate) enable_ldm: bool,
     pub(crate) hash_log: u32,
     pub(crate) bucket_size_log: u32,
     pub(crate) min_match_length: u32,
@@ -319,7 +318,6 @@ pub(crate) struct LdState {
     pub(crate) loaded_dict_end: u32,
     pub(crate) hash_table: Vec<LdEntry>,
     pub(crate) bucket_offsets: Vec<u8>,
-    pub(crate) split_indices: [usize; LDM_BATCH_SIZE],
 }
 
 pub(crate) fn gear_init(params: &LdmParams) -> RollingHashState {
@@ -386,53 +384,6 @@ fn insert_entry(state: &mut LdState, hash: usize, entry: LdEntry, bucket_size_lo
     )]
     {
         state.bucket_offsets[hash] = ((offset + 1) & ((1usize << bucket_size_log) - 1)) as u8;
-    }
-}
-
-pub(crate) fn fill_hash_table(
-    state: &mut LdState,
-    data: &[u8],
-    ip: usize,
-    iend: usize,
-    params: &LdmParams,
-) {
-    let min_match_length = params.min_match_length as usize;
-    let h_bits = params.hash_log - params.bucket_size_log;
-    let istart = ip;
-    let mut hash_state = gear_init(params);
-
-    let mut ip = ip;
-    while ip < iend {
-        let mut num_splits = 0usize;
-        let hashed = gear_feed(
-            &mut hash_state,
-            &data[ip..iend],
-            &mut state.split_indices,
-            &mut num_splits,
-        );
-
-        for n in 0..num_splits {
-            if ip + state.split_indices[n] >= istart + min_match_length {
-                let split = ip + state.split_indices[n] - min_match_length;
-                let xxhash = xxh64(&data[split..split + min_match_length], 0);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "h_bits <= 32, so the masked value fits in u32"
-                )]
-                let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
-                let entry = LdEntry {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "offset is window-relative and fits in u32"
-                    )]
-                    offset: (split as i64 - state.base) as u32,
-                    checksum: (xxhash >> 32) as u32,
-                };
-                insert_entry(state, hash as usize, entry, params.bucket_size_log);
-            }
-        }
-
-        ip += hashed;
     }
 }
 
@@ -623,7 +574,6 @@ impl LdmParams {
         let bucket_size_log =
             hash_log.min(c_params.strategy.clamp(Strategy::Lazy, Strategy::BtUltra) as u32 + 1);
         Self {
-            enable_ldm: resolve_enable_ldm(c_params.strategy, c_params.window_log),
             hash_log,
             bucket_size_log,
             min_match_length,
@@ -689,7 +639,6 @@ pub(crate) fn generate_sequences(
 }
 
 const HASH_READ_SIZE: usize = 8;
-const K_MAX_CHUNK_SIZE: usize = 1usize << 20;
 
 // Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
 // default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
@@ -977,7 +926,6 @@ impl LdState {
                 1usize << params.hash_log
             ],
             bucket_offsets: vec![0u8; 1usize << (params.hash_log - params.bucket_size_log)],
-            split_indices: [0usize; LDM_BATCH_SIZE],
         }
     }
 }
@@ -988,7 +936,6 @@ mod tests {
 
     fn test_params(rate: u32) -> LdmParams {
         LdmParams {
-            enable_ldm: true,
             hash_log: 6,
             bucket_size_log: 2,
             min_match_length: 64,
@@ -1072,60 +1019,6 @@ mod tests {
             hash = (hash << 1).wrapping_add(GEAR_TAB[data[i] as usize]);
         }
         assert_eq!(state.rolling, hash);
-    }
-
-    #[test]
-    fn fill_hash_table_inserts_valid_entry() {
-        let data: Vec<u8> = (0..=255).collect();
-        let params = test_params(7);
-        let mut state = LdState {
-            base: -2,
-            dict_base_raw: -2,
-            dict_limit: 2,
-            low_limit: 2,
-            loaded_dict_end: 0,
-            hash_table: vec![
-                LdEntry {
-                    offset: 0,
-                    checksum: 0
-                };
-                usize::try_from(1u32 << params.hash_log).unwrap()
-            ],
-            bucket_offsets: vec![
-                0u8;
-                usize::try_from(1u32 << (params.hash_log - params.bucket_size_log))
-                    .unwrap()
-            ],
-            split_indices: [0; LDM_BATCH_SIZE],
-        };
-        fill_hash_table(&mut state, &data, 0, 256, &params);
-        // Only the split at 179 survives (splits[n] >= min_match_length = 64).
-        assert_eq!(state.hash_table.len(), 64);
-        assert_eq!(state.bucket_offsets.len(), 16);
-        let mut inserted = 0usize;
-        for (i, entry) in state.hash_table.iter().enumerate() {
-            if entry.offset != 0 {
-                inserted += 1;
-                let split = entry.offset as usize - 2;
-                let xxhash = xxh64(&data[split..split + 64], 0);
-                assert_eq!(entry.checksum, (xxhash >> 32) as u32);
-                let hash = usize::try_from(
-                    xxhash & ((1u64 << (params.hash_log - params.bucket_size_log)) - 1),
-                )
-                .unwrap();
-                assert_eq!(
-                    i,
-                    hash << params.bucket_size_log,
-                    "entry inserted into bucket {hash}"
-                );
-            }
-        }
-        assert_eq!(inserted, 1);
-        // bucket offsets were incremented exactly once.
-        let total: u8 = state.bucket_offsets.iter().sum();
-        assert_eq!(total, 1);
-        let actual_hash = (xxh64(&data[115..179], 0) & ((1u64 << 4) - 1)) as usize;
-        assert_eq!(state.bucket_offsets[actual_hash], 1);
     }
 
     // ---- optLdm helpers (5.6.1.2) ----
@@ -1354,7 +1247,6 @@ mod enablement_tests {
         assert_eq!(p.min_match_length, 32);
         assert_eq!(p.hash_log, 27);
         assert_eq!(p.bucket_size_log, 8);
-        assert!(p.enable_ldm);
 
         // strategy btultra (8): hashRateLog = 7 - 8/3 = 5; minMatchLength = 32
         let c = params_for(Strategy::BtUltra, 27);
@@ -1363,7 +1255,6 @@ mod enablement_tests {
         assert_eq!(p.min_match_length, 32);
         assert_eq!(p.hash_log, 22);
         assert_eq!(p.bucket_size_log, 8);
-        assert!(p.enable_ldm);
 
         // strategy btopt (7): hashRateLog = 7 - 7/3 = 5; minMatchLength = 64
         let c = params_for(Strategy::BtOpt, 27);
@@ -1372,20 +1263,11 @@ mod enablement_tests {
         assert_eq!(p.min_match_length, 64);
         assert_eq!(p.hash_log, 22);
         assert_eq!(p.bucket_size_log, 7);
-        assert!(p.enable_ldm);
 
         // window_log <= hash_rate_log: hashLog falls back to ZSTD_HASHLOG_MIN
         let c = params_for(Strategy::BtOpt, 4);
         let p = LdmParams::new(&c);
         assert_eq!(p.hash_log, 6);
-        // disabled: window_log < 27
-        assert!(!p.enable_ldm);
-    }
-
-    #[test]
-    fn ldm_params_enable_reflects_resolved_condition() {
-        assert!(LdmParams::new(&params_for(Strategy::BtUltra2, 27)).enable_ldm);
-        assert!(!LdmParams::new(&params_for(Strategy::BtUltra2, 26)).enable_ldm);
     }
 
     #[cfg_attr(miri, ignore = "slow under miri")]
@@ -1456,7 +1338,6 @@ mod ldm_c_behavior_tests {
 
     fn params_for(rate: u32) -> LdmParams {
         LdmParams {
-            enable_ldm: true,
             hash_log: 6,
             bucket_size_log: 2,
             min_match_length: 64,

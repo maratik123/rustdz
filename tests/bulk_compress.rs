@@ -15,11 +15,28 @@ fn compress_roundtrip() {
 #[test]
 fn compress_to_buffer_roundtrip() {
     let data = b"buffered round trip";
-    let capacity = rustdz::compress_bound(data.len());
+    let capacity = rustdz::compress_bound(data.len()).unwrap();
     let mut dest = vec![0u8; capacity];
     let n = compress_to_buffer(data, &mut dest, 3).unwrap();
     let frame = &dest[..n];
     assert_eq!(decompress(frame, data.len()).unwrap(), data);
+}
+
+#[test]
+fn compress_to_buffer_empty_input() {
+    let mut dest = vec![0u8; rustdz::compress_bound(0).unwrap()];
+    let n = compress_to_buffer(&[], &mut dest, 3).unwrap();
+    assert!(n > 0 && n <= dest.len());
+    assert_eq!(decompress(&dest[..n], 0).unwrap(), []);
+}
+
+#[test]
+fn compressor_compress_to_buffer_empty_input() {
+    let mut c = Compressor::new(3).unwrap();
+    let mut dest = vec![0u8; rustdz::compress_bound(0).unwrap()];
+    let n = c.compress_to_buffer(&[], &mut dest).unwrap();
+    assert!(n > 0 && n <= dest.len());
+    assert_eq!(decompress(&dest[..n], 0).unwrap(), []);
 }
 
 #[test]
@@ -59,7 +76,7 @@ fn compressor_roundtrip() {
 fn compressor_compress_to_buffer_roundtrip() {
     let data = b"buffered compressor round trip";
     let mut c = Compressor::new(3).unwrap();
-    let mut dest = vec![0u8; rustdz::compress_bound(data.len())];
+    let mut dest = vec![0u8; rustdz::compress_bound(data.len()).unwrap()];
     let n = c.compress_to_buffer(data, &mut dest).unwrap();
     assert_eq!(decompress(&dest[..n], data.len()).unwrap(), data);
 }
@@ -215,7 +232,7 @@ fn compress_bound_covers_actual_output() {
         data.push((i % 251) as u8);
     }
     let frame = compress(&data, 3).unwrap();
-    assert!(frame.len() <= rustdz::compress_bound(data.len()));
+    assert!(frame.len() <= rustdz::compress_bound(data.len()).unwrap());
 }
 
 #[test]
@@ -227,7 +244,7 @@ fn single_byte_roundtrip() {
 
 #[test]
 fn empty_input_via_compress_to_buffer() {
-    let mut dest = vec![0u8; rustdz::compress_bound(0)];
+    let mut dest = vec![0u8; rustdz::compress_bound(0).unwrap()];
     let n = compress_to_buffer(&[], &mut dest, 3).unwrap();
     assert_eq!(decompress(&dest[..n], 0).unwrap(), []);
 }

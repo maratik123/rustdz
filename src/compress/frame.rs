@@ -56,6 +56,25 @@ impl Default for Fingerprint {
     }
 }
 
+/// Verified view of a block passed through the pre-split path: the constructor
+/// checks `size >= CHUNKSIZE` and `size <= data.len()` once, so the split-path
+/// hot code relies on the invariant with no runtime checks — no bounds panics
+/// are possible inside it.
+#[derive(Debug)]
+struct BlockRef<'a> {
+    data: &'a [u8],
+    size: usize,
+}
+
+impl<'a> BlockRef<'a> {
+    const fn new(data: &'a [u8], size: usize) -> Result<Self, Error> {
+        if size < CHUNKSIZE || size > data.len() {
+            return Err(Error::InvalidArgument("block reference undersized"));
+        }
+        Ok(Self { data, size })
+    }
+}
+
 fn hash2(p: &[u8], hash_log: u32) -> u32 {
     if hash_log == 8 {
         return u32::from(p[0]);
@@ -65,6 +84,8 @@ fn hash2(p: &[u8], hash_log: u32) -> u32 {
 }
 
 /// C reference: `recordFingerprint_generic`.
+///
+/// Requires `src.len() >= HASHLENGTH`; guaranteed by the [`BlockRef`] invariant.
 fn record_fingerprint(src: &[u8], sampling_rate: usize, hash_log: u32) -> Fingerprint {
     let mut fp = Fingerprint::default();
     let limit = src.len() - HASHLENGTH + 1;
@@ -116,7 +137,9 @@ fn merge_events(acc: &mut Fingerprint, new_fp: &Fingerprint) {
 }
 
 /// C reference: `ZSTD_splitBlock_fromBorders` (level 0).
-fn split_block_from_borders(block_start: &[u8], block_size: usize) -> usize {
+fn split_block_from_borders(block: &BlockRef<'_>) -> usize {
+    let block_size = block.size;
+    let block_start = &block.data[..block_size];
     let past = add_events(&block_start[..SEGMENT_SIZE]);
     let new = add_events(&block_start[block_size - SEGMENT_SIZE..block_size]);
     if !compare_fingerprints(&past, &new, 0, 8) {
@@ -138,7 +161,9 @@ fn split_block_from_borders(block_start: &[u8], block_size: usize) -> usize {
 }
 
 /// C reference: `ZSTD_splitBlock_byChunks` (levels 1..=3).
-fn split_block_by_chunks(block_start: &[u8], block_size: usize, level: usize) -> usize {
+fn split_block_by_chunks(block: &BlockRef<'_>, level: usize) -> usize {
+    let block_start = &block.data[..block.size];
+    let block_size = block.size;
     let (rate, hash_log) = match level {
         0 => (43usize, 8u32),
         1 => (11usize, 9u32),
@@ -161,11 +186,11 @@ fn split_block_by_chunks(block_start: &[u8], block_size: usize, level: usize) ->
 }
 
 /// C reference: `ZSTD_splitBlock` (levels 0..=4; level 0 = fromBorders).
-fn split_block(block_start: &[u8], block_size: usize, level: usize) -> usize {
+fn split_block(block: &BlockRef<'_>, level: usize) -> usize {
     if level == 0 {
-        split_block_from_borders(block_start, block_size)
+        split_block_from_borders(block)
     } else {
-        split_block_by_chunks(block_start, block_size, level - 1)
+        split_block_by_chunks(block, level - 1)
     }
 }
 
@@ -182,16 +207,17 @@ pub(crate) fn optimal_block_size(
     block_size_max: usize,
     strategy: Strategy,
     savings: isize,
-) -> usize {
+) -> Result<usize, Error> {
     let src_size = src.len();
     if src_size < MAX_FULL_BLOCK || block_size_max < MAX_FULL_BLOCK {
-        return src_size.min(block_size_max);
+        return Ok(src_size.min(block_size_max));
     }
     if savings < MIN_SAVINGS_FOR_SPLIT {
-        return MAX_FULL_BLOCK;
+        return Ok(MAX_FULL_BLOCK);
     }
     let split_level = SPLIT_LEVELS[strategy as usize];
-    split_block(&src[..MAX_FULL_BLOCK], MAX_FULL_BLOCK, split_level as usize)
+    let block = BlockRef::new(&src[..MAX_FULL_BLOCK], MAX_FULL_BLOCK)?;
+    Ok(split_block(&block, split_level as usize))
 }
 
 /// Encodes `data` as a zstd frame.
@@ -372,7 +398,7 @@ fn encode_blocks(work: &mut BlockWork<'_>) -> Result<Vec<Vec<u8>>, Error> {
                 block_size_max,
                 params.strategy,
                 savings,
-            );
+            )?;
             let block_size = target
                 .map_or(optimal, |t| optimal.min(t))
                 .min(remaining_in_sub);
@@ -574,7 +600,7 @@ pub(crate) fn encode_frame_with_settings(
         job_last: true,
         job_first: true,
     })?;
-    let mut out = vec![0u8; crate::compress_bound(data.len())];
+    let mut out = vec![0u8; crate::compress_bound(data.len())?];
     let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
     out.truncate(n);
     Ok(out)
@@ -1003,13 +1029,29 @@ mod tests {
     }
 
     #[test]
+    fn block_ref_new_rejects_undersized() {
+        let data = vec![0u8; SEGMENT_SIZE];
+        let r = BlockRef::new(&data, SEGMENT_SIZE - 1);
+        assert_matches!(r, Err(Error::InvalidArgument(_)));
+        let data = vec![0u8; CHUNKSIZE - 1];
+        let r = BlockRef::new(&data, CHUNKSIZE);
+        assert_matches!(r, Err(Error::InvalidArgument(_)));
+        let data = vec![0u8; CHUNKSIZE];
+        let r = BlockRef::new(&data, CHUNKSIZE);
+        assert!(r.is_ok());
+    }
+
+    #[test]
     fn optimal_block_size_min_when_small() {
         let data = vec![0xABu8; 5_000];
         assert_eq!(
-            optimal_block_size(&data, 131_072, Strategy::Greedy, 0),
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 0).unwrap(),
             5_000
         );
-        assert_eq!(optimal_block_size(&data, 4_096, Strategy::Greedy, 0), 4_096);
+        assert_eq!(
+            optimal_block_size(&data, 4_096, Strategy::Greedy, 0).unwrap(),
+            4_096
+        );
     }
 
     #[cfg_attr(miri, ignore = "slow under miri")]
@@ -1017,11 +1059,11 @@ mod tests {
     fn optimal_block_size_full_when_savings_low() {
         let data = vec![0xABu8; 300_000];
         assert_eq!(
-            optimal_block_size(&data, 131_072, Strategy::Greedy, 0),
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 0).unwrap(),
             131_072
         );
         assert_eq!(
-            optimal_block_size(&data, 131_072, Strategy::Greedy, 2),
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 2).unwrap(),
             131_072
         );
     }
@@ -1057,7 +1099,7 @@ mod tests {
         for b in &mut data[65_536..] {
             *b = 0xCDu8;
         }
-        let size = optimal_block_size(&data, 131_072, Strategy::Greedy, 100);
+        let size = optimal_block_size(&data, 131_072, Strategy::Greedy, 100).unwrap();
         assert!(size <= 131_072);
     }
 

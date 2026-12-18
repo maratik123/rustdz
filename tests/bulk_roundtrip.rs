@@ -120,7 +120,7 @@ fn roundtrip_via_compressor_and_decompressor() {
 #[test]
 fn roundtrip_via_buffered_paths() {
     let data = random_data(0x9999, 20_000);
-    let mut dest = vec![0u8; rustdz::compress_bound(data.len())];
+    let mut dest = vec![0u8; rustdz::compress_bound(data.len()).unwrap()];
     let n = compress_to_buffer(&data, &mut dest, 3).unwrap();
     let mut out = vec![0u8; data.len()];
     let m = decompress_to_buffer(&dest[..n], &mut out).unwrap();
@@ -158,5 +158,5 @@ fn set_compression_level_switch_roundtrip() {
 fn compressed_output_is_not_larger_than_bound() {
     let random = random_data(0x55, 500_000);
     let frame = compress(&random, 3).unwrap();
-    assert!(frame.len() <= rustdz::compress_bound(random.len()));
+    assert!(frame.len() <= rustdz::compress_bound(random.len()).unwrap());
 }

@@ -27,7 +27,7 @@ fn empty_input_roundtrip_via_compressor_and_decompressor() {
 
 #[test]
 fn empty_input_roundtrip_via_buffered_paths() {
-    let mut dest = vec![0u8; rustdz::compress_bound(0)];
+    let mut dest = vec![0u8; rustdz::compress_bound(0).unwrap()];
     let n = rustdz::bulk::compress_to_buffer(&[], &mut dest, 3).unwrap();
     let mut out = vec![0u8; 1];
     let m = rustdz::bulk::decompress_to_buffer(&dest[..n], &mut out).unwrap();

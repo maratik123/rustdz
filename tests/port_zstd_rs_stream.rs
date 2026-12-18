@@ -655,6 +655,46 @@ fn stream_compress_from_missing_file_fails() {
     assert!(rustdz::compress_file_into("definitely/does-not-exist.zst", &mut frame, 3).is_err());
 }
 
+#[test]
+fn stream_compress_sized_empty_input_roundtrips() {
+    let frame = rustdz::compress_sized(&[][..], 3, 0u64).unwrap();
+    assert_eq!(rustdz::decompressed_size(&frame), Some(0));
+    assert_eq!(decode_all(&frame), []);
+
+    let mut frame_into = Vec::new();
+    rustdz::compress_sized_into(&[][..], &mut frame_into, 3, 0u64).unwrap();
+    assert_eq!(frame_into, frame);
+}
+
+#[test]
+fn stream_copy_encode_empty_input_roundtrips() {
+    let mut out = Vec::new();
+    rustdz::copy_encode(&[][..], &mut out, 3).unwrap();
+    assert_eq!(decode_all(&out), []);
+}
+
+#[test]
+fn stream_compress_file_empty_input_roundtrips() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&[]).unwrap();
+
+    let frame = rustdz::compress_file(file.path(), 3).unwrap();
+    assert_eq!(rustdz::decompressed_size(&frame), Some(0));
+    assert_eq!(decode_all(&frame), []);
+
+    let mut frame_into = Vec::new();
+    rustdz::compress_file_into(file.path(), &mut frame_into, 3).unwrap();
+    assert_eq!(frame_into, frame);
+}
+
+#[test]
+fn stream_compress_sized_wrong_size_errors() {
+    // The declared size must match the actual source size.
+    let data = repeat_text(1_000);
+    assert!(rustdz::compress_sized(&data[..], 3, data.len() as u64 + 1).is_err());
+    assert!(rustdz::compress_sized(&data[..], 3, data.len() as u64 - 1).is_err());
+}
+
 #[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn stream_copy_encode_and_copy_decode_roundtrip() {

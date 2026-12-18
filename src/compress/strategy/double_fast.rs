@@ -770,7 +770,8 @@ mod tests {
         let mut base = 0usize;
         while base < n {
             let rest = &data[base..];
-            let block_size = optimal_block_size(rest, block_size_max, params.strategy, savings);
+            let block_size =
+                optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
@@ -856,7 +857,8 @@ mod tests {
         let mut raw_fallback_repcodes: Vec<(usize, usize, usize)> = Vec::new();
         while base < n {
             let rest = &data[base..];
-            let block_size = optimal_block_size(rest, block_size_max, params.strategy, savings);
+            let block_size =
+                optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
@@ -939,7 +941,8 @@ mod tests {
         let mut base = 0usize;
         while base < n {
             let rest = &data[base..];
-            let block_size = optimal_block_size(rest, block_size_max, params.strategy, savings);
+            let block_size =
+                optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
             let (literals, sequences) = super::double_fast_sequences(
                 &data,

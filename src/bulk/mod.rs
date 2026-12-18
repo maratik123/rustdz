@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn compress_to_buffer_into_vec_destination() {
         let data = b"hello world, this is a longer buffer for testing writes";
-        let mut dest = vec![0u8; crate::compress_bound(data.len())];
+        let mut dest = vec![0u8; crate::compress_bound(data.len()).unwrap()];
         let n = compress_to_buffer(data, &mut dest, 3).unwrap();
         assert!(n > 0 && n <= dest.len());
 
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn compress_to_buffer_into_custom_bounded_destination() {
         let data = b"hello world, this is a longer buffer for testing writes";
-        let bound = crate::compress_bound(data.len());
+        let bound = crate::compress_bound(data.len()).unwrap();
         let mut writer = BoundedWriter::new(bound);
         let n = compress_to_buffer(data, &mut writer, 3).unwrap();
         assert_eq!(n, writer.data.len());
@@ -126,7 +126,7 @@ mod tests {
     fn compressor_compress_to_buffer_into_vec_destination() {
         let data = b"hello world, this is a longer buffer for testing writes";
         let mut c = Compressor::new(3).unwrap();
-        let mut dest = vec![0u8; crate::compress_bound(data.len())];
+        let mut dest = vec![0u8; crate::compress_bound(data.len()).unwrap()];
         let n = c.compress_to_buffer(data, &mut dest).unwrap();
         assert!(n > 0 && n <= dest.len());
     }

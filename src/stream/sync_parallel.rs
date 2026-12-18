@@ -51,15 +51,19 @@ pub(crate) struct OwnedFrameInput {
 /// Builds `FrameSettings<'static>` for a chunk: the dictionary is cloned into
 /// an owned `DictState` so the dispatched closure can be `'static`.
 pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'static> {
-    let (bytes, dict_id) = input.dictionary_bytes.clone().unwrap_or_default();
+    // Presence of `dictionary_bytes` means "a raw dictionary is present",
+    // even when it is empty; absence is `None`.
+    let (dict_id, dictionary) = match input.dictionary_bytes.as_ref() {
+        None => (None, None),
+        Some((bytes, dict_id)) => (
+            *dict_id,
+            Some(DictState::Raw(std::borrow::Cow::Owned(bytes.clone()))),
+        ),
+    };
     let mut settings = frame_settings(
         input.magicbytes,
         content_size_for(input.include_contentsize, input.pledged, input.len),
-        if bytes.is_empty() {
-            None
-        } else {
-            Some(DictState::Raw(std::borrow::Cow::Owned(bytes)))
-        },
+        dictionary,
         input.include_dictid,
         input.enable_ldm,
         input.target_cblock_size,
@@ -196,6 +200,42 @@ mod tests {
             Some((vec![9u8], None))
         );
         assert_eq!(dict_bytes_and_id(None), None);
+    }
+
+    #[test]
+    fn frame_settings_owned_keeps_empty_raw_dictionary() {
+        let input = OwnedFrameInput {
+            magicbytes: true,
+            include_contentsize: true,
+            pledged: None,
+            len: 1,
+            dictionary_bytes: Some((Vec::new(), None)),
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+        };
+        let settings = frame_settings_owned(&input);
+        assert!(
+            matches!(settings.dictionary, Some(DictState::Raw(std::borrow::Cow::Owned(ref v))) if v.is_empty())
+        );
+    }
+
+    #[test]
+    fn frame_settings_owned_maps_absent_dictionary_to_none() {
+        let input = OwnedFrameInput {
+            magicbytes: true,
+            include_contentsize: true,
+            pledged: None,
+            len: 1,
+            dictionary_bytes: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+        };
+        let settings = frame_settings_owned(&input);
+        assert!(settings.dictionary.is_none());
     }
 
     #[test]

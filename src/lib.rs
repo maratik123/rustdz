@@ -79,23 +79,30 @@ pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
 /// How large a buffer a compressed block might need, at worst.
 ///
 /// Mirrors C `ZSTD_compressBound()`. If `size >= ZSTD_MAX_INPUT_SIZE` the
-/// bound can not be computed and the error code (`ZSTD_error_srcSize_wrong`,
-/// 72) is returned, as C does.
-#[must_use]
-pub const fn compress_bound(size: usize) -> usize {
+/// bound can not be computed; returns [`Error::InvalidArgument`] instead of
+/// C's `ZSTD_error_srcSize_wrong` error code.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidArgument`] when `size >= ZSTD_MAX_INPUT_SIZE`.
+#[must_use = "compress_bound is fallible; use the returned value"]
+pub const fn compress_bound(size: usize) -> Result<usize, Error> {
     #[cfg(target_pointer_width = "64")]
     const ZSTD_MAX_INPUT_SIZE: usize = 0xFF00_FF00_FF00_FF00;
     #[cfg(target_pointer_width = "32")]
     const ZSTD_MAX_INPUT_SIZE: usize = 0xFF00_FF00;
     if size >= ZSTD_MAX_INPUT_SIZE {
-        return usize::MAX.wrapping_sub(71);
+        return Err(Error::InvalidArgument(
+            "input size exceeds ZSTD_MAX_INPUT_SIZE",
+        ));
     }
-    size + (size >> 8)
+    Ok(size
+        + (size >> 8)
         + if size < (128 << 10) {
             ((128 << 10) - size) >> 11
         } else {
             0
-        }
+        })
 }
 
 #[cfg(test)]
@@ -104,6 +111,7 @@ mod test_util;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn level_range_bounds() {
@@ -113,15 +121,15 @@ mod tests {
 
     #[test]
     fn compress_bound_known_sizes() {
-        assert_eq!(compress_bound(0), 64);
-        assert_eq!(compress_bound(100), 163);
-        assert_eq!(compress_bound(128 << 10), 131_072 + 512);
-        assert_eq!(compress_bound(1 << 20), (1 << 20) + 4096);
+        assert_eq!(compress_bound(0).unwrap(), 64);
+        assert_eq!(compress_bound(100).unwrap(), 163);
+        assert_eq!(compress_bound(128 << 10).unwrap(), 131_072 + 512);
+        assert_eq!(compress_bound(1 << 20).unwrap(), (1 << 20) + 4096);
     }
 
     #[test]
     fn compress_bound_over_max_input_size_errors() {
         let r = compress_bound(usize::MAX);
-        assert_eq!(r, usize::MAX - 71);
+        assert_matches!(r, Err(Error::InvalidArgument(_)));
     }
 }

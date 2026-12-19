@@ -1,17 +1,17 @@
 # 8. Refactoring and cleanup
 
-Статус: in progress (task 8.1)
+Статус: done
 
 ## Цель
 Инвентаризованный аудит (см. отчёт по Phase 8.1): устранить дублирование и
 структурные проблемы в кодовой базе rustdz без изменения публичного API
 (кроме явно отмеченных — RayonExecutor/cancel-semantics) и без изменения
-поведения. Фазы 8.2–8.N (про дальнейшие рефакторинги и оптимизации) не создаются
-здесь — только 8.1.
+поведения. Фазы 8.2–8.N зарезервированы для дальнейших рефакторингов и оптимизаций;
+здесь создаётся только 8.1.
 
 ## Задачи
 
-- [ ] 8.1 — Локальный рефакторинг high-value-рисков (этот документ)
+- [x] 8.1 — Локальный рефакторинг high-value-рисков (этот документ)
   - [x] 8.1.1 — RayonExecutor: исправить execute (rayon::spawn(job).wait())
   - [x] 8.1.2 — RingBuffer::Drop: wake parked threads + cancel checks в циклах wait/poll
   - [x] 8.1.3 — Один frame-walk helper в decompress/frame.rs (4 потребителя)
@@ -23,7 +23,7 @@
   - [x] 8.1.9 — train_from_iter для dict.rs (from_continuous/from_samples/from_sample_iterator/from_files)
   - [x] 8.1.10 — Распад крупных функций на именованные этапы (decode_sequences, parse_ncount_body, build_content, huf_compress, encode_sequences_body)
   - [x] 8.1.11 — Консолидация тестовых фикстур в test_util.rs
-  - [ ] 8.1.12 — Финальная проверка: ./checks.sh + закрытие 8.1
+  - [x] 8.1.12 — Финальная проверка: ./checks.sh + закрытие 8.1
   - [x] 8.1.13 — Распад encode_frame_core на resolve_header/build_shared/run
   - [x] 8.1.14 — Fingerprint/split_block/merge_events → compress/split_plan.rs
   - [x] 8.1.15 — literals_slice O(n²) → предвычисленный prefix array

@@ -11,29 +11,31 @@
 //! The following modules are part of the crate's adopted public API (they are
 //! `pub` on purpose and will not be hidden):
 //!
-//! * `bulk` — one-shot decompression (`bulk::decompress`, `bulk::Decompressor`).
-//! * `compress` — provisional frame-assembly scaffold ([`encode_frame`](compress::encode_frame)); Phase 3.2/3.3 will add the supported bulk/stream compression entry points.
+//! * `bulk` — one-shot compression and decompression ([`bulk::compress`],
+//!   [`bulk::decompress`], `bulk::Compressor`, `bulk::Decompressor`).
+//! * `compress` — frame-assembly internals, exposed for API parity; the
+//!   supported entry points are the bulk/stream API above.
 //! * `decompress` — frame decoding internals exposed for API parity; the
 //!   high-level [`bulk`] entry points are the supported path.
 //! * `dict` — dictionary API ([`EncoderDictionary`](dict::EncoderDictionary), [`DecoderDictionary`](dict::DecoderDictionary), and the `from_*` training functions). `as_cdict`/`as_ddict`/`from_cdict` are implemented as the `CDict`/`DDict` bridge.
 //! * `error` — the public error type.
 //! * `format` — Zstandard format parsing/writing (magic, header, content size,
 //!   checksum); exposed as an adopted public API for API parity.
-//! * `parameters` — parameter types for the stream `Encoder`/`Decoder` (`CParameter`/`DParameter`).
-//! * `stream` — streaming decoder (`stream::read::Decoder`); writer-side
-//!   scaffolds are Phase 3.
+//! * `parallel` — block executor abstraction (feature-gated behind `parallel`)
+//!   ([`BlockExecutor`](parallel::BlockExecutor), `SequentialExecutor`,
+//!   `RayonExecutor`).
+//! * `parameters` — parameter types for the stream `Encoder`/`Decoder`
+//!   (`CParameter`/`DParameter`).
+//! * `stream` — streaming encoder/decoder (`stream::Encoder`, `stream::Decoder`).
 //!
 //! # Window-size cap (RFC 9659)
 //!
 //! RFC 9659 §4 requires HTTP "zstd" content coders to support a `Window_Size` up
 //! to and including 8 MB and forbids encoders from generating frames requiring
 //! a larger window. rustdz does not enforce this cap by default (readers accept
-//! larger windows; enforcement is a Phase 5 concern), but callers implementing
-//! an HTTP zstd content coding SHOULD enforce the 8 MB ceiling.
+//! larger windows; enforcement is the responsibility of consumers), so HTTP
+//! consumers SHOULD enforce the 8 MB ceiling.
 //!
-//! # Scaffolds
-//!
-//! [`compress`] is a documented scaffold — not implemented yet (Phase 3.2/3.3).
 
 #![deny(missing_docs)]
 

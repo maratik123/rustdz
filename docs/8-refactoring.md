@@ -31,7 +31,7 @@
   - [x] 8.1.17 — Явный маппинг io::Error для InvalidHeaderConversion/ContentSizeOutOfRange
   - [x] 8.1.18 — Мелкие чистки (mt.rs constants + largest_count)
   - [x] 8.1.19 — Clippy warnings в тестах
-  - [ ] 8.1.20 — lib.rs устаревшая doc
+  - [x] 8.1.20 — lib.rs устаревшая doc
   - [ ] 8.1.21 — magic constants → consts.rs
 
 ## Цепочка запуска субагентов

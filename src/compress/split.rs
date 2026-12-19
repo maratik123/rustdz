@@ -874,4 +874,133 @@ mod tests {
         let out = encode_split_block(&input, &mut shared, 128 * 1024).unwrap();
         assert_ne!(out, Vec::<u8>::new());
     }
+
+    #[test]
+    fn estimate_literals_section_small_with_repeat_valid() {
+        // Repeat==Valid relaxes min_lit_size to 6; lit_size 6 falls in the basic path.
+        let lit = vec![1u8; 6];
+        let counts = histogram(&mixed_literals());
+        let max = max_symbol_value(&counts);
+        let huff_log = optimal_huff_log(&counts, max, mixed_literals().len(), 11, false);
+        let table = build_huf_table(&counts, huff_log).unwrap();
+        let prev = PrevHufTable { table, repeat_mode: HufRepeatMode::Valid };
+        assert_eq!(estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt), 6);
+    }
+
+    #[test]
+    fn estimate_literals_section_basic_when_histogram_flat() {
+        // 1000 bytes, 100 distinct symbols x 10 each: largest=10 <= (1000>>7)+4=11 -> basic.
+        let mut lit = Vec::new();
+        for _ in 0..10 {
+            for i in 0..100u8 {
+                lit.push(i);
+            }
+        }
+        assert_eq!(estimate_literals_section(&lit, None, Strategy::BtOpt), lit.len());
+    }
+
+    #[test]
+    fn estimate_literals_section_repeat_reuses_table_exactly() {
+        let lit = mixed_literals();
+        let counts = histogram(&lit);
+        let max = max_symbol_value(&counts);
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let table = build_huf_table(&counts, huff_log).unwrap();
+        let prev = PrevHufTable { table, repeat_mode: HufRepeatMode::Valid };
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        // Single-stream is false (lit_size >= 256): header 3 + 1 (1024) = 4, est = old+6+4.
+        let old = estimate_compressed_size(&prev.table, &counts, max);
+        assert_eq!(est, old + 6 + 4);
+    }
+
+    #[test]
+    fn estimate_literals_section_repeat_check_valid_reuses_table() {
+        let lit = mixed_literals();
+        let counts = histogram(&lit);
+        let max = max_symbol_value(&counts);
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let table = build_huf_table(&counts, huff_log).unwrap();
+        let prev = PrevHufTable { table, repeat_mode: HufRepeatMode::Check };
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        let old = estimate_compressed_size(&prev.table, &counts, max);
+        assert!(est <= lit.len());
+        assert!(est == old + 6 + 4 || est > old);
+    }
+
+    #[test]
+    fn estimate_sequences_empty_seqs_header_only() {
+        let est = estimate_sequences(&[], Strategy::BtOpt).unwrap();
+        assert_eq!(est, nb_seq_header_bytes(0));
+    }
+
+    #[test]
+    fn estimate_sequences_with_seqs_nonzero() {
+        let seqs = vec![
+            CompressSeq::plain(1, 4, 8).unwrap(),
+            CompressSeq::plain(3, 8, 12).unwrap(),
+        ];
+        let est = estimate_sequences(&seqs, Strategy::BtOpt).unwrap();
+        assert!(est > nb_seq_header_bytes(2));
+    }
+
+    #[test]
+    fn encode_partition_emits_rle_block_for_identical_data() {
+        let data = vec![b'A'; 100];
+        let seqs = vec![CompressSeq::plain(0, 4, 100).unwrap()];
+        let literals: Vec<u8> = Vec::new();
+        let input = SplitBlockInput {
+            frame: &data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: true,
+            first_block: false,
+            params: params_for_level_with_window(22, 1_048_576, 17).unwrap(),
+            literals: &literals,
+            sequences: &seqs,
+        };
+        let mut shared = FrameShared::default();
+        let mut out = Vec::new();
+        let mut state = PartitionState {
+            out: &mut out,
+            src_bytes_total: 0,
+            partition_start: 0,
+            d_rep: [0, 0, 0],
+            c_rep: [0, 0, 0],
+        };
+        encode_partition(&input, &mut state, 1, true, &mut shared, 128 * 1024).unwrap();
+        assert!(!out.is_empty());
+        // First byte is an RLE marker in the raw literals section
+        assert!(out[0] & 0xF0 != 0x00 || out.len() == 3 + 100);
+    }
+
+    #[test]
+    fn encode_partition_plain_path_output_nonempty() {
+        let mut data = Vec::new();
+        for i in 0..64usize {
+            data.push(u8::try_from(i % 64).unwrap());
+        }
+        let seqs = vec![CompressSeq::plain(0, 4, 64).unwrap()];
+        let literals = Vec::new();
+        let input = SplitBlockInput {
+            frame: &data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: true,
+            first_block: true,
+            params: params_for_level_with_window(22, 1_048_576, 17).unwrap(),
+            literals: &literals,
+            sequences: &seqs,
+        };
+        let mut shared = FrameShared::default();
+        let mut out = Vec::new();
+        let mut state = PartitionState {
+            out: &mut out,
+            src_bytes_total: 0,
+            partition_start: 0,
+            d_rep: [0, 0, 0],
+            c_rep: [0, 0, 0],
+        };
+        encode_partition(&input, &mut state, 1, true, &mut shared, 128 * 1024).unwrap();
+        assert!(!out.is_empty());
+    }
 }

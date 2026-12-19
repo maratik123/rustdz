@@ -607,11 +607,14 @@ impl<R: AsyncRead> Future for DecoderFinish<R> {
     type Output = Result<(), Error>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        let p = self.project();
+        let mut p = self.project();
         let mut buf = [0u8; READ_CHUNK];
-        match p.encoder.poll_read(cx, &mut buf) {
-            Poll::Ready(Ok(0) | Err(_)) => Poll::Ready(Ok(())),
-            Poll::Ready(Ok(_)) | Poll::Pending => Poll::Pending,
+        loop {
+            match p.encoder.as_mut().poll_read(cx, &mut buf) {
+                Poll::Ready(Ok(0) | Err(_)) => return Poll::Ready(Ok(())),
+                Poll::Ready(Ok(_)) => continue,
+                Poll::Pending => return Poll::Pending,
+            }
         }
     }
 }

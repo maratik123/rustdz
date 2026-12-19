@@ -383,3 +383,143 @@ async fn tokio_compat_encoder_runs_on_runtime() {
     let decoded = drive_decode(dec).await.expect("decode failed");
     assert_eq!(decoded, data);
 }
+
+
+// ---- finish() futures and decoder poll error paths ----
+
+// Writer whose poll_close reports an error.
+struct FailingCloseWriter {
+    bytes: Arc<Mutex<Vec<u8>>>,
+}
+
+impl AsyncWrite for FailingCloseWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        this.bytes.lock().expect("sink lock").extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(io::Error::other("close failed")))
+    }
+}
+
+#[test]
+fn async_finish_future_completes_and_writes_all_bytes() {
+    let data = input();
+    let (sink, out) = shared_sink();
+    let mut enc = AsyncEncoder::new(sink, 3);
+    let data_owned = data.clone();
+    let outcome = run_future(async move {
+        let mut off = 0usize;
+        {
+            let mut pinned = Pin::new(&mut enc);
+            while off < data_owned.len() {
+                let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data_owned[off..]))
+                    .await
+                    .map_err(rustdz::Error::from)?;
+                off += n;
+            }
+        }
+        enc.finish().await
+    });
+    assert!(outcome.is_ok(), "finish() returned error");
+
+    let out = out.lock().expect("sink lock").clone();
+    assert!(!out.is_empty(), "finish() wrote no output");
+}
+
+#[test]
+fn async_finish_future_propagates_close_error() {
+    let data = input();
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let mut enc = AsyncEncoder::new(
+        FailingCloseWriter {
+            bytes: Arc::clone(&bytes),
+        },
+        3,
+    );
+    let data_owned = data.clone();
+    let outcome = run_future(async move {
+        let mut off = 0usize;
+        {
+            let mut pinned = Pin::new(&mut enc);
+            while off < data_owned.len() {
+                let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data_owned[off..]))
+                    .await
+                    .map_err(rustdz::Error::from)?;
+                off += n;
+            }
+        }
+        enc.finish().await
+    });
+    assert!(outcome.is_err(), "finish() must surface the writer close error");
+}
+
+#[test]
+fn decoder_finish_future_completes_and_returns_eof() {
+    let data = input();
+    let (sink, out) = shared_sink();
+    let enc = AsyncEncoder::new(sink, 3);
+    let data_owned = data.clone();
+    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+
+    let compressed = out.lock().expect("sink lock").clone();
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    });
+    let outcome = run_future(async { dec.finish().await });
+    assert!(outcome.is_ok(), "decoder finish() returned error");
+}
+
+#[test]
+fn async_decoder_poll_read_error_path() {
+    // Garbage input: decompress fails; drive_decode surfaces the error.
+    let compressed = vec![0xFF, 0xFF, 0xFF, 0xFF];
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    });
+    let outcome = run_future(async { drive_decode(dec).await });
+    assert!(outcome.is_err(), "invalid input must surface a decode error");
+}
+
+#[test]
+fn decoder_finish_future_drains_without_error_on_clean_input() {
+    let data = input();
+    let (sink, out) = shared_sink();
+    let enc = AsyncEncoder::new(sink, 3);
+    let data_owned = data.clone();
+    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+    let compressed = out.lock().expect("sink lock").clone();
+
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    });
+    // Drain via the future; must not return an error and must not leave decoding pending.
+    let outcome = run_future(async { dec.finish().await });
+    assert!(outcome.is_ok());
+}
+
+#[test]
+fn decoder_finish_future_swallows_decode_error() {
+    // Garbage input: DecoderFinish drains and discards the decoder even on error,
+    // yielding Ok(()).
+    let compressed = vec![0xFF, 0xFF, 0xFF, 0xFF];
+    let dec = AsyncDecoder::new(Reader {
+        data: compressed,
+        pos: 0,
+    });
+    let outcome = run_future(async { dec.finish().await });
+    assert!(outcome.is_ok(), "DecoderFinish should discard the error");
+}

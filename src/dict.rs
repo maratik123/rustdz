@@ -1115,6 +1115,10 @@ impl TrainingStats {
                 TRAIN_WINDOW_LOG,
                 4,
             );
+            let h = hash_ptr(&data[pos..], TRAIN_WINDOW_LOG, 4);
+            if let Ok(p) = u32::try_from(pos) {
+                table.insert(h, p);
+            }
             if let Some(m) = match_ {
                 let ll = u32::try_from(pos - lit_start).unwrap_or(u32::MAX);
                 let off_base = m.offset + REP_NUM;
@@ -1126,10 +1130,6 @@ impl TrainingStats {
                 lit_start = pos;
             } else {
                 pos += 1;
-            }
-            let h = hash_ptr(&data[pos..], TRAIN_WINDOW_LOG, 4);
-            if let Ok(p) = u32::try_from(pos) {
-                table.insert(h, p);
             }
         }
 
@@ -1444,5 +1444,156 @@ mod dict_type_tests {
         let encoder = EncoderDictionary::try_new(&content, 3).expect("full should be valid");
         let cdict = encoder.as_cdict();
         assert_eq!(cdict.bytes().len(), content.len());
+    }
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+
+    fn build() -> (Vec<u8>, Vec<u8>) {
+        // Returns (dict, content) for a valid full dict with a 16-byte content.
+        let content = [0xABu8; 16];
+        (valid_full_dict(0x42, &content), content.to_vec())
+    }
+
+    #[test]
+    fn validate_full_header_truncated_header_errors() {
+        let (dict, _content) = build();
+        let content_len = 16;
+        let header_end = dict.len() - content_len;
+        for cut in 9..header_end {
+            let truncated = &dict[..cut];
+            let Err(err) = validate(truncated) else {
+                panic!("truncated header at {cut} must error");
+            };
+            assert!(matches!(err, Error::InvalidDictionary));
+        }
+    }
+
+    #[test]
+    fn validate_full_header_corrupt_repstart_errors() {
+        let (dict, content) = build();
+        let header_start = 8;
+        let header = &dict[header_start..dict.len() - content.len()];
+        let repstart_start = header_start + header.len() - 12;
+
+        // rep[2] = 0 -> rep == 0 must error.
+        let mut bad = dict.clone();
+        bad[repstart_start + 8..repstart_start + 12].fill(0);
+        assert!(validate(&bad).is_err());
+
+        // rep[0] = 1u32::MAX (> content_size) must error.
+        let mut bad = dict.clone();
+        bad[repstart_start..repstart_start + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(validate(&bad).is_err());
+
+        // Content_size check: rep[1] = u32::MAX > content_size must error.
+        let mut bad = dict.clone();
+        bad[repstart_start + 4..repstart_start + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn validate_full_header_all_too_short_errors() {
+        // Only magic + dictID: no header bytes.
+        let mut dict = ZSTD_MAGIC_DICTIONARY.to_le_bytes().to_vec();
+        dict.extend_from_slice(&0x42u32.to_le_bytes());
+        assert!(validate(&dict).is_err());
+    }
+
+    #[test]
+    fn build_content_rejects_tiny_and_empty() {
+        assert_eq!(build_content(&[], 100), Vec::<u8>::new());
+        assert_eq!(build_content(&[1u8; 7], 100), Vec::<u8>::new());
+        assert_eq!(build_content(&[1u8; 64], 0), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn build_content_caps_output_at_max_size() {
+        let data = b"hello world hello world hello world hello world hello world hello world hello world hello world";
+        let small = build_content(data, 8);
+        assert_ne!(small, Vec::<u8>::new());
+        assert!(small.len() <= 8);
+        let big = build_content(data, 64);
+        assert_ne!(big, Vec::<u8>::new());
+        assert!(big.len() <= 64);
+    }
+
+    #[test]
+    fn collect_sample_no_matches_counts_literals() {
+        // Unique bytes: no repeated 3-gram, so no sequences.
+        let data: Vec<u8> = (0..=255).collect();
+        let mut stats = TrainingStats::new();
+        stats.collect_sample(&data);
+        // Initial counts unchanged: no sequence was recorded.
+        assert_eq!(stats.match_length_total(), 53);
+        assert_eq!(stats.lit_length_total(), 36);
+        // All bytes counted as literals: initial 1 per byte + 1 per occurrence.
+        let lit_sum: u64 = stats.count_lit.iter().map(|&c| u64::from(c)).sum();
+        assert_eq!(lit_sum, 512);
+        // No sequences -> rep_offset untouched (initial 1 at indices 1,4,8).
+        assert_eq!(stats.rep_offset[1], 1);
+        assert_eq!(stats.rep_offset[4], 1);
+        assert_eq!(stats.rep_offset[8], 1);
+    }
+
+    #[test]
+    fn collect_sample_small_offset_rep_entry() {
+        // Two short matches with offsets < MAX_REPOFFSET exercise the normal
+        // rep_offset branch (indexed by offset, not reset to 0).
+        let data: &[u8] = b"abcdefghijabcdefldefghijk";
+        let mut stats = TrainingStats::new();
+        stats.collect_sample(data);
+        // Two sequences; bookkeeping increments small-offset entries.
+        assert!(stats.match_length_total() > 53);
+        assert!(stats.rep_offset[10] > 1);
+        assert!(stats.rep_offset[14] >= 1);
+    }
+
+    #[test]
+    fn sample_iterator_read_error_propagates() {
+        struct ErrReader;
+        impl io::Read for ErrReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+        let items = vec![Ok(ErrReader)];
+        let Err(err) = from_sample_iterator(items, 512) else {
+            panic!("read failure must propagate");
+        };
+        assert!(err.to_string().contains("read failed"));
+    }
+
+    #[test]
+    fn from_files_missing_file_errors() {
+        let path = std::env::temp_dir().join(format!("rustdz-missing-{}.bin", std::process::id()));
+        let Err(err) = from_files(vec![path], 512) else {
+            panic!("missing file must error");
+        };
+        assert!(matches!(err, Error::Io(_) | Error::InvalidDictionary));
+    }
+
+    #[test]
+    fn from_continuous_empty_sizes_errors() {
+        let Err(err) = from_continuous(&[], &[], 256) else {
+            panic!("empty sizes must error");
+        };
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: sample sizes don't add up"
+        );
+    }
+
+    #[test]
+    fn from_samples_too_large_to_copy_errors() {
+        // overflowing total length error path is already covered via from_continuous;
+        // here assert from_samples passes a small-sample error through.
+        let small = b"x";
+        let Err(err) = from_samples(&[&small[..]], 256) else {
+            panic!("tiny samples must error");
+        };
+        assert!(err.to_string().contains("not enough source"));
     }
 }

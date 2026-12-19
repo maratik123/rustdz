@@ -45,7 +45,7 @@ impl Default for Compressor<'static> {
             level: crate::DEFAULT_COMPRESSION_LEVEL,
             window_log: None,
             dictionary: None,
-            toggles: FrameToggles::default_on(),
+            toggles: FrameToggles::default(),
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -66,14 +66,7 @@ impl Compressor<'static> {
         validate_level(level)?;
         Ok(Self {
             level,
-            window_log: None,
-            dictionary: None,
-            toggles: FrameToggles::default_on(),
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            nb_workers: None,
+            ..Self::default()
         })
     }
 }
@@ -90,14 +83,8 @@ impl<'a> Compressor<'a> {
         let _ = validate(dictionary)?;
         Ok(Self {
             level,
-            window_log: None,
             dictionary: Some(DictState::Raw(Cow::Borrowed(dictionary))),
-            toggles: FrameToggles::default_on(),
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            nb_workers: None,
+            ..Compressor::default()
         })
     }
 
@@ -115,14 +102,8 @@ impl<'a> Compressor<'a> {
         validate_level(dictionary.level())?;
         Ok(Self {
             level: dictionary.level(),
-            window_log: None,
             dictionary: Some(DictState::Prepared(dictionary)),
-            toggles: FrameToggles::default_on(),
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            nb_workers: None,
+            ..Compressor::default()
         })
     }
 
@@ -247,7 +228,7 @@ impl<'a> Compressor<'a> {
         let window_log = self.window_log.unwrap_or(0).cast_signed();
         #[cfg(feature = "parallel")]
         let frame = {
-            let cancel = Arc::new(CancelFlag::new());
+            let cancel = Arc::default();
             crate::compress::mt::mt_encode(data, window_log, self.level, n_workers, None, &cancel)?
         };
         #[cfg(not(feature = "parallel"))]

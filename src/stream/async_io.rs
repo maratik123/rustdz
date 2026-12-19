@@ -87,6 +87,7 @@ impl<W: AsyncWrite> Future for AsyncFinish<W> {
     }
 }
 
+#[derive(Default)]
 struct EncoderState {
     level: i32,
     toggles: FrameToggles,
@@ -112,19 +113,8 @@ impl EncoderState {
     fn new(level: i32, dictionary: Option<Vec<u8>>) -> Self {
         Self {
             level,
-            toggles: FrameToggles::default_on(),
-            window_log: 0,
-            pledged_src_size: None,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
             dictionary: dictionary.map(|d| DictState::Raw(std::borrow::Cow::Owned(d))),
-            finished: false,
-            buffered: Vec::new(),
-            #[cfg(feature = "parallel")]
-            dispatched: VecDeque::new(),
-            output_pending: Vec::new(),
-            out_slot: None,
+            ..Default::default()
         }
     }
 
@@ -168,7 +158,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
             writer,
             level,
             Some(dictionary.to_vec()),
-            Arc::new(CancelFlag::new()),
+            Arc::default(),
             None,
         )
     }
@@ -184,7 +174,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     /// Requires the `parallel` feature.
     #[cfg(feature = "parallel")]
     pub fn with_executor(writer: W, executor: Arc<dyn crate::parallel::BlockExecutor>) -> Self {
-        Self::build(writer, 0, None, Arc::new(CancelFlag::new()), Some(executor))
+        Self::build(writer, 0, None, Arc::default(), Some(executor))
     }
 
     /// Creates a new async encoder using the Rayon thread pool.
@@ -196,7 +186,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
             writer,
             0,
             None,
-            Arc::new(CancelFlag::new()),
+            Arc::default(),
             Some(Arc::new(RayonExecutor)),
         )
     }
@@ -955,7 +945,7 @@ mod tests {
 
     #[cfg(feature = "parallel")]
     fn test_queue() -> RingBuffer {
-        RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::new(CancelFlag::new()))
+        RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::default())
     }
 
     #[test]
@@ -1264,7 +1254,7 @@ mod tests {
         let executor = Arc::new(ParkedExecutor {
             release: Arc::clone(&release),
         });
-        let queue = RingBuffer::with_cancel_flag(executor, Arc::new(CancelFlag::new()));
+        let queue = RingBuffer::with_cancel_flag(executor, Arc::default());
         let idx = queue.submit(|| Ok(vec![1u8; 4])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx].into();

@@ -221,6 +221,7 @@ pub(crate) fn dispatch_and_drain<W: Write>(
 mod tests {
     use super::*;
     use crate::Error;
+    use crate::frame_toggles::FrameToggles;
     use crate::parallel::SequentialExecutor;
 
     #[test]
@@ -240,7 +241,7 @@ mod tests {
     #[test]
     fn frame_settings_owned_keeps_empty_raw_dictionary() {
         let input = OwnedFrameInput {
-            toggles: crate::frame_toggles::FrameToggles::default_on(),
+            toggles: FrameToggles::default(),
             pledged: None,
             len: 1,
             dictionary_bytes: Some((Vec::new(), None)),
@@ -257,7 +258,7 @@ mod tests {
     #[test]
     fn frame_settings_owned_maps_absent_dictionary_to_none() {
         let input = OwnedFrameInput {
-            toggles: crate::frame_toggles::FrameToggles::default_on(),
+            toggles: FrameToggles::default(),
             pledged: None,
             len: 1,
             dictionary_bytes: None,
@@ -271,7 +272,7 @@ mod tests {
 
     #[test]
     fn parallel_state_drop_cancels_flag() {
-        let flag = Arc::new(CancelFlag::new());
+        let flag = Arc::default();
         let state = ParallelState::new(Arc::new(SequentialExecutor), Arc::clone(&flag), None);
         assert!(!flag.is_cancelled());
         drop(state);
@@ -304,8 +305,7 @@ mod tests {
     #[test]
     fn drain_ready_worker_failure_clears_pending_and_dispatched() {
         // Err(Error::InvalidState) closure moves nothing; keep it simple.
-        let ring =
-            RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::new(CancelFlag::new()));
+        let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::default());
         let idx = ring
             .submit(move || Err(Error::InvalidState))
             .expect("free slot");
@@ -320,8 +320,7 @@ mod tests {
 
     #[test]
     fn drain_ready_mid_frame_write_error_keeps_frame_and_offset() {
-        let ring =
-            RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::new(CancelFlag::new()));
+        let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::default());
         let frame = vec![0u8; 10];
         let worker_frame = frame.clone();
         let idx = ring.submit(move || Ok(worker_frame)).expect("free slot");
@@ -343,7 +342,7 @@ mod tests {
 
     #[test]
     fn dispatch_and_drain_cancelled_returns_none_and_leaves_slots() {
-        let cancel = Arc::new(CancelFlag::new());
+        let cancel = Arc::new(CancelFlag::default());
         cancel.store_cancelled();
         let queue = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&cancel));
         let input = DispatchInput {
@@ -383,7 +382,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
     #[test]
     fn parallel_state_drop_cancels_flag_with_rayon_executor() {
-        let flag = Arc::new(CancelFlag::new());
+        let flag = Arc::new(CancelFlag::default());
         let state = ParallelState::new(
             Arc::new(crate::parallel::RayonExecutor),
             Arc::clone(&flag),

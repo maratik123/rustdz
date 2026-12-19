@@ -264,7 +264,7 @@ fn futures_io_roundtrip_rayon_executor_does_not_block() {
 
 #[test]
 fn cancel_flag_stops_encode() {
-    let flag = Arc::new(CancelFlag::new());
+    let flag = Arc::new(CancelFlag::default());
     let sink = SharedSink {
         bytes: Arc::new(Mutex::new(Vec::new())),
     };

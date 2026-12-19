@@ -61,7 +61,7 @@ pub(crate) fn optimal_table_log(
 }
 
 /// Per-symbol transform entry (mirrors C `FSE_symbolCompressionTransform`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct SymbolTransform {
     /// Base index into the state table for the lookup.
     pub(crate) delta_find_state: i32,
@@ -335,8 +335,8 @@ pub(crate) fn build_c_table(
         if c == 0 {
             // Fill-in, for compatibility with FSE_getMaxNbBits() (max bits out).
             symbols.push(SymbolTransform {
-                delta_find_state: 0,
                 delta_nb_bits: ((u32::from(table_log) + 1) << 16) - (1 << table_log),
+                ..SymbolTransform::default()
             });
         } else if c == -1 || c == 1 {
             symbols.push(SymbolTransform {
@@ -366,17 +366,12 @@ pub(crate) fn build_c_table(
 
 /// Mirrors C `FSE_buildCTable_rle`: fake table for a single symbol.
 pub(crate) fn rle_c_table(symbol: u8) -> CTable {
-    let symbols = std::iter::repeat_with(|| SymbolTransform {
-        delta_find_state: 0,
-        delta_nb_bits: 0,
-    })
-    .take(usize::from(symbol) + 1)
-    .collect();
+    let symbols = vec![SymbolTransform::default(); usize::from(symbol) + 1];
     CTable {
-        table_log: 0,
         max_symbol_value: symbol,
         state_table: vec![0u16; 2],
         symbols,
+        ..Default::default()
     }
 }
 

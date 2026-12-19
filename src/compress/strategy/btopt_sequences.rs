@@ -141,7 +141,7 @@ pub(crate) fn btopt_sequences_frame(
     shared: &mut BtOptShared,
     enable_ldm: Option<bool>,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let mut opt = PriceTable::new();
+    let mut opt = PriceTable::default();
     let ldm_store = ldm_store_for(
         data,
         block_start,
@@ -205,7 +205,7 @@ pub(crate) fn btultra2_sequences_frame(
         let skip = curr.saturating_sub(next + 384).min(192);
         shared.finder.set_next_to_update_c_referential(curr - skip);
     }
-    let mut opt = PriceTable::new();
+    let mut opt = PriceTable::default();
     let ldm_store = ldm_store_for(
         data,
         block_start,
@@ -827,7 +827,7 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
     state.rescale_freqs(&data[block_start..block_end], opt_level);
     state.set_base_prices(opt_level);
 
-    let mut opt_ldm = OptLdm::new();
+    let mut opt_ldm = OptLdm::default();
     if let Some(store) = ldm_store {
         opt_ldm.seq_store = store;
     }

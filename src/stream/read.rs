@@ -282,7 +282,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
 
 /// Shared constructor state for `Encoder`: all fields that do not require
 /// runtime allocation, with the given `reader`, `level` and `dictionary`.
-const fn encoder_base<R: BufRead>(
+fn encoder_base<R: BufRead>(
     reader: R,
     level: i32,
     dictionary: Option<DictState<'_>>,
@@ -291,7 +291,7 @@ const fn encoder_base<R: BufRead>(
         reader,
         level,
         dictionary,
-        toggles: FrameToggles::default_on(),
+        toggles: FrameToggles::default(),
         window_log: 0,
         enable_ldm: None,
         target_cblock_size: None,

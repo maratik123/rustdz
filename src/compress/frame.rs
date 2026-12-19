@@ -784,7 +784,7 @@ mod tests {
     #[test]
     fn cancelled_flag_aborts_frame_encoding() {
         let data = multi_block_data();
-        let flag = CancelFlag::new();
+        let flag = CancelFlag::default();
         flag.store_cancelled();
         let settings = no_dict_settings(&data);
         let result = encode_frame_with_settings(&data, false, 3, 0, &settings, &flag);

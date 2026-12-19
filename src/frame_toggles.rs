@@ -13,9 +13,9 @@ pub(crate) struct FrameToggles {
     pub(crate) include_dictid: bool,
 }
 
-impl FrameToggles {
+impl Default for FrameToggles {
     /// Defaults matching the zstd-rs encoder: checksum off, magic bytes / content size / dict id on.
-    pub(crate) const fn default_on() -> Self {
+    fn default() -> Self {
         Self {
             checksum: false,
             magicbytes: true,

@@ -1223,7 +1223,7 @@ mod tests {
 
     #[test]
     fn huf_compress_prefer_repeat_valid_early_returns() {
-        let literals: Vec<u8> = (0..100u8).cycle().take(100).collect();
+        let literals: Vec<u8> = (0..100u8).collect();
         let counts = histogram(&literals);
         let table = build_table(&counts, 11).unwrap();
         let prev = PrevHufTable {

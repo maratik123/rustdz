@@ -1034,7 +1034,7 @@ mod tests {
             table_log: 5,
             max_symbol_value: 10,
             state_table: vec![1u16, 2, 3],
-            symbols: Vec::new(),
+            ..Default::default()
         };
         let count = vec![3u32, 1u32];
         let ctx = EntropyContext {

@@ -79,7 +79,7 @@ impl RingBuffer {
     /// flag).
     #[cfg(test)]
     pub(crate) fn new(executor: SharedExecutor) -> Self {
-        Self::with_cancel_flag(executor, Arc::new(CancelFlag::new()))
+        Self::with_cancel_flag(executor, Arc::default())
     }
 
     /// Creates a ring buffer with a caller-provided cancellation flag.
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn wait_free_slot_sync_returns_none_when_cancelled() {
-        let flag = Arc::new(CancelFlag::new());
+        let flag = Arc::new(CancelFlag::default());
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
         flag.store_cancelled();
         assert_eq!(ring.wait_free_slot_sync(), None);
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn wait_ready_sync_returns_error_when_cancelled() {
-        let flag = Arc::new(CancelFlag::new());
+        let flag = Arc::new(CancelFlag::default());
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
         flag.store_cancelled();
         let r = ring.wait_ready_sync(0);
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn dispatch_cancels_job_and_reports_error() {
-        let flag = Arc::new(CancelFlag::new());
+        let flag = Arc::new(CancelFlag::default());
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
         flag.store_cancelled();
         let result = ring.submit_and_wait(|| Ok(vec![0u8]));

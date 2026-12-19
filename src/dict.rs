@@ -403,7 +403,7 @@ fn train_from_iter<'a>(
         .try_reserve_exact(max_size)
         .map_err(Error::OutOfMemory)?;
 
-    let mut stats = TrainingStats::new();
+    let mut stats = TrainingStats::default();
     stats.collect_samples(samples.iter().copied());
 
     let dict = assemble_dict(&stats, &samples, max_size)?;
@@ -722,7 +722,7 @@ where
 pub(crate) fn valid_full_dict(dict_id: u32, content: &[u8]) -> Vec<u8> {
     // Build a real, valid header via the training path (mirroring
     // write_entropy_tables) instead of placeholder bytes.
-    let mut stats = TrainingStats::new();
+    let mut stats = TrainingStats::default();
     stats.count_lit[b'a' as usize] = 40;
     stats.count_lit[b'b' as usize] = 30;
     stats.count_lit[b'c' as usize] = 20;
@@ -1109,8 +1109,8 @@ struct TrainingStats {
     rep_offset: [u32; MAX_REPOFFSET],
 }
 
-impl TrainingStats {
-    const fn new() -> Self {
+impl Default for TrainingStats {
+    fn default() -> Self {
         let mut rep_offset = [0u32; MAX_REPOFFSET];
         rep_offset[1] = 1;
         rep_offset[4] = 1;
@@ -1123,7 +1123,9 @@ impl TrainingStats {
             rep_offset,
         }
     }
+}
 
+impl TrainingStats {
     fn collect_sample(&mut self, data: &[u8]) {
         let window_size = 1usize << TRAIN_WINDOW_LOG;
         let mut table = HashTable::new(TRAIN_WINDOW_LOG);
@@ -1320,7 +1322,7 @@ mod entropy_tables_tests {
     use super::*;
 
     fn synthetic_stats() -> TrainingStats {
-        let mut stats = TrainingStats::new();
+        let mut stats = TrainingStats::default();
         stats.count_lit[b'a' as usize] = 40;
         stats.count_lit[b'b' as usize] = 30;
         stats.count_lit[b'c' as usize] = 20;
@@ -1365,7 +1367,7 @@ mod entropy_tables_tests {
 
     #[test]
     fn entropy_tables_error_on_empty_stats() {
-        let mut stats = TrainingStats::new();
+        let mut stats = TrainingStats::default();
         // Zero out every count — no symbols present.
         stats.count_lit.fill(0);
         stats.offcode_count.fill(0);
@@ -1390,7 +1392,7 @@ mod training_stats_tests {
     #[test]
     fn stats_non_empty_on_repetitive_sample() {
         let sample = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let mut stats = TrainingStats::new();
+        let mut stats = TrainingStats::default();
         stats.collect_sample(sample);
         assert!(stats.total_count() > 0);
         assert!(stats.match_length_total() > 0);
@@ -1403,7 +1405,7 @@ mod training_stats_tests {
         for i in 0..512 {
             sample.push(u8::try_from(i % 7).unwrap_or(0));
         }
-        let mut stats = TrainingStats::new();
+        let mut stats = TrainingStats::default();
         stats.collect_sample(&sample);
         assert!(stats.total_count() > 0);
         assert!(stats.match_length_total() > 0);
@@ -1411,10 +1413,9 @@ mod training_stats_tests {
 
     #[test]
     fn stats_accumulate_over_samples() {
-        let mut stats = TrainingStats::new();
-        stats.collect_samples([b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                                b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
-                              .into_iter().map(|s| &s[..]));
+        let mut stats = TrainingStats::default();
+        let aaa = b"a".repeat(144);
+        stats.collect_samples([&aaa[..], &aaa[..]].into_iter());
         assert!(stats.total_count() > 0);
     }
 }
@@ -1550,7 +1551,7 @@ mod branch_tests {
     fn collect_sample_no_matches_counts_literals() {
         // Unique bytes: no repeated 3-gram, so no sequences.
         let data: Vec<u8> = (0..=255).collect();
-        let mut stats = TrainingStats::new();
+        let mut stats = TrainingStats::default();
         stats.collect_sample(&data);
         // Initial counts unchanged: no sequence was recorded.
         assert_eq!(stats.match_length_total(), 53);
@@ -1569,7 +1570,7 @@ mod branch_tests {
         // Two short matches with offsets < MAX_REPOFFSET exercise the normal
         // rep_offset branch (indexed by offset, not reset to 0).
         let data: &[u8] = b"abcdefghijabcdefldefghijk";
-        let mut stats = TrainingStats::new();
+        let mut stats = TrainingStats::default();
         stats.collect_sample(data);
         // Two sequences; bookkeeping increments small-offset entries.
         assert!(stats.match_length_total() > 53);

@@ -869,7 +869,7 @@ mod tests {
             data.push(b'a' + (i % 4) as u8);
         }
         let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
-        let flag = CancelFlag::new();
+        let flag = CancelFlag::default();
         flag.store_cancelled();
         let mut out = Vec::new();
         let result = decompress_frame_with_dict(&frame, &mut out, None, None, None, None, &flag);

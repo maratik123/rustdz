@@ -81,7 +81,7 @@ pub struct Encoder<'a, W> {
 
 /// Shared constructor state for `Encoder`: all fields that do not require
 /// runtime allocation, with the given `level` and `dictionary`.
-const fn encoder_base<W: Write>(
+fn encoder_base<W: Write>(
     writer: W,
     level: i32,
     dictionary: Option<DictState<'_>>,
@@ -92,7 +92,7 @@ const fn encoder_base<W: Write>(
         #[cfg(not(feature = "parallel"))]
         buffer: Vec::new(),
         dictionary,
-        toggles: FrameToggles::default_on(),
+        toggles: FrameToggles::default(),
         window_log: 0,
         pledged_src_size: None,
         enable_ldm: None,
@@ -401,7 +401,7 @@ fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>)
     let mut encoder = encoder_base(writer, level, dictionary);
     encoder.parallel = Some(ParallelState::new(
         Arc::new(SequentialExecutor),
-        Arc::new(CancelFlag::new()),
+        Arc::default(),
         dictionary_bytes,
     ));
     encoder
@@ -409,7 +409,7 @@ fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>)
 
 impl<'a, W: Write> Encoder<'a, W> {
     /// Creates a new encoder from a prepared writer.
-    pub const fn with_writer(writer: W) -> Self {
+    pub fn with_writer(writer: W) -> Self {
         encoder_base(writer, 0, None)
     }
 
@@ -480,13 +480,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     #[cfg(feature = "parallel")]
     pub fn with_executor(writer: W, executor: Arc<dyn BlockExecutor>) -> Self {
         let custom = Some(Arc::clone(&executor));
-        let mut encoder = Self::build_parallel(
-            writer,
-            0,
-            None,
-            Some(executor),
-            &Arc::new(CancelFlag::new()),
-        );
+        let mut encoder = Self::build_parallel(writer, 0, None, Some(executor), &Arc::default());
         encoder.custom_executor = custom;
         encoder
     }
@@ -501,7 +495,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             0,
             None,
             Some(Arc::new(RayonExecutor)),
-            &Arc::new(CancelFlag::new()),
+            &Arc::default(),
         )
     }
 
@@ -1030,7 +1024,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                 let bytes = sync_parallel::dict_bytes_and_id(self.dictionary.clone());
                 self.parallel = Some(ParallelState::new(
                     Arc::new(SequentialExecutor),
-                    Arc::new(CancelFlag::new()),
+                    Arc::default(),
                     bytes,
                 ));
             }

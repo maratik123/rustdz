@@ -33,6 +33,7 @@
   - [x] 8.1.19 — Clippy warnings в тестах
   - [x] 8.1.20 — lib.rs устаревшая doc
   - [x] 8.1.21 — magic constants → consts.rs
+  - [x] 8.1.22 — Возврат FrameToggles (откат регрессии 8.1.16) + blocking-comment на RayonExecutor
 
 ## Цепочка запуска субагентов
 

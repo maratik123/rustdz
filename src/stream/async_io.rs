@@ -45,6 +45,7 @@ use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::DictState;
 use crate::error::Error;
+use crate::frame_toggles::FrameToggles;
 use crate::parameters::Strategy;
 use crate::stream::make_frame_settings;
 
@@ -85,16 +86,9 @@ impl<W: AsyncWrite> Future for AsyncFinish<W> {
     }
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the canonical holder of the encoder's four independent header flags; grouping them on the encoder is the point"
-)]
 struct EncoderState {
     level: i32,
-    checksum: bool,
-    magicbytes: bool,
-    include_contentsize: bool,
-    include_dictid: bool,
+    toggles: FrameToggles,
     window_log: u32,
     pledged_src_size: Option<u64>,
     enable_ldm: Option<bool>,
@@ -117,10 +111,7 @@ impl EncoderState {
     fn new(level: i32, dictionary: Option<Vec<u8>>) -> Self {
         Self {
             level,
-            checksum: false,
-            magicbytes: true,
-            include_contentsize: true,
-            include_dictid: true,
+            toggles: FrameToggles::default_on(),
             window_log: 0,
             pledged_src_size: None,
             enable_ldm: None,
@@ -138,9 +129,7 @@ impl EncoderState {
 
     fn frame_settings(&self, len: usize) -> crate::compress::FrameSettings<'static> {
         make_frame_settings(
-            self.magicbytes,
-            self.include_contentsize,
-            self.include_dictid,
+            self.toggles,
             self.pledged_src_size,
             len,
             self.dictionary.clone(),
@@ -269,7 +258,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     /// Enables or disables storing of the contentsize in the header.
     ///
     pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.state.include_contentsize = include_contentsize;
+        self.state.toggles.include_contentsize = include_contentsize;
     }
 
     /// Returns a recommendation for the size of data to write at once.
@@ -427,7 +416,7 @@ fn dispatch_chunk(
 ) {
     let chunk = std::mem::take(&mut state.buffered);
     let settings = state.frame_settings(chunk.len());
-    let checksum = state.checksum;
+    let checksum = state.toggles.checksum;
     let level = state.level;
     let window_log = state.window_log;
     let cancel = Arc::clone(cancel);
@@ -445,7 +434,7 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
     let settings = state.frame_settings(chunk.len());
     match encode_frame_with_settings(
         &chunk,
-        state.checksum,
+        state.toggles.checksum,
         state.level,
         state.window_log,
         &settings,

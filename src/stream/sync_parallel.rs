@@ -37,12 +37,10 @@ pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Vec<u8>,
 /// Everything needed to build frame settings for a chunk dispatched through
 /// the queue. Carried in a struct so the helper stays under the argument limit.
 pub(crate) struct OwnedFrameInput {
-    pub magicbytes: bool,
-    pub include_contentsize: bool,
+    pub toggles: crate::frame_toggles::FrameToggles,
     pub pledged: Option<u64>,
     pub len: usize,
     pub dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
-    pub include_dictid: bool,
     pub enable_ldm: Option<bool>,
     pub target_cblock_size: Option<u32>,
     pub strategy: Option<crate::parameters::Strategy>,
@@ -61,9 +59,7 @@ pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'st
         ),
     };
     let mut settings = make_frame_settings(
-        input.magicbytes,
-        input.include_contentsize,
-        input.include_dictid,
+        input.toggles,
         input.pledged,
         input.len,
         dictionary,
@@ -242,12 +238,10 @@ mod tests {
     #[test]
     fn frame_settings_owned_keeps_empty_raw_dictionary() {
         let input = OwnedFrameInput {
-            magicbytes: true,
-            include_contentsize: true,
+            toggles: crate::frame_toggles::FrameToggles::default_on(),
             pledged: None,
             len: 1,
             dictionary_bytes: Some((Vec::new(), None)),
-            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -261,12 +255,10 @@ mod tests {
     #[test]
     fn frame_settings_owned_maps_absent_dictionary_to_none() {
         let input = OwnedFrameInput {
-            magicbytes: true,
-            include_contentsize: true,
+            toggles: crate::frame_toggles::FrameToggles::default_on(),
             pledged: None,
             len: 1,
             dictionary_bytes: None,
-            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,

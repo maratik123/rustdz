@@ -8,6 +8,7 @@ use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
+use crate::frame_toggles::FrameToggles;
 use crate::parameters::{CParameter, DParameter, validate_level};
 use crate::stream::{check_pledged_size, make_frame_settings};
 
@@ -296,10 +297,7 @@ const fn encoder_base<R: BufRead>(
         reader,
         level,
         dictionary,
-        checksum: false,
-        magicbytes: true,
-        include_contentsize: true,
-        include_dictid: true,
+        toggles: FrameToggles::default_on(),
         window_log: 0,
         enable_ldm: None,
         target_cblock_size: None,
@@ -316,18 +314,11 @@ const fn encoder_base<R: BufRead>(
 /// Eager read-all: the whole input is read into memory and compressed on the
 /// first `flush` call, then served from the compressed buffer. True streaming
 /// lands in Phase 5.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the canonical holder of the encoder's four independent header flags; grouping them on the encoder is the point"
-)]
 pub struct Encoder<'a, R> {
     reader: R,
     level: i32,
     dictionary: Option<DictState<'a>>,
-    checksum: bool,
-    magicbytes: bool,
-    include_contentsize: bool,
-    include_dictid: bool,
+    toggles: FrameToggles,
     window_log: u32,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
@@ -433,10 +424,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
         crate::stream::apply_cparam(
             &mut crate::stream::EncoderParams {
                 level: &mut self.level,
-                checksum: &mut self.checksum,
-                magicbytes: &mut self.magicbytes,
-                include_contentsize: &mut self.include_contentsize,
-                include_dictid: &mut self.include_dictid,
+                toggles: &mut self.toggles,
                 window_log: &mut self.window_log,
                 enable_ldm: &mut self.enable_ldm,
                 target_cblock_size: &mut self.target_cblock_size,
@@ -456,17 +444,17 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     /// Controls whether zstd should include a content checksum at the end of each frame.
     pub const fn include_checksum(&mut self, include_checksum: bool) {
-        self.checksum = include_checksum;
+        self.toggles.checksum = include_checksum;
     }
 
     /// Enables or disables storing of the dict id.
     pub const fn include_dictid(&mut self, include_dictid: bool) {
-        self.include_dictid = include_dictid;
+        self.toggles.include_dictid = include_dictid;
     }
 
     /// Enables or disables storing of the contentsize.
     pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.include_contentsize = include_contentsize;
+        self.toggles.include_contentsize = include_contentsize;
     }
 
     /// Enables or disables long-distance matching.
@@ -479,7 +467,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     /// Enables or disables the magic bytes at the beginning of each frame.
     pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
-        self.magicbytes = include_magicbytes;
+        self.toggles.magicbytes = include_magicbytes;
     }
 
     /// Sets the target size for compressed blocks.
@@ -514,13 +502,11 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             check_pledged_size(self.pledged_src_size, input.len())?;
             self.pending = encode_frame_with_settings(
                 &input,
-                self.checksum,
+                self.toggles.checksum,
                 self.level,
                 self.window_log,
                 &make_frame_settings(
-                    self.magicbytes,
-                    self.include_contentsize,
-                    self.include_dictid,
+                    self.toggles,
                     self.pledged_src_size,
                     input.len(),
                     self.dictionary.clone(),

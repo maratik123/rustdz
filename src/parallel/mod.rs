@@ -36,6 +36,7 @@ pub struct RayonExecutor;
 
 #[cfg(feature = "rayon")]
 impl BlockExecutor for RayonExecutor {
+    // BLOCKING — rayon::scope блокирует caller, job завершается до возврата.
     fn execute(&self, job: Box<dyn FnOnce() + Send + Sync + 'static>) {
         rayon::scope(|s| s.spawn(|_| job()));
     }

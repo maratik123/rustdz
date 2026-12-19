@@ -9,7 +9,7 @@ use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
-use crate::parameters::{CParameter, DParameter, validate_level};
+use crate::parameters::{DParameter, validate_level};
 use crate::stream::{check_pledged_size, make_frame_settings};
 
 /// Input buffer size used by `Decoder::new`.
@@ -404,27 +404,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
         &mut self.reader
     }
 
-    /// Sets the given zstd compression parameter.
-    ///
-    /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
-    /// `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
-    /// Other variants return `InvalidArgument`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parameter is out of range or not implemented.
-    pub fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
-        crate::stream::apply_cparam_to(
-            &mut self.level,
-            &mut self.toggles,
-            &mut self.window_log,
-            &mut self.enable_ldm,
-            &mut self.target_cblock_size,
-            &mut self.strategy,
-            parameter,
-        )
-    }
+    crate::stream::encoder_set_parameter_method!();
 
     /// Sets the expected size of the input.
     ///

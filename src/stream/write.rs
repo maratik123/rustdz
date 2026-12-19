@@ -13,7 +13,7 @@ use crate::frame_toggles::FrameToggles;
 use crate::parallel::RayonExecutor;
 #[cfg(feature = "parallel")]
 use crate::parallel::{BlockExecutor, SequentialExecutor};
-use crate::parameters::{CParameter, DParameter, validate_level};
+use crate::parameters::{DParameter, validate_level};
 #[cfg(feature = "parallel")]
 use crate::stream::check_pledged_size;
 #[cfg(feature = "parallel")]
@@ -133,6 +133,66 @@ const fn owned_frame_input(
         target_cblock_size,
         strategy,
     }
+}
+
+/// Takes the buffered input, builds the shared frame settings, dispatches the
+/// chunk and drains the queue into `writer`. On cancellation the source bytes
+/// are restored and `Error::Cancelled` is returned; on dispatch/drain failure
+/// the chunk is restored when no pending frame was kept (worker failure) and
+/// the error is returned as [`Error::from`].
+#[cfg(feature = "parallel")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "groups the parallel-dispatch inputs the Encoder repeats byte-for-byte"
+)]
+fn dispatch_buffered_chunk<W: Write>(
+    state: &mut ParallelState,
+    writer: &mut W,
+    toggles: FrameToggles,
+    pledged_src_size: Option<u64>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
+    level: i32,
+    window_log: u32,
+) -> Result<(), Error> {
+    let chunk = std::mem::take(&mut state.buffered);
+    let len = chunk.len();
+    let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
+        toggles,
+        pledged_src_size,
+        len,
+        state.dictionary_bytes.clone(),
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    ));
+    let Some(result) = sync_parallel::dispatch_and_drain(
+        &state.queue,
+        &state.cancel,
+        &sync_parallel::DispatchInput {
+            chunk: &chunk,
+            settings,
+            checksum: toggles.checksum,
+            level,
+            window_log,
+        },
+        &mut state.dispatched,
+        &mut state.pending_frame,
+        writer,
+    ) else {
+        state.buffered = chunk;
+        return Err(Error::Cancelled);
+    };
+    if let Err(e) = result {
+        if state.pending_frame.is_none() {
+            // Worker failed to encode: the chunk was never encoded,
+            // so restore the source bytes.
+            state.buffered = chunk;
+        }
+        return Err(Error::from(e));
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "parallel"))]
@@ -675,43 +735,17 @@ impl<'a, W: Write> Encoder<'a, W> {
         }
         // Encode the final chunk even when empty, so an empty stream still
         // emits a (possibly empty) frame.
-        let chunk = std::mem::take(&mut state.buffered);
-        let len = chunk.len();
-        let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
+        dispatch_buffered_chunk(
+            state,
+            &mut self.writer,
             self.toggles,
             self.pledged_src_size,
-            len,
-            state.dictionary_bytes.clone(),
             self.enable_ldm,
             self.target_cblock_size,
             self.strategy,
-        ));
-        let Some(result) = sync_parallel::dispatch_and_drain(
-            &state.queue,
-            &state.cancel,
-            &sync_parallel::DispatchInput {
-                chunk: &chunk,
-                settings,
-                checksum: self.toggles.checksum,
-                level: self.level,
-                window_log: self.window_log,
-            },
-            &mut state.dispatched,
-            &mut state.pending_frame,
-            &mut self.writer,
-        ) else {
-            state.buffered = chunk;
-            return Err(Error::Cancelled);
-        };
-        if let Err(e) = result {
-            if state.pending_frame.is_none() {
-                // Worker failed to encode: the chunk was never encoded,
-                // so restore the source bytes.
-                state.buffered = chunk;
-            }
-            return Err(Error::from(e));
-        }
-        Ok(())
+            self.level,
+            self.window_log,
+        )
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -720,27 +754,7 @@ impl<'a, W: Write> Encoder<'a, W> {
         128 * 1024
     }
 
-    /// Sets the given zstd compression parameter.
-    ///
-    /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`,
-    /// `TargetCBlockSize` and `Strategy`.
-    /// Other variants return `InvalidArgument`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the parameter is out of range or not implemented.
-    pub fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
-        crate::stream::apply_cparam_to(
-            &mut self.level,
-            &mut self.toggles,
-            &mut self.window_log,
-            &mut self.enable_ldm,
-            &mut self.target_cblock_size,
-            &mut self.strategy,
-            parameter,
-        )
-    }
+    crate::stream::encoder_set_parameter_method!();
 
     /// Sets the expected size of the input.
     ///
@@ -1069,41 +1083,17 @@ impl<W: Write> Write for Encoder<'_, W> {
                 state.buffered.extend_from_slice(&buf[..room]);
                 consumed += room;
                 buf = &buf[room..];
-                let chunk = std::mem::take(&mut state.buffered);
-                let len = chunk.len();
-                let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
+                dispatch_buffered_chunk(
+                    state,
+                    &mut self.writer,
                     self.toggles,
                     self.pledged_src_size,
-                    len,
-                    state.dictionary_bytes.clone(),
                     self.enable_ldm,
                     self.target_cblock_size,
                     self.strategy,
-                ));
-                let Some(result) = sync_parallel::dispatch_and_drain(
-                    &state.queue,
-                    &state.cancel,
-                    &sync_parallel::DispatchInput {
-                        chunk: &chunk,
-                        settings,
-                        checksum: self.toggles.checksum,
-                        level: self.level,
-                        window_log: self.window_log,
-                    },
-                    &mut state.dispatched,
-                    &mut state.pending_frame,
-                    &mut self.writer,
-                ) else {
-                    state.buffered = chunk;
-                    return Err(Error::Cancelled.into());
-                };
-                if let Err(e) = result {
-                    if state.pending_frame.is_none() {
-                        // Worker failed to encode: the chunk was never encoded.
-                        state.buffered = chunk;
-                    }
-                    return Err(e);
-                }
+                    self.level,
+                    self.window_log,
+                )?;
             }
             Ok(consumed)
         }

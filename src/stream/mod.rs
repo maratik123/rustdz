@@ -209,6 +209,37 @@ pub use self::functions::{
 pub use self::read::Decoder;
 pub use self::write::{AutoFinishEncoder, Encoder};
 
+macro_rules! encoder_set_parameter_method {
+    () => {
+        /// Sets the given zstd compression parameter.
+        ///
+        /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
+        /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
+        /// `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
+        /// Other variants return `InvalidArgument`.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the parameter is out of range or not implemented.
+        pub fn set_parameter(
+            &mut self,
+            parameter: crate::parameters::CParameter,
+        ) -> Result<(), crate::error::Error> {
+            crate::stream::apply_cparam_to(
+                &mut self.level,
+                &mut self.toggles,
+                &mut self.window_log,
+                &mut self.enable_ldm,
+                &mut self.target_cblock_size,
+                &mut self.strategy,
+                parameter,
+            )
+        }
+    };
+}
+
+pub(crate) use encoder_set_parameter_method;
+
 #[cfg(test)]
 mod tests {
     // Compile-level wiring checks: the write-side Encoder must be reachable

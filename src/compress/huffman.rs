@@ -1101,4 +1101,68 @@ mod tests {
         let hdr = write_header(&table, 4096).unwrap();
         assert_eq!(hdr, header);
     }
+    #[test]
+    fn write_header_rejects_table_with_no_present_symbols() {
+        let table = HuffmanTable::default();
+        let err = write_header(&table, 4096).unwrap_err();
+        assert!(matches!(err, Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn write_header_rejects_zero_max_dst_size() {
+        let mut counts = [0u32; 256];
+        counts[10] = 100;
+        counts[11] = 100;
+        let table = build_table(&counts, 11).unwrap();
+        let err = write_header(&table, 0).unwrap_err();
+        assert!(matches!(err, Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn write_header_raw_path_rejects_max_symbol_value_over_128() {
+        // 131 symbols sharing the same weight: FSE path skipped (largest_count
+        // == wt_size), so the raw 4-bit path runs and must reject the table.
+        let mut table = HuffmanTable::default();
+        for i in 0..131usize {
+            table.weights[i] = 5;
+        }
+        let err = write_header(&table, 4096).unwrap_err();
+        assert!(matches!(err, Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn write_header_raw_path_rejects_oversized_header() {
+        // Equal smallest counts -> FSE path skipped; raw header needs 3 bytes
+        // (div_ceil(3, 2) + 1) but max_dst_size is 2.
+        let mut counts = [0u32; 256];
+        counts[0] = 10;
+        counts[1] = 10;
+        counts[2] = 10;
+        counts[3] = 10;
+        let table = build_table(&counts, 11).unwrap();
+        let err = write_header(&table, 2).unwrap_err();
+        assert!(matches!(err, Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn write_header_encodes_happy_path() {
+        let mut counts = [0u32; 256];
+        counts[0] = 50;
+        counts[1] = 30;
+        counts[2] = 20;
+        let table = build_table(&counts, 11).unwrap();
+        let hdr = write_header(&table, 4096).unwrap();
+        assert!(!hdr.is_empty());
+        let op0 = hdr[0];
+        // Either the FSE path (op[0] = hSize, followed by hSize bytes) or the
+        // raw path (op[0] = 128 + max_symbol_value - 1).
+        if op0 >= 128 {
+            let max_symbol_value = usize::from(op0) - 127;
+            assert_eq!(max_symbol_value, 2);
+        } else {
+            let h_size = usize::from(op0);
+            assert_eq!(hdr.len(), h_size + 1);
+        }
+    }
 }
+

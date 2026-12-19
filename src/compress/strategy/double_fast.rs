@@ -592,9 +592,9 @@ pub(crate) fn double_fast_sequences(
 mod tests {
     use crate::common::{REP_START, RepStartType};
     use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
-    use crate::compress::frame::optimal_block_size;
     use crate::compress::params::params_for_level_with_window;
     use crate::compress::sequences::{CompressSeq, FseEntropy};
+    use crate::compress::split_plan::optimal_block_size;
     use crate::test_util::text_data;
 
     /// Repeats a short plain-text signature so the matcher finds a plain

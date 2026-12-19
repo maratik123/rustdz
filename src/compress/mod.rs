@@ -19,6 +19,7 @@ pub(crate) mod params;
 mod parity_fixtures;
 pub(crate) mod sequences;
 pub(crate) mod split;
+pub(crate) mod split_plan;
 pub(crate) mod strategy;
 
 pub use frame::encode_frame;

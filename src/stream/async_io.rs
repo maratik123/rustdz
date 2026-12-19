@@ -770,7 +770,9 @@ mod tests {
     use crate::parallel::queue::RingBuffer;
     #[cfg(feature = "parallel")]
     use crate::parallel::{BlockExecutor, SequentialExecutor};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[cfg(feature = "parallel")]
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Waker;
 
     struct FixedWriter;
@@ -1253,6 +1255,7 @@ mod tests {
         enc.state.output_pending.clear();
     }
 
+    #[cfg(feature = "parallel")]
     #[test]
     fn poll_close_drain_ready_error_returned() {
         let mut enc = Box::pin(AsyncEncoder::with_executor(
@@ -1267,6 +1270,7 @@ mod tests {
         };
     }
 
+    #[cfg(feature = "parallel")]
     #[test]
     fn finish_future_error_returned() {
         let mut enc = AsyncEncoder::with_executor(ErrorWriter, Arc::new(SequentialExecutor));

@@ -347,7 +347,7 @@ mod tests {
         let (log, weights, rest) = parse_huffman_tree(&src).unwrap();
         assert_eq!(log, 2);
         assert_eq!(weights, vec![1, 1, 2]);
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     #[test]
@@ -513,7 +513,7 @@ mod tests {
         let (log, weights, rest) = parse_huffman_tree(&src).unwrap();
         assert_eq!(log, 2);
         assert_eq!(weights, vec![1, 1, 1, 1]);
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     // --- 1-stream decode ---
@@ -528,7 +528,7 @@ mod tests {
         let compressed_size = u32::try_from(src.len()).unwrap();
         let block = decode_compressed_literals(&src, 4, compressed_size, 0).unwrap();
         assert_eq!(block.literals, vec![0, 1, 0, 1]);
-        assert_eq!(block.rest, []);
+        assert!(block.rest.is_empty());
     }
 
     #[test]
@@ -559,7 +559,7 @@ mod tests {
         let compressed_size = u32::try_from(src.len()).unwrap();
         let block = decode_compressed_literals(&src, 129, compressed_size, 1).unwrap();
         assert_eq!(block.literals.len(), 129);
-        assert_eq!(block.rest, []);
+        assert!(block.rest.is_empty());
     }
 
     #[test]
@@ -624,7 +624,7 @@ mod tests {
         let (literals, rest) =
             decode_treeless_literals(&stream, 6, compressed_size, &[1u8; 256], 0).unwrap();
         assert_eq!(literals, symbols);
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     #[test]
@@ -683,7 +683,7 @@ mod sequences_header_tests {
         let (n, m, rest) = parse_sequences_header(&src).unwrap();
         assert_eq!(n, 5);
         assert_eq!(m, modes);
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     #[test]
@@ -695,7 +695,7 @@ mod sequences_header_tests {
         let (n, m, rest) = parse_sequences_header(&src).unwrap();
         assert_eq!(n, 0x142);
         assert_eq!(m, modes);
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     #[test]
@@ -708,7 +708,7 @@ mod sequences_header_tests {
         let (n, m, rest) = parse_sequences_header(&src).unwrap();
         assert_eq!(n, 0x01 + (0x02u32 << 8) + 0x7F00);
         assert_eq!(m, modes);
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     #[test]

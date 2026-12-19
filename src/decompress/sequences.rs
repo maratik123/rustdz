@@ -518,7 +518,7 @@ mod tests {
                 match_length: 3,
             }]
         );
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 
     #[test]
@@ -592,6 +592,6 @@ mod tests {
                 match_length: 3,
             }]
         );
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
     }
 }

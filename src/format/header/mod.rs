@@ -45,7 +45,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = parse_header(&out).unwrap();
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
         assert_eq!(parsed, h);
     }
 
@@ -55,7 +55,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = parse_header(&out).unwrap();
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
         assert_eq!(parsed, h);
     }
 
@@ -66,7 +66,7 @@ mod tests {
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
             let (parsed, rest) = parse_header(&out).unwrap();
-            assert_eq!(rest, []);
+            assert!(rest.is_empty());
             assert_eq!(parsed, h);
         }
     }
@@ -83,7 +83,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = parse_header(&out).unwrap();
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
         assert_eq!(parsed, h);
     }
 
@@ -99,7 +99,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = parse_header(&out).unwrap();
-        assert_eq!(rest, []);
+        assert!(rest.is_empty());
         assert_eq!(parsed, h);
     }
 

@@ -738,7 +738,7 @@ mod tests {
         assert!(header.single_segment);
         assert_eq!(header.content_size, Some(data.len() as u64));
         assert!(!header.checksum);
-        assert_ne!(rest, []);
+        assert!(!rest.is_empty());
         // A magic-bearing frame for the same data differs by exactly the 4-byte magic.
         let magic_settings = FrameSettings {
             magicbytes: Some(true),
@@ -759,7 +759,7 @@ mod tests {
         let mut out = Vec::new();
         decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
             .unwrap();
-        assert_eq!(out, []);
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -778,7 +778,7 @@ mod tests {
         let mut out = Vec::new();
         decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
             .unwrap();
-        assert_eq!(out, []);
+        assert!(out.is_empty());
     }
 
     #[test]

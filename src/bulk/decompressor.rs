@@ -210,7 +210,7 @@ mod tests {
         let frame = raw_frame(&[], false);
         let mut d = Decompressor::default();
         let out = d.decompress(&frame, 0).unwrap();
-        assert_eq!(out, []);
+        assert!(out.is_empty());
     }
 
     #[test]

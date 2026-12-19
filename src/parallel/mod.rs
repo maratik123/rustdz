@@ -37,7 +37,7 @@ pub struct RayonExecutor;
 #[cfg(feature = "rayon")]
 impl BlockExecutor for RayonExecutor {
     fn execute(&self, job: Box<dyn FnOnce() + Send + Sync + 'static>) {
-        rayon::spawn(job);
+        rayon::scope(|s| s.spawn(|_| job()));
     }
 }
 

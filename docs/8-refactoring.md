@@ -12,7 +12,7 @@
 ## Задачи
 
 - [ ] 8.1 — Локальный рефакторинг high-value-рисков (этот документ)
-  - [ ] 8.1.1 — RayonExecutor: исправить execute (rayon::spawn(job).wait())
+  - [x] 8.1.1 — RayonExecutor: исправить execute (rayon::spawn(job).wait())
   - [ ] 8.1.2 — RingBuffer::Drop: wake parked threads + cancel checks в циклах wait/poll
   - [ ] 8.1.3 — Один frame-walk helper в decompress/frame.rs (4 потребителя)
   - [ ] 8.1.4 — Общий apply_cparam/apply_dparam для set_parameter (write.rs/read.rs)

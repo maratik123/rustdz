@@ -287,71 +287,74 @@ fn estimate_chunk(
     3 + lit + seq
 }
 
+/// Cumulative literal offsets: `prefix[i]` is the number of literal bytes
+/// covered by sequences `[0, i)`.
+fn literal_offsets(sequences: &[CompressSeq]) -> Vec<usize> {
+    let mut prefix = Vec::with_capacity(sequences.len() + 1);
+    prefix.push(0usize);
+    for seq in sequences {
+        prefix.push(prefix.last().copied().unwrap_or(0) + seq.literals_length as usize);
+    }
+    prefix
+}
+
 /// Literal bytes covered by sequences `[start_idx, end_idx)` (cumulative literals
 /// before the chunk, relative to the chunk start).
-fn literals_slice(
-    sequences: &[CompressSeq],
-    literals: &[u8],
-    start_idx: usize,
-    end_idx: usize,
-) -> Vec<u8> {
-    let mut lit_start = 0usize;
-    for (i, seq) in sequences.iter().enumerate() {
-        if i >= start_idx {
-            break;
-        }
-        lit_start += seq.literals_length as usize;
-    }
-    let lit_end = lit_start + count_seq_store_literals_bytes(&sequences[start_idx..end_idx]);
+fn literals_slice(literals: &[u8], prefix: &[usize], start_idx: usize, end_idx: usize) -> Vec<u8> {
+    let lit_start = prefix[start_idx];
+    let lit_end = prefix[end_idx];
     if lit_start > literals.len() || lit_end > literals.len() {
         return Vec::new();
     }
     literals[lit_start..lit_end].to_vec()
 }
 
+struct BlockSplitCtx<'a> {
+    sequences: &'a [CompressSeq],
+    literals: &'a [u8],
+    lit_prefix: &'a [usize],
+    params: &'a CParams,
+    prev_huf: Option<&'a PrevHufTable>,
+}
+
 fn derive_block_splits_helper(
     out: &mut Vec<usize>,
     start_idx: usize,
     end_idx: usize,
-    sequences: &[CompressSeq],
-    literals: &[u8],
-    params: &CParams,
-    prev_huf: Option<&PrevHufTable>,
+    ctx: &BlockSplitCtx<'_>,
 ) {
     if end_idx - start_idx < MIN_SEQUENCES_BLOCK_SPLITTING || out.len() >= MAX_NB_BLOCK_SPLITS {
         return;
     }
     let mid_idx = usize::midpoint(start_idx, end_idx);
-    let full_literals = literals_slice(sequences, literals, start_idx, end_idx);
-    let first_literals = literals_slice(sequences, literals, start_idx, mid_idx);
-    let second_literals = literals_slice(sequences, literals, mid_idx, end_idx);
+    let full_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, end_idx);
+    let first_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, mid_idx);
+    let second_literals = literals_slice(ctx.literals, ctx.lit_prefix, mid_idx, end_idx);
     let estimated_original = estimate_chunk(
         &full_literals,
-        &sequences[start_idx..end_idx],
-        params,
-        prev_huf,
+        &ctx.sequences[start_idx..end_idx],
+        ctx.params,
+        ctx.prev_huf,
     );
     let estimated_first = estimate_chunk(
         &first_literals,
-        &sequences[start_idx..mid_idx],
-        params,
-        prev_huf,
+        &ctx.sequences[start_idx..mid_idx],
+        ctx.params,
+        ctx.prev_huf,
     );
     let estimated_second = estimate_chunk(
         &second_literals,
-        &sequences[mid_idx..end_idx],
-        params,
-        prev_huf,
+        &ctx.sequences[mid_idx..end_idx],
+        ctx.params,
+        ctx.prev_huf,
     );
     if estimated_first + estimated_second < estimated_original {
-        derive_block_splits_helper(
-            out, start_idx, mid_idx, sequences, literals, params, prev_huf,
-        );
+        derive_block_splits_helper(out, start_idx, mid_idx, ctx);
         if out.len() >= MAX_NB_BLOCK_SPLITS {
             return;
         }
         out.push(mid_idx);
-        derive_block_splits_helper(out, mid_idx, end_idx, sequences, literals, params, prev_huf);
+        derive_block_splits_helper(out, mid_idx, end_idx, ctx);
     }
 }
 
@@ -369,15 +372,15 @@ fn derive_block_splits(
         return Vec::new();
     }
     let mut splits = Vec::new();
-    derive_block_splits_helper(
-        &mut splits,
-        0,
-        nb_seq,
+    let lit_prefix = literal_offsets(sequences);
+    let ctx = BlockSplitCtx {
         sequences,
         literals,
+        lit_prefix: &lit_prefix,
         params,
         prev_huf,
-    );
+    };
+    derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx);
     splits
 }
 
@@ -500,8 +503,8 @@ fn encode_partition(
 ) -> Result<(), Error> {
     let partition_start = state.partition_start;
     let partition_seqs = &input.sequences[partition_start..boundary];
-    let partition_literals =
-        literals_slice(input.sequences, input.literals, partition_start, boundary);
+    let lit_prefix = literal_offsets(input.sequences);
+    let partition_literals = literals_slice(input.literals, &lit_prefix, partition_start, boundary);
     let lit_bytes = count_seq_store_literals_bytes(partition_seqs);
     let match_bytes = count_seq_store_match_bytes(partition_seqs);
     let src_bytes_partition = lit_bytes + match_bytes;
@@ -781,7 +784,15 @@ mod tests {
         ];
         let params = params_for_level_with_window(22, 1_048_576, 17).unwrap();
         let mut out = Vec::new();
-        derive_block_splits_helper(&mut out, 0, seqs.len(), &seqs, &literals, &params, None);
+        let lit_prefix = literal_offsets(&seqs);
+        let ctx = BlockSplitCtx {
+            sequences: &seqs,
+            literals: &literals,
+            lit_prefix: &lit_prefix,
+            params: &params,
+            prev_huf: None,
+        };
+        derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx);
         assert!(!out.is_empty() && out.len() <= MAX_NB_BLOCK_SPLITS);
     }
 

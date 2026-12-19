@@ -645,6 +645,29 @@ impl OptCtx<'_> {
         Some((litlen, matches))
     }
 
+    fn emit_current_sequences(
+        &mut self,
+        last_stretch: Stretch,
+        cur: usize,
+        last_pos: u32,
+    ) -> Result<(), Error> {
+        emit_sequences(
+            &mut EmitSeqCtx {
+                opt: &mut *self.opt,
+                state: &mut *self.state,
+                sequences: &mut self.sequences,
+                literals: &mut self.literals,
+                data: self.data,
+                anchor: &mut self.anchor,
+                ip: &mut self.ip,
+                opt_level: self.opt_level,
+            },
+            last_stretch,
+            cur,
+            last_pos,
+        )
+    }
+
     /// Large-match fast path: immediate encoding without a forward pass.
     /// Returns `true` when the stretch was already emitted.
     fn handle_large_match(&mut self, matches: &[Match]) -> Result<bool, Error> {
@@ -667,21 +690,7 @@ impl OptCtx<'_> {
             last_stretch.off,
             u32::from(self.opt.stretch(0).litlen == 0),
         );
-        emit_sequences(
-            &mut EmitSeqCtx {
-                opt: &mut *self.opt,
-                state: &mut *self.state,
-                sequences: &mut self.sequences,
-                literals: &mut self.literals,
-                data: self.data,
-                anchor: &mut self.anchor,
-                ip: &mut self.ip,
-                opt_level: self.opt_level,
-            },
-            last_stretch,
-            cur,
-            last_pos,
-        )?;
+        self.emit_current_sequences(last_stretch, cur, last_pos)?;
         Ok(true)
     }
 
@@ -730,21 +739,7 @@ impl OptCtx<'_> {
                 last_stretch.off,
                 u32::from(self.opt.stretch(cur).litlen == 0),
             );
-            emit_sequences(
-                &mut EmitSeqCtx {
-                    opt: &mut *self.opt,
-                    state: &mut *self.state,
-                    sequences: &mut self.sequences,
-                    literals: &mut self.literals,
-                    data: self.data,
-                    anchor: &mut self.anchor,
-                    ip: &mut self.ip,
-                    opt_level: self.opt_level,
-                },
-                last_stretch,
-                cur,
-                last_pos,
-            )?;
+            self.emit_current_sequences(last_stretch, cur, last_pos)?;
             return Ok(());
         }
 
@@ -767,25 +762,12 @@ impl OptCtx<'_> {
             *self.rep = last_stretch.rep;
         }
 
-        emit_sequences(
-            &mut EmitSeqCtx {
-                opt: &mut *self.opt,
-                state: &mut *self.state,
-                sequences: &mut self.sequences,
-                literals: &mut self.literals,
-                data: self.data,
-                anchor: &mut self.anchor,
-                ip: &mut self.ip,
-                opt_level: self.opt_level,
-            },
-            last_stretch,
-            if last_stretch.litlen == 0 {
-                cur
-            } else {
-                cur.saturating_sub(last_stretch.litlen as usize)
-            },
-            outcome.last_pos,
-        )?;
+        let emit_cur = if last_stretch.litlen == 0 {
+            cur
+        } else {
+            cur.saturating_sub(last_stretch.litlen as usize)
+        };
+        self.emit_current_sequences(last_stretch, emit_cur, outcome.last_pos)?;
         Ok(())
     }
 

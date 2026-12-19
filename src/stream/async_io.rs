@@ -834,70 +834,74 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Waker;
 
-    struct FixedWriter;
-    impl AsyncWrite for FixedWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Ok(buf.len()))
+    enum TestWriterKind {
+        Fixed,
+        Error(&'static str),
+        Zero,
+        Pending,
+        FlushError(&'static str),
+    }
+
+    struct TestWriter {
+        kind: TestWriterKind,
+    }
+
+    impl TestWriter {
+        fn fixed() -> Self {
+            Self {
+                kind: TestWriterKind::Fixed,
+            }
         }
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
+
+        fn error(msg: &'static str) -> Self {
+            Self {
+                kind: TestWriterKind::Error(msg),
+            }
         }
-        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
+
+        fn zero() -> Self {
+            Self {
+                kind: TestWriterKind::Zero,
+            }
+        }
+
+        fn pending() -> Self {
+            Self {
+                kind: TestWriterKind::Pending,
+            }
+        }
+
+        fn flush_error(msg: &'static str) -> Self {
+            Self {
+                kind: TestWriterKind::FlushError(msg),
+            }
         }
     }
 
-    struct ErrorWriter;
-    impl AsyncWrite for ErrorWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            _buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Err(io::Error::other("writer boom")))
-        }
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    struct ZeroWriter;
-    impl AsyncWrite for ZeroWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            _buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Ok(0))
-        }
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    struct PendingWriter;
-    impl AsyncWrite for PendingWriter {
+    impl AsyncWrite for TestWriter {
         fn poll_write(
             self: Pin<&mut Self>,
             cx: &mut Context<'_>,
-            _buf: &[u8],
+            buf: &[u8],
         ) -> Poll<io::Result<usize>> {
-            cx.waker().wake_by_ref();
-            Poll::Pending
+            match self.kind {
+                TestWriterKind::Fixed | TestWriterKind::FlushError(_) => Poll::Ready(Ok(buf.len())),
+                TestWriterKind::Error(msg) => Poll::Ready(Err(io::Error::other(msg))),
+                TestWriterKind::Zero => Poll::Ready(Ok(0)),
+                TestWriterKind::Pending => {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            }
         }
+
         fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
+            match self.kind {
+                TestWriterKind::FlushError(msg) => Poll::Ready(Err(io::Error::other(msg))),
+                _ => Poll::Ready(Ok(())),
+            }
         }
+
         fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
         }
@@ -954,7 +958,7 @@ mod tests {
     #[test]
     fn drain_pending_err_returned() {
         let queue = test_queue();
-        let mut writer = ErrorWriter;
+        let mut writer = TestWriter::error("writer boom");
         let mut state = EncoderState::new(0, None);
         state.output_pending = vec![1, 2, 3];
         let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
@@ -968,7 +972,7 @@ mod tests {
     #[test]
     fn drain_pending_zero_bytes_is_write_zero() {
         let queue = test_queue();
-        let mut writer = ZeroWriter;
+        let mut writer = TestWriter::zero();
         let mut state = EncoderState::new(0, None);
         state.output_pending = vec![1, 2, 3];
         let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
@@ -982,7 +986,7 @@ mod tests {
     #[test]
     fn drain_pending_pending_returns_pending() {
         let queue = test_queue();
-        let mut writer = PendingWriter;
+        let mut writer = TestWriter::pending();
         let mut state = EncoderState::new(0, None);
         state.output_pending = vec![1, 2, 3];
         let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
@@ -996,7 +1000,7 @@ mod tests {
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
-        let mut writer = PendingWriter;
+        let mut writer = TestWriter::pending();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         assert!(matches!(r, Poll::Pending));
         assert_eq!(state.dispatched, Vec::<usize>::new());
@@ -1011,7 +1015,7 @@ mod tests {
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
-        let mut writer = ErrorWriter;
+        let mut writer = TestWriter::error("writer boom");
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Err(e)) = r else {
             panic!("expected Ready(Err)")
@@ -1027,7 +1031,7 @@ mod tests {
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
-        let mut writer = ZeroWriter;
+        let mut writer = TestWriter::zero();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Err(e)) = r else {
             panic!("expected Ready(Err)")
@@ -1043,7 +1047,7 @@ mod tests {
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
-        let mut writer = FixedWriter;
+        let mut writer = TestWriter::fixed();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Ok(())) = r else {
             panic!("expected Ready(Ok)")
@@ -1060,7 +1064,7 @@ mod tests {
         let executor = Arc::new(ParkedExecutor {
             release: Arc::clone(&release),
         });
-        let mut enc = Box::pin(AsyncEncoder::with_executor(FixedWriter, executor));
+        let mut enc = Box::pin(AsyncEncoder::with_executor(TestWriter::fixed(), executor));
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
@@ -1077,7 +1081,7 @@ mod tests {
     #[test]
     fn poll_write_drain_ready_slots_error_breaks() {
         let mut enc = Box::pin(AsyncEncoder::with_executor(
-            ErrorWriter,
+            TestWriter::error("writer boom"),
             Arc::new(SequentialExecutor),
         ));
         let capacity = enc.queue.capacity();
@@ -1101,7 +1105,7 @@ mod tests {
         let executor = Arc::new(ParkedExecutor {
             release: Arc::clone(&release),
         });
-        let mut enc = Box::pin(AsyncEncoder::with_executor(FixedWriter, executor));
+        let mut enc = Box::pin(AsyncEncoder::with_executor(TestWriter::fixed(), executor));
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
@@ -1118,7 +1122,7 @@ mod tests {
     #[test]
     fn poll_close_drains_ready_slots_and_dispatches_final_chunk() {
         let mut enc = Box::pin(AsyncEncoder::with_executor(
-            FixedWriter,
+            TestWriter::fixed(),
             Arc::new(SequentialExecutor),
         ));
         let capacity = enc.queue.capacity();
@@ -1138,7 +1142,7 @@ mod tests {
     #[test]
     fn poll_close_inner_write_error_returned() {
         let mut enc = Box::pin(AsyncEncoder::with_executor(
-            ErrorWriter,
+            TestWriter::error("writer boom"),
             Arc::new(SequentialExecutor),
         ));
         let capacity = enc.queue.capacity();
@@ -1157,7 +1161,7 @@ mod tests {
 
     #[test]
     fn poll_close_already_finished_returns_ready() {
-        let mut enc = Box::pin(AsyncEncoder::new(FixedWriter, 0));
+        let mut enc = Box::pin(AsyncEncoder::new(TestWriter::fixed(), 0));
         enc.state.finished = true;
         let r = enc.as_mut().poll_close(&mut cx());
         let Poll::Ready(Ok(())) = r else {
@@ -1179,23 +1183,6 @@ mod tests {
         let Poll::Ready(Ok(())) = r else {
             panic!("expected Ready(Ok)")
         };
-    }
-
-    struct FlushErrorWriter;
-    impl AsyncWrite for FlushErrorWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Ok(buf.len()))
-        }
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::other("flush boom")))
-        }
-        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
     }
 
     struct ErrorReader;
@@ -1239,7 +1226,7 @@ mod tests {
         state.dispatched = vec![idx];
         state.output_pending = vec![1, 2, 3];
         state.out_slot = Some(idx);
-        let mut writer = FixedWriter;
+        let mut writer = TestWriter::fixed();
         let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Ok(())) = r else {
             panic!("expected Ready(Ok)")
@@ -1259,7 +1246,7 @@ mod tests {
             .expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
-        let mut writer = FixedWriter;
+        let mut writer = TestWriter::fixed();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Err(e)) = r else {
             panic!("expected Ready(Err)")
@@ -1278,7 +1265,7 @@ mod tests {
         let idx = queue.submit(|| Ok(vec![1u8; 4])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
-        let mut writer = FixedWriter;
+        let mut writer = TestWriter::fixed();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         assert!(matches!(r, Poll::Pending));
         release.store(true, Ordering::SeqCst);
@@ -1292,14 +1279,14 @@ mod tests {
         state.output_pending = vec![1, 2, 3];
         let mut state = EncoderState::new(0, None);
         state.output_pending = vec![1, 2, 3];
-        let mut inner = ErrorWriter;
+        let mut inner = TestWriter::error("writer boom");
         let r = drain_pending(Pin::new(&mut inner), &mut state, &queue, &mut cx());
         assert!(matches!(r, Poll::Ready(Err(_))));
     }
 
     #[test]
     fn poll_flush_error_returned() {
-        let mut enc = Box::pin(AsyncEncoder::new(FlushErrorWriter, 0));
+        let mut enc = Box::pin(AsyncEncoder::new(TestWriter::flush_error("flush boom"), 0));
         let r = enc.as_mut().poll_flush(&mut cx());
         let Poll::Ready(Err(e)) = r else {
             panic!("expected Ready(Err)")
@@ -1309,7 +1296,7 @@ mod tests {
 
     #[test]
     fn poll_close_pending_via_drain_pending() {
-        let mut enc = Box::pin(AsyncEncoder::new(PendingWriter, 0));
+        let mut enc = Box::pin(AsyncEncoder::new(TestWriter::pending(), 0));
         enc.state.output_pending = vec![1, 2, 3];
         let r = enc.as_mut().poll_close(&mut cx());
         assert!(matches!(r, Poll::Pending));
@@ -1320,7 +1307,7 @@ mod tests {
     #[test]
     fn poll_close_drain_ready_error_returned() {
         let mut enc = Box::pin(AsyncEncoder::with_executor(
-            ErrorWriter,
+            TestWriter::error("writer boom"),
             Arc::new(SequentialExecutor),
         ));
         let idx = enc
@@ -1337,7 +1324,10 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn finish_future_error_returned() {
-        let mut enc = AsyncEncoder::with_executor(ErrorWriter, Arc::new(SequentialExecutor));
+        let mut enc = AsyncEncoder::with_executor(
+            TestWriter::error("writer boom"),
+            Arc::new(SequentialExecutor),
+        );
         enc.state.buffered = vec![0u8; 4];
         let mut future = Box::pin(enc.finish());
         let r = future.as_mut().poll(&mut cx());
@@ -1390,7 +1380,7 @@ mod tests {
 
     #[test]
     fn poll_write_drain_pending_pending_breaks() {
-        let mut enc = Box::pin(AsyncEncoder::new(PendingWriter, 0));
+        let mut enc = Box::pin(AsyncEncoder::new(TestWriter::pending(), 0));
         enc.state.output_pending = vec![1, 2, 3];
         let buf = vec![0u8; 10];
         let r = enc.as_mut().poll_write(&mut cx(), &buf);
@@ -1399,7 +1389,7 @@ mod tests {
 
     #[test]
     fn poll_write_small_buf_accepted_without_drain() {
-        let mut enc = Box::pin(AsyncEncoder::new(FixedWriter, 0));
+        let mut enc = Box::pin(AsyncEncoder::new(TestWriter::fixed(), 0));
         let buf = vec![0u8; 10];
         let r = enc.as_mut().poll_write(&mut cx(), &buf);
         let Poll::Ready(Ok(n)) = r else {

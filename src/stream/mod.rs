@@ -52,6 +52,48 @@ pub(crate) fn apply_cparam(
     Ok(())
 }
 
+/// Applies a compression parameter to the individual fields of a stream encoder.
+///
+/// Keeps the shared `EncoderParams` view construction in one place.
+pub(crate) fn apply_cparam_to(
+    level: &mut i32,
+    toggles: &mut crate::frame_toggles::FrameToggles,
+    window_log: &mut u32,
+    enable_ldm: &mut Option<bool>,
+    target_cblock_size: &mut Option<u32>,
+    strategy: &mut Option<crate::parameters::Strategy>,
+    parameter: crate::parameters::CParameter,
+) -> Result<(), crate::error::Error> {
+    apply_cparam(
+        &mut EncoderParams {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+        },
+        parameter,
+    )
+}
+
+/// Applies a decompression parameter to the individual fields of a stream decoder.
+///
+/// Keeps the shared `DecoderParams` view construction in one place.
+pub(crate) const fn apply_dparam_to(
+    window_log_max: &mut Option<u32>,
+    magicbytes: &mut Option<bool>,
+    parameter: crate::parameters::DParameter,
+) -> Result<(), crate::error::Error> {
+    apply_dparam(
+        &mut DecoderParams {
+            window_log_max,
+            magicbytes,
+        },
+        parameter,
+    )
+}
+
 /// Mutable view over the parameter-bearing fields of a stream decoder.
 pub(crate) struct DecoderParams<'a> {
     pub window_log_max: &'a mut Option<u32>,

@@ -731,15 +731,13 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an error if the parameter is out of range or not implemented.
     pub fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
-        crate::stream::apply_cparam(
-            &mut crate::stream::EncoderParams {
-                level: &mut self.level,
-                toggles: &mut self.toggles,
-                window_log: &mut self.window_log,
-                enable_ldm: &mut self.enable_ldm,
-                target_cblock_size: &mut self.target_cblock_size,
-                strategy: &mut self.strategy,
-            },
+        crate::stream::apply_cparam_to(
+            &mut self.level,
+            &mut self.toggles,
+            &mut self.window_log,
+            &mut self.enable_ldm,
+            &mut self.target_cblock_size,
+            &mut self.strategy,
             parameter,
         )
     }
@@ -994,13 +992,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the parameter is out of range.
     pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
-        crate::stream::apply_dparam(
-            &mut crate::stream::DecoderParams {
-                window_log_max: &mut self.window_log_max,
-                magicbytes: &mut self.magicbytes,
-            },
-            parameter,
-        )
+        crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
     }
 
     /// Sets the expected size of the input.

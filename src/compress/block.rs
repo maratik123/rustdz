@@ -1372,6 +1372,23 @@ mod tests {
         ));
     }
 
+    fn encode_raw_empty_section(literals: &[u8], data: &[u8]) -> EncodedLiteralSection {
+        let mut body = Vec::new();
+        encode_compressed_body(
+            data,
+            literals,
+            vec![],
+            &mut body,
+            &EncodeBodyCtx {
+                params: small_params(Strategy::Greedy),
+                prev_huf: None,
+                prev_fse: &FseEntropy::default(),
+                max_block_size: 131_072usize,
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn encode_body_rejects_empty_data() {
         let literals = vec![b'x'; 16];
@@ -1395,20 +1412,7 @@ mod tests {
     #[test]
     fn encode_body_below_min_literals_threshold_emits_raw() {
         let literals = vec![b'a'; 10];
-        let mut body = Vec::new();
-        let section = encode_compressed_body(
-            &literals,
-            &literals,
-            vec![],
-            &mut body,
-            &EncodeBodyCtx {
-                params: small_params(Strategy::Greedy),
-                prev_huf: None,
-                prev_fse: &FseEntropy::default(),
-                max_block_size: 131_072usize,
-            },
-        )
-        .unwrap();
+        let section = encode_raw_empty_section(&literals, &literals);
         assert!(section.fresh_table.is_none());
         assert!(section.size > 0);
     }
@@ -1420,20 +1424,7 @@ mod tests {
             .map(|i| u8::try_from(i % 256).unwrap())
             .collect();
         let data = literals.clone();
-        let mut body = Vec::new();
-        let section = encode_compressed_body(
-            &data,
-            &literals,
-            vec![],
-            &mut body,
-            &EncodeBodyCtx {
-                params: small_params(Strategy::Greedy),
-                prev_huf: None,
-                prev_fse: &FseEntropy::default(),
-                max_block_size: 131_072usize,
-            },
-        )
-        .unwrap();
+        let section = encode_raw_empty_section(&literals, &data);
         assert!(section.fresh_table.is_none());
         assert!(section.size > 0);
     }

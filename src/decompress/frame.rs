@@ -140,6 +140,17 @@ fn walk_frame_body<'a>(
     }
 }
 
+fn regenerated_size(block: Block, r: &[u8]) -> Result<u64, Error> {
+    match block.kind {
+        BlockKind::Raw | BlockKind::Rle => Ok(u64::from(block.size)),
+        BlockKind::Compressed => {
+            let (_, _, regenerated, _, _) =
+                parse_literals_header_c(r).map_err(|_| Error::InvalidBlock)?;
+            Ok(u64::from(regenerated))
+        }
+    }
+}
+
 // Sum of block regenerated sizes parsed from block headers, used to fail fast
 // when the declared content size is inconsistent with the block structure.
 fn regenerated_size_sum(
@@ -148,15 +159,9 @@ fn regenerated_size_sum(
 ) -> Result<u64, Error> {
     let mut total = 0u64;
     walk_frame_body(header, rest, |block, _consumed, r| {
-        let regenerated = match block.kind {
-            BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
-            BlockKind::Compressed => {
-                let (_, _, regenerated, _, _) =
-                    parse_literals_header_c(r).map_err(|_| Error::InvalidBlock)?;
-                u64::from(regenerated)
-            }
-        };
-        total = total.checked_add(regenerated).ok_or(Error::InvalidBlock)?;
+        total = total
+            .checked_add(regenerated_size(block, r)?)
+            .ok_or(Error::InvalidBlock)?;
         Ok(())
     })?;
     Ok(total)
@@ -509,16 +514,8 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
         let (header, header_rest) = parse_frame_start(rest, magicbytes).ok()?;
         let mut frame_total = 0u64;
         let r = walk_frame_body(&header, header_rest, |block, _consumed, r| {
-            let regenerated = match block.kind {
-                BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
-                BlockKind::Compressed => {
-                    let (_, _, regenerated, _, _) =
-                        parse_literals_header_c(r).map_err(|_| Error::InvalidBlock)?;
-                    u64::from(regenerated)
-                }
-            };
             frame_total = frame_total
-                .checked_add(regenerated)
+                .checked_add(regenerated_size(block, r)?)
                 .ok_or(Error::InvalidBlock)?;
             Ok(())
         })

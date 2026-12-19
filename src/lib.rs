@@ -88,7 +88,6 @@ pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
 /// # Errors
 ///
 /// Returns [`Error::InvalidArgument`] when `size >= ZSTD_MAX_INPUT_SIZE`.
-#[must_use = "compress_bound is fallible; use the returned value"]
 pub const fn compress_bound(size: usize) -> Result<usize, Error> {
     #[cfg(target_pointer_width = "64")]
     const ZSTD_MAX_INPUT_SIZE: usize = 0xFF00_FF00_FF00_FF00;

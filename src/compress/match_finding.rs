@@ -93,6 +93,30 @@ mod tests {
     }
 
     #[test]
+    fn pos_at_or_past_end_returns_none() {
+        let data = b"ABCDEF";
+        let table = table_before(data, 3, 8);
+        assert_eq!(longest_match(data, &table, 6, 64, 4, 8, 4), None);
+        assert_eq!(longest_match(data, &table, 5, 64, 4, 8, 4), None);
+    }
+
+    #[test]
+    fn empty_table_returns_none() {
+        let data = b"ABCDEFABCDEF";
+        let table = HashTable::new(8);
+        assert_eq!(longest_match(data, &table, 4, 64, 4, 8, 4), None);
+    }
+
+    #[test]
+    fn stored_position_not_strictly_before_pos_returns_none() {
+        let data = b"ABCDEF";
+        let mut table = HashTable::new(8);
+        let h = hash_ptr(&data[4..], 8, 4);
+        table.insert(h, 4);
+        assert_eq!(longest_match(data, &table, 4, 64, 3, 8, 4), None);
+    }
+
+    #[test]
     fn ignores_stored_positions_at_or_after_pos() {
         let data = b"ABCDEFABCDEFG";
         let mut table = table_before(data, 6, 8);

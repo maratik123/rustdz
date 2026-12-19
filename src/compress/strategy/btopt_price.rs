@@ -796,4 +796,44 @@ mod tests {
         // the replacement leaves mlen/off inherited from the previous stretch
         assert_eq!(table.stretch(4).mlen, 0);
     }
+    #[test]
+    fn raw_literals_cost_zero_literals_length() {
+        let s = dynamic_state(&[0x61u8; 9], 0);
+        assert_eq!(s.raw_literals_cost(&[0x61], 0, 0), 0);
+    }
+
+    #[test]
+    fn raw_literals_cost_uncompressed_literals() {
+        let s = OptPriceState::new(false);
+        assert_eq!(s.raw_literals_cost(&[0x61, 0x62], 3, 0), 3 * 8 * BITCOST_MULTIPLIER);
+    }
+
+    #[test]
+    fn raw_literals_cost_predef_price_type() {
+        let mut s = OptPriceState::new(true);
+        s.price_type = PriceType::Predef;
+        assert_eq!(s.raw_literals_cost(&[0x61, 0x62, 0x63], 2, 0), 2 * 6 * BITCOST_MULTIPLIER);
+    }
+
+    #[test]
+    fn raw_literals_cost_unclamped_branch() {
+        let mut s = OptPriceState::new(true);
+        s.price_type = PriceType::Dynamic;
+        s.lit_sum_base_price = 1000;
+        s.lit_freq[0x61] = 1;
+        // no clamping: weight(1, 0) = 256 <= lit_price_max = 744
+        assert_eq!(s.raw_literals_cost(&[0x61], 1, 0), 1000 - 256);
+        // lit_length exceeds provided literals: loop bound is the literal count
+        assert_eq!(s.raw_literals_cost(&[0x61], 3, 0), 3000 - 256);
+    }
+
+    #[test]
+    fn raw_literals_cost_clamped_branch() {
+        let mut s = OptPriceState::new(true);
+        s.price_type = PriceType::Dynamic;
+        s.lit_sum_base_price = 300;
+        s.lit_freq[0x61] = 255;
+        // weight(255, 0) > lit_price_max = 44 -> clamped to 44
+        assert_eq!(s.raw_literals_cost(&[0x61], 2, 0), 600 - 44);
+    }
 }

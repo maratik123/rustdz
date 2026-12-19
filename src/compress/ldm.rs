@@ -1452,6 +1452,75 @@ mod tests {
             "overflow correction must advance the window base"
         );
     }
+
+    #[test]
+    fn maybe_add_match_rejects_position_before_start() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 20,
+            offset: 7,
+        };
+        let mut matches = Vec::new();
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 5, 4);
+        assert_eq!(matches.len(), 0);
+    }
+
+    #[test]
+    fn maybe_add_match_rejects_position_at_or_past_end() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 20,
+            offset: 7,
+        };
+        let mut matches = Vec::new();
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 20, 4);
+        assert_eq!(matches.len(), 0);
+    }
+
+    #[test]
+    fn maybe_add_match_does_not_push_when_not_longer_than_last_and_under_limit() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 20,
+            offset: 7,
+        };
+        let mut matches = vec![Match { off: 10, len: 10 }];
+        // candidate = 20 - 10 - (11 - 10) = 9 < last len 10 -> no push
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
+        assert_eq!(matches.len(), 1);
+    }
+
+    #[test]
+    fn maybe_add_match_does_not_push_when_opt_num_reached() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 30,
+            offset: 7,
+        };
+        let mut matches = vec![Match { off: 10, len: 1 }; 1 << 12];
+        // candidate = 30 - 10 - 1 = 19 > 1, but already at ZSTD_OPT_NUM -> no push
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
+        assert_eq!(matches.len(), 1 << 12);
+    }
+
+    #[test]
+    fn maybe_add_match_push_when_longer_and_under_limit() {
+        let opt_ldm = OptLdm {
+            seq_store: make_store(vec![]),
+            start_pos_in_block: 10,
+            end_pos_in_block: 30,
+            offset: 7,
+        };
+        let mut matches = vec![Match { off: 10, len: 1 }];
+        opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[1].len, 19);
+        assert_eq!(matches[1].off, 7 + 3);
+    }
 }
 #[cfg(test)]
 mod enablement_tests {

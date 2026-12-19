@@ -161,4 +161,127 @@ mod tests {
         let mut out = Vec::new();
         assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
     }
+
+    #[test]
+    fn write_single_segment_with_checksum_and_dict() {
+        let h = FrameHeader {
+            window_size: 42,
+            single_segment: true,
+            checksum: true,
+            content_size: Some(42),
+            dict_id: Some(1),
+        };
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert!(parsed.single_segment);
+        assert!(parsed.checksum);
+        assert_eq!(parsed.content_size, Some(42));
+        assert_eq!(parsed.dict_id, Some(1));
+    }
+
+    #[test]
+    fn write_single_segment_dict_id_two_byte_and_eight_byte() {
+        for (dict_id, len) in [(200u32, 1usize), (300u32, 2usize), (70000u32, 4usize)] {
+            let h = FrameHeader {
+                window_size: 42,
+                single_segment: true,
+                checksum: false,
+                content_size: Some(42),
+                dict_id: Some(dict_id),
+            };
+            let mut out = Vec::new();
+            write_header(&h, &mut out).unwrap();
+            let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+            assert_eq!(rest, []);
+            assert_eq!(parsed.dict_id, Some(dict_id));
+            assert_eq!(out.len(), 1 + len + 1);
+        }
+    }
+
+    #[test]
+    fn write_single_segment_dict_id_zero_and_none() {
+        for dict_id in [None, Some(0)] {
+            let h = FrameHeader {
+                window_size: 42,
+                single_segment: true,
+                checksum: false,
+                content_size: Some(42),
+                dict_id,
+            };
+            let mut out = Vec::new();
+            write_header(&h, &mut out).unwrap();
+            let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+            assert_eq!(rest, []);
+            assert!(parsed.dict_id.is_none() || parsed.dict_id == Some(0));
+        }
+    }
+
+    #[test]
+    fn write_non_single_segment_mantissa() {
+        // 1024 + 128: mantissa 1
+        let h = header_non_single(1152, Some(300), None, true);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.window_size, 1152);
+        assert!(parsed.checksum);
+        assert_eq!(parsed.content_size, Some(300));
+    }
+
+    #[test]
+    fn write_non_single_segment_mantissa_max() {
+        // 1024 + 7*128 = 1920: mantissa 7
+        let h = header_non_single(1920, None, None, false);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.window_size, 1920);
+        assert_eq!(parsed.content_size, None);
+    }
+
+    #[test]
+    fn write_non_single_segment_content_size_two_byte_and_eight_byte() {
+        let h = header_non_single(1024, Some(300), None, false);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.content_size, Some(300));
+
+        let h = header_non_single(1024, Some(0xFFFF_FFFF), None, false);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.content_size, Some(0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn write_non_single_segment_dict_id_two_byte_and_eight_byte() {
+        let h = header_non_single(1024, None, Some(300), false);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.dict_id, Some(300));
+
+        let h = header_non_single(1024, None, Some(70000), false);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.dict_id, Some(70000));
+    }
+
+    #[test]
+    fn write_non_single_segment_rejects_bad_mantissa_divisibility() {
+        // mantissa 1/2 (64 bytes) is not a multiple of base >> 3 (128)
+        let h = header_non_single(1024 + 64, None, None, false);
+        let mut out = Vec::new();
+        assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+    }
 }

@@ -872,6 +872,103 @@ mod tests {
         decompress_frame_with_dict(GOLDEN, &mut out, None, None, None, None, CancelFlag::NEVER)
             .expect("frame with treeless size_format=2 block must decode");
     }
+    #[test]
+    fn upper_bound_empty_is_none() {
+        assert_eq!(upper_bound(&[], None), None);
+    }
+
+    #[test]
+    fn upper_bound_exact_size_when_recorded() {
+        let data = b"hello world";
+        let frame = crate::compress::encode_frame(data, false, 3).unwrap();
+        let ub = upper_bound(&frame, None).unwrap();
+        assert_eq!(ub, data.len());
+    }
+
+    /// Builds a minimal magic+header+raw-block frame (last block, no FCS/checksum).
+    fn raw_frame(raw_bytes: &[u8], last: bool) -> Vec<u8> {
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
+        data.extend_from_slice(&[0x00, 0x00]); // non-single, window 1024, FCS unknown
+        let v = u32::from(last) | (0u32 << 1) | (u32::try_from(raw_bytes.len()).unwrap() << 3);
+        data.extend_from_slice(&v.to_le_bytes()[..3]);
+        data.extend_from_slice(raw_bytes);
+        data
+    }
+
+    #[test]
+    fn upper_bound_unknown_content_size_sums_block_sizes() {
+        let frame = raw_frame(b"12345", true);
+        let ub = upper_bound(&frame, None).unwrap();
+        assert_eq!(ub, 5);
+    }
+
+    #[test]
+    fn upper_bound_compressed_block_regenerated_only() {
+        let frame = synthetic_slack_frame(&[]);
+        let ub = upper_bound(&frame, None).unwrap();
+        assert_eq!(ub, 4);
+    }
+
+    #[test]
+    fn upper_bound_skippable_then_frame() {
+        let frame = raw_frame(b"hello", true);
+        let payload = vec![0xDE, 0xAD, 0xBE, 0xEF];
+        let mut data = Vec::new();
+        data.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+        data.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        data.extend_from_slice(&payload);
+        data.extend_from_slice(&frame);
+        let ub = upper_bound(&data, None).unwrap();
+        assert_eq!(ub, 5);
+    }
+
+    #[test]
+    fn upper_bound_short_data_is_none() {
+        assert_eq!(upper_bound(&[1, 2, 3], None), None);
+    }
+
+    #[test]
+    fn upper_bound_bad_block_header_is_none() {
+        // magic + header + fewer than 3 block-header bytes
+        let data = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x01];
+        assert_eq!(upper_bound(&data, None), None);
+    }
+
+    #[test]
+    fn upper_bound_checksum_with_missing_bytes_is_none() {
+        // header with checksum bit: descriptor 0x04 (bit 2), window 1024, FCS unknown
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
+        data.extend_from_slice(&[0x04, 0x00]);
+        let v = 1u32 | (0u32 << 1) | (2u32 << 3);
+        data.extend_from_slice(&v.to_le_bytes()[..3]);
+        data.extend_from_slice(b"ab");
+        // only 2 bytes after the block, but checksum needs 4
+        assert_eq!(upper_bound(&data, None), None);
+    }
+
+    #[test]
+    fn upper_bound_checksum_frame_steps_over_checksum() {
+        // header with checksum bit; block consumes 2 bytes; then 4 checksum bytes follow
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
+        data.extend_from_slice(&[0x04, 0x00]);
+        let v = 1u32 | (0u32 << 1) | (2u32 << 3);
+        data.extend_from_slice(&v.to_le_bytes()[..3]);
+        data.extend_from_slice(b"ab");
+        data.extend_from_slice(&[0, 0, 0, 0]);
+        let ub = upper_bound(&data, None).unwrap();
+        assert_eq!(ub, 2);
+    }
+
+    #[test]
+    fn upper_bound_rle_block_sums_size() {
+        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
+        data.extend_from_slice(&[0x00, 0x00]);
+        let v = 1u32 | (1u32 << 1) | (5u32 << 3); // last, kind=Rle, size=5
+        data.extend_from_slice(&v.to_le_bytes()[..3]);
+        data.push(0x41); // RLE byte
+        let ub = upper_bound(&data, None).unwrap();
+        assert_eq!(ub, 5);
+    }
 }
 
 #[cfg(test)]

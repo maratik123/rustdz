@@ -1164,4 +1164,56 @@ mod tests {
             assert_eq!(hdr.len(), h_size + 1);
         }
     }
+
+
+    fn empty_nodes() -> Vec<Node> {
+        vec![Node::default(); TABLE_NODES]
+    }
+
+    #[test]
+    fn repay_cost_no_negative_cost_is_noop() {
+        let mut nodes = empty_nodes();
+        let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
+        let ret = repay_cost(&mut nodes, &mut rank_last, 0, 10, 0).unwrap();
+        assert_eq!(ret, 0);
+    }
+
+    #[test]
+    fn repay_cost_rank_one_present_returns_zero_after_decrement() {
+        let mut nodes = empty_nodes();
+        node_at_mut(&mut nodes, 3).nb_bits = 10;
+        node_at_mut(&mut nodes, 4).nb_bits = 9;
+        let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
+        rank_last[1] = 3;
+        let ret = repay_cost(&mut nodes, &mut rank_last, 3, 10, -1).unwrap();
+        assert_eq!(ret, 0);
+        assert_eq!(node_at(&nodes, 4).nb_bits, 8);
+        assert_eq!(rank_last[1], 4);
+    }
+
+    #[test]
+    fn repay_cost_creates_rank_one_symbol() {
+        // no rank-1 symbol: scan down to a node below target, create one
+        let mut nodes = empty_nodes();
+        node_at_mut(&mut nodes, 0).nb_bits = 9;
+        node_at_mut(&mut nodes, 1).nb_bits = 10;
+        node_at_mut(&mut nodes, 2).nb_bits = 10;
+        node_at_mut(&mut nodes, 3).nb_bits = 10;
+        let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
+        // total_cost -2: first iteration creates a rank-1 symbol, second decrements
+        let ret = repay_cost(&mut nodes, &mut rank_last, 3, 10, -2).unwrap();
+        assert_eq!(ret, 0);
+        assert_eq!(node_at(&nodes, 1).nb_bits, 9); // decremented from 10 to 9
+        assert_eq!(node_at(&nodes, 2).nb_bits, 9); // decremented from 10 to 9
+        assert_eq!(rank_last[1], 2);
+    }
+
+    #[test]
+    fn repay_cost_without_any_lower_symbol_errors() {
+        let mut nodes = empty_nodes();
+        node_at_mut(&mut nodes, 0).nb_bits = 10;
+        node_at_mut(&mut nodes, 1).nb_bits = 10;
+        let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
+        assert_matches!(repay_cost(&mut nodes, &mut rank_last, 1, 10, -1), Err(Error::InvalidHuffmanTable));
+    }
 }

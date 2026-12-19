@@ -52,7 +52,7 @@
 5. 8.1.3 — frame-walk helper
 6. 8.1.4 — shared apply_cparam/apply_dparam
 7. 8.1.5 — frame-settings helpers + base-state builder
-8.1.6 — emit_final_frame
+8. 8.1.6 — emit_final_frame
 9. 8.1.7 — dispatch_and_drain + poll_write_slice
 10. 8.1.9 — train_from_iter
 11. 8.1.10 — распад крупных функций

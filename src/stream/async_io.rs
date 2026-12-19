@@ -297,6 +297,40 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     }
 }
 
+/// How one poll over a slice over a writer concluded.
+enum PollWriteSlice {
+    /// The writer waited; `usize` is the number of bytes already written.
+    Pending(usize),
+    /// The attempt finished: `Done(Ok(()))` on full write, `Done(Err(e))` otherwise.
+    Done(io::Result<()>),
+}
+
+/// Writes the given slice to the inner writer, handling Pending / Err / 0 / n.
+fn poll_write_slice<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    slice: &[u8],
+    cx: &mut Context<'_>,
+) -> PollWriteSlice {
+    let mut inner = inner;
+    let mut off = 0usize;
+    loop {
+        if slice.len() == off {
+            return PollWriteSlice::Done(Ok(()));
+        }
+        match inner.as_mut().poll_write(cx, &slice[off..]) {
+            Poll::Pending => return PollWriteSlice::Pending(off),
+            Poll::Ready(Err(e)) => return PollWriteSlice::Done(Err(e)),
+            Poll::Ready(Ok(0)) => {
+                return PollWriteSlice::Done(Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "writer returned zero bytes",
+                )));
+            }
+            Poll::Ready(Ok(n)) => off += n,
+        }
+    }
+}
+
 /// Writes the pending output bytes taken earlier into the inner writer.
 fn drain_pending<W: AsyncWrite>(
     inner: Pin<&mut W>,
@@ -307,29 +341,15 @@ fn drain_pending<W: AsyncWrite>(
     if state.output_pending.is_empty() {
         return Poll::Ready(Ok(()));
     }
-    let mut inner = inner;
-    let mut off = 0usize;
-    loop {
-        let remaining = &state.output_pending[off..];
-        match inner.as_mut().poll_write(cx, remaining) {
-            Poll::Pending => break Poll::Pending,
-            Poll::Ready(Err(e)) => break Poll::Ready(Err(e)),
-            Poll::Ready(Ok(0)) => {
-                break Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "writer returned zero bytes",
-                )));
+    match poll_write_slice(inner, state.output_pending.as_slice(), cx) {
+        PollWriteSlice::Pending(_) => Poll::Pending,
+        PollWriteSlice::Done(Err(e)) => Poll::Ready(Err(e)),
+        PollWriteSlice::Done(Ok(())) => {
+            state.output_pending.clear();
+            if let Some(idx) = state.out_slot.take() {
+                release_slot(queue, idx, state);
             }
-            Poll::Ready(Ok(n)) => {
-                off += n;
-                if state.output_pending.len() == off {
-                    state.output_pending.clear();
-                    if let Some(idx) = state.out_slot.take() {
-                        release_slot(queue, idx, state);
-                    }
-                    break Poll::Ready(Ok(()));
-                }
-            }
+            Poll::Ready(Ok(()))
         }
     }
 }
@@ -357,47 +377,30 @@ fn drain_ready_slots<W: AsyncWrite>(
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
     let mut inner = inner;
-    'outer: loop {
+    loop {
         let Some(&idx) = state.dispatched.first() else {
-            break Poll::Ready(Ok(()));
+            return Poll::Ready(Ok(()));
         };
-        let result = queue.poll_ready(idx, cx);
-        match result {
-            Poll::Pending => break Poll::Pending,
-            Poll::Ready(Err(e)) => break Poll::Ready(Err(e.into())),
+        match queue.poll_ready(idx, cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
             Poll::Ready(Ok(chunk)) => {
-                let mut off = 0usize;
-                let mut remaining = &chunk[..];
-                loop {
-                    if remaining.is_empty() {
-                        break;
+                match poll_write_slice(inner.as_mut(), chunk.as_slice(), cx) {
+                    PollWriteSlice::Pending(off) => {
+                        state.dispatched.retain(|i| *i != idx);
+                        state.output_pending = chunk[off..].to_vec();
+                        state.out_slot = Some(idx);
+                        return Poll::Pending;
                     }
-                    match inner.as_mut().poll_write(cx, remaining) {
-                        Poll::Pending => {
-                            state.dispatched.retain(|i| *i != idx);
-                            state.output_pending = chunk[off..].to_vec();
-                            state.out_slot = Some(idx);
-                            break 'outer Poll::Pending;
-                        }
-                        Poll::Ready(Err(e)) => {
-                            release_slot(queue, idx, state);
-                            break 'outer Poll::Ready(Err(e));
-                        }
-                        Poll::Ready(Ok(0)) => {
-                            release_slot(queue, idx, state);
-                            break 'outer Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "writer returned zero bytes",
-                            )));
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            off += n;
-                            remaining = &chunk[off..];
-                        }
+                    PollWriteSlice::Done(Err(e)) => {
+                        release_slot(queue, idx, state);
+                        return Poll::Ready(Err(e));
+                    }
+                    PollWriteSlice::Done(Ok(())) => {
+                        release_slot(queue, idx, state);
+                        state.out_slot = None;
                     }
                 }
-                release_slot(queue, idx, state);
-                state.out_slot = None;
             }
         }
     }
@@ -448,6 +451,115 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
     }
 }
 
+/// Fallback drain before absorbing any chunk bytes: write earlier bytes into
+/// the inner writer. Returns `Poll::Pending` when the writer wants to wait
+/// (the caller decides whether to return `Pending` or report partial progress),
+/// `Ready(Err)` on failure, `Ready(Ok)` on success.
+fn fallback_drain<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    state: &mut EncoderState,
+    queue: &QueueType,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    drain_pending(inner, state, queue, cx)
+}
+
+/// Fill the remaining room with bytes from `buf` and dispatch the full chunk
+/// (parallel) or encode it synchronously (non-parallel). Returns
+/// `Ready(Ok(room))` on success, `Pending` when no free slot could be secured
+/// yet, or `Ready(Err(e))` on failure.
+fn dispatch_full_chunk<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    queue: &QueueType,
+    cancel: &Arc<CancelFlag>,
+    state: &mut EncoderState,
+    room: usize,
+    buf: &[u8],
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<usize>> {
+    #[cfg(feature = "parallel")]
+    {
+        let idx = match queue.poll_free_slot(cx) {
+            Poll::Ready(Ok(i)) => Some(i),
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
+            Poll::Pending => match drain_ready_slots(inner, state, queue, cx) {
+                Poll::Ready(Ok(())) => match queue.poll_free_slot(cx) {
+                    Poll::Ready(Ok(i)) => Some(i),
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
+                    Poll::Pending => None,
+                },
+                Poll::Pending => None,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            },
+        };
+        let Some(idx) = idx else {
+            return Poll::Pending;
+        };
+        state.buffered.extend_from_slice(&buf[..room]);
+        dispatch_chunk(queue, cancel, state, idx);
+        Poll::Ready(Ok(room))
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        state.buffered.extend_from_slice(&buf[..room]);
+        if let Err(e) = encoding_chunk_sync(cancel, state) {
+            return Poll::Ready(Err(e.into()));
+        }
+        Poll::Ready(Ok(room))
+    }
+}
+
+/// Accumulates `buf` into the current chunk, dispatching full chunks through
+/// the queue (parallel) or encoding them synchronously (non-parallel).
+/// Returns `Ready(Ok(consumed))` on success, `Ready(Err(e))` on failure, or
+/// `Pending` when the writer wants to wait and nothing could be consumed yet.
+fn accumulate_chunk<W: AsyncWrite>(
+    mut inner: Pin<&mut W>,
+    queue: &QueueType,
+    cancel: &Arc<CancelFlag>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+    buf: &[u8],
+) -> Poll<io::Result<usize>> {
+    let mut consumed = 0usize;
+    let mut buf = buf;
+    loop {
+        let room = JOB_SIZE - state.buffered.len();
+        if buf.len() <= room {
+            state.buffered.extend_from_slice(buf);
+            return Poll::Ready(Ok(consumed + buf.len()));
+        }
+        match fallback_drain(inner.as_mut(), state, queue, cx) {
+            Poll::Pending => {
+                return if consumed == 0 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(consumed))
+                };
+            }
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) => {}
+        }
+        match dispatch_full_chunk(inner.as_mut(), queue, cancel, state, room, buf, cx) {
+            Poll::Pending => {
+                return if consumed == 0 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(consumed))
+                };
+            }
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(Ok(room)) => {
+                consumed += room;
+                buf = &buf[room..];
+                if buf.is_empty() {
+                    return Poll::Ready(Ok(consumed));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "parallel")]
 fn release_slot(queue: &RingBuffer, idx: usize, state: &mut EncoderState) {
     queue.release_slot(idx);
@@ -469,72 +581,8 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         // Phase 1: drain output bytes taken earlier.
         drain_pending_or_return!(p.inner.as_mut(), state, p.queue, cx);
 
-        // Phase 3: accumulate buf into the current chunk.
-        let mut consumed = 0usize;
-        let mut buf = buf;
-        loop {
-            let room = JOB_SIZE - state.buffered.len();
-            if buf.len() <= room {
-                state.buffered.extend_from_slice(buf);
-                consumed += buf.len();
-                break Poll::Ready(Ok(consumed));
-            }
-            // buf.len() > room: fill the remaining room bytes and dispatch the
-            // full chunk. Before absorbing any bytes, secure a dispatch slot.
-            // Drain previously dispatched output first so it is not overwritten.
-            match drain_pending(p.inner.as_mut(), state, p.queue, cx) {
-                Poll::Pending => {
-                    break if consumed == 0 {
-                        Poll::Pending
-                    } else {
-                        Poll::Ready(Ok(consumed))
-                    };
-                }
-                Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => break Poll::Ready(Err(e)),
-            }
-            #[cfg(feature = "parallel")]
-            {
-                let idx = match p.queue.poll_free_slot(cx) {
-                    Poll::Ready(Ok(i)) => Some(i),
-                    Poll::Ready(Err(e)) => break Poll::Ready(Err(e.into())),
-                    Poll::Pending => {
-                        match drain_ready_slots(p.inner.as_mut(), state, p.queue, cx) {
-                            Poll::Ready(Ok(())) => match p.queue.poll_free_slot(cx) {
-                                Poll::Ready(Ok(i)) => Some(i),
-                                Poll::Ready(Err(e)) => break Poll::Ready(Err(e.into())),
-                                Poll::Pending => None,
-                            },
-                            Poll::Pending => None,
-                            Poll::Ready(Err(e)) => break Poll::Ready(Err(e)),
-                        }
-                    }
-                };
-                let Some(idx) = idx else {
-                    break if consumed == 0 {
-                        Poll::Pending
-                    } else {
-                        Poll::Ready(Ok(consumed))
-                    };
-                };
-                state.buffered.extend_from_slice(&buf[..room]);
-                consumed += room;
-                buf = &buf[room..];
-                dispatch_chunk(p.queue, p.cancel, state, idx);
-            }
-            #[cfg(not(feature = "parallel"))]
-            {
-                state.buffered.extend_from_slice(&buf[..room]);
-                consumed += room;
-                buf = &buf[room..];
-                if let Err(e) = encoding_chunk_sync(&p.cancel, state) {
-                    break Poll::Ready(Err(e.into()));
-                }
-            }
-            if buf.is_empty() {
-                break Poll::Ready(Ok(consumed));
-            }
-        }
+        // Phase 2: accumulate buf into the current chunk.
+        accumulate_chunk(p.inner.as_mut(), p.queue, p.cancel, state, cx, buf)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

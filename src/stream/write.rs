@@ -688,35 +688,32 @@ impl<'a, W: Write> Encoder<'a, W> {
             self.target_cblock_size,
             self.strategy,
         ));
-        let Some(idx) = sync_parallel::dispatch_chunk(
+        let Some(result) = sync_parallel::dispatch_and_drain(
             &state.queue,
             &state.cancel,
-            chunk.clone(),
-            self.toggles.checksum,
-            self.level,
-            self.window_log,
-            settings,
+            &sync_parallel::DispatchInput {
+                chunk: &chunk,
+                settings,
+                checksum: self.toggles.checksum,
+                level: self.level,
+                window_log: self.window_log,
+            },
+            &mut state.dispatched,
+            &mut state.pending_frame,
+            &mut self.writer,
         ) else {
             state.buffered = chunk;
             return Err(Error::Cancelled);
         };
-        state.dispatched.push(idx);
-        match sync_parallel::drain_ready(
-            &state.queue,
-            &mut state.dispatched,
-            &mut self.writer,
-            &mut state.pending_frame,
-        ) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if state.pending_frame.is_none() {
-                    // Worker failed to encode: the chunk was never encoded,
-                    // so restore the source bytes.
-                    state.buffered = chunk;
-                }
-                Err(Error::from(e))
+        if let Err(e) = result {
+            if state.pending_frame.is_none() {
+                // Worker failed to encode: the chunk was never encoded,
+                // so restore the source bytes.
+                state.buffered = chunk;
             }
+            return Err(Error::from(e));
         }
+        Ok(())
     }
 
     /// Return a recommendation for the size of data to write at once.
@@ -1093,25 +1090,24 @@ impl<W: Write> Write for Encoder<'_, W> {
                     self.target_cblock_size,
                     self.strategy,
                 ));
-                let Some(idx) = sync_parallel::dispatch_chunk(
+                let Some(result) = sync_parallel::dispatch_and_drain(
                     &state.queue,
                     &state.cancel,
-                    chunk.clone(),
-                    self.toggles.checksum,
-                    self.level,
-                    self.window_log,
-                    settings,
+                    &sync_parallel::DispatchInput {
+                        chunk: &chunk,
+                        settings,
+                        checksum: self.toggles.checksum,
+                        level: self.level,
+                        window_log: self.window_log,
+                    },
+                    &mut state.dispatched,
+                    &mut state.pending_frame,
+                    &mut self.writer,
                 ) else {
                     state.buffered = chunk;
                     return Err(Error::Cancelled.into());
                 };
-                state.dispatched.push(idx);
-                if let Err(e) = sync_parallel::drain_ready(
-                    &state.queue,
-                    &mut state.dispatched,
-                    &mut self.writer,
-                    &mut state.pending_frame,
-                ) {
+                if let Err(e) = result {
                     if state.pending_frame.is_none() {
                         // Worker failed to encode: the chunk was never encoded.
                         state.buffered = chunk;

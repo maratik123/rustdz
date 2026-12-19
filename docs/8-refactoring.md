@@ -18,7 +18,7 @@
   - [x] 8.1.4 — Общий apply_cparam/apply_dparam для set_parameter (write.rs/read.rs)
   - [x] 8.1.5 — make_frame_settings/make_owned_frame_input + base-state builder для конструкторов
   - [x] 8.1.6 — emit_final_frame из flush_parallel/do_finish_parallel
-  - [ ] 8.1.7 — Общий dispatch_and_drain + poll_write_slice для write.rs/sync_parallel.rs/async_io.rs
+  - [x] 8.1.7 — Общий dispatch_and_drain + poll_write_slice для write.rs/sync_parallel.rs/async_io.rs
   - [ ] 8.1.8 — Единый RepeatMode + FseEntropy::confirm_after_block
   - [ ] 8.1.9 — train_from_iter для dict.rs (from_continuous/from_samples/from_sample_iterator/from_files)
   - [ ] 8.1.10 — Распад крупных функций на именованные этапы (decode_sequences, parse_ncount_body, build_content, huf_compress, encode_sequences_body)

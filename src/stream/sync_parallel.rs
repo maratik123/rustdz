@@ -189,6 +189,41 @@ pub(crate) fn drain_ready<W: Write>(
     Ok(())
 }
 
+/// Everything needed to dispatch one full chunk.
+pub(crate) struct DispatchInput<'a> {
+    pub chunk: &'a [u8],
+    pub settings: FrameSettings<'static>,
+    pub checksum: bool,
+    pub level: i32,
+    pub window_log: u32,
+}
+
+/// Dispatch `input.chunk` on a free slot and drain every dispatched slot
+/// (oldest first, including this one) into `writer`. Returns `None` when the
+/// dispatch was cancelled (the caller must keep `input.chunk`); on drain error
+/// the caller restores `input.chunk` iff `pending_frame` is `None` (worker
+/// failure, frame lost).
+pub(crate) fn dispatch_and_drain<W: Write>(
+    queue: &RingBuffer,
+    cancel: &Arc<CancelFlag>,
+    input: &DispatchInput<'_>,
+    dispatched: &mut Vec<usize>,
+    pending_frame: &mut Option<(Vec<u8>, usize)>,
+    writer: &mut W,
+) -> Option<io::Result<()>> {
+    let idx = dispatch_chunk(
+        queue,
+        cancel,
+        input.chunk.to_vec(),
+        input.checksum,
+        input.level,
+        input.window_log,
+        input.settings.clone(),
+    )?;
+    dispatched.push(idx);
+    Some(drain_ready(queue, dispatched, writer, pending_frame))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

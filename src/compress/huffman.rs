@@ -535,7 +535,6 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
     // FSE-compressed path.
     {
         let mut count = vec![0u32; MAX_WEIGHTS];
-        let mut largest_count = 0u32;
         for &w in weights.iter().take(max_symbol_value) {
             let w = usize::from(w);
             count[w] += 1;
@@ -544,11 +543,7 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
             .iter()
             .rposition(|&c| c > 0)
             .ok_or(Error::InvalidHuffmanTable)?;
-        for &c in &count {
-            if c > largest_count {
-                largest_count = c;
-            }
-        }
+        let largest_count = count.iter().copied().max().unwrap_or(0);
         let wt_size = max_symbol_value;
         if wt_size > 1
             && largest_count > 1

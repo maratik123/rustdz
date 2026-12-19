@@ -44,11 +44,12 @@ use super::params::params_for_level_with_window;
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
 const JOBSIZE_MIN: usize = 512 * 1024;
 
-/// C reference `ZSTDMT_JOBLOG_MAX` (64-bit): 1 GiB.
-#[cfg(target_pointer_width = "64")]
-const JOBLOG_MAX: u32 = 30;
-#[cfg(not(target_pointer_width = "64"))]
-const JOBLOG_MAX: u32 = 28; // 256 MiB on 32-bit
+/// C reference `ZSTDMT_JOBLOG_MAX`: 1 GiB on 64-bit, 256 MiB on 32-bit.
+const JOBLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    30
+} else {
+    28
+};
 
 /// C reference `ZSTDMT_computeTargetJobLog` (non-LDM): `MAX(20, windowLog + 2)`,
 /// capped by `ZSTDMT_JOBLOG_MAX`.

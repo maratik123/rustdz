@@ -29,7 +29,7 @@
   - [x] 8.1.15 — literals_slice O(n²) → предвычисленный prefix array
   - [x] 8.1.16 — FrameToggles → FrameSettings
   - [x] 8.1.17 — Явный маппинг io::Error для InvalidHeaderConversion/ContentSizeOutOfRange
-  - [ ] 8.1.18 — Мелкие чистки (mt.rs constants + largest_count)
+  - [x] 8.1.18 — Мелкие чистки (mt.rs constants + largest_count)
   - [x] 8.1.19 — Clippy warnings в тестах
   - [ ] 8.1.20 — lib.rs устаревшая doc
   - [ ] 8.1.21 — magic constants → consts.rs

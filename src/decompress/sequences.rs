@@ -235,6 +235,77 @@ fn initial_states(
     ))
 }
 
+/// One decoded sequence: resolves offset/lengths, advances states (unless last).
+fn step(
+    reader: &mut StreamBitReader<'_>,
+    literals_decoder: &FseDecoder,
+    offsets_decoder: &FseDecoder,
+    match_decoder: &FseDecoder,
+    states: (u16, u16, u16),
+    prev_offset: &mut RepStartType,
+    is_last_seq: bool,
+) -> Result<(Sequence, (u16, u16, u16)), Error> {
+    let (literals_state, offset_state, match_state) = states;
+    let off_cell = offsets_decoder
+        .table
+        .get(offset_state as usize)
+        .ok_or(Error::InvalidHuffmanCode)?;
+    let ml_cell = match_decoder
+        .table
+        .get(match_state as usize)
+        .ok_or(Error::InvalidHuffmanCode)?;
+    let ll_cell = literals_decoder
+        .table
+        .get(literals_state as usize)
+        .ok_or(Error::InvalidHuffmanCode)?;
+
+    let ll_base = ll_cell.base_value;
+    let ll_bits = ll_cell.nb_additional_bits;
+    let ml_base = ml_cell.base_value;
+    let ml_bits = ml_cell.nb_additional_bits;
+    let of_base = off_cell.base_value;
+    let of_bits = off_cell.nb_additional_bits;
+    let total_bits = ll_bits + ml_bits + of_bits;
+
+    let mut match_length = ml_base;
+    let mut literals_length = ll_base;
+
+    // Offset resolution (RFC 8878 §3.1.1.3.2.1.2, C ZSTD_decodeSequence).
+    let offset_resolved = resolve_offset(of_bits, of_base, ll_base, reader, prev_offset)?;
+
+    if ml_bits > 0 {
+        match_length += reader.read_bits(ml_bits).ok_or(Error::UnexpectedEof)?;
+    }
+
+    // Reload before reading the literals-length bits when the bit budget is tight.
+    if total_bits >= 31 {
+        let _ = reader.is_unfinished();
+    }
+
+    if ll_bits > 0 {
+        literals_length += reader.read_bits(ll_bits).ok_or(Error::UnexpectedEof)?;
+    }
+
+    let mut new_literals_state = literals_state;
+    let mut new_offset_state = offset_state;
+    let mut new_match_state = match_state;
+    if !is_last_seq {
+        new_literals_state = FseDecoder::update_state_from_cell(ll_cell, reader)?;
+        new_match_state = FseDecoder::update_state_from_cell(ml_cell, reader)?;
+        new_offset_state = FseDecoder::update_state_from_cell(off_cell, reader)?;
+        let _ = reader.is_unfinished();
+    }
+
+    Ok((
+        Sequence {
+            literals_length,
+            offset_value: offset_resolved,
+            match_length,
+        },
+        (new_literals_state, new_offset_state, new_match_state),
+    ))
+}
+
 // Offset resolution (RFC 8878 §3.1.1.3.2.1.2).
 fn resolve_offset(
     of_bits: u8,
@@ -307,60 +378,19 @@ pub fn decode_sequences<'a>(
 
     for i in 0..number {
         let is_last_seq = i + 1 == number;
-
-        let off_cell = offsets_decoder
-            .table
-            .get(offset_state as usize)
-            .ok_or(Error::InvalidHuffmanCode)?;
-        let ml_cell = match_decoder
-            .table
-            .get(match_state as usize)
-            .ok_or(Error::InvalidHuffmanCode)?;
-        let ll_cell = literals_decoder
-            .table
-            .get(literals_state as usize)
-            .ok_or(Error::InvalidHuffmanCode)?;
-
-        let ll_base = ll_cell.base_value;
-        let ll_bits = ll_cell.nb_additional_bits;
-        let ml_base = ml_cell.base_value;
-        let ml_bits = ml_cell.nb_additional_bits;
-        let of_base = off_cell.base_value;
-        let of_bits = off_cell.nb_additional_bits;
-        let total_bits = ll_bits + ml_bits + of_bits;
-
-        let mut match_length = ml_base;
-        let mut literals_length = ll_base;
-
-        // Offset resolution (RFC 8878 §3.1.1.3.2.1.2, C ZSTD_decodeSequence).
-        let offset_resolved =
-            resolve_offset(of_bits, of_base, ll_base, &mut reader, &mut prev_offset)?;
-
-        if ml_bits > 0 {
-            match_length += reader.read_bits(ml_bits).ok_or(Error::UnexpectedEof)?;
-        }
-
-        // Reload before reading the literals-length bits when the bit budget is tight.
-        if total_bits >= 31 {
-            let _ = reader.is_unfinished();
-        }
-
-        if ll_bits > 0 {
-            literals_length += reader.read_bits(ll_bits).ok_or(Error::UnexpectedEof)?;
-        }
-
-        if !is_last_seq {
-            literals_state = FseDecoder::update_state_from_cell(ll_cell, &mut reader)?;
-            match_state = FseDecoder::update_state_from_cell(ml_cell, &mut reader)?;
-            offset_state = FseDecoder::update_state_from_cell(off_cell, &mut reader)?;
-            let _ = reader.is_unfinished();
-        }
-
-        sequences.push(Sequence {
-            literals_length,
-            offset_value: offset_resolved,
-            match_length,
-        });
+        let (seq, new_states) = step(
+            &mut reader,
+            &literals_decoder,
+            &offsets_decoder,
+            &match_decoder,
+            (literals_state, offset_state, match_state),
+            &mut prev_offset,
+            is_last_seq,
+        )?;
+        literals_state = new_states.0;
+        offset_state = new_states.1;
+        match_state = new_states.2;
+        sequences.push(seq);
     }
 
     Ok((

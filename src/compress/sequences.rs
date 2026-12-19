@@ -615,21 +615,17 @@ pub(crate) struct FseEntropy {
     pub matchlength_c_table: CTable,
 }
 
-/// Mirrors C `ZSTD_encodeSequences_body` (`MEM_64bits`, no longOffsets).
-fn encode_sequences_body(
-    store: &SeqStore,
+/// Initialize the three C states from the last sequence and emit its bit payload.
+fn encode_first_seq(
+    stream: &mut BitCStream,
     next: &FseEntropy,
-    out: &mut Vec<u8>,
-) -> Result<usize, Error> {
+    store: &SeqStore,
+) -> Result<(CState, CState, CState), Error> {
     let nb_seq = store.nb_seq();
     let ll_codes = &store.ll_code;
     let of_codes = &store.of_code;
     let ml_codes = &store.ml_code;
     let sequences = &store.sequences;
-
-    let bound = nb_seq * 3 + 4096;
-    let mut stream = BitCStream::new(bound)?;
-
     let mut ml_state = CState::default();
     let mut of_state = CState::default();
     let mut ll_state = CState::default();
@@ -664,6 +660,22 @@ fn encode_sequences_body(
     );
     stream.flush_bits();
 
+    Ok((ml_state, of_state, ll_state))
+}
+
+/// Emit the remaining sequences (reversed order).
+fn encode_loop_seq(
+    stream: &mut BitCStream,
+    store: &SeqStore,
+    ml_state: &mut CState,
+    of_state: &mut CState,
+    ll_state: &mut CState,
+) -> Result<(), Error> {
+    let nb_seq = store.nb_seq();
+    let ll_codes = &store.ll_code;
+    let of_codes = &store.of_code;
+    let ml_codes = &store.ml_code;
+    let sequences = &store.sequences;
     for n in (0..nb_seq - 1).rev() {
         let ll_c = u32::from(ll_codes[n]);
         let of_c = of_codes[n];
@@ -671,9 +683,9 @@ fn encode_sequences_body(
         let ll_bits = u32::from(LL_BITS[ll_c as usize]);
         let of_bits = u32::from(of_c);
         let ml_bits = u32::from(ML_BITS[ml_c as usize]);
-        encode_symbol(&mut stream, &mut of_state, u32::from(of_c))?;
-        encode_symbol(&mut stream, &mut ml_state, ml_c)?;
-        encode_symbol(&mut stream, &mut ll_state, ll_c)?;
+        encode_symbol(stream, of_state, u32::from(of_c))?;
+        encode_symbol(stream, ml_state, ml_c)?;
+        encode_symbol(stream, ll_state, ll_c)?;
         if of_bits + ml_bits + ll_bits >= 64 - 7 - (LL_FSE_LOG + ML_FSE_LOG + OF_FSE_LOG) {
             stream.flush_bits();
         }
@@ -685,6 +697,28 @@ fn encode_sequences_body(
         stream.add_bits(sequences[n].off_base, of_bits);
         stream.flush_bits();
     }
+    Ok(())
+}
+
+/// Mirrors C `ZSTD_encodeSequences_body` (`MEM_64bits`, no longOffsets).
+fn encode_sequences_body(
+    store: &SeqStore,
+    next: &FseEntropy,
+    out: &mut Vec<u8>,
+) -> Result<usize, Error> {
+    let nb_seq = store.nb_seq();
+    let bound = nb_seq * 3 + 4096;
+    let mut stream = BitCStream::new(bound)?;
+
+    let (mut ml_state, mut of_state, mut ll_state) = encode_first_seq(&mut stream, next, store)?;
+
+    encode_loop_seq(
+        &mut stream,
+        store,
+        &mut ml_state,
+        &mut of_state,
+        &mut ll_state,
+    )?;
 
     flush_c_state(&mut stream, &ml_state);
     flush_c_state(&mut stream, &of_state);

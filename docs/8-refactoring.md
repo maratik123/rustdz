@@ -21,7 +21,7 @@
   - [x] 8.1.7 — Общий dispatch_and_drain + poll_write_slice для write.rs/sync_parallel.rs/async_io.rs
   - [ ] 8.1.8 — Единый RepeatMode + FseEntropy::confirm_after_block
   - [x] 8.1.9 — train_from_iter для dict.rs (from_continuous/from_samples/from_sample_iterator/from_files)
-  - [ ] 8.1.10 — Распад крупных функций на именованные этапы (decode_sequences, parse_ncount_body, build_content, huf_compress, encode_sequences_body)
+  - [x] 8.1.10 — Распад крупных функций на именованные этапы (decode_sequences, parse_ncount_body, build_content, huf_compress, encode_sequences_body)
   - [ ] 8.1.11 — Консолидация тестовых фикстур в test_util.rs
   - [ ] 8.1.12 — Финальная проверка: ./checks.sh + закрытие 8.1
   - [ ] 8.1.13 — Распад encode_frame_core на resolve_header/build_shared/run

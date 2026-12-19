@@ -6,7 +6,7 @@ use crate::decompress::compressed::{
     CompressedBlock, LiteralBlockKind, decode_compressed_literals, decode_raw_literals,
     decode_rle_literals, decode_treeless_literals, parse_literals_header, parse_sequences_header,
 };
-use crate::decompress::literals::execute_with_prev;
+use crate::decompress::literals::{Sequence, execute_with_prev};
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
 use crate::dict::DictState;
 use crate::error::Error;
@@ -194,6 +194,86 @@ const fn check_window_log_max(
     Ok(())
 }
 
+struct DecodedLiterals<'a> {
+    literals: Vec<u8>,
+    rest: &'a [u8],
+    weights: Option<Vec<u8>>,
+}
+
+/// Literal decode stage: returns literals, rest after literals, and a new
+/// Huffman-weights vector if this was a compressed literals block.
+fn decode_literals<'a>(
+    block_src: &'a [u8],
+    prev_weights: Option<&Vec<u8>>,
+) -> Result<DecodedLiterals<'a>, Error> {
+    let (lit_kind, size_format, regenerated, compressed, lit_rest) =
+        parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
+    match lit_kind {
+        LiteralBlockKind::Raw => {
+            let (literals, rest) =
+                decode_raw_literals(lit_rest, regenerated).map_err(|_| Error::InvalidBlock)?;
+            Ok(DecodedLiterals {
+                literals,
+                rest,
+                weights: None,
+            })
+        }
+        LiteralBlockKind::Rle => {
+            let (literals, rest) =
+                decode_rle_literals(lit_rest, regenerated).map_err(|_| Error::InvalidBlock)?;
+            Ok(DecodedLiterals {
+                literals,
+                rest,
+                weights: None,
+            })
+        }
+        LiteralBlockKind::Compressed => {
+            let block = decode_compressed_literals(lit_rest, regenerated, compressed, size_format)
+                .map_err(|_| Error::InvalidBlock)?;
+            let CompressedBlock {
+                literals,
+                rest,
+                weights,
+            } = block;
+            Ok(DecodedLiterals {
+                literals,
+                rest,
+                weights: Some(weights),
+            })
+        }
+        LiteralBlockKind::Treeless => {
+            // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
+            // from the previous block, which is not present here.
+            let weights = prev_weights.ok_or(Error::InvalidBlock)?;
+            let (literals, rest) =
+                decode_treeless_literals(lit_rest, regenerated, compressed, weights, size_format)
+                    .map_err(|_| Error::InvalidBlock)?;
+            Ok(DecodedLiterals {
+                literals,
+                rest,
+                weights: None,
+            })
+        }
+    }
+}
+
+/// Sequence decode stage: returns sequences and the stream rest.
+fn decode_sequences_stage<'a>(
+    seq_src: &'a [u8],
+    last: &mut Option<RepeatTables>,
+) -> Result<(Vec<Sequence>, &'a [u8]), Error> {
+    let (seq_count, modes, seq_rest) =
+        parse_sequences_header(seq_src).map_err(|_| Error::InvalidBlock)?;
+    if seq_count == 0 {
+        return Ok((Vec::new(), seq_rest));
+    }
+    let (sequences, rest_after, resolved) =
+        decode_sequences(seq_rest, seq_count, modes, last.as_ref())
+            .map_err(|_| Error::InvalidBlock)?;
+    *last = Some(resolved);
+    Ok((sequences, rest_after))
+}
+
 /// Decodes a compressed block: literals, sequences, and match expansion.
 /// Returns the stream after this block.
 fn decode_compressed_block<'a>(
@@ -206,43 +286,13 @@ fn decode_compressed_block<'a>(
     out: &mut Vec<u8>,
 ) -> Result<&'a [u8], Error> {
     let block_src = &rest[..consumed];
-    let (lit_kind, size_format, regenerated, compressed, lit_rest) =
-        parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
-    let (literals, seq_rest) = match lit_kind {
-        LiteralBlockKind::Raw => decode_raw_literals(lit_rest, regenerated),
-        LiteralBlockKind::Rle => decode_rle_literals(lit_rest, regenerated),
-        LiteralBlockKind::Compressed => {
-            decode_compressed_literals(lit_rest, regenerated, compressed, size_format).map(
-                |block| {
-                    let CompressedBlock {
-                        literals,
-                        rest,
-                        weights,
-                    } = block;
-                    *prev_weights = Some(weights);
-                    (literals, rest)
-                },
-            )
-        }
-        LiteralBlockKind::Treeless => {
-            // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
-            // from the previous block, which is not present here.
-            let weights = prev_weights.as_ref().ok_or(Error::InvalidBlock)?;
-            decode_treeless_literals(lit_rest, regenerated, compressed, weights, size_format)
-        }
+    let decoded = decode_literals(block_src, prev_weights.as_ref())?;
+    let literals = decoded.literals;
+    let seq_rest = decoded.rest;
+    if let Some(w) = decoded.weights {
+        *prev_weights = Some(w);
     }
-    .map_err(|_| Error::InvalidBlock)?;
-    let (seq_count, modes, seq_rest) =
-        parse_sequences_header(seq_rest).map_err(|_| Error::InvalidBlock)?;
-    let (sequences, rest_after) = if seq_count == 0 {
-        (Vec::new(), seq_rest)
-    } else {
-        let (sequences, rest_after, resolved) =
-            decode_sequences(seq_rest, seq_count, modes, last.as_ref())
-                .map_err(|_| Error::InvalidBlock)?;
-        *last = Some(resolved);
-        (sequences, rest_after)
-    };
+    let (sequences, rest_after) = decode_sequences_stage(seq_rest, last)?;
     if !rest_after.is_empty() {
         return Err(Error::InvalidBlock);
     }

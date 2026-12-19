@@ -434,6 +434,79 @@ struct NCountState<'a> {
 ///
 /// # Errors
 /// Returns `InvalidHuffmanTable` for a malformed or truncated header.
+fn run_bit_loop(state: &mut NCountState<'_>) -> Result<(), Error> {
+    loop {
+        if state.previous0
+            && handle_previous0(
+                state.src,
+                &mut state.ip,
+                &mut state.bit_count,
+                state.iend,
+                &mut state.bit_stream,
+                &mut state.charnum,
+                state.max_sv1,
+            )?
+        {
+            break;
+        }
+        if process_count(state)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn validate_and_finalize(
+    state: NCountState<'_>,
+    orig_len: usize,
+    istart: usize,
+    table_log: u8,
+) -> Result<(u8, u8, Vec<i16>, usize), Error> {
+    let mut ip = state.ip;
+    let bit_count = state.bit_count;
+    let remaining = state.remaining;
+    let charnum = state.charnum;
+    let normalized_counter = state.normalized_counter;
+    if remaining != 1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    if charnum > state.max_sv1 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    if bit_count > 32 {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let max_sv = charnum - 1;
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "bit_count is non-negative by construction"
+    )]
+    {
+        ip += (bit_count as usize + 7) >> 3;
+    }
+    let consumed = ip - istart;
+    if consumed > orig_len {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "max_sv is a byte-bounded symbol index"
+    )]
+    let max_sv_u8 = max_sv as u8;
+    Ok((table_log, max_sv_u8, normalized_counter, consumed))
+}
+
+/// Faithful port of the C `FSE_readNCount_body` control flow; casts mirror the
+/// C reference (small, bounded indices).
+///
+/// Parses an FSE `NCount` header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
+///
+/// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
+/// `normalized_counter` has length `max_symbol_value + 1`; entries are the
+/// normalized counts (`-1` = low-probability symbol, `0` = absent, positive = count).
+///
+/// # Errors
+/// Returns `InvalidHuffmanTable` for a malformed or truncated header.
 pub(crate) fn parse_ncount_body(
     src: &[u8],
     max_symbol_value: u8,
@@ -474,57 +547,8 @@ pub(crate) fn parse_ncount_body(
         previous0: false,
         max_sv1: usize::from(max_symbol_value) + 1,
     };
-
-    loop {
-        if state.previous0
-            && handle_previous0(
-                state.src,
-                &mut state.ip,
-                &mut state.bit_count,
-                state.iend,
-                &mut state.bit_stream,
-                &mut state.charnum,
-                state.max_sv1,
-            )?
-        {
-            break;
-        }
-        if process_count(&mut state)? {
-            break;
-        }
-    }
-    let mut ip = state.ip;
-    let bit_count = state.bit_count;
-    let remaining = state.remaining;
-    let charnum = state.charnum;
-    let normalized_counter = state.normalized_counter;
-    if remaining != 1 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    if charnum > state.max_sv1 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    if bit_count > 32 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let max_sv = charnum - 1;
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "bit_count is non-negative by construction"
-    )]
-    {
-        ip += (bit_count as usize + 7) >> 3;
-    }
-    let consumed = ip - istart;
-    if consumed > orig_len {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "max_sv is a byte-bounded symbol index"
-    )]
-    let max_sv_u8 = max_sv as u8;
-    Ok((table_log, max_sv_u8, normalized_counter, consumed))
+    run_bit_loop(&mut state)?;
+    validate_and_finalize(state, orig_len, istart, table_log)
 }
 
 #[cfg(test)]

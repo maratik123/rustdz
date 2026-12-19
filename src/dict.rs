@@ -436,6 +436,45 @@ const FASTCOVER_D: usize = 8;
 const FASTCOVER_F: u32 = 20;
 const FASTCOVER_K: usize = 2000;
 
+/// Slides a window over `[begin, end)` and returns the highest-scoring segment
+/// `(best_begin, best_end, best_score)`. `segment_freqs` is reused across epochs.
+fn best_segment(
+    data: &[u8],
+    freqs: &[u32],
+    segment_freqs: &mut [u32],
+    begin: usize,
+    end: usize,
+) -> (usize, usize, u32) {
+    segment_freqs.fill(0);
+    let mut best_begin = begin;
+    let mut best_end = begin;
+    let mut best_score = 0u32;
+    let mut seg_begin = begin;
+    let mut score = 0u32;
+    for e in begin..end {
+        let h = hash_ptr(&data[e..], FASTCOVER_F, 8) as usize;
+        if segment_freqs[h] == 0 {
+            score += freqs[h];
+        }
+        segment_freqs[h] += 1;
+        // Drop first position once window exceeds k.
+        if e - seg_begin + 1 > FASTCOVER_K - FASTCOVER_D + 1 {
+            let del = hash_ptr(&data[seg_begin..], FASTCOVER_F, 8) as usize;
+            segment_freqs[del] -= 1;
+            if segment_freqs[del] == 0 {
+                score -= freqs[del];
+            }
+            seg_begin += 1;
+        }
+        if score > best_score {
+            best_score = score;
+            best_begin = seg_begin;
+            best_end = e + 1;
+        }
+    }
+    (best_begin, best_end, best_score)
+}
+
 /// Mirrors C `ZDICT_maxRep`: largest repStartValue (8). The final dictionary
 /// content must be at least this many bytes.
 const MIN_CONTENT_SIZE: usize = 8;
@@ -470,33 +509,8 @@ fn build_content(data: &[u8], max_size: usize) -> Vec<u8> {
             break;
         }
         // Slide best segment over the epoch.
-        segment_freqs.fill(0);
-        let mut best_begin = begin;
-        let mut best_end = begin;
-        let mut best_score = 0u32;
-        let mut seg_begin = begin;
-        let mut score = 0u32;
-        for e in begin..end {
-            let h = hash_ptr(&data[e..], FASTCOVER_F, 8) as usize;
-            if segment_freqs[h] == 0 {
-                score += freqs[h];
-            }
-            segment_freqs[h] += 1;
-            // Drop first position once window exceeds k.
-            if e - seg_begin + 1 > FASTCOVER_K - FASTCOVER_D + 1 {
-                let del = hash_ptr(&data[seg_begin..], FASTCOVER_F, 8) as usize;
-                segment_freqs[del] -= 1;
-                if segment_freqs[del] == 0 {
-                    score -= freqs[del];
-                }
-                seg_begin += 1;
-            }
-            if score > best_score {
-                best_score = score;
-                best_begin = seg_begin;
-                best_end = e + 1;
-            }
-        }
+        let (best_begin, best_end, best_score) =
+            best_segment(data, &freqs, &mut segment_freqs, begin, end);
         if best_score == 0 {
             zero_run += 1;
             if zero_run >= 10 {

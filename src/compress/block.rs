@@ -509,6 +509,10 @@ enum HufOutcome {
     },
 }
 
+fn num_sym(count: &[u32; 256]) -> u32 {
+    count.iter().copied().max().unwrap_or(0)
+}
+
 fn huf_compress(
     literals: &[u8],
     sequences: &[CompressSeq],
@@ -525,8 +529,6 @@ fn huf_compress(
     let prefer_repeat = params.strategy < Strategy::Lazy && src_size <= 1024;
     let optimal_depth = params.strategy >= Strategy::BtUltra;
     let suspect_uncompressible = sequences.is_empty() || src_size / sequences.len() >= 20;
-    let num_sym = |count: &[u32; 256]| count.iter().copied().max().unwrap_or(0);
-
     let single_stream = if repeat == RepeatMode::Valid && lh_size == 3 {
         true
     } else {
@@ -534,31 +536,18 @@ fn huf_compress(
     };
 
     // PreferRepeat && repeat == valid: early return reusing the table.
-    if prefer_repeat && repeat == RepeatMode::Valid {
-        let table = prev_table.ok_or(Error::InvalidBlock)?;
-        let stream = encode_stream_with(single_stream, table, literals)?;
-        return Ok(HufOutcome::Repeat {
-            stream,
-            single_stream,
-        });
+    if prefer_repeat
+        && repeat == RepeatMode::Valid
+        && let Some(outcome) =
+            prefer_repeat_reuse(repeat, prefer_repeat, prev_table, single_stream, literals)?
+    {
+        return Ok(outcome);
     }
 
     // suspectUncompressible: sample first/last 4096 bytes; if likely
     // incompressible, bail out raw (C `HUF_compress_internal`).
-    if suspect_uncompressible && src_size >= 40960 {
-        let mut first = [0u32; 256];
-        let mut last = [0u32; 256];
-        for &b in &literals[..4096] {
-            first[usize::from(b)] += 1;
-        }
-        for &b in &literals[src_size - 4096..] {
-            last[usize::from(b)] += 1;
-        }
-        let largest_begin = num_sym(&first);
-        let largest_end = num_sym(&last);
-        if largest_begin + largest_end <= ((2 * 4096) >> 7) + 4 {
-            return Ok(HufOutcome::Raw);
-        }
+    if let Some(outcome) = suspect_uncompressible_raw(literals, src_size, suspect_uncompressible) {
+        return Ok(outcome);
     }
 
     // Histogram.
@@ -588,26 +577,102 @@ fn huf_compress(
     }
 
     // PreferRepeat && repeat != none: reuse the table.
-    if prefer_repeat && repeat != RepeatMode::None {
-        let table = prev_table.ok_or(Error::InvalidBlock)?;
-        let stream = encode_stream_with(single_stream, table, literals)?;
-        return Ok(HufOutcome::Repeat {
-            stream,
-            single_stream,
-        });
+    if prefer_repeat
+        && repeat != RepeatMode::None
+        && let Some(outcome) =
+            prefer_repeat_reuse(repeat, prefer_repeat, prev_table, single_stream, literals)?
+    {
+        return Ok(outcome);
     }
 
+    fresh_table_or_repeat(FreshCtx {
+        counts: &counts,
+        max_symbol_value,
+        src_size,
+        optimal_depth,
+        repeat,
+        prev_table,
+        single_stream,
+        literals,
+    })
+}
+
+fn prefer_repeat_reuse(
+    repeat: RepeatMode,
+    prefer_repeat: bool,
+    prev_table: Option<&HuffmanTable>,
+    single_stream: bool,
+    literals: &[u8],
+) -> Result<Option<HufOutcome>, Error> {
+    if !(prefer_repeat && repeat != RepeatMode::None) {
+        return Ok(None);
+    }
+    let table = prev_table.ok_or(Error::InvalidBlock)?;
+    let stream = encode_stream_with(single_stream, table, literals)?;
+    Ok(Some(HufOutcome::Repeat {
+        stream,
+        single_stream,
+    }))
+}
+
+fn suspect_uncompressible_raw(
+    literals: &[u8],
+    src_size: usize,
+    suspect: bool,
+) -> Option<HufOutcome> {
+    if !suspect || src_size < 40960 {
+        return None;
+    }
+    let mut first = [0u32; 256];
+    let mut last = [0u32; 256];
+    for &b in &literals[..4096] {
+        first[usize::from(b)] += 1;
+    }
+    for &b in &literals[src_size - 4096..] {
+        last[usize::from(b)] += 1;
+    }
+    let largest_begin = num_sym(&first);
+    let largest_end = num_sym(&last);
+    if largest_begin + largest_end <= ((2 * 4096) >> 7) + 4 {
+        return Some(HufOutcome::Raw);
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct FreshCtx<'a> {
+    counts: &'a [u32; 256],
+    max_symbol_value: usize,
+    src_size: usize,
+    optimal_depth: bool,
+    repeat: RepeatMode,
+    prev_table: Option<&'a HuffmanTable>,
+    single_stream: bool,
+    literals: &'a [u8],
+}
+
+fn fresh_table_or_repeat(ctx: FreshCtx<'_>) -> Result<HufOutcome, Error> {
+    let FreshCtx {
+        counts,
+        max_symbol_value,
+        src_size,
+        optimal_depth,
+        repeat,
+        prev_table,
+        single_stream,
+        literals,
+    } = ctx;
     // Build the fresh table.
-    let huff_log = optimal_huff_log(&counts, max_symbol_value, src_size, 11, optimal_depth);
-    let table = build_table(&counts, huff_log)?;
+    let huff_log = optimal_huff_log(counts, max_symbol_value, src_size, 11, optimal_depth);
+    let table = build_table(counts, huff_log)?;
 
     let tree_header = encode_huffman_tree_header(&table)?;
     let h_size = tree_header.len();
-    let new_size = estimate_compressed_size(&table, &counts, max_symbol_value);
+    let new_size = estimate_compressed_size(&table, counts, max_symbol_value);
 
     if repeat != RepeatMode::None {
         let old_size = prev_table.map_or(usize::MAX, |t| {
-            estimate_compressed_size(t, &counts, max_symbol_value)
+            estimate_compressed_size(t, counts, max_symbol_value)
         });
         if old_size <= h_size + new_size || h_size + 12 >= src_size {
             let table = prev_table.ok_or(Error::InvalidBlock)?;

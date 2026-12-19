@@ -615,6 +615,23 @@ pub(crate) struct FseEntropy {
     pub matchlength_c_table: CTable,
 }
 
+/// Confirm entropy tables after a successful compressed block (C reference
+/// `confirmRepcodesAndEntropyTables`): demote offcode Valid->Check, promote
+/// litlength/matchlength Check->Valid.
+impl FseEntropy {
+    pub(crate) fn confirm_after_block(&mut self) {
+        if self.offcode_repeat_mode == RepeatMode::Valid {
+            self.offcode_repeat_mode = RepeatMode::Check;
+        }
+        if self.litlength_repeat_mode == RepeatMode::Check {
+            self.litlength_repeat_mode = RepeatMode::Valid;
+        }
+        if self.matchlength_repeat_mode == RepeatMode::Check {
+            self.matchlength_repeat_mode = RepeatMode::Valid;
+        }
+    }
+}
+
 /// Initialize the three C states from the last sequence and emit its bit payload.
 fn encode_first_seq(
     stream: &mut BitCStream,

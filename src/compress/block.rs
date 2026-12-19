@@ -14,8 +14,7 @@ use super::huffman::{
 use super::match_finding::longest_match;
 use super::params::CParams;
 use super::sequences::{
-    CompressSeq, FseEntropy, LongLengthType, RepeatMode as FseRepeatMode, SeqStore,
-    encode_sequences_section,
+    CompressSeq, FseEntropy, LongLengthType, RepeatMode, SeqStore, encode_sequences_section,
 };
 use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::btopt_sequences::{
@@ -196,14 +195,6 @@ fn literals_header_bytes(
 /// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
 fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
     write_header(table, 131_072)
-}
-
-/// Repeat mode of a stored Huffman table (C `HUF_repeat`): none / check / valid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RepeatMode {
-    None,
-    Check,
-    Valid,
 }
 
 /// Previous-block Huffman table retained across blocks of a frame. Mirrors the
@@ -904,18 +895,7 @@ pub(crate) fn encode_block(
         // body size, not the regenerated size.
         // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
         if let Some(mut next) = section.next_fse {
-            // Mirror C's boundary: offcode demoted Valid->Check after a
-            // successful compressed block; ll/ml repeat modes reused as
-            // Valid for the next block (per task statement).
-            if next.offcode_repeat_mode == FseRepeatMode::Valid {
-                next.offcode_repeat_mode = FseRepeatMode::Check;
-            }
-            if next.litlength_repeat_mode == FseRepeatMode::Check {
-                next.litlength_repeat_mode = FseRepeatMode::Valid;
-            }
-            if next.matchlength_repeat_mode == FseRepeatMode::Check {
-                next.matchlength_repeat_mode = FseRepeatMode::Valid;
-            }
+            next.confirm_after_block();
             shared.fse = next;
         }
         let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));

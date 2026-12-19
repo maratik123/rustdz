@@ -9,8 +9,7 @@
 
 use super::block::{
     EncodeBodyCtx, EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH,
-    RepeatMode as HufRepeatMode, block_header_bytes, encode_compressed_body, encode_raw_block,
-    encode_rle_block, min_gain,
+    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
 };
 use super::fse::CTable;
 use super::histogram::histogram;
@@ -21,11 +20,10 @@ use super::huffman::{
 use super::params::CParams;
 use super::sequences::{
     CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML,
-    ML_DEFAULT_LOG, ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, SymbolEncodingType,
+    ML_DEFAULT_LOG, ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, RepeatMode, SymbolEncodingType,
     build_table as build_fse_table, count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode,
-    ofcode, select_encoding_type,
+    ofcode, resolve_repcode_to_raw_offset, select_encoding_type, update_rep,
 };
-use super::sequences::{RepeatMode as FseRepeatMode, resolve_repcode_to_raw_offset, update_rep};
 use crate::common::{REP_START_LEN, RepStartType};
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_BITS, OF_DEFAULT_NORM,
@@ -69,12 +67,8 @@ fn estimate_literals_section(
     let single_stream = lit_size < 256;
 
     // small ? don't even attempt compression (speed opt)
-    let repeat = prev_huf.map_or(HufRepeatMode::None, |p| p.repeat_mode);
-    let min_lit_size = if repeat == HufRepeatMode::Valid {
-        6
-    } else {
-        63
-    };
+    let repeat = prev_huf.map_or(RepeatMode::None, |p| p.repeat_mode);
+    let min_lit_size = if repeat == RepeatMode::Valid { 6 } else { 63 };
     if lit_size <= min_lit_size {
         return lit_size; // set_basic
     }
@@ -95,10 +89,10 @@ fn estimate_literals_section(
 
     // validate the previous Huffman table
     let mut repeat = repeat;
-    if repeat == HufRepeatMode::Check {
+    if repeat == RepeatMode::Check {
         let valid = prev_huf.is_some_and(|p| validate_c_table(&p.table, &counts, max_symbol_value));
         if !valid {
-            repeat = HufRepeatMode::None;
+            repeat = RepeatMode::None;
         }
     }
 
@@ -115,7 +109,7 @@ fn estimate_literals_section(
     let h_size = tree_header.len();
 
     // Check against repeating the previous CTable
-    if repeat != HufRepeatMode::None {
+    if repeat != RepeatMode::None {
         let old_size = prev_huf.map_or(usize::MAX, |p| {
             estimate_compressed_size(&p.table, &counts, max_symbol_value)
         });
@@ -163,7 +157,7 @@ struct EstimateSectionCtx<'a> {
 fn estimate_section(ctx: &mut EstimateSectionCtx<'_>) -> Result<(), Error> {
     let (count, max, most_frequent) = count_codes(ctx.codes, ctx.max_code);
     let default_allowed = ctx.default_allowed_limit.is_none_or(|limit| max <= limit);
-    let mut repeat = FseRepeatMode::None;
+    let mut repeat = RepeatMode::None;
     let entropy_ctx = EntropyContext {
         count: &count,
         max,
@@ -431,15 +425,7 @@ fn carry_forward_fse(
     if body_len < data_len.saturating_sub(min_gain(data_len, params.strategy))
         && let Some(mut next) = section.next_fse.clone()
     {
-        if next.offcode_repeat_mode == FseRepeatMode::Valid {
-            next.offcode_repeat_mode = FseRepeatMode::Check;
-        }
-        if next.litlength_repeat_mode == FseRepeatMode::Check {
-            next.litlength_repeat_mode = FseRepeatMode::Valid;
-        }
-        if next.matchlength_repeat_mode == FseRepeatMode::Check {
-            next.matchlength_repeat_mode = FseRepeatMode::Valid;
-        }
+        next.confirm_after_block();
         shared.fse = next;
     }
 }
@@ -467,7 +453,7 @@ fn encode_single_block(
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Check,
+            repeat_mode: RepeatMode::Check,
         });
     }
     carry_forward_fse(&section, body.len(), data.len(), &input.params, shared);
@@ -562,7 +548,7 @@ fn encode_partition(
                 if let Some(table) = section.fresh_table.clone() {
                     shared.prev_huf = Some(PrevHufTable {
                         table,
-                        repeat_mode: HufRepeatMode::Check,
+                        repeat_mode: RepeatMode::Check,
                     });
                 }
                 carry_forward_fse(&section, body.len(), data.len(), &input.params, shared);
@@ -734,7 +720,7 @@ mod tests {
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Valid,
+            repeat_mode: RepeatMode::Valid,
         };
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
         assert!(est > 0 && est <= lit.len());
@@ -749,7 +735,7 @@ mod tests {
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Check,
+            repeat_mode: RepeatMode::Check,
         };
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
         assert!(est > 0);
@@ -766,7 +752,7 @@ mod tests {
         let table = build_huf_table(&counts, 11).unwrap();
         let prev = PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Check,
+            repeat_mode: RepeatMode::Check,
         };
         let lit = mixed_literals();
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
@@ -885,7 +871,7 @@ mod tests {
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Valid,
+            repeat_mode: RepeatMode::Valid,
         };
         assert_eq!(
             estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt),
@@ -917,7 +903,7 @@ mod tests {
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Valid,
+            repeat_mode: RepeatMode::Valid,
         };
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
         // Single-stream is false (lit_size >= 256): header 3 + 1 (1024) = 4, est = old+6+4.
@@ -934,7 +920,7 @@ mod tests {
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
-            repeat_mode: HufRepeatMode::Check,
+            repeat_mode: RepeatMode::Check,
         };
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
         let old = estimate_compressed_size(&prev.table, &counts, max);

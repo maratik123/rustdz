@@ -10,13 +10,28 @@ use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::{CParameter, DParameter, validate_level};
-use crate::stream::{check_pledged_size, content_size_for, frame_settings};
+use crate::stream::{check_pledged_size, make_frame_settings};
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
 
 /// Recommended output buffer size.
 const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
+
+/// Shared constructor state for `Decoder`: all fields that do not require
+/// runtime allocation, with the given `reader` and `dictionary`.
+const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) -> Decoder<'_, R> {
+    Decoder {
+        reader,
+        single_frame: false,
+        output: None,
+        pos: 0,
+        frame_complete: false,
+        dictionary,
+        window_log_max: None,
+        magicbytes: None,
+    }
+}
 
 /// A decoder that decompresses input data from another `Read`.
 ///
@@ -40,33 +55,14 @@ pub struct Decoder<'a, R> {
 impl<R: Read> Decoder<'static, BufReader<R>> {
     /// Creates a new decoder.
     pub fn new(reader: R) -> Self {
-        let reader = BufReader::with_capacity(IN_BUFFER_SIZE, reader);
-        Self {
-            reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            dictionary: None,
-            window_log_max: None,
-            magicbytes: None,
-        }
+        decoder_base(BufReader::with_capacity(IN_BUFFER_SIZE, reader), None)
     }
 }
 
 impl<R: BufRead> Decoder<'static, R> {
     /// Creates a new decoder around a `BufRead`.
     pub const fn with_buffer(reader: R) -> Self {
-        Self {
-            reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            dictionary: None,
-            window_log_max: None,
-            magicbytes: None,
-        }
+        decoder_base(reader, None)
     }
 
     /// Creates a new decoder, using an existing dictionary.
@@ -87,16 +83,10 @@ impl<R: BufRead> Decoder<'static, R> {
         if let Err(error) = validate(dictionary) {
             return Err((reader, error));
         }
-        Ok(Self {
+        Ok(decoder_base(
             reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
-            window_log_max: None,
-            magicbytes: None,
-        })
+            Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
+        ))
     }
 }
 
@@ -120,16 +110,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     where
         'b: 'a,
     {
-        Self {
-            reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            dictionary: Some(DictState::DecoderPrepared(dictionary)),
-            window_log_max: None,
-            magicbytes: None,
-        }
+        decoder_base(reader, Some(DictState::DecoderPrepared(dictionary)))
     }
 
     /// Creates a new decoder, using a ref prefix.
@@ -160,16 +141,10 @@ impl<'a, R: BufRead> Decoder<'a, R> {
         if let Err(error) = validate(ref_prefix) {
             return Err((reader, error));
         }
-        Ok(Self {
+        Ok(decoder_base(
             reader,
-            single_frame: false,
-            output: None,
-            pos: 0,
-            frame_complete: false,
-            dictionary: Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
-            window_log_max: None,
-            magicbytes: None,
-        })
+            Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
+        ))
     }
 
     /// Recommendation for the size of the output buffer.
@@ -311,6 +286,29 @@ impl<R: BufRead> Read for Decoder<'_, R> {
     }
 }
 
+/// Shared constructor state for `Encoder`: all fields that do not require
+/// runtime allocation, with the given `reader`, `level` and `dictionary`.
+const fn encoder_base<R: BufRead>(
+    reader: R,
+    level: i32,
+    dictionary: Option<DictState<'_>>,
+) -> Encoder<'_, R> {
+    Encoder {
+        reader,
+        level,
+        dictionary,
+        toggles: FrameToggles::default_on(),
+        window_log: 0,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        pending: Vec::new(),
+        pending_offset: 0,
+        encoded: false,
+    }
+}
+
 /// An encoder that compresses input data from another `Read`.
 ///
 /// Eager read-all: the whole input is read into memory and compressed on the
@@ -361,24 +359,15 @@ impl<R: BufRead> Encoder<'static, R> {
     pub fn with_dictionary(reader: R, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
         validate_level(level)?;
         let _ = validate(dictionary)?;
-        Ok(Self {
+        Ok(encoder_base(
             reader,
             level,
-            dictionary: if dictionary.is_empty() {
+            if dictionary.is_empty() {
                 None
             } else {
                 Some(DictState::Raw(Cow::Owned(dictionary.to_owned())))
             },
-            toggles: FrameToggles::default_on(),
-            window_log: 0,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            pending: Vec::new(),
-            pending_offset: 0,
-            encoded: false,
-        })
+        ))
     }
 }
 
@@ -398,20 +387,11 @@ impl<'a, R: BufRead> Encoder<'a, R> {
         'b: 'a,
     {
         validate_level(dictionary.level())?;
-        Ok(Self {
+        Ok(encoder_base(
             reader,
-            level: dictionary.level(),
-            dictionary: Some(DictState::Prepared(dictionary)),
-            toggles: FrameToggles::default_on(),
-            window_log: 0,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            pending: Vec::new(),
-            pending_offset: 0,
-            encoded: false,
-        })
+            dictionary.level(),
+            Some(DictState::Prepared(dictionary)),
+        ))
     }
 
     /// Recommendation for the size of the output buffer.
@@ -520,21 +500,16 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
             check_pledged_size(self.pledged_src_size, input.len())?;
-            let content_size = content_size_for(
-                self.toggles.include_contentsize,
-                self.pledged_src_size,
-                input.len(),
-            );
             self.pending = encode_frame_with_settings(
                 &input,
                 self.toggles.checksum,
                 self.level,
                 self.window_log,
-                &frame_settings(
-                    self.toggles.magicbytes,
-                    content_size,
+                &make_frame_settings(
+                    self.toggles,
+                    self.pledged_src_size,
+                    input.len(),
                     self.dictionary.clone(),
-                    self.toggles.include_dictid,
                     self.enable_ldm,
                     self.target_cblock_size,
                     self.strategy,

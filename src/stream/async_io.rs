@@ -47,7 +47,7 @@ use crate::dict::DictState;
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::Strategy;
-use crate::stream::{content_size_for, frame_settings};
+use crate::stream::make_frame_settings;
 
 /// Suggested chunk size for dispatching jobs.
 const JOB_SIZE: usize = 128 * 1024;
@@ -127,16 +127,12 @@ impl EncoderState {
         }
     }
 
-    const fn content_size(&self, len: usize) -> Option<u64> {
-        content_size_for(self.toggles.include_contentsize, self.pledged_src_size, len)
-    }
-
     fn frame_settings(&self, len: usize) -> crate::compress::FrameSettings<'static> {
-        frame_settings(
-            self.toggles.magicbytes,
-            self.content_size(len),
+        make_frame_settings(
+            self.toggles,
+            self.pledged_src_size,
+            len,
             self.dictionary.clone(),
-            self.toggles.include_dictid,
             self.enable_ldm,
             self.target_cblock_size,
             self.strategy,
@@ -204,6 +200,23 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
         )
     }
 
+    /// Shared struct assembly for `build`: pairs the writer, state and
+    /// cancellation flag with the configured queue.
+    fn assemble(
+        writer: W,
+        level: i32,
+        dictionary: Option<Vec<u8>>,
+        cancel: Arc<CancelFlag>,
+        queue: QueueType,
+    ) -> Self {
+        Self {
+            inner: writer,
+            state: EncoderState::new(level, dictionary),
+            cancel,
+            queue,
+        }
+    }
+
     #[cfg(feature = "parallel")]
     fn build(
         writer: W,
@@ -214,12 +227,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     ) -> Self {
         let executor = executor.unwrap_or_else(|| Arc::new(SequentialExecutor));
         let queue = RingBuffer::with_cancel_flag(executor, Arc::clone(&cancel));
-        Self {
-            inner: writer,
-            state: EncoderState::new(level, dictionary),
-            cancel,
-            queue,
-        }
+        Self::assemble(writer, level, dictionary, cancel, queue)
     }
 
     #[cfg(not(feature = "parallel"))]
@@ -230,12 +238,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
         cancel: Arc<CancelFlag>,
         _executor: Option<()>,
     ) -> Self {
-        Self {
-            inner: writer,
-            state: EncoderState::new(level, dictionary),
-            cancel,
-            queue: (),
-        }
+        Self::assemble(writer, level, dictionary, cancel, ())
     }
 
     /// Sets the internal cancellation flag without dropping the encoder.
@@ -634,17 +637,20 @@ struct DecoderState {
 }
 
 impl<R: AsyncRead> AsyncDecoder<R> {
+    fn base(reader: R, dictionary: Option<Vec<u8>>) -> Self {
+        Self {
+            inner: reader,
+            state: DecoderState::new(dictionary),
+        }
+    }
+
     /// Creates a new async decoder.
     ///
     /// Construction does not read from or consume the reader. Decoding happens
     /// lazily on the first read: the whole input is buffered and decompressed,
     /// then served from the output buffer (eager read-all, mirroring the sync decoder).
-    ///
     pub fn new(reader: R) -> Self {
-        Self {
-            inner: reader,
-            state: DecoderState::new(None),
-        }
+        Self::base(reader, None)
     }
 
     /// Creates a new async decoder, using an existing dictionary.
@@ -654,10 +660,7 @@ impl<R: AsyncRead> AsyncDecoder<R> {
     /// Returns an error if the dictionary cannot be loaded.
     pub fn with_dictionary(reader: R, dictionary: &[u8]) -> Result<Self, Error> {
         crate::dict::EncoderDictionary::try_new(dictionary, 0)?;
-        Ok(Self {
-            inner: reader,
-            state: DecoderState::new(Some(dictionary.to_vec())),
-        })
+        Ok(Self::base(reader, Some(dictionary.to_vec())))
     }
 
     /// Sets this `AsyncDecoder` to stop after the first frame.

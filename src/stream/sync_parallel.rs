@@ -14,7 +14,7 @@ use crate::cancel::CancelFlag;
 use crate::compress::{FrameSettings, encode_frame_with_settings};
 use crate::dict::DictState;
 use crate::parallel::queue::RingBuffer;
-use crate::stream::{content_size_for, frame_settings};
+use crate::stream::make_frame_settings;
 
 /// Input bytes dispatched per job.
 pub(crate) const JOB_SIZE: usize = 128 * 1024;
@@ -60,11 +60,17 @@ pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'st
             Some(DictState::Raw(std::borrow::Cow::Owned(bytes.clone()))),
         ),
     };
-    let mut settings = frame_settings(
-        input.magicbytes,
-        content_size_for(input.include_contentsize, input.pledged, input.len),
+    let toggles = crate::frame_toggles::FrameToggles {
+        checksum: false,
+        magicbytes: input.magicbytes,
+        include_contentsize: input.include_contentsize,
+        include_dictid: input.include_dictid,
+    };
+    let mut settings = make_frame_settings(
+        toggles,
+        input.pledged,
+        input.len,
         dictionary,
-        input.include_dictid,
         input.enable_ldm,
         input.target_cblock_size,
         input.strategy,

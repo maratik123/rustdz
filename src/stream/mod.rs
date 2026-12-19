@@ -107,6 +107,28 @@ pub(crate) const fn content_size_for(
     }
 }
 
+/// Shared frame-settings constructor: computes the content size from the
+/// toggles and delegates to [`frame_settings`].
+pub(crate) const fn make_frame_settings(
+    toggles: crate::frame_toggles::FrameToggles,
+    pledged: Option<u64>,
+    len: usize,
+    dictionary: Option<crate::dict::DictState<'_>>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
+) -> crate::compress::FrameSettings<'_> {
+    frame_settings(
+        toggles.magicbytes,
+        content_size_for(toggles.include_contentsize, pledged, len),
+        dictionary,
+        toggles.include_dictid,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    )
+}
+
 pub(crate) const fn frame_settings(
     magicbytes: bool,
     content_size: Option<u64>,

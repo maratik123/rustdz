@@ -19,7 +19,7 @@ use crate::stream::check_pledged_size;
 #[cfg(feature = "parallel")]
 use crate::stream::sync_parallel::{self, JOB_SIZE, ParallelState};
 #[cfg(not(feature = "parallel"))]
-use crate::stream::{check_pledged_size, content_size_for, frame_settings};
+use crate::stream::{check_pledged_size, make_frame_settings};
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
@@ -79,6 +79,64 @@ pub struct Encoder<'a, W> {
     nb_workers: Option<u32>,
 }
 
+/// Shared constructor state for `Encoder`: all fields that do not require
+/// runtime allocation, with the given `level` and `dictionary`.
+const fn encoder_base<W: Write>(
+    writer: W,
+    level: i32,
+    dictionary: Option<DictState<'_>>,
+) -> Encoder<'_, W> {
+    Encoder {
+        writer,
+        level,
+        #[cfg(not(feature = "parallel"))]
+        buffer: Vec::new(),
+        dictionary,
+        toggles: FrameToggles::default_on(),
+        window_log: 0,
+        pledged_src_size: None,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+        finished: false,
+        #[cfg(not(feature = "parallel"))]
+        pending: Vec::new(),
+        #[cfg(not(feature = "parallel"))]
+        pending_offset: 0,
+        #[cfg(feature = "parallel")]
+        parallel: None,
+        #[cfg(feature = "parallel")]
+        custom_executor: None,
+        nb_workers: None,
+    }
+}
+
+/// Builds the [`sync_parallel::OwnedFrameInput`] for the given chunk length,
+/// centralising the field construction (magic bytes / content size / pledged /
+/// dict bytes / dict id / LDM / block / strategy).
+#[cfg(feature = "parallel")]
+const fn owned_frame_input(
+    toggles: FrameToggles,
+    pledged: Option<u64>,
+    len: usize,
+    dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
+    strategy: Option<crate::parameters::Strategy>,
+) -> sync_parallel::OwnedFrameInput {
+    sync_parallel::OwnedFrameInput {
+        magicbytes: toggles.magicbytes,
+        include_contentsize: toggles.include_contentsize,
+        pledged,
+        len,
+        dictionary_bytes,
+        include_dictid: toggles.include_dictid,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    }
+}
+
 #[cfg(not(feature = "parallel"))]
 fn reserved_buffer() -> Result<Vec<u8>, Error> {
     let mut buffer: Vec<u8> = Vec::new();
@@ -86,6 +144,20 @@ fn reserved_buffer() -> Result<Vec<u8>, Error> {
         .try_reserve_exact(RESERVED_BUFFER_SIZE)
         .map_err(Error::OutOfMemory)?;
     Ok(buffer)
+}
+
+/// Shared constructor state for `Decoder`: all fields that do not require
+/// runtime allocation, with the given `writer` and `dictionary`.
+const fn decoder_base<W: Write>(writer: W, dictionary: Option<DictState<'_>>) -> Decoder<'_, W> {
+    Decoder {
+        writer,
+        dictionary,
+        input: Vec::new(),
+        finished: false,
+        window_log_max: None,
+        magicbytes: None,
+        pledged_src_size: None,
+    }
 }
 
 /// A writer-side decoder.
@@ -320,74 +392,27 @@ fn new_state<W: Write>(
     level: i32,
     dictionary: Option<DictState<'_>>,
 ) -> Result<Encoder<'_, W>, Error> {
-    Ok(Encoder {
-        writer,
-        level,
-        buffer: reserved_buffer()?,
-        dictionary,
-        toggles: FrameToggles::default_on(),
-        window_log: 0,
-        pledged_src_size: None,
-        enable_ldm: None,
-        target_cblock_size: None,
-        strategy: None,
-        finished: false,
-        pending: Vec::new(),
-        pending_offset: 0,
-        nb_workers: None,
-    })
+    let mut encoder = encoder_base(writer, level, dictionary);
+    encoder.buffer = reserved_buffer()?;
+    Ok(encoder)
 }
 
 #[cfg(feature = "parallel")]
 fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>) -> Encoder<'_, W> {
     let dictionary_bytes = sync_parallel::dict_bytes_and_id(dictionary.clone());
-    Encoder {
-        writer,
-        level,
-        dictionary,
-        parallel: Some(ParallelState::new(
-            Arc::new(SequentialExecutor),
-            Arc::new(CancelFlag::new()),
-            dictionary_bytes,
-        )),
-        toggles: FrameToggles::default_on(),
-        window_log: 0,
-        pledged_src_size: None,
-        enable_ldm: None,
-        target_cblock_size: None,
-        strategy: None,
-        finished: false,
-        custom_executor: None,
-        nb_workers: None,
-    }
+    let mut encoder = encoder_base(writer, level, dictionary);
+    encoder.parallel = Some(ParallelState::new(
+        Arc::new(SequentialExecutor),
+        Arc::new(CancelFlag::new()),
+        dictionary_bytes,
+    ));
+    encoder
 }
 
 impl<'a, W: Write> Encoder<'a, W> {
     /// Creates a new encoder from a prepared writer.
     pub const fn with_writer(writer: W) -> Self {
-        Self {
-            writer,
-            level: 0,
-            #[cfg(not(feature = "parallel"))]
-            buffer: Vec::new(),
-            dictionary: None,
-            toggles: FrameToggles::default_on(),
-            window_log: 0,
-            pledged_src_size: None,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            finished: false,
-            #[cfg(not(feature = "parallel"))]
-            pending: Vec::new(),
-            #[cfg(not(feature = "parallel"))]
-            pending_offset: 0,
-            #[cfg(feature = "parallel")]
-            parallel: None,
-            #[cfg(feature = "parallel")]
-            custom_executor: None,
-            nb_workers: None,
-        }
+        encoder_base(writer, 0, None)
     }
 
     /// Creates a new encoder, using an existing prepared `EncoderDictionary`.
@@ -495,21 +520,9 @@ impl<'a, W: Write> Encoder<'a, W> {
     ) -> Self {
         let executor = executor.unwrap_or_else(|| Arc::new(SequentialExecutor));
         let parallel = ParallelState::new(executor, Arc::clone(cancel), dictionary);
-        Encoder {
-            writer,
-            level,
-            dictionary: None,
-            toggles: FrameToggles::default_on(),
-            window_log: 0,
-            pledged_src_size: None,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            finished: false,
-            parallel: Some(parallel),
-            custom_executor: None,
-            nb_workers: None,
-        }
+        let mut encoder = encoder_base(writer, level, None);
+        encoder.parallel = Some(parallel);
+        encoder
     }
 
     /// Returns a wrapper around `self` that is intended to finish the stream on drop.
@@ -660,17 +673,15 @@ impl<'a, W: Write> Encoder<'a, W> {
         // emits a (possibly empty) frame.
         let chunk = std::mem::take(&mut state.buffered);
         let total = chunk.len();
-        let settings = sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
-            magicbytes: self.toggles.magicbytes,
-            include_contentsize: self.toggles.include_contentsize,
-            pledged: self.pledged_src_size,
-            len: total,
-            dictionary_bytes: state.dictionary_bytes.clone(),
-            include_dictid: self.toggles.include_dictid,
-            enable_ldm: self.enable_ldm,
-            target_cblock_size: self.target_cblock_size,
-            strategy: self.strategy,
-        });
+        let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
+            self.toggles,
+            self.pledged_src_size,
+            total,
+            state.dictionary_bytes.clone(),
+            self.enable_ldm,
+            self.target_cblock_size,
+            self.strategy,
+        ));
         let Some(idx) = sync_parallel::dispatch_chunk(
             &state.queue,
             &state.cancel,
@@ -859,17 +870,15 @@ impl<W: Write> Encoder<'_, W> {
         // Encode the remainder (even when empty) and drain it.
         let chunk = std::mem::take(&mut state.buffered);
         let len = chunk.len();
-        let settings = sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
-            magicbytes: self.toggles.magicbytes,
-            include_contentsize: self.toggles.include_contentsize,
-            pledged: self.pledged_src_size,
+        let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
+            self.toggles,
+            self.pledged_src_size,
             len,
-            dictionary_bytes: state.dictionary_bytes.clone(),
-            include_dictid: self.toggles.include_dictid,
-            enable_ldm: self.enable_ldm,
-            target_cblock_size: self.target_cblock_size,
-            strategy: self.strategy,
-        });
+            state.dictionary_bytes.clone(),
+            self.enable_ldm,
+            self.target_cblock_size,
+            self.strategy,
+        ));
         let Some(idx) = sync_parallel::dispatch_chunk(
             &state.queue,
             &state.cancel,
@@ -920,21 +929,16 @@ impl<W: Write> Encoder<'_, W> {
                     }
                 }
             } else {
-                let content_size = content_size_for(
-                    self.toggles.include_contentsize,
-                    self.pledged_src_size,
-                    data.len(),
-                );
                 encode_frame_with_settings(
                     &data,
                     self.toggles.checksum,
                     self.level,
                     self.window_log,
-                    &frame_settings(
-                        self.toggles.magicbytes,
-                        content_size,
+                    &make_frame_settings(
+                        self.toggles,
+                        self.pledged_src_size,
+                        data.len(),
                         self.dictionary.clone(),
-                        self.toggles.include_dictid,
                         self.enable_ldm,
                         self.target_cblock_size,
                         self.strategy,
@@ -964,15 +968,7 @@ impl<W: Write> Encoder<'_, W> {
 impl<W: Write> Decoder<'static, W> {
     /// Creates a new decoder.
     pub const fn new(writer: W) -> Self {
-        Self {
-            writer,
-            dictionary: None,
-            input: Vec::new(),
-            finished: false,
-            window_log_max: None,
-            magicbytes: None,
-            pledged_src_size: None,
-        }
+        decoder_base(writer, None)
     }
 
     /// Creates a new decoder, using an existing dictionary.
@@ -982,30 +978,17 @@ impl<W: Write> Decoder<'static, W> {
     /// Returns an error if the dictionary cannot be loaded.
     pub fn with_dictionary(writer: W, dictionary: &[u8]) -> Result<Self, Error> {
         DecoderDictionary::try_copy(dictionary)?;
-        Ok(Self {
+        Ok(decoder_base(
             writer,
-            dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
-            input: Vec::new(),
-            finished: false,
-            window_log_max: None,
-            magicbytes: None,
-            pledged_src_size: None,
-        })
+            Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
+        ))
     }
 }
 
 impl<'a, W: Write> Decoder<'a, W> {
     /// Creates a new decoder around the given prepared writer.
     pub const fn with_writer(writer: W) -> Self {
-        Self {
-            writer,
-            dictionary: None,
-            input: Vec::new(),
-            finished: false,
-            window_log_max: None,
-            magicbytes: None,
-            pledged_src_size: None,
-        }
+        decoder_base(writer, None)
     }
 
     /// Creates a new decoder, using an existing prepared `DecoderDictionary`.
@@ -1017,15 +1000,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     where
         'b: 'a,
     {
-        Self {
-            writer,
-            dictionary: Some(DictState::DecoderPrepared(dictionary)),
-            input: Vec::new(),
-            finished: false,
-            window_log_max: None,
-            magicbytes: None,
-            pledged_src_size: None,
-        }
+        decoder_base(writer, Some(DictState::DecoderPrepared(dictionary)))
     }
 
     /// Acquires a reference to the underlying writer.
@@ -1184,18 +1159,15 @@ impl<W: Write> Write for Encoder<'_, W> {
                 buf = &buf[room..];
                 let chunk = std::mem::take(&mut state.buffered);
                 let len = chunk.len();
-                let settings =
-                    sync_parallel::frame_settings_owned(&sync_parallel::OwnedFrameInput {
-                        magicbytes: self.toggles.magicbytes,
-                        include_contentsize: self.toggles.include_contentsize,
-                        pledged: self.pledged_src_size,
-                        len,
-                        dictionary_bytes: state.dictionary_bytes.clone(),
-                        include_dictid: self.toggles.include_dictid,
-                        enable_ldm: self.enable_ldm,
-                        target_cblock_size: self.target_cblock_size,
-                        strategy: self.strategy,
-                    });
+                let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
+                    self.toggles,
+                    self.pledged_src_size,
+                    len,
+                    state.dictionary_bytes.clone(),
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                ));
                 let Some(idx) = sync_parallel::dispatch_chunk(
                     &state.queue,
                     &state.cancel,

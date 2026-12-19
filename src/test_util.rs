@@ -361,3 +361,29 @@ pub(crate) fn no_dict_settings(data: &[u8]) -> FrameSettings<'static> {
         dict_id: None,
     }
 }
+
+/// Minimal magic+header+raw-block frame (no FCS/checksum, no single-segment) for
+/// upper-bound tests that need no declared content size.
+pub(crate) fn raw_frame_no_fcs(raw_bytes: &[u8], last: bool) -> Vec<u8> {
+    let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
+    data.extend_from_slice(&[0x00, 0x00]); // non-single, window 1024, FCS unknown
+    let v = u32::from(last) | (u32::try_from(raw_bytes.len()).unwrap() << 3);
+    data.extend_from_slice(&v.to_le_bytes()[..3]);
+    data.extend_from_slice(raw_bytes);
+    data
+}
+
+/// Magic, header (non-single-segment, window 1024, no FCS/checksum), one compressed
+/// block (last) holding raw literals + 0 sequences + slack.
+pub(crate) fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
+    let mut body = vec![0x20]; // raw literals, 5-bit size format, size = 4
+    body.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+    body.push(0x00); // no sequences
+    body.extend_from_slice(slack);
+    let size = u32::try_from(body.len()).unwrap();
+    let v = 1u32 | (2u32 << 1) | (size << 3);
+    let mut data = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00];
+    data.extend_from_slice(&v.to_le_bytes()[..3]);
+    data.extend_from_slice(&body);
+    data
+}

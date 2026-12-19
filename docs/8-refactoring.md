@@ -22,7 +22,7 @@
   - [x] 8.1.8 — Единый RepeatMode + FseEntropy::confirm_after_block
   - [x] 8.1.9 — train_from_iter для dict.rs (from_continuous/from_samples/from_sample_iterator/from_files)
   - [x] 8.1.10 — Распад крупных функций на именованные этапы (decode_sequences, parse_ncount_body, build_content, huf_compress, encode_sequences_body)
-  - [ ] 8.1.11 — Консолидация тестовых фикстур в test_util.rs
+  - [x] 8.1.11 — Консолидация тестовых фикстур в test_util.rs
   - [ ] 8.1.12 — Финальная проверка: ./checks.sh + закрытие 8.1
   - [ ] 8.1.13 — Распад encode_frame_core на resolve_header/build_shared/run
   - [ ] 8.1.14 — Fingerprint/split_block/merge_events → compress/split_plan.rs

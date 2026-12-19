@@ -539,24 +539,12 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings};
+    use crate::test_util::{
+        block_header, direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings,
+        raw_frame_no_fcs, synthetic_slack_frame,
+    };
     use std::assert_matches;
     use std::borrow::Cow;
-
-    fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
-        // Magic, header (non-single-segment, window 1024, no FCS/checksum),
-        // one compressed block (last) holding raw literals + 0 sequences + slack.
-        let mut body = vec![0x20]; // raw literals, 5-bit size format, size = 4
-        body.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        body.push(0x00); // no sequences
-        body.extend_from_slice(slack);
-        let size = u32::try_from(body.len()).unwrap();
-        let v = 1u32 | (2u32 << 1) | (size << 3);
-        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00];
-        data.extend_from_slice(&v.to_le_bytes()[..3]);
-        data.extend_from_slice(&body);
-        data
-    }
 
     #[test]
     fn compressed_block_with_trailing_slack_is_rejected() {
@@ -594,11 +582,6 @@ mod tests {
         body.extend_from_slice(&stream);
         body.push(0x00); // no sequences
         body
-    }
-
-    fn block_header(last: bool, kind: u8, size: u32) -> [u8; 3] {
-        let v = u32::from(last) | (u32::from(kind) << 1) | (size << 3);
-        v.to_le_bytes()[..3].try_into().unwrap()
     }
 
     fn treeless_frame(weights: &[u8], first: &[u8], second: &[u8]) -> Vec<u8> {
@@ -931,19 +914,9 @@ mod tests {
         assert_eq!(ub, data.len());
     }
 
-    /// Builds a minimal magic+header+raw-block frame (last block, no FCS/checksum).
-    fn raw_frame(raw_bytes: &[u8], last: bool) -> Vec<u8> {
-        let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
-        data.extend_from_slice(&[0x00, 0x00]); // non-single, window 1024, FCS unknown
-        let v = u32::from(last) | (u32::try_from(raw_bytes.len()).unwrap() << 3);
-        data.extend_from_slice(&v.to_le_bytes()[..3]);
-        data.extend_from_slice(raw_bytes);
-        data
-    }
-
     #[test]
     fn upper_bound_unknown_content_size_sums_block_sizes() {
-        let frame = raw_frame(b"12345", true);
+        let frame = raw_frame_no_fcs(b"12345", true);
         let ub = upper_bound(&frame, None).unwrap();
         assert_eq!(ub, 5);
     }
@@ -957,7 +930,7 @@ mod tests {
 
     #[test]
     fn upper_bound_skippable_then_frame() {
-        let frame = raw_frame(b"hello", true);
+        let frame = raw_frame_no_fcs(b"hello", true);
         let payload = vec![0xDE, 0xAD, 0xBE, 0xEF];
         let mut data = Vec::new();
         data.extend_from_slice(&0x184D_2A50u32.to_le_bytes());

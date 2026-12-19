@@ -399,7 +399,7 @@ pub fn decode_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{assign_codes, encode_4stream, max_bits_for_codes};
+    use crate::test_util::{encode_4stream, encode_stream};
     use std::assert_matches;
 
     struct MockReader {
@@ -543,33 +543,6 @@ mod tests {
         let mut reader = MockReader::new(&bits("01"));
         assert_eq!(decoder.decode(&mut reader).unwrap(), 0);
         assert_eq!(decoder.decode(&mut reader).unwrap(), 1);
-    }
-
-    // --- test-only C-style encoder ---
-
-    fn encode_stream(weights: &[u8], symbols: &[u8]) -> Vec<u8> {
-        let max_bits = max_bits_for_codes(weights);
-        let codes = assign_codes(weights, max_bits);
-        let mut container: u64 = 0;
-        let mut bit_pos = 0u32;
-        for &sym in symbols.iter().rev() {
-            let w = weights[sym as usize];
-            let nb_bits = max_bits + 1 - w;
-            let code = codes[sym as usize];
-            container |= u64::from(code) << bit_pos;
-            bit_pos += u32::from(nb_bits);
-        }
-        // endMark
-        container |= 1u64 << bit_pos;
-        bit_pos += 1;
-        let mut bytes = Vec::new();
-        for i in 0..bit_pos / 8 {
-            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
-        }
-        if !bit_pos.is_multiple_of(8) {
-            bytes.push(u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF).unwrap());
-        }
-        bytes
     }
 
     #[test]

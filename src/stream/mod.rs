@@ -4,7 +4,10 @@
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
 pub(crate) struct EncoderParams<'a> {
     pub level: &'a mut i32,
-    pub toggles: &'a mut crate::frame_toggles::FrameToggles,
+    pub checksum: &'a mut bool,
+    pub magicbytes: &'a mut bool,
+    pub include_contentsize: &'a mut bool,
+    pub include_dictid: &'a mut bool,
     pub window_log: &'a mut u32,
     pub enable_ldm: &'a mut Option<bool>,
     pub target_cblock_size: &'a mut Option<u32>,
@@ -26,15 +29,15 @@ pub(crate) fn apply_cparam(
             }
             *params.window_log = log;
         }
-        crate::parameters::CParameter::ChecksumFlag(enabled) => params.toggles.checksum = enabled,
+        crate::parameters::CParameter::ChecksumFlag(enabled) => *params.checksum = enabled,
         crate::parameters::CParameter::ContentSizeFlag(enabled) => {
-            params.toggles.include_contentsize = enabled;
+            *params.include_contentsize = enabled;
         }
         crate::parameters::CParameter::Format(format) => {
-            params.toggles.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
+            *params.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
         }
         crate::parameters::CParameter::DictIdFlag(enabled) => {
-            params.toggles.include_dictid = enabled;
+            *params.include_dictid = enabled;
         }
         crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
             *params.enable_ldm = Some(enabled);
@@ -108,9 +111,15 @@ pub(crate) const fn content_size_for(
 }
 
 /// Shared frame-settings constructor: computes the content size from the
-/// toggles and delegates to [`frame_settings`].
+/// content-size toggle and delegates to [`frame_settings`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the encoder-side settings fields; a single settings bundle is assembled one call per frame"
+)]
 pub(crate) const fn make_frame_settings(
-    toggles: crate::frame_toggles::FrameToggles,
+    magicbytes: bool,
+    include_contentsize: bool,
+    include_dictid: bool,
     pledged: Option<u64>,
     len: usize,
     dictionary: Option<crate::dict::DictState<'_>>,
@@ -119,10 +128,10 @@ pub(crate) const fn make_frame_settings(
     strategy: Option<crate::parameters::Strategy>,
 ) -> crate::compress::FrameSettings<'_> {
     frame_settings(
-        toggles.magicbytes,
-        content_size_for(toggles.include_contentsize, pledged, len),
+        magicbytes,
+        content_size_for(include_contentsize, pledged, len),
         dictionary,
-        toggles.include_dictid,
+        include_dictid,
         enable_ldm,
         target_cblock_size,
         strategy,

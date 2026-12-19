@@ -39,7 +39,6 @@
 
 mod cancel;
 mod common;
-mod frame_toggles;
 
 pub mod error;
 pub mod write_buf;

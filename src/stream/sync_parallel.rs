@@ -60,14 +60,10 @@ pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'st
             Some(DictState::Raw(std::borrow::Cow::Owned(bytes.clone()))),
         ),
     };
-    let toggles = crate::frame_toggles::FrameToggles {
-        checksum: false,
-        magicbytes: input.magicbytes,
-        include_contentsize: input.include_contentsize,
-        include_dictid: input.include_dictid,
-    };
     let mut settings = make_frame_settings(
-        toggles,
+        input.magicbytes,
+        input.include_contentsize,
+        input.include_dictid,
         input.pledged,
         input.len,
         dictionary,

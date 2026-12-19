@@ -11,15 +11,21 @@ use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
 use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
-use crate::frame_toggles::FrameToggles;
 use crate::parameters::validate_level;
 
 /// A bulk compressor.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the canonical holder of the encoder's four independent header flags; grouping them on the encoder is the point"
+)]
 pub struct Compressor<'a> {
     level: i32,
     window_log: Option<u32>,
     dictionary: Option<DictState<'a>>,
-    toggles: FrameToggles,
+    checksum: bool,
+    magicbytes: bool,
+    include_contentsize: bool,
+    include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
     strategy: Option<crate::parameters::Strategy>,
@@ -33,8 +39,8 @@ impl fmt::Debug for Compressor<'_> {
             .field("level", &self.level)
             .field("window_log", &self.window_log)
             .field("dictionary", &self.dictionary)
-            .field("checksum", &self.toggles.checksum)
-            .field("magicbytes", &self.toggles.magicbytes)
+            .field("checksum", &self.checksum)
+            .field("magicbytes", &self.magicbytes)
             .finish_non_exhaustive()
     }
 }
@@ -45,7 +51,10 @@ impl Default for Compressor<'static> {
             level: crate::DEFAULT_COMPRESSION_LEVEL,
             window_log: None,
             dictionary: None,
-            toggles: FrameToggles::default_on(),
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -68,7 +77,10 @@ impl Compressor<'static> {
             level,
             window_log: None,
             dictionary: None,
-            toggles: FrameToggles::default_on(),
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -92,7 +104,10 @@ impl<'a> Compressor<'a> {
             level,
             window_log: None,
             dictionary: Some(DictState::Raw(Cow::Borrowed(dictionary))),
-            toggles: FrameToggles::default_on(),
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -117,7 +132,10 @@ impl<'a> Compressor<'a> {
             level: dictionary.level(),
             window_log: None,
             dictionary: Some(DictState::Prepared(dictionary)),
-            toggles: FrameToggles::default_on(),
+            checksum: false,
+            magicbytes: true,
+            include_contentsize: true,
+            include_dictid: true,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -196,15 +214,15 @@ impl<'a> Compressor<'a> {
     ) -> FrameSettings<'a> {
         FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(self.toggles.magicbytes),
-            content_size: if self.toggles.include_contentsize {
+            magicbytes: Some(self.magicbytes),
+            content_size: if self.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(source_len))
             } else {
                 None
             },
             dictionary,
             dict_id: None,
-            include_dictid: self.toggles.include_dictid,
+            include_dictid: self.include_dictid,
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
@@ -235,7 +253,7 @@ impl<'a> Compressor<'a> {
         }
         encode_frame_with_settings(
             data,
-            self.toggles.checksum,
+            self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_self(data.len() as u64),
@@ -282,7 +300,7 @@ impl<'a> Compressor<'a> {
         }
         encode_frame_into_buf(
             source,
-            self.toggles.checksum,
+            self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_self(source.len() as u64),
@@ -312,7 +330,7 @@ impl<'a> Compressor<'a> {
         let source_len = source.len() as u64;
         encode_frame_into_buf(
             source,
-            self.toggles.checksum,
+            self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_prefix(source_len, prefix),
@@ -334,7 +352,7 @@ impl<'a> Compressor<'a> {
         let data_len = data.len() as u64;
         encode_frame_with_settings(
             data,
-            self.toggles.checksum,
+            self.checksum,
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_prefix(data_len, prefix),
@@ -363,15 +381,15 @@ impl<'a> Compressor<'a> {
                 }
                 self.window_log = Some(log);
             }
-            crate::parameters::CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
+            crate::parameters::CParameter::ChecksumFlag(enabled) => self.checksum = enabled,
             crate::parameters::CParameter::ContentSizeFlag(enabled) => {
-                self.toggles.include_contentsize = enabled;
+                self.include_contentsize = enabled;
             }
             crate::parameters::CParameter::Format(format) => {
-                self.toggles.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
+                self.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
             }
             crate::parameters::CParameter::DictIdFlag(enabled) => {
-                self.toggles.include_dictid = enabled;
+                self.include_dictid = enabled;
             }
             crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
                 self.enable_ldm = Some(enabled);
@@ -414,7 +432,7 @@ impl<'a> Compressor<'a> {
     /// Controls whether zstd should include a content checksum at the end
     /// of each frame.
     pub const fn include_checksum(&mut self, include_checksum: bool) {
-        self.toggles.checksum = include_checksum;
+        self.checksum = include_checksum;
     }
 
     /// Enables multithreaded compression.
@@ -433,12 +451,12 @@ impl<'a> Compressor<'a> {
 
     /// Enables or disables storing of the dict id.
     pub const fn include_dictid(&mut self, include_dictid: bool) {
-        self.toggles.include_dictid = include_dictid;
+        self.include_dictid = include_dictid;
     }
 
     /// Enables or disables storing of the contentsize.
     pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.toggles.include_contentsize = include_contentsize;
+        self.include_contentsize = include_contentsize;
     }
 
     /// Enables or disables long-distance matching.
@@ -460,7 +478,7 @@ impl<'a> Compressor<'a> {
 
     /// Enables or disables the magic bytes at the beginning of each frame.
     pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
-        self.toggles.magicbytes = include_magicbytes;
+        self.magicbytes = include_magicbytes;
     }
 }
 

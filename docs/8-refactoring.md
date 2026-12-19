@@ -27,7 +27,7 @@
   - [x] 8.1.13 — Распад encode_frame_core на resolve_header/build_shared/run
   - [x] 8.1.14 — Fingerprint/split_block/merge_events → compress/split_plan.rs
   - [x] 8.1.15 — literals_slice O(n²) → предвычисленный prefix array
-  - [ ] 8.1.16 — FrameToggles → FrameSettings
+  - [x] 8.1.16 — FrameToggles → FrameSettings
   - [x] 8.1.17 — Явный маппинг io::Error для InvalidHeaderConversion/ContentSizeOutOfRange
   - [ ] 8.1.18 — Мелкие чистки (mt.rs constants + largest_count)
   - [x] 8.1.19 — Clippy warnings в тестах

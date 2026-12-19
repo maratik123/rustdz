@@ -74,7 +74,7 @@ mod tests {
         assert_eq!(block.kind, BlockKind::Raw);
         assert_eq!(block.size, 100);
         assert!(!block.last_block);
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
     }
 
     #[test]

@@ -749,8 +749,7 @@ mod tests {
 
     #[test]
     fn new_with_base_custom_base_values_and_additional_bits() {
-        let decoder =
-            FseDecoder::new_with_base(5, 1, &[16, 16], &[10, 20], &[2, 3]).unwrap();
+        let decoder = FseDecoder::new_with_base(5, 1, &[16, 16], &[10, 20], &[2, 3]).unwrap();
         let sym0 = decoder.table.iter().find(|c| c.symbol == 0).unwrap();
         let sym1 = decoder.table.iter().find(|c| c.symbol == 1).unwrap();
         assert_eq!(sym0.base_value, 10);
@@ -811,13 +810,9 @@ mod tests {
         );
     }
 
-
     #[test]
     fn ncount_empty_input_rejected() {
-        assert_matches!(
-            parse_ncount_body(&[], 1),
-            Err(Error::InvalidHuffmanTable)
-        );
+        assert_matches!(parse_ncount_body(&[], 1), Err(Error::InvalidHuffmanTable));
     }
 
     #[test]
@@ -831,4 +826,3 @@ mod tests {
         );
     }
 }
-

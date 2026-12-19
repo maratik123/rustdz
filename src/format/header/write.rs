@@ -136,7 +136,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, None);
     }
@@ -174,7 +174,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert!(parsed.single_segment);
         assert!(parsed.checksum);
         assert_eq!(parsed.content_size, Some(42));
@@ -194,7 +194,7 @@ mod tests {
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
             let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-            assert!(rest.is_empty());
+            assert_eq!(rest, []);
             assert_eq!(parsed.dict_id, Some(dict_id));
             assert_eq!(out.len(), 1 + len + 1);
         }
@@ -213,7 +213,7 @@ mod tests {
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
             let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-            assert!(rest.is_empty());
+            assert_eq!(rest, []);
             assert!(parsed.dict_id.is_none() || parsed.dict_id == Some(0));
         }
     }
@@ -225,7 +225,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert_eq!(parsed.window_size, 1152);
         assert!(parsed.checksum);
         assert_eq!(parsed.content_size, Some(300));
@@ -238,7 +238,7 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert_eq!(parsed.window_size, 1920);
         assert_eq!(parsed.content_size, None);
     }
@@ -249,14 +249,14 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert_eq!(parsed.content_size, Some(300));
 
         let h = header_non_single(1024, Some(0xFFFF_FFFF), None, false);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert_eq!(parsed.content_size, Some(0xFFFF_FFFF));
     }
 
@@ -266,14 +266,14 @@ mod tests {
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert_eq!(parsed.dict_id, Some(300));
 
         let h = header_non_single(1024, None, Some(70000), false);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
         assert_eq!(parsed.dict_id, Some(70000));
     }
 

@@ -51,7 +51,7 @@ mod tests {
     fn write_unknown_appends_nothing() {
         let mut out = Vec::new();
         write_content_size(None, false, &mut out).unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, []);
     }
 
     #[test]
@@ -67,7 +67,7 @@ mod tests {
         // (unknown), leaving the field absent.
         let mut out = Vec::new();
         write_content_size(Some(42), false, &mut out).unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, []);
     }
 
     #[test]

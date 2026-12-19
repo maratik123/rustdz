@@ -1165,7 +1165,6 @@ mod tests {
         }
     }
 
-
     fn empty_nodes() -> Vec<Node> {
         vec![Node::default(); TABLE_NODES]
     }
@@ -1214,6 +1213,9 @@ mod tests {
         node_at_mut(&mut nodes, 0).nb_bits = 10;
         node_at_mut(&mut nodes, 1).nb_bits = 10;
         let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
-        assert_matches!(repay_cost(&mut nodes, &mut rank_last, 1, 10, -1), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            repay_cost(&mut nodes, &mut rank_last, 1, 10, -1),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 }

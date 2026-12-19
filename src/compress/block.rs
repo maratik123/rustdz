@@ -1182,7 +1182,7 @@ mod tests {
         let counts = histogram(&literals);
         let table = build_table(&counts, 11).unwrap();
         let prev = PrevHufTable {
-            table: table.clone(),
+            table,
             repeat_mode: RepeatMode::Valid,
         };
         // strategy < Lazy and src_size <= 1024 → prefer_repeat; Valid → early return.
@@ -1194,7 +1194,7 @@ mod tests {
         )
         .unwrap();
         match outcome {
-            HufOutcome::Repeat { stream, .. } => assert!(!stream.is_empty()),
+            HufOutcome::Repeat { stream, .. } => assert_ne!(stream, []),
             _ => panic!("expected Repeat outcome"),
         }
     }
@@ -1203,14 +1203,10 @@ mod tests {
     fn huf_compress_suspect_uncompressible_large_returns_raw() {
         // >=40960 bytes, empty sequences → suspectUncompressible; first/last
         // 4096 bytes use 256 symbols evenly → largest 16 each; sum 32 <= 68 → Raw.
-        let literals: Vec<u8> = (0..40_960u32).map(|i| (i % 256) as u8).collect();
-        let outcome = huf_compress(
-            &literals,
-            &[],
-            small_params(Strategy::Greedy),
-            None,
-        )
-        .unwrap();
+        let literals: Vec<u8> = (0..40_960u32)
+            .map(|i| u8::try_from(i % 256).unwrap())
+            .collect();
+        let outcome = huf_compress(&literals, &[], small_params(Strategy::Greedy), None).unwrap();
         assert!(matches!(outcome, HufOutcome::Raw));
     }
 
@@ -1218,7 +1214,9 @@ mod tests {
     fn huf_compress_histogram_raw_when_largest_too_small() {
         // src_size 4096, cycling 256 symbols evenly → largest 16; threshold
         // src>>7+4 = 36 → Raw (below the compressible threshold).
-        let literals: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
+        let literals: Vec<u8> = (0..4096u32)
+            .map(|i| u8::try_from(i % 256).unwrap())
+            .collect();
         let outcome = huf_compress(
             &literals,
             &[CompressSeq::plain(0, 1, 5).unwrap()],
@@ -1248,7 +1246,7 @@ mod tests {
         let counts = histogram(&literals);
         let table = build_table(&counts, 11).unwrap();
         let prev = PrevHufTable {
-            table: table.clone(),
+            table,
             repeat_mode: RepeatMode::Check,
         };
         // Greedy, src 200 <= 1024 → prefer_repeat; Check validates → reuse.
@@ -1268,7 +1266,9 @@ mod tests {
         // so validate_c_table rejects it (header_max < max_symbol_value).
         let literals: Vec<u8> = (0..400u32).map(|i| (i % 20) as u8).collect();
         let mut stale_counts = [0u32; 256];
-        for i in 0..6 { stale_counts[i] = 10; }
+        for c in stale_counts.iter_mut().take(6) {
+            *c = 10;
+        }
         let stale = build_table(&stale_counts, 11).unwrap();
         let prev = PrevHufTable {
             table: stale,
@@ -1296,7 +1296,7 @@ mod tests {
         )
         .unwrap();
         match outcome {
-            HufOutcome::Fresh { tree_header, .. } => assert!(!tree_header.is_empty()),
+            HufOutcome::Fresh { tree_header, .. } => assert_ne!(tree_header, []),
             _ => panic!("expected Fresh outcome"),
         }
     }
@@ -1311,7 +1311,7 @@ mod tests {
         let counts = histogram(&literals);
         let table = build_table(&counts, 11).unwrap();
         let prev = PrevHufTable {
-            table: table.clone(),
+            table,
             repeat_mode: RepeatMode::Check,
         };
         let outcome = huf_compress(
@@ -1321,7 +1321,10 @@ mod tests {
             Some(&prev),
         )
         .unwrap();
-        assert!(matches!(outcome, HufOutcome::Repeat { .. } | HufOutcome::Fresh { .. }));
+        assert!(matches!(
+            outcome,
+            HufOutcome::Repeat { .. } | HufOutcome::Fresh { .. }
+        ));
     }
 
     #[test]
@@ -1368,7 +1371,9 @@ mod tests {
     #[test]
     fn encode_body_min_gain_failure_emits_raw_literals_section() {
         // 40960 bytes cycling 256 symbols, empty sequences → Raw outcome → raw section.
-        let literals: Vec<u8> = (0..40_960u32).map(|i| (i % 256) as u8).collect();
+        let literals: Vec<u8> = (0..40_960u32)
+            .map(|i| u8::try_from(i % 256).unwrap())
+            .collect();
         let data = literals.clone();
         let mut body = Vec::new();
         let section = encode_compressed_body(
@@ -1467,8 +1472,9 @@ mod tests {
         let data: Vec<u8> = (0..64u8).collect();
         let mut table = HashTable::new(8);
         let params = small_params(Strategy::Greedy);
-        let (literals, sequences) = scan_block_sequences(&data, 0, data.len(), &mut table, &params).unwrap();
-        assert!(sequences.is_empty());
+        let (literals, sequences) =
+            scan_block_sequences(&data, 0, data.len(), &mut table, &params).unwrap();
+        assert_eq!(sequences, []);
         assert_eq!(literals, data);
     }
 
@@ -1478,8 +1484,9 @@ mod tests {
         let data = b"zzABCDEFGHABCDEFGH";
         let mut table = HashTable::new(8);
         let params = small_params(Strategy::Greedy);
-        let (literals, sequences) = scan_block_sequences(data, 0, data.len(), &mut table, &params).unwrap();
-        assert!(!sequences.is_empty());
+        let (literals, sequences) =
+            scan_block_sequences(data, 0, data.len(), &mut table, &params).unwrap();
+        assert_ne!(sequences, []);
         assert_eq!(&literals[..2], b"zz");
     }
 }

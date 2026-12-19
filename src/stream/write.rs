@@ -2394,7 +2394,7 @@ mod tests {
         let mut dec = ReadDecoder::new(io::Cursor::new(buf));
         let mut out = Vec::new();
         dec.read_to_end(&mut out).unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, []);
     }
 
     #[test]

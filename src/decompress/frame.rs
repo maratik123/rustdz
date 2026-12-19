@@ -889,7 +889,7 @@ mod tests {
     fn raw_frame(raw_bytes: &[u8], last: bool) -> Vec<u8> {
         let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
         data.extend_from_slice(&[0x00, 0x00]); // non-single, window 1024, FCS unknown
-        let v = u32::from(last) | (0u32 << 1) | (u32::try_from(raw_bytes.len()).unwrap() << 3);
+        let v = u32::from(last) | (u32::try_from(raw_bytes.len()).unwrap() << 3);
         data.extend_from_slice(&v.to_le_bytes()[..3]);
         data.extend_from_slice(raw_bytes);
         data
@@ -939,7 +939,7 @@ mod tests {
         // header with checksum bit: descriptor 0x04 (bit 2), window 1024, FCS unknown
         let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
         data.extend_from_slice(&[0x04, 0x00]);
-        let v = 1u32 | (0u32 << 1) | (2u32 << 3);
+        let v = 1u32 | (2u32 << 3);
         data.extend_from_slice(&v.to_le_bytes()[..3]);
         data.extend_from_slice(b"ab");
         // only 2 bytes after the block, but checksum needs 4
@@ -951,7 +951,7 @@ mod tests {
         // header with checksum bit; block consumes 2 bytes; then 4 checksum bytes follow
         let mut data = vec![0x28, 0xB5, 0x2F, 0xFD];
         data.extend_from_slice(&[0x04, 0x00]);
-        let v = 1u32 | (0u32 << 1) | (2u32 << 3);
+        let v = 1u32 | (2u32 << 3);
         data.extend_from_slice(&v.to_le_bytes()[..3]);
         data.extend_from_slice(b"ab");
         data.extend_from_slice(&[0, 0, 0, 0]);

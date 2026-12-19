@@ -30,7 +30,7 @@
   - [ ] 8.1.16 — FrameToggles → FrameSettings
   - [ ] 8.1.17 — Явный маппинг io::Error для InvalidHeaderConversion/ContentSizeOutOfRange
   - [ ] 8.1.18 — Мелкие чистки (mt.rs constants + largest_count)
-  - [ ] 8.1.19 — Clippy warnings в тестах
+  - [x] 8.1.19 — Clippy warnings в тестах
   - [ ] 8.1.20 — lib.rs устаревшая doc
   - [ ] 8.1.21 — magic constants → consts.rs
 

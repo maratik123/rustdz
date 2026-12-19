@@ -805,14 +805,20 @@ mod tests {
     #[test]
     fn raw_literals_cost_uncompressed_literals() {
         let s = OptPriceState::new(false);
-        assert_eq!(s.raw_literals_cost(&[0x61, 0x62], 3, 0), 3 * 8 * BITCOST_MULTIPLIER);
+        assert_eq!(
+            s.raw_literals_cost(&[0x61, 0x62], 3, 0),
+            3 * 8 * BITCOST_MULTIPLIER
+        );
     }
 
     #[test]
     fn raw_literals_cost_predef_price_type() {
         let mut s = OptPriceState::new(true);
         s.price_type = PriceType::Predef;
-        assert_eq!(s.raw_literals_cost(&[0x61, 0x62, 0x63], 2, 0), 2 * 6 * BITCOST_MULTIPLIER);
+        assert_eq!(
+            s.raw_literals_cost(&[0x61, 0x62, 0x63], 2, 0),
+            2 * 6 * BITCOST_MULTIPLIER
+        );
     }
 
     #[test]

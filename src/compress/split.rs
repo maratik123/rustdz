@@ -883,8 +883,14 @@ mod tests {
         let max = max_symbol_value(&counts);
         let huff_log = optimal_huff_log(&counts, max, mixed_literals().len(), 11, false);
         let table = build_huf_table(&counts, huff_log).unwrap();
-        let prev = PrevHufTable { table, repeat_mode: HufRepeatMode::Valid };
-        assert_eq!(estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt), 6);
+        let prev = PrevHufTable {
+            table,
+            repeat_mode: HufRepeatMode::Valid,
+        };
+        assert_eq!(
+            estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt),
+            6
+        );
     }
 
     #[test]
@@ -896,7 +902,10 @@ mod tests {
                 lit.push(i);
             }
         }
-        assert_eq!(estimate_literals_section(&lit, None, Strategy::BtOpt), lit.len());
+        assert_eq!(
+            estimate_literals_section(&lit, None, Strategy::BtOpt),
+            lit.len()
+        );
     }
 
     #[test]
@@ -906,7 +915,10 @@ mod tests {
         let max = max_symbol_value(&counts);
         let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
         let table = build_huf_table(&counts, huff_log).unwrap();
-        let prev = PrevHufTable { table, repeat_mode: HufRepeatMode::Valid };
+        let prev = PrevHufTable {
+            table,
+            repeat_mode: HufRepeatMode::Valid,
+        };
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
         // Single-stream is false (lit_size >= 256): header 3 + 1 (1024) = 4, est = old+6+4.
         let old = estimate_compressed_size(&prev.table, &counts, max);
@@ -920,7 +932,10 @@ mod tests {
         let max = max_symbol_value(&counts);
         let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
         let table = build_huf_table(&counts, huff_log).unwrap();
-        let prev = PrevHufTable { table, repeat_mode: HufRepeatMode::Check };
+        let prev = PrevHufTable {
+            table,
+            repeat_mode: HufRepeatMode::Check,
+        };
         let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
         let old = estimate_compressed_size(&prev.table, &counts, max);
         assert!(est <= lit.len());
@@ -968,7 +983,7 @@ mod tests {
             c_rep: [0, 0, 0],
         };
         encode_partition(&input, &mut state, 1, true, &mut shared, 128 * 1024).unwrap();
-        assert!(!out.is_empty());
+        assert_ne!(out, []);
         // First byte is an RLE marker in the raw literals section
         assert!(out[0] & 0xF0 != 0x00 || out.len() == 3 + 100);
     }
@@ -1001,6 +1016,6 @@ mod tests {
             c_rep: [0, 0, 0],
         };
         encode_partition(&input, &mut state, 1, true, &mut shared, 128 * 1024).unwrap();
-        assert!(!out.is_empty());
+        assert_ne!(out, []);
     }
 }

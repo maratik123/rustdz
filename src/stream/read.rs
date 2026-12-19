@@ -631,7 +631,7 @@ mod tests {
         let mut d = Decoder::new(io::Cursor::new(frame));
         let mut out = Vec::new();
         d.read_to_end(&mut out).unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, []);
     }
 
     #[test]

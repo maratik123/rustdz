@@ -753,10 +753,22 @@ pub(crate) fn bit_cost(ct: &CTable, table_log: u32, symbol_value: u32, accuracy_
 mod tests {
     use super::normalize_m2;
 
-    fn norm(counts: &[u32], table_log: u8, max: usize, low_prob_count: i16) -> Result<Vec<i16>, crate::error::Error> {
+    fn norm(
+        counts: &[u32],
+        table_log: u8,
+        max: usize,
+        low_prob_count: i16,
+    ) -> Result<Vec<i16>, crate::error::Error> {
         let total: u32 = counts.iter().sum();
         let mut normalized = vec![0i16; max + 1];
-        normalize_m2(&mut normalized, table_log, counts, total, max, low_prob_count)?;
+        normalize_m2(
+            &mut normalized,
+            table_log,
+            counts,
+            total,
+            max,
+            low_prob_count,
+        )?;
         Ok(normalized)
     }
 

@@ -169,15 +169,9 @@ mod tests {
     #[test]
     fn direct_mode_truncated_header_rejected() {
         // Header says o_size=2 (i_size=1) but the body is missing.
-        assert_matches!(
-            parse_huffman_tree(&[129]),
-            Err(Error::InvalidHuffmanTable)
-        );
+        assert_matches!(parse_huffman_tree(&[129]), Err(Error::InvalidHuffmanTable));
         // Single-byte direct header with no body.
-        assert_matches!(
-            parse_huffman_tree(&[128]),
-            Err(Error::InvalidHuffmanTable)
-        );
+        assert_matches!(parse_huffman_tree(&[128]), Err(Error::InvalidHuffmanTable));
     }
 
     #[test]
@@ -207,7 +201,7 @@ mod tests {
         let (table_log, weights, rest) = parse_huffman_tree(&src).unwrap();
         assert_eq!(table_log, 3);
         assert_eq!(weights, vec![1, 1, 2, 2, 2]);
-        assert!(rest.is_empty());
+        assert_eq!(rest, []);
     }
 
     #[test]

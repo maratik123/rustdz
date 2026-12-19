@@ -821,7 +821,14 @@ mod tests {
         }
     }
 
-    fn store(seqs: Vec<CompressSeq>, ll: Vec<u8>, of: Vec<u8>, ml: Vec<u8>, lt: LongLengthType, pos: usize) -> SeqStore {
+    fn store(
+        seqs: Vec<CompressSeq>,
+        ll: Vec<u8>,
+        of: Vec<u8>,
+        ml: Vec<u8>,
+        lt: LongLengthType,
+        pos: usize,
+    ) -> SeqStore {
         SeqStore {
             sequences: seqs,
             ll_code: ll,
@@ -834,7 +841,14 @@ mod tests {
 
     #[test]
     fn seq_to_codes_reallocs_code_vecs_when_mismatched() {
-        let mut s = store(vec![seq(0, 5, 3), seq(1, 6, 4)], vec![], vec![], vec![], LongLengthType::None, 0);
+        let mut s = store(
+            vec![seq(0, 5, 3), seq(1, 6, 4)],
+            vec![],
+            vec![],
+            vec![],
+            LongLengthType::None,
+            0,
+        );
         seq_to_codes(&mut s).expect("codes");
         assert_eq!(s.ll_code.len(), 2);
         assert_eq!(s.of_code.len(), 2);
@@ -846,7 +860,14 @@ mod tests {
 
     #[test]
     fn seq_to_codes_keeps_matching_code_vecs() {
-        let mut s = store(vec![seq(0, 5, 3)], vec![0], vec![0], vec![0], LongLengthType::None, 0);
+        let mut s = store(
+            vec![seq(0, 5, 3)],
+            vec![0],
+            vec![0],
+            vec![0],
+            LongLengthType::None,
+            0,
+        );
         seq_to_codes(&mut s).expect("codes");
         assert_eq!(s.ll_code.len(), 1);
         assert_eq!(s.ml_code[0], mlcode(0));
@@ -894,10 +915,17 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let size = build_table(&ctx, SymbolEncodingType::Basic, &[0u8, 1], MAXLL, &mut next, &mut header)
-            .expect("basic table");
+        let size = build_table(
+            &ctx,
+            SymbolEncodingType::Basic,
+            &[0u8, 1],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect("basic table");
         assert_eq!(size, 0);
-        assert!(header.is_empty());
+        assert_eq!(header, []);
         assert!(next.max_symbol_value <= 35);
     }
 
@@ -915,8 +943,15 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let size = build_table(&ctx, SymbolEncodingType::Rle, &[7u8], MAXLL, &mut next, &mut header)
-            .expect("rle table");
+        let size = build_table(
+            &ctx,
+            SymbolEncodingType::Rle,
+            &[7u8],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect("rle table");
         assert_eq!(size, 1);
         assert_eq!(header, vec![7u8]);
     }
@@ -935,8 +970,15 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let err = build_table(&ctx, SymbolEncodingType::Rle, &[], MAXLL, &mut next, &mut header)
-            .expect_err("empty code table");
+        let err = build_table(
+            &ctx,
+            SymbolEncodingType::Rle,
+            &[],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect_err("empty code table");
         assert!(matches!(err, Error::InvalidBlock));
     }
 
@@ -960,10 +1002,17 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let size = build_table(&ctx, SymbolEncodingType::Repeat, &[0u8, 1], MAXLL, &mut next, &mut header)
-            .expect("repeat table");
+        let size = build_table(
+            &ctx,
+            SymbolEncodingType::Repeat,
+            &[0u8, 1],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect("repeat table");
         assert_eq!(size, 0);
-        assert!(header.is_empty());
+        assert_eq!(header, []);
         assert_eq!(next.table_log, 5);
         assert_eq!(next.max_symbol_value, 10);
     }
@@ -982,8 +1031,15 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let err = build_table(&ctx, SymbolEncodingType::Compressed, &[], MAXLL, &mut next, &mut header)
-            .expect_err("zero nb_seq");
+        let err = build_table(
+            &ctx,
+            SymbolEncodingType::Compressed,
+            &[],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect_err("zero nb_seq");
         assert!(matches!(err, Error::InvalidBlock));
     }
 
@@ -1002,8 +1058,15 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let err = build_table(&ctx, SymbolEncodingType::Compressed, &[0u8, 1], MAXLL, &mut next, &mut header)
-            .expect_err("nb_seq_1 < 2");
+        let err = build_table(
+            &ctx,
+            SymbolEncodingType::Compressed,
+            &[0u8, 1],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect_err("nb_seq_1 < 2");
         assert!(matches!(err, Error::InvalidHuffmanTable));
     }
 
@@ -1023,11 +1086,16 @@ mod tests {
         };
         let mut next = CTable::default();
         let mut header = Vec::new();
-        let size = build_table(&ctx, SymbolEncodingType::Compressed, &[0u8, 1, 1], MAXLL, &mut next, &mut header)
-            .expect("compressed table");
+        let size = build_table(
+            &ctx,
+            SymbolEncodingType::Compressed,
+            &[0u8, 1, 1],
+            MAXLL,
+            &mut next,
+            &mut header,
+        )
+        .expect("compressed table");
         assert!(size > 0);
         assert_eq!(header.len(), size);
     }
 }
-
-

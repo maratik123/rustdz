@@ -746,7 +746,10 @@ mod tests {
 
     #[test]
     fn single_weight_one_rejected() {
-        assert_matches!(HuffmanDecoder::new(&[1, 2]), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            HuffmanDecoder::new(&[1, 2]),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
@@ -796,4 +799,3 @@ mod tests {
         );
     }
 }
-

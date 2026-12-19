@@ -118,17 +118,36 @@ fn effective_window(header: &crate::format::header::FrameHeader) -> u64 {
     }
 }
 
+/// Walks the blocks in a frame body (`body` is the bytes after the frame header).
+/// `f` is called with each parsed block, its consumed byte count, and the body
+/// remainder starting at the block payload (bytes after the block header).
+/// Returns the body remainder after the last block (checksum bytes not included).
+fn walk_frame_body<'a>(
+    header: &crate::format::header::FrameHeader,
+    body: &'a [u8],
+    mut f: impl FnMut(Block, usize, &'a [u8]) -> Result<(), Error>,
+) -> Result<&'a [u8], Error> {
+    let mut r = body;
+    loop {
+        let (block, rest2) = parse_block_header(r, effective_window(header))?;
+        r = rest2;
+        let consumed = block_consumed(block, r)?;
+        f(block, consumed, r)?;
+        r = &r[consumed..];
+        if block.last_block {
+            return Ok(r);
+        }
+    }
+}
+
 // Sum of block regenerated sizes parsed from block headers, used to fail fast
 // when the declared content size is inconsistent with the block structure.
 fn regenerated_size_sum(
     rest: &[u8],
     header: &crate::format::header::FrameHeader,
 ) -> Result<u64, Error> {
-    let mut r = rest;
     let mut total = 0u64;
-    loop {
-        let (block, r2) = parse_block_header(r, effective_window(header))?;
-        r = r2;
+    walk_frame_body(header, rest, |block, _consumed, r| {
         let regenerated = match block.kind {
             BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
             BlockKind::Compressed => {
@@ -138,12 +157,9 @@ fn regenerated_size_sum(
             }
         };
         total = total.checked_add(regenerated).ok_or(Error::InvalidBlock)?;
-        if block.last_block {
-            return Ok(total);
-        }
-        let consumed = block_consumed(block, r)?;
-        r = &r[consumed..];
-    }
+        Ok(())
+    })?;
+    Ok(total)
 }
 
 fn prepared_prefix(bytes: &[u8], full_magic: bool) -> &[u8] {
@@ -258,7 +274,7 @@ pub(crate) fn decompress_frame_with_dict(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let (header, mut rest) = parse_frame_start(data, magicbytes)?;
+    let (header, rest) = parse_frame_start(data, magicbytes)?;
     check_window_log_max(&header, window_log_max)?;
     if let Some(id) = header.dict_id
         && expected_dict_id.is_some_and(|e| e != id)
@@ -276,28 +292,21 @@ pub(crate) fn decompress_frame_with_dict(
     }
     let mut last: Option<RepeatTables> = None;
     let mut prev_weights: Option<Vec<u8>> = None;
-    loop {
+    let rest_after = walk_frame_body(&header, rest, |block, consumed, r| {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let (block, rest2) = parse_block_header(rest, effective_window(&header))?;
-        rest = rest2;
-        let consumed = block_consumed(block, rest)?;
         match block.kind {
-            BlockKind::Raw => {
-                out.extend_from_slice(&rest[..consumed]);
-                rest = &rest[consumed..];
-            }
+            BlockKind::Raw => out.extend_from_slice(&r[..consumed]),
             BlockKind::Rle => {
-                let Some(&byte) = rest.first() else {
+                let Some(&byte) = r.first() else {
                     return Err(Error::InvalidBlock);
                 };
-                rest = &rest[1..];
                 out.extend(std::iter::repeat_n(byte, block.size as usize));
             }
             BlockKind::Compressed => {
-                rest = decode_compressed_block(
-                    rest,
+                decode_compressed_block(
+                    r,
                     consumed,
                     &header,
                     dict,
@@ -307,10 +316,9 @@ pub(crate) fn decompress_frame_with_dict(
                 )?;
             }
         }
-        if block.last_block {
-            break;
-        }
-    }
+        Ok(())
+    })?;
+    let mut rest = rest_after;
     if header.checksum {
         let expected = parse_checksum(rest)?;
         verify_checksum(&out[start..], expected)?;
@@ -408,16 +416,7 @@ pub(crate) fn total_decompressed_size(data: &[u8], magicbytes: Option<bool>) -> 
         }
         let (header, header_rest) = parse_frame_start(rest, magicbytes).ok()?;
         let content_size = header.content_size?;
-        let mut r = header_rest;
-        loop {
-            let (block, r2) = parse_block_header(r, effective_window(&header)).ok()?;
-            r = r2;
-            let consumed = block_consumed(block, r).ok()?;
-            r = &r[consumed..];
-            if block.last_block {
-                break;
-            }
-        }
+        let r = walk_frame_body(&header, header_rest, |_, _, _| Ok(())).ok()?;
         total = total.checked_add(content_size)?;
         let mut len = rest.len() - r.len();
         if header.checksum {
@@ -458,25 +457,22 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
             return None;
         }
         let (header, header_rest) = parse_frame_start(rest, magicbytes).ok()?;
-        let mut r = header_rest;
         let mut frame_total = 0u64;
-        loop {
-            let (block, r2) = parse_block_header(r, effective_window(&header)).ok()?;
-            r = r2;
-            let consumed = block_consumed(block, r).ok()?;
+        let r = walk_frame_body(&header, header_rest, |block, _consumed, r| {
             let regenerated = match block.kind {
                 BlockKind::Raw | BlockKind::Rle => u64::from(block.size),
                 BlockKind::Compressed => {
-                    let (_, _, regenerated, _, _) = parse_literals_header_c(r).ok()?;
+                    let (_, _, regenerated, _, _) =
+                        parse_literals_header_c(r).map_err(|_| Error::InvalidBlock)?;
                     u64::from(regenerated)
                 }
             };
-            frame_total = frame_total.checked_add(regenerated)?;
-            r = &r[consumed..];
-            if block.last_block {
-                break;
-            }
-        }
+            frame_total = frame_total
+                .checked_add(regenerated)
+                .ok_or(Error::InvalidBlock)?;
+            Ok(())
+        })
+        .ok()?;
         total = total.checked_add(frame_total)?;
         let mut len = rest.len() - r.len();
         if header.checksum {

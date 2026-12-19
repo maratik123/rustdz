@@ -13,22 +13,31 @@ use crate::parallel::SharedExecutor;
 /// Compressed chunk payload handed from a worker to the consumer.
 pub(crate) type CompressedChunk = Vec<u8>;
 
-const FREE: u8 = 0;
-const IN_PROGRESS: u8 = 1;
-const READY: u8 = 2;
+#[repr(u8)]
+enum SlotState {
+    Free,
+    InProgress,
+    Ready,
+}
+
+impl From<SlotState> for u8 {
+    fn from(state: SlotState) -> Self {
+        state as Self
+    }
+}
 
 /// One ring slot: a state machine (`FREE` -> `IN_PROGRESS` -> `READY` -> `FREE`).
-pub(crate) struct JobSlot {
+struct JobSlot {
     state: AtomicU8,
     data: Mutex<Option<Result<CompressedChunk, Error>>>,
     ready_waker: AtomicWaker,
     sync_waiter: Mutex<Option<std::thread::Thread>>,
 }
 
-impl JobSlot {
-    const fn new() -> Self {
+impl Default for JobSlot {
+    fn default() -> Self {
         Self {
-            state: AtomicU8::new(FREE),
+            state: AtomicU8::new(SlotState::Free.into()),
             data: Mutex::new(None),
             ready_waker: AtomicWaker::new(),
             sync_waiter: Mutex::new(None),
@@ -44,14 +53,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// is not ready yet; `Some(Err(Error::InvalidState))` when READY but the
 /// payload is missing.
 fn take_ready_result(slot: &JobSlot) -> Option<Result<CompressedChunk, Error>> {
-    if slot.state.load(Ordering::Acquire) != READY {
+    if slot.state.load(Ordering::Acquire) != u8::from(SlotState::Ready) {
         return None;
     }
     let mut guard = lock(&slot.data);
-    Some(match guard.take() {
-        Some(r) => r,
-        None => Err(Error::InvalidState),
-    })
+    Some(guard.take().unwrap_or(Err(Error::InvalidState)))
 }
 
 /// Ring buffer of `num_threads * 2` slots.
@@ -82,7 +88,7 @@ impl RingBuffer {
             std::thread::available_parallelism().map_or(1, std::num::NonZero::<usize>::get);
         let n = num_threads * 2;
         Self {
-            slots: (0..n).map(|_| Arc::new(JobSlot::new())).collect(),
+            slots: (0..n).map(|_| Arc::default()).collect(),
             head: AtomicUsize::new(0),
             free_slot_waker: AtomicWaker::new(),
             free_slot_sync: Mutex::new(None),
@@ -113,7 +119,12 @@ impl RingBuffer {
             let slot = &self.slots[idx];
             if slot
                 .state
-                .compare_exchange(FREE, IN_PROGRESS, Ordering::Acquire, Ordering::Acquire)
+                .compare_exchange(
+                    SlotState::Free.into(),
+                    SlotState::InProgress.into(),
+                    Ordering::Acquire,
+                    Ordering::Acquire,
+                )
                 .is_ok()
             {
                 *lock(&slot.data) = None;
@@ -196,7 +207,7 @@ impl RingBuffer {
                 job()
             };
             *lock(&slot.data) = Some(result);
-            slot.state.store(READY, Ordering::Release);
+            slot.state.store(SlotState::Ready.into(), Ordering::Release);
             slot.ready_waker.wake();
             let waiter = lock(&slot.sync_waiter).take();
             if let Some(t) = waiter {
@@ -228,7 +239,7 @@ impl RingBuffer {
     pub(crate) fn release_slot(&self, idx: usize) {
         let slot = &self.slots[idx];
         *lock(&slot.data) = None;
-        slot.state.store(FREE, Ordering::Release);
+        slot.state.store(SlotState::Free.into(), Ordering::Release);
         self.free_slot_waker.wake();
         let waiter = lock(&self.free_slot_sync).take();
         if let Some(t) = waiter {

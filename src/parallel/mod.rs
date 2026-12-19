@@ -4,9 +4,7 @@ pub(crate) mod queue;
 
 use std::sync::Arc;
 
-/// Shared handle to a block executor — the type `Encoder`/`AsyncEncoder`
-/// constructors take.
-pub type SharedExecutor = Arc<dyn BlockExecutor>;
+type SharedExecutor = Arc<dyn BlockExecutor>;
 
 /// Abstraction over the job scheduler (thread pool, Web Workers, etc.).
 ///

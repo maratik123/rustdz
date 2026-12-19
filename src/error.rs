@@ -75,6 +75,9 @@ impl From<Error> for io::Error {
             Error::Cancelled => io::ErrorKind::Interrupted,
             Error::Io(ref e) => e.kind(),
             Error::InvalidArgument(_) | Error::InvalidState => io::ErrorKind::InvalidInput,
+            Error::InvalidHeaderConversion(_) | Error::ContentSizeOutOfRange(_) => {
+                io::ErrorKind::InvalidInput
+            }
             _ => io::ErrorKind::InvalidData,
         };
         Self::new(kind, e)
@@ -108,14 +111,14 @@ mod tests {
     }
 
     #[test]
-    fn conversion_variants_keep_source() {
+    fn conversion_variants_map_to_invalid_input() {
         let io = io::Error::from(Error::InvalidHeaderConversion(try_from_err()));
-        assert_eq!(io.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(io.kind(), io::ErrorKind::InvalidInput);
         assert!(io.to_string().contains("invalid frame header"));
         assert!(io.source().is_some());
 
         let io = io::Error::from(Error::ContentSizeOutOfRange(try_from_err()));
-        assert_eq!(io.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(io.kind(), io::ErrorKind::InvalidInput);
         assert!(io.to_string().contains("content size out of range"));
         assert!(io.source().is_some());
     }

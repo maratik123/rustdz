@@ -13,7 +13,7 @@ use crate::frame_toggles::FrameToggles;
 use crate::parallel::RayonExecutor;
 #[cfg(feature = "parallel")]
 use crate::parallel::{BlockExecutor, SequentialExecutor};
-use crate::parameters::{CParameter, DParameter, FrameFormat, validate_level};
+use crate::parameters::{CParameter, DParameter, validate_level};
 #[cfg(feature = "parallel")]
 use crate::stream::check_pledged_size;
 #[cfg(feature = "parallel")]
@@ -722,33 +722,17 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an error if the parameter is out of range or not implemented.
     pub fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
-        match parameter {
-            CParameter::CompressionLevel(level) => {
-                validate_level(level)?;
-                self.level = level;
-            }
-            CParameter::WindowLog(log) => {
-                if log > 31 {
-                    return Err(Error::InvalidArgument("invalid window log"));
-                }
-                self.window_log = log;
-            }
-            CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
-            CParameter::ContentSizeFlag(enabled) => self.toggles.include_contentsize = enabled,
-            CParameter::Format(format) => {
-                self.toggles.magicbytes = matches!(format, FrameFormat::One);
-            }
-            CParameter::DictIdFlag(enabled) => self.toggles.include_dictid = enabled,
-            CParameter::EnableLongDistanceMatching(enabled) => {
-                self.enable_ldm = Some(enabled);
-            }
-            CParameter::TargetCBlockSize(size) => {
-                self.target_cblock_size = if size == 0 { None } else { Some(size) };
-            }
-            CParameter::Strategy(strategy) => self.strategy = Some(strategy),
-            _ => return Err(Error::InvalidArgument("parameter not implemented")),
-        }
-        Ok(())
+        crate::stream::apply_cparam(
+            &mut crate::stream::EncoderParams {
+                level: &mut self.level,
+                toggles: &mut self.toggles,
+                window_log: &mut self.window_log,
+                enable_ldm: &mut self.enable_ldm,
+                target_cblock_size: &mut self.target_cblock_size,
+                strategy: &mut self.strategy,
+            },
+            parameter,
+        )
     }
 
     /// Sets the expected size of the input.
@@ -1115,18 +1099,13 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the parameter is out of range.
     pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
-        match parameter {
-            DParameter::WindowLogMax(log) => {
-                if log > 31 {
-                    return Err(Error::InvalidArgument("invalid window log max"));
-                }
-                self.window_log_max = Some(log);
-            }
-            DParameter::Format(format) => {
-                self.magicbytes = Some(matches!(format, FrameFormat::One));
-            }
-        }
-        Ok(())
+        crate::stream::apply_dparam(
+            &mut crate::stream::DecoderParams {
+                window_log_max: &mut self.window_log_max,
+                magicbytes: &mut self.magicbytes,
+            },
+            parameter,
+        )
     }
 
     /// Sets the expected size of the input.

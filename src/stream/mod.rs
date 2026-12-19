@@ -1,5 +1,83 @@
 //! Compress and decompress Zstd streams.
 
+/// Mutable view over the parameter-bearing fields of a stream encoder.
+/// Lets `apply_cparam` be shared between the read-side and write-side encoders.
+pub(crate) struct EncoderParams<'a> {
+    pub level: &'a mut i32,
+    pub toggles: &'a mut crate::frame_toggles::FrameToggles,
+    pub window_log: &'a mut u32,
+    pub enable_ldm: &'a mut Option<bool>,
+    pub target_cblock_size: &'a mut Option<u32>,
+    pub strategy: &'a mut Option<crate::parameters::Strategy>,
+}
+
+pub(crate) fn apply_cparam(
+    params: &mut EncoderParams<'_>,
+    parameter: crate::parameters::CParameter,
+) -> Result<(), crate::error::Error> {
+    match parameter {
+        crate::parameters::CParameter::CompressionLevel(level) => {
+            crate::parameters::validate_level(level)?;
+            *params.level = level;
+        }
+        crate::parameters::CParameter::WindowLog(log) => {
+            if log > 31 {
+                return Err(crate::error::Error::InvalidArgument("invalid window log"));
+            }
+            *params.window_log = log;
+        }
+        crate::parameters::CParameter::ChecksumFlag(enabled) => params.toggles.checksum = enabled,
+        crate::parameters::CParameter::ContentSizeFlag(enabled) => {
+            params.toggles.include_contentsize = enabled;
+        }
+        crate::parameters::CParameter::Format(format) => {
+            params.toggles.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
+        }
+        crate::parameters::CParameter::DictIdFlag(enabled) => {
+            params.toggles.include_dictid = enabled;
+        }
+        crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
+            *params.enable_ldm = Some(enabled);
+        }
+        crate::parameters::CParameter::TargetCBlockSize(size) => {
+            *params.target_cblock_size = if size == 0 { None } else { Some(size) };
+        }
+        crate::parameters::CParameter::Strategy(strategy) => *params.strategy = Some(strategy),
+        _ => {
+            return Err(crate::error::Error::InvalidArgument(
+                "parameter not implemented",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Mutable view over the parameter-bearing fields of a stream decoder.
+pub(crate) struct DecoderParams<'a> {
+    pub window_log_max: &'a mut Option<u32>,
+    pub magicbytes: &'a mut Option<bool>,
+}
+
+pub(crate) const fn apply_dparam(
+    params: &mut DecoderParams<'_>,
+    parameter: crate::parameters::DParameter,
+) -> Result<(), crate::error::Error> {
+    match parameter {
+        crate::parameters::DParameter::WindowLogMax(log) => {
+            if log > 31 {
+                return Err(crate::error::Error::InvalidArgument(
+                    "invalid window log max",
+                ));
+            }
+            *params.window_log_max = Some(log);
+        }
+        crate::parameters::DParameter::Format(format) => {
+            *params.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) const fn check_pledged_size(
     pledged: Option<u64>,
     len: usize,

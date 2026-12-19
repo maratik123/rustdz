@@ -1079,4 +1079,84 @@ mod tests {
             "block 2 must reuse the ll FSE table carried from block 1 (Repeat = 3)"
         );
     }
+
+    #[test]
+    fn scan_block_sequences_finds_known_match_and_literals() {
+        let data = b"ABCDEFGHABCDEFGHABCDEFGH";
+        let mut table = HashTable::new(8);
+        let params = CParams {
+            window_log: 20,
+            chain_log: 16,
+            hash_log: 8,
+            search_log: 2,
+            min_match: 3,
+            target_length: 0,
+            strategy: Strategy::BtUltra2,
+        };
+        let (literals, sequences) =
+            scan_block_sequences(data, 0, data.len(), &mut table, &params).unwrap();
+        assert_eq!(literals, b"ABCDEFGH");
+        assert_eq!(sequences.len(), 1);
+        assert_eq!(sequences[0].literals_length, 8);
+        assert_eq!(sequences[0].match_length, 16);
+    }
+
+    #[test]
+    fn scan_block_sequences_empty_range_yields_no_matches() {
+        let data = b"abcdefghij";
+        let mut table = HashTable::new(8);
+        let params = CParams {
+            window_log: 20,
+            chain_log: 16,
+            hash_log: 8,
+            search_log: 2,
+            min_match: 3,
+            target_length: 0,
+            strategy: Strategy::BtUltra2,
+        };
+        let (literals, sequences) =
+            scan_block_sequences(data, 4, 4, &mut table, &params).unwrap();
+        assert!(literals.is_empty());
+        assert!(sequences.is_empty());
+    }
+
+    #[test]
+    fn dict_window_sequences_seeds_prefix_positions_and_scans() {
+        let data = b"AAAAAAABBBBBBBCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+        let mut shared = FrameShared::default();
+        shared.prefix_len = 7; // claim a 7-byte dictionary prefix
+        let params = CParams {
+            window_log: 20,
+            chain_log: 16,
+            hash_log: 8,
+            search_log: 2,
+            min_match: 3,
+            target_length: 0,
+            strategy: Strategy::Greedy,
+        };
+        let (literals, sequences) =
+            dict_window_sequences(data, 7, data.len(), params, &mut shared).unwrap();
+        assert!(shared.fallback_table.is_some());
+        assert!(!literals.is_empty() || !sequences.is_empty());
+    }
+
+    #[test]
+    fn build_sequences_uses_dict_window_path_with_prefix_len() {
+        // Call site: build_sequences -> fallback branch -> dict_window_sequences.
+        let data = b"the quick brown fox jumps over the lazy dog the quick brown fox jumps over";
+        let mut shared = FrameShared::default();
+        shared.prefix_len = 10;
+        let params = CParams {
+            window_log: 20,
+            chain_log: 16,
+            hash_log: 8,
+            search_log: 2,
+            min_match: 4,
+            target_length: 0,
+            strategy: Strategy::Greedy,
+        };
+        let (literals, sequences) =
+            build_sequences(data, 10, data.len(), params, &mut shared, 131_072usize).unwrap();
+        assert!(!literals.is_empty() || !sequences.is_empty());
+    }
 }

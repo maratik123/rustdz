@@ -1355,8 +1355,80 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].len, 20 - 12 - (14 - 12)); // end - start - posDiff = 8 - 2 = 6
     }
-}
 
+#[test]
+    fn window_correct_overflow_sets_limits_to_window_start_index() {
+        let mut state = LdState {
+            base: 0,
+            dict_base_raw: 0,
+            dict_limit: 500,
+            low_limit: 500,
+            loaded_dict_end: 0,
+            hash_table: vec![LdEntry { offset: 0, checksum: 0 }; 1 << 6],
+            bucket_offsets: vec![0u8; 1 << 6],
+        };
+        // Absurdly large absolute position → correction exceeds the limits,
+        // so both low_limit and dict_limit are reset to WINDOW_START_INDEX.
+        let correction = window_correct_overflow(&mut state, 3_500 * (1 << 20) + 100, 1 << 20);
+        assert!(correction > 0);
+        assert_eq!(state.base, i64::from(correction));
+        assert_eq!(state.dict_base_raw, i64::from(correction));
+        assert_eq!(state.low_limit, WINDOW_START_INDEX);
+        assert_eq!(state.dict_limit, WINDOW_START_INDEX);
+    }
+
+    #[test]
+    fn window_correct_overflow_subtracts_small_correction() {
+        let max_dist = 1u32 << 20;
+        let mut state = LdState {
+            base: 0,
+            dict_base_raw: 0,
+            dict_limit: 10_000,
+            low_limit: 10_000,
+            loaded_dict_end: 0,
+            hash_table: vec![LdEntry { offset: 0, checksum: 0 }; 1 << 6],
+            bucket_offsets: vec![0u8; 1 << 6],
+        };
+        // curr = max_dist + WINDOW_START_INDEX + 5 → correction = 5.
+        let chunk_start = max_dist as usize + WINDOW_START_INDEX as usize + 5;
+        let correction = window_correct_overflow(&mut state, chunk_start, max_dist);
+        assert_eq!(correction, 5);
+        assert_eq!(state.base, 5);
+        assert_eq!(state.dict_base_raw, 5);
+        assert_eq!(state.low_limit, 10_000 - 5);
+        assert_eq!(state.dict_limit, 10_000 - 5);
+    }
+
+    #[test]
+    fn ldm_reduce_table_zeros_entries_below_reducer_and_shifts_others() {
+        let mut table = vec![
+            LdEntry { offset: 10, checksum: 0 },
+            LdEntry { offset: 3, checksum: 0 },
+            LdEntry { offset: 5, checksum: 0 },
+            LdEntry { offset: 7, checksum: 0 },
+        ];
+        ldm_reduce_table(&mut table, 4, 5);
+        assert_eq!(table[0].offset, 5);
+        assert_eq!(table[1].offset, 0);
+        assert_eq!(table[2].offset, 0);
+        assert_eq!(table[3].offset, 2);
+    }
+
+    #[test]
+    fn generate_sequences_applies_window_overflow_correction() {
+        // Claim a base far in the past so the overflow-correction branch fires.
+        let params = test_params(8);
+        let data: Vec<u8> = (0..=255).cycle().take(4_096).collect();
+        let mut state = LdState::new(-4_000_000_000i64, &params);
+        let mut store = RawSeqStore::new(data.len() / params.min_match_length as usize + 1);
+        generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
+            .expect("should succeed");
+        assert!(
+            state.base > -4_000_000_000i64,
+            "overflow correction must advance the window base"
+        );
+    }
+}
 #[cfg(test)]
 mod enablement_tests {
     use super::super::params::CParams;

@@ -332,6 +332,10 @@ fn poll_write_slice<W: AsyncWrite>(
 }
 
 /// Writes the pending output bytes taken earlier into the inner writer.
+///
+/// The `off` from `PollWriteSlice::Pending` is deliberately discarded: the
+/// `AsyncWrite` contract guarantees that no bytes are written when `Pending`
+/// is returned, so the retry comes back to offset 0.
 fn drain_pending<W: AsyncWrite>(
     inner: Pin<&mut W>,
     state: &mut EncoderState,
@@ -989,7 +993,7 @@ mod tests {
     #[test]
     fn drain_ready_slots_pending_defers_write() {
         let queue = test_queue();
-        let idx = queue.submit(|| Ok(vec![1, 2, 3]));
+        let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         let mut writer = PendingWriter;
@@ -1004,7 +1008,7 @@ mod tests {
     #[test]
     fn drain_ready_slots_inner_error_releases_slot() {
         let queue = test_queue();
-        let idx = queue.submit(|| Ok(vec![1, 2, 3]));
+        let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         let mut writer = ErrorWriter;
@@ -1020,7 +1024,7 @@ mod tests {
     #[test]
     fn drain_ready_slots_zero_bytes_is_write_zero() {
         let queue = test_queue();
-        let idx = queue.submit(|| Ok(vec![1, 2, 3]));
+        let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         let mut writer = ZeroWriter;
@@ -1036,7 +1040,7 @@ mod tests {
     #[test]
     fn drain_ready_slots_happy_path_releases_slot() {
         let queue = test_queue();
-        let idx = queue.submit(|| Ok(vec![1, 2, 3]));
+        let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         let mut writer = FixedWriter;
@@ -1060,7 +1064,7 @@ mod tests {
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![0u8; 4])));
+            dispatched.push(enc.queue.submit(|| Ok(vec![0u8; 4])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         let buf = vec![0u8; JOB_SIZE + 1];
@@ -1079,7 +1083,7 @@ mod tests {
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])));
+            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         let buf = vec![0u8; JOB_SIZE + 1];
@@ -1101,7 +1105,7 @@ mod tests {
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![0u8; 4])));
+            dispatched.push(enc.queue.submit(|| Ok(vec![0u8; 4])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         enc.state.buffered = vec![0u8; 3];
@@ -1120,7 +1124,7 @@ mod tests {
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])));
+            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         enc.state.buffered = vec![0u8; 3];
@@ -1140,7 +1144,7 @@ mod tests {
         let capacity = enc.queue.capacity();
         let mut dispatched = Vec::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])));
+            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         enc.state.buffered = vec![0u8; 3];
@@ -1230,7 +1234,7 @@ mod tests {
     #[test]
     fn drain_pending_releases_out_slot() {
         let queue = test_queue();
-        let idx = queue.submit(|| Ok(vec![0u8; 4]));
+        let idx = queue.submit(|| Ok(vec![0u8; 4])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         state.output_pending = vec![1, 2, 3];
@@ -1250,7 +1254,9 @@ mod tests {
     #[test]
     fn drain_ready_slots_queue_error_breaks() {
         let queue = test_queue();
-        let idx = queue.submit(|| Err(Error::InvalidState));
+        let idx = queue
+            .submit(|| Err(Error::InvalidState))
+            .expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         let mut writer = FixedWriter;
@@ -1269,7 +1275,7 @@ mod tests {
             release: Arc::clone(&release),
         });
         let queue = RingBuffer::with_cancel_flag(executor, Arc::new(CancelFlag::new()));
-        let idx = queue.submit(|| Ok(vec![1u8; 4]));
+        let idx = queue.submit(|| Ok(vec![1u8; 4])).expect("free slot");
         let mut state = EncoderState::new(0, None);
         state.dispatched = vec![idx];
         let mut writer = FixedWriter;
@@ -1317,7 +1323,10 @@ mod tests {
             ErrorWriter,
             Arc::new(SequentialExecutor),
         ));
-        let idx = enc.queue.submit(|| Err(Error::InvalidState));
+        let idx = enc
+            .queue
+            .submit(|| Err(Error::InvalidState))
+            .expect("free slot");
         enc.state.dispatched = vec![idx];
         let r = enc.as_mut().poll_close(&mut cx());
         let Poll::Ready(Err(_)) = r else {

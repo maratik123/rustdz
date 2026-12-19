@@ -299,13 +299,23 @@ fn literal_offsets(sequences: &[CompressSeq]) -> Vec<usize> {
 
 /// Literal bytes covered by sequences `[start_idx, end_idx)` (cumulative literals
 /// before the chunk, relative to the chunk start).
-fn literals_slice(literals: &[u8], prefix: &[usize], start_idx: usize, end_idx: usize) -> Vec<u8> {
+fn literals_slice(
+    literals: &[u8],
+    prefix: &[usize],
+    start_idx: usize,
+    end_idx: usize,
+) -> Result<Vec<u8>, Error> {
+    if start_idx > end_idx || end_idx >= prefix.len() {
+        return Err(Error::InvalidArgument("literals_slice range out of bounds"));
+    }
     let lit_start = prefix[start_idx];
     let lit_end = prefix[end_idx];
-    if lit_start > literals.len() || lit_end > literals.len() {
-        return Vec::new();
+    if lit_start > lit_end || lit_end > literals.len() {
+        return Err(Error::InvalidArgument(
+            "literals_slice offsets out of bounds",
+        ));
     }
-    literals[lit_start..lit_end].to_vec()
+    Ok(literals[lit_start..lit_end].to_vec())
 }
 
 struct BlockSplitCtx<'a> {
@@ -321,14 +331,14 @@ fn derive_block_splits_helper(
     start_idx: usize,
     end_idx: usize,
     ctx: &BlockSplitCtx<'_>,
-) {
+) -> Result<(), Error> {
     if end_idx - start_idx < MIN_SEQUENCES_BLOCK_SPLITTING || out.len() >= MAX_NB_BLOCK_SPLITS {
-        return;
+        return Ok(());
     }
     let mid_idx = usize::midpoint(start_idx, end_idx);
-    let full_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, end_idx);
-    let first_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, mid_idx);
-    let second_literals = literals_slice(ctx.literals, ctx.lit_prefix, mid_idx, end_idx);
+    let full_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, end_idx)?;
+    let first_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, mid_idx)?;
+    let second_literals = literals_slice(ctx.literals, ctx.lit_prefix, mid_idx, end_idx)?;
     let estimated_original = estimate_chunk(
         &full_literals,
         &ctx.sequences[start_idx..end_idx],
@@ -348,13 +358,14 @@ fn derive_block_splits_helper(
         ctx.prev_huf,
     );
     if estimated_first + estimated_second < estimated_original {
-        derive_block_splits_helper(out, start_idx, mid_idx, ctx);
+        derive_block_splits_helper(out, start_idx, mid_idx, ctx)?;
         if out.len() >= MAX_NB_BLOCK_SPLITS {
-            return;
+            return Ok(());
         }
         out.push(mid_idx);
-        derive_block_splits_helper(out, mid_idx, end_idx, ctx);
+        derive_block_splits_helper(out, mid_idx, end_idx, ctx)?;
     }
+    Ok(())
 }
 
 /// Port of C `ZSTD_deriveBlockSplits`. Returns the partition boundaries (split
@@ -365,10 +376,10 @@ fn derive_block_splits(
     literals: &[u8],
     params: &CParams,
     prev_huf: Option<&PrevHufTable>,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, Error> {
     let nb_seq = sequences.len();
     if nb_seq <= 4 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut splits = Vec::new();
     let lit_prefix = literal_offsets(sequences);
@@ -379,8 +390,8 @@ fn derive_block_splits(
         params,
         prev_huf,
     };
-    derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx);
-    splits
+    derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx)?;
+    Ok(splits)
 }
 
 pub(crate) struct SplitBlockInput<'a> {
@@ -503,7 +514,8 @@ fn encode_partition(
     let partition_start = state.partition_start;
     let partition_seqs = &input.sequences[partition_start..boundary];
     let lit_prefix = literal_offsets(input.sequences);
-    let partition_literals = literals_slice(input.literals, &lit_prefix, partition_start, boundary);
+    let partition_literals =
+        literals_slice(input.literals, &lit_prefix, partition_start, boundary)?;
     let lit_bytes = count_seq_store_literals_bytes(partition_seqs);
     let match_bytes = count_seq_store_match_bytes(partition_seqs);
     let src_bytes_partition = lit_bytes + match_bytes;
@@ -582,7 +594,7 @@ pub(crate) fn encode_split_block(
         input.literals,
         &input.params,
         shared.prev_huf.as_ref(),
-    );
+    )?;
     if splits.is_empty() {
         return encode_single_block(input, shared, max_block_size, input.sequences.to_vec());
     }
@@ -641,7 +653,12 @@ mod tests {
             .collect();
         let literals = vec![0u8; 8];
         let p = params_for_level_with_window(22, 1_048_576, 17).unwrap();
-        assert_eq!(derive_block_splits(&seqs, &literals, &p, None).len(), 0);
+        assert_eq!(
+            derive_block_splits(&seqs, &literals, &p, None)
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -658,7 +675,7 @@ mod tests {
             .collect();
         let literals = vec![0u8; 2000 * 40];
         let p = params_for_level_with_window(22, 1_048_576, 17).unwrap();
-        let splits = derive_block_splits(&seqs, &literals, &p, None);
+        let splits = derive_block_splits(&seqs, &literals, &p, None).unwrap();
         assert!(splits.len() <= MAX_NB_BLOCK_SPLITS);
     }
 
@@ -791,7 +808,7 @@ mod tests {
             params: &params,
             prev_huf: None,
         };
-        derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx);
+        derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx).unwrap();
         assert!(!out.is_empty() && out.len() <= MAX_NB_BLOCK_SPLITS);
     }
 

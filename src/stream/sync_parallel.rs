@@ -219,6 +219,7 @@ pub(crate) fn dispatch_and_drain<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
     use crate::parallel::SequentialExecutor;
 
     #[test]
@@ -274,6 +275,107 @@ mod tests {
         assert!(!flag.is_cancelled());
         drop(state);
         assert!(flag.is_cancelled());
+    }
+
+    struct FailAfterN<'a> {
+        inner: &'a mut Vec<u8>,
+        left: usize,
+    }
+
+    impl Write for FailAfterN<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "failing test writer",
+                ));
+            }
+            let n = buf.len().min(self.left);
+            self.inner.extend_from_slice(&buf[..n]);
+            self.left -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn drain_ready_worker_failure_clears_pending_and_dispatched() {
+        // Err(Error::InvalidState) closure moves nothing; keep it simple.
+        let ring =
+            RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::new(CancelFlag::new()));
+        let idx = ring
+            .submit(move || Err(Error::InvalidState))
+            .expect("free slot");
+        let mut dispatched = vec![idx];
+        let mut pending = Some((vec![1u8], 0usize));
+        let mut writer = Vec::new();
+        let result = drain_ready(&ring, &mut dispatched, &mut writer, &mut pending);
+        assert!(result.is_err());
+        assert!(pending.is_none());
+        assert_eq!(dispatched, []);
+    }
+
+    #[test]
+    fn drain_ready_mid_frame_write_error_keeps_frame_and_offset() {
+        let ring =
+            RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::new(CancelFlag::new()));
+        let frame = vec![0u8; 10];
+        let worker_frame = frame.clone();
+        let idx = ring.submit(move || Ok(worker_frame)).expect("free slot");
+        let mut dispatched = vec![idx];
+        let mut pending = None;
+        let mut buf = Vec::new();
+        let mut writer = FailAfterN {
+            inner: &mut buf,
+            left: 2,
+        };
+        let result = drain_ready(&ring, &mut dispatched, &mut writer, &mut pending);
+        assert!(result.is_err());
+        assert_eq!(dispatched, []);
+        let (kept, offset) = pending.expect("pending frame retained");
+        assert_eq!(kept, frame);
+        assert_eq!(offset, 2);
+        assert_eq!(buf, vec![0u8; 2]);
+    }
+
+    #[test]
+    fn dispatch_and_drain_cancelled_returns_none_and_leaves_slots() {
+        let cancel = Arc::new(CancelFlag::new());
+        cancel.store_cancelled();
+        let queue = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&cancel));
+        let input = DispatchInput {
+            chunk: b"data",
+            settings: FrameSettings {
+                magicbytes: None,
+                content_size: None,
+                dictionary: None,
+                dict_id: None,
+                block_size_max: 0,
+                include_dictid: true,
+                enable_ldm: None,
+                target_cblock_size: None,
+                strategy: None,
+            },
+            checksum: false,
+            level: 1,
+            window_log: 16,
+        };
+        let mut dispatched = Vec::new();
+        let mut pending = None;
+        let mut writer = Vec::new();
+        let result = dispatch_and_drain(
+            &queue,
+            &cancel,
+            &input,
+            &mut dispatched,
+            &mut pending,
+            &mut writer,
+        );
+        assert!(result.is_none());
+        assert_eq!(dispatched, []);
+        assert!(pending.is_none());
     }
 
     #[cfg(feature = "rayon")]

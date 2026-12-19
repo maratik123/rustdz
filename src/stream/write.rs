@@ -2380,4 +2380,35 @@ mod tests {
         z.do_finish().unwrap();
         assert!(z.finished);
     }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn flush_parallel_cancelled_dispatch_restores_buffered_chunk() {
+        let mut z = Encoder::with_executor(Vec::new(), Arc::new(SequentialExecutor));
+        z.write_all(b"hello").unwrap();
+        let state = z.parallel.as_mut().expect("parallel state");
+        state.cancel.store_cancelled();
+        let err = z.flush().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        let state = z.parallel.as_ref().expect("parallel state");
+        assert_eq!(state.buffered, b"hello");
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn flush_parallel_mid_frame_write_error_keeps_chunk_unrestored() {
+        let buf = PartialWrite::new(
+            Vec::new(),
+            iter::once(PartialOp::Limited(1))
+                .chain(iter::repeat(PartialOp::Err(io::ErrorKind::WouldBlock))),
+        );
+        let mut z = Encoder::with_executor(buf, Arc::new(SequentialExecutor));
+        z.write_all(b"hello").unwrap();
+        let err = z.flush().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let state = z.parallel.as_ref().expect("parallel state");
+        assert_eq!(state.buffered, []);
+        let pending = state.pending_frame.as_ref().expect("pending frame");
+        assert_eq!(pending.1, 1);
+    }
 }

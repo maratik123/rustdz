@@ -34,6 +34,7 @@
   - [x] 8.1.20 — lib.rs устаревшая doc
   - [x] 8.1.21 — magic constants → consts.rs
   - [x] 8.1.22 — Возврат FrameToggles (откат регрессии 8.1.16) + blocking-comment на RayonExecutor
+  - [x] 8.1.23 — Ревью-фиксации: submit → Result, literals_slice → Result, тесты dispatch_and_drain, comment drain_pending
 
 ## Цепочка запуска субагентов
 
@@ -67,3 +68,4 @@
 19. 8.1.20 — lib.rs doc
 20. 8.1.21 — consts.rs
 21. 8.1.12 — финальная проверка + закрытие 8.1
+22. 8.1.23 — ревью-фиксации (submit → Result, literals_slice → Result, тесты dispatch_and_drain, comment drain_pending)

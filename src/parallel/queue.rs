@@ -156,12 +156,12 @@ impl RingBuffer {
     pub(crate) fn submit(
         &self,
         job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
-    ) -> usize {
-        let idx = self
-            .wait_free_slot_sync()
-            .unwrap_or_else(|| unreachable!("cancel flag checked; test only"));
+    ) -> Result<usize, Error> {
+        let Some(idx) = self.wait_free_slot_sync() else {
+            return Err(Error::Cancelled);
+        };
         self.dispatch(idx, job);
-        idx
+        Ok(idx)
     }
 
     /// Submit a job and return its result (sync consumer).

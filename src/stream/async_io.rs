@@ -291,7 +291,10 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
 /// How one poll over a slice over a writer concluded.
 enum PollWriteSlice {
     /// The writer waited; `usize` is the number of bytes already written.
-    Pending(usize),
+    Pending {
+        #[cfg(feature = "parallel")]
+        written: usize,
+    },
     /// The attempt finished: `Done(Ok(()))` on full write, `Done(Err(e))` otherwise.
     Done(io::Result<()>),
 }
@@ -309,7 +312,12 @@ fn poll_write_slice<W: AsyncWrite>(
             return PollWriteSlice::Done(Ok(()));
         }
         match inner.as_mut().poll_write(cx, &slice[off..]) {
-            Poll::Pending => return PollWriteSlice::Pending(off),
+            Poll::Pending => {
+                return cfg_select! {
+                    feature = "parallel" => PollWriteSlice::Pending { written: off },
+                    _ => PollWriteSlice::Pending {}
+                };
+            }
             Poll::Ready(Err(e)) => return PollWriteSlice::Done(Err(e)),
             Poll::Ready(Ok(0)) => {
                 return PollWriteSlice::Done(Err(io::Error::new(
@@ -337,7 +345,7 @@ fn drain_pending<W: AsyncWrite>(
         return Poll::Ready(Ok(()));
     }
     match poll_write_slice(inner, state.output_pending.as_slice(), cx) {
-        PollWriteSlice::Pending(_) => Poll::Pending,
+        PollWriteSlice::Pending { .. } => Poll::Pending,
         PollWriteSlice::Done(Err(e)) => Poll::Ready(Err(e)),
         PollWriteSlice::Done(Ok(())) => {
             state.output_pending.clear();
@@ -381,7 +389,7 @@ fn drain_ready_slots<W: AsyncWrite>(
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
             Poll::Ready(Ok(chunk)) => {
                 match poll_write_slice(inner.as_mut(), chunk.as_slice(), cx) {
-                    PollWriteSlice::Pending(off) => {
+                    PollWriteSlice::Pending { written: off } => {
                         state.dispatched.pop_front();
                         state.output_pending = chunk[off..].to_vec();
                         state.out_slot = Some(idx);
@@ -564,7 +572,7 @@ fn release_slot(queue: &RingBuffer, idx: usize, state: &mut EncoderState) {
 }
 
 #[cfg(not(feature = "parallel"))]
-fn release_slot(_queue: &(), _idx: usize, _state: &mut EncoderState) {}
+const fn release_slot(_queue: &(), _idx: usize, _state: &mut EncoderState) {}
 
 impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
     fn poll_write(

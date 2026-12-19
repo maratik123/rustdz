@@ -7,6 +7,7 @@
 //! (`SequentialExecutor`) completes jobs inline, so the fast path behaves like
 //! the single-thread path (no parking).
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -77,7 +78,7 @@ pub(crate) struct ParallelState {
     pub(crate) queue: RingBuffer,
     pub(crate) cancel: Arc<CancelFlag>,
     pub(crate) dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
-    pub(crate) dispatched: Vec<usize>,
+    pub(crate) dispatched: VecDeque<usize>,
     pub(crate) buffered: Vec<u8>,
     /// Frame bytes + write offset when a writing failed mid-frame. A retry must
     /// continue from the kept offset instead of re-writing the frame (mirrors
@@ -95,7 +96,7 @@ impl ParallelState {
             queue: RingBuffer::with_cancel_flag(executor, Arc::clone(&cancel)),
             cancel,
             dictionary_bytes,
-            dispatched: Vec::new(),
+            dispatched: VecDeque::new(),
             buffered: Vec::new(),
             pending_frame: None,
         }
@@ -150,16 +151,16 @@ pub(crate) fn write_frame<W: Write>(
 /// cleared) and the caller restores the source bytes instead.
 pub(crate) fn drain_ready<W: Write>(
     queue: &RingBuffer,
-    dispatched: &mut Vec<usize>,
+    dispatched: &mut VecDeque<usize>,
     writer: &mut W,
     pending_frame: &mut Option<(Vec<u8>, usize)>,
 ) -> io::Result<()> {
-    while let Some(&idx) = dispatched.first() {
+    while let Some(&idx) = dispatched.front() {
         let frame = match queue.wait_ready_sync(idx) {
             Ok(chunk) => chunk,
             Err(e) => {
                 queue.release_slot(idx);
-                dispatched.retain(|i| *i != idx);
+                dispatched.pop_front();
                 *pending_frame = None;
                 return Err(e.into());
             }
@@ -167,7 +168,7 @@ pub(crate) fn drain_ready<W: Write>(
         let mut offset = 0usize;
         let write_result = write_frame(writer, &frame, &mut offset);
         queue.release_slot(idx);
-        dispatched.retain(|i| *i != idx);
+        dispatched.pop_front();
         match write_result {
             Ok(()) => {
                 *pending_frame = None;
@@ -199,7 +200,7 @@ pub(crate) fn dispatch_and_drain<W: Write>(
     queue: &RingBuffer,
     cancel: &Arc<CancelFlag>,
     input: &DispatchInput<'_>,
-    dispatched: &mut Vec<usize>,
+    dispatched: &mut VecDeque<usize>,
     pending_frame: &mut Option<(Vec<u8>, usize)>,
     writer: &mut W,
 ) -> Option<io::Result<()>> {
@@ -212,7 +213,7 @@ pub(crate) fn dispatch_and_drain<W: Write>(
         input.window_log,
         input.settings.clone(),
     )?;
-    dispatched.push(idx);
+    dispatched.push_back(idx);
     Some(drain_ready(queue, dispatched, writer, pending_frame))
 }
 
@@ -308,13 +309,13 @@ mod tests {
         let idx = ring
             .submit(move || Err(Error::InvalidState))
             .expect("free slot");
-        let mut dispatched = vec![idx];
+        let mut dispatched: VecDeque<usize> = vec![idx].into();
         let mut pending = Some((vec![1u8], 0usize));
         let mut writer = Vec::new();
         let result = drain_ready(&ring, &mut dispatched, &mut writer, &mut pending);
         assert!(result.is_err());
         assert!(pending.is_none());
-        assert_eq!(dispatched, []);
+        assert!(dispatched.is_empty());
     }
 
     #[test]
@@ -324,7 +325,7 @@ mod tests {
         let frame = vec![0u8; 10];
         let worker_frame = frame.clone();
         let idx = ring.submit(move || Ok(worker_frame)).expect("free slot");
-        let mut dispatched = vec![idx];
+        let mut dispatched: VecDeque<usize> = vec![idx].into();
         let mut pending = None;
         let mut buf = Vec::new();
         let mut writer = FailAfterN {
@@ -333,7 +334,7 @@ mod tests {
         };
         let result = drain_ready(&ring, &mut dispatched, &mut writer, &mut pending);
         assert!(result.is_err());
-        assert_eq!(dispatched, []);
+        assert!(dispatched.is_empty());
         let (kept, offset) = pending.expect("pending frame retained");
         assert_eq!(kept, frame);
         assert_eq!(offset, 2);
@@ -362,7 +363,7 @@ mod tests {
             level: 1,
             window_log: 16,
         };
-        let mut dispatched = Vec::new();
+        let mut dispatched: VecDeque<usize> = VecDeque::new();
         let mut pending = None;
         let mut writer = Vec::new();
         let result = dispatch_and_drain(
@@ -374,7 +375,7 @@ mod tests {
             &mut writer,
         );
         assert!(result.is_none());
-        assert_eq!(dispatched, []);
+        assert!(dispatched.is_empty());
         assert!(pending.is_none());
     }
 

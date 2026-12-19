@@ -24,6 +24,7 @@
 //! - `AsyncEncoder` has no `auto_finish()` helper; the sync `AutoFinishEncoder`
 //!   keeps a callback + panic-safe drop, which is not mirrored here.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -100,7 +101,7 @@ struct EncoderState {
     buffered: Vec<u8>,
     /// Slot indices already dispatched (oldest first).
     #[cfg(feature = "parallel")]
-    dispatched: Vec<usize>,
+    dispatched: VecDeque<usize>,
     /// Output bytes taken from a completed slot and still being written to inner W.
     output_pending: Vec<u8>,
     /// Slot index whose data `output_pending` came from (released once drained).
@@ -121,7 +122,7 @@ impl EncoderState {
             finished: false,
             buffered: Vec::new(),
             #[cfg(feature = "parallel")]
-            dispatched: Vec::new(),
+            dispatched: VecDeque::new(),
             output_pending: Vec::new(),
             out_slot: None,
         }
@@ -382,7 +383,7 @@ fn drain_ready_slots<W: AsyncWrite>(
 ) -> Poll<io::Result<()>> {
     let mut inner = inner;
     loop {
-        let Some(&idx) = state.dispatched.first() else {
+        let Some(&idx) = state.dispatched.front() else {
             return Poll::Ready(Ok(()));
         };
         match queue.poll_ready(idx, cx) {
@@ -391,7 +392,7 @@ fn drain_ready_slots<W: AsyncWrite>(
             Poll::Ready(Ok(chunk)) => {
                 match poll_write_slice(inner.as_mut(), chunk.as_slice(), cx) {
                     PollWriteSlice::Pending(off) => {
-                        state.dispatched.retain(|i| *i != idx);
+                        state.dispatched.pop_front();
                         state.output_pending = chunk[off..].to_vec();
                         state.out_slot = Some(idx);
                         return Poll::Pending;
@@ -427,7 +428,7 @@ fn dispatch_chunk(
     queue.dispatch(idx, move || {
         encode_frame_with_settings(&chunk, checksum, level, window_log, &settings, &cancel)
     });
-    state.dispatched.push(idx);
+    state.dispatched.push_back(idx);
 }
 
 /// Encodes the buffered chunk synchronously (single-thread path) and stores the
@@ -567,7 +568,9 @@ fn accumulate_chunk<W: AsyncWrite>(
 #[cfg(feature = "parallel")]
 fn release_slot(queue: &RingBuffer, idx: usize, state: &mut EncoderState) {
     queue.release_slot(idx);
-    state.dispatched.retain(|i| *i != idx);
+    if state.dispatched.front() == Some(&idx) {
+        state.dispatched.pop_front();
+    }
 }
 
 #[cfg(not(feature = "parallel"))]
@@ -999,11 +1002,11 @@ mod tests {
         let queue = test_queue();
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         let mut writer = TestWriter::pending();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         assert!(matches!(r, Poll::Pending));
-        assert_eq!(state.dispatched, Vec::<usize>::new());
+        assert!(state.dispatched.is_empty());
         assert_eq!(state.output_pending, vec![1, 2, 3]);
         assert_eq!(state.out_slot, Some(idx));
     }
@@ -1014,14 +1017,14 @@ mod tests {
         let queue = test_queue();
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         let mut writer = TestWriter::error("writer boom");
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Err(e)) = r else {
             panic!("expected Ready(Err)")
         };
         assert_eq!(e.to_string(), "writer boom");
-        assert_eq!(state.dispatched, Vec::<usize>::new());
+        assert!(state.dispatched.is_empty());
     }
 
     #[cfg(feature = "parallel")]
@@ -1030,14 +1033,14 @@ mod tests {
         let queue = test_queue();
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         let mut writer = TestWriter::zero();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Err(e)) = r else {
             panic!("expected Ready(Err)")
         };
         assert_eq!(e.kind(), io::ErrorKind::WriteZero);
-        assert_eq!(state.dispatched, Vec::<usize>::new());
+        assert!(state.dispatched.is_empty());
     }
 
     #[cfg(feature = "parallel")]
@@ -1046,13 +1049,13 @@ mod tests {
         let queue = test_queue();
         let idx = queue.submit(|| Ok(vec![1, 2, 3])).expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         let mut writer = TestWriter::fixed();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Ok(())) = r else {
             panic!("expected Ready(Ok)")
         };
-        assert_eq!(state.dispatched, Vec::<usize>::new());
+        assert!(state.dispatched.is_empty());
         assert_eq!(state.out_slot, None);
         assert!(queue.poll_free_slot(&cx()).is_ready());
     }
@@ -1066,9 +1069,9 @@ mod tests {
         });
         let mut enc = Box::pin(AsyncEncoder::with_executor(TestWriter::fixed(), executor));
         let capacity = enc.queue.capacity();
-        let mut dispatched = Vec::new();
+        let mut dispatched: VecDeque<usize> = VecDeque::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![0u8; 4])).expect("free slot"));
+            dispatched.push_back(enc.queue.submit(|| Ok(vec![0u8; 4])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         let buf = vec![0u8; JOB_SIZE + 1];
@@ -1085,9 +1088,9 @@ mod tests {
             Arc::new(SequentialExecutor),
         ));
         let capacity = enc.queue.capacity();
-        let mut dispatched = Vec::new();
+        let mut dispatched: VecDeque<usize> = VecDeque::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
+            dispatched.push_back(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         let buf = vec![0u8; JOB_SIZE + 1];
@@ -1107,9 +1110,9 @@ mod tests {
         });
         let mut enc = Box::pin(AsyncEncoder::with_executor(TestWriter::fixed(), executor));
         let capacity = enc.queue.capacity();
-        let mut dispatched = Vec::new();
+        let mut dispatched: VecDeque<usize> = VecDeque::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![0u8; 4])).expect("free slot"));
+            dispatched.push_back(enc.queue.submit(|| Ok(vec![0u8; 4])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         enc.state.buffered = vec![0u8; 3];
@@ -1126,9 +1129,9 @@ mod tests {
             Arc::new(SequentialExecutor),
         ));
         let capacity = enc.queue.capacity();
-        let mut dispatched = Vec::new();
+        let mut dispatched: VecDeque<usize> = VecDeque::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
+            dispatched.push_back(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         enc.state.buffered = vec![0u8; 3];
@@ -1146,9 +1149,9 @@ mod tests {
             Arc::new(SequentialExecutor),
         ));
         let capacity = enc.queue.capacity();
-        let mut dispatched = Vec::new();
+        let mut dispatched: VecDeque<usize> = VecDeque::new();
         for _ in 0..capacity {
-            dispatched.push(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
+            dispatched.push_back(enc.queue.submit(|| Ok(vec![1u8; 8])).expect("free slot"));
         }
         enc.state.dispatched = dispatched;
         enc.state.buffered = vec![0u8; 3];
@@ -1223,7 +1226,7 @@ mod tests {
         let queue = test_queue();
         let idx = queue.submit(|| Ok(vec![0u8; 4])).expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         state.output_pending = vec![1, 2, 3];
         state.out_slot = Some(idx);
         let mut writer = TestWriter::fixed();
@@ -1233,7 +1236,7 @@ mod tests {
         };
         assert_eq!(state.output_pending, Vec::<u8>::new());
         assert_eq!(state.out_slot, None);
-        assert_eq!(state.dispatched, Vec::<usize>::new());
+        assert!(state.dispatched.is_empty());
         assert!(queue.poll_free_slot(&cx()).is_ready());
     }
 
@@ -1245,7 +1248,7 @@ mod tests {
             .submit(|| Err(Error::InvalidState))
             .expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         let mut writer = TestWriter::fixed();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         let Poll::Ready(Err(e)) = r else {
@@ -1264,7 +1267,7 @@ mod tests {
         let queue = RingBuffer::with_cancel_flag(executor, Arc::new(CancelFlag::new()));
         let idx = queue.submit(|| Ok(vec![1u8; 4])).expect("free slot");
         let mut state = EncoderState::new(0, None);
-        state.dispatched = vec![idx];
+        state.dispatched = vec![idx].into();
         let mut writer = TestWriter::fixed();
         let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
         assert!(matches!(r, Poll::Pending));
@@ -1314,7 +1317,7 @@ mod tests {
             .queue
             .submit(|| Err(Error::InvalidState))
             .expect("free slot");
-        enc.state.dispatched = vec![idx];
+        enc.state.dispatched = vec![idx].into();
         let r = enc.as_mut().poll_close(&mut cx());
         let Poll::Ready(Err(_)) = r else {
             panic!("expected Ready(Err)")

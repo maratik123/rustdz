@@ -11,3 +11,5 @@ done
 
 cargo llvm-cov report --workspace --html
 cargo llvm-cov report --workspace
+cargo llvm-cov report --workspace --json --output-path target/llvm-cov/coverage.json
+cargo llvm-cov report --workspace --lcov --output-path target/llvm-cov/lcov.info

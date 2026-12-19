@@ -31,6 +31,7 @@ Work TDD: write/port the failing test first, then implement.
 - Run a single test: `cargo test <name>`
 - Reference tests (read-only, do not edit): `cd zstd-rs && cargo test` (requires building the C lib via zstd-sys; heavy)
 - Full verification: `./checks.sh`
+- Coverage report (HTML + machine-readable JSON): `./coverage.sh` — produces `target/llvm-cov/html`, `target/llvm-cov/coverage.json` (region-level JSON for agents: find uncovered code/functions, plan tests for a function, audit defensive/unreachable conditions) and `target/llvm-cov/lcov.info` (lcov for external tools).
 - Shell files: run `shellcheck` (e.g. `shellcheck checks.sh`)
 - CI workflow files: run `actionlint`
 

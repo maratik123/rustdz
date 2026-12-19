@@ -738,4 +738,62 @@ mod tests {
         let mut reader = MockReader::new(&bits("1"));
         assert_matches!(decoder.decode(&mut reader), Err(Error::UnexpectedEof));
     }
+
+    #[test]
+    fn all_zero_weights_rejected() {
+        assert_matches!(HuffmanDecoder::new(&[0]), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn single_weight_one_rejected() {
+        assert_matches!(HuffmanDecoder::new(&[1, 2]), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn odd_number_of_weight_one_symbols_rejected() {
+        assert_matches!(
+            HuffmanDecoder::new(&[1, 1, 2, 1]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn table_log_above_11_rejected() {
+        // sum = 2048 + 1 + 1 = 2050 -> max_bits = 12 > 11.
+        assert_matches!(
+            HuffmanDecoder::new(&[12, 1, 1]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn zero_weight_symbols_are_skipped() {
+        let decoder = HuffmanDecoder::new(&[0, 1, 1]).unwrap();
+        let mut reader = MockReader::new(&bits("1"));
+        assert_eq!(decoder.decode(&mut reader).unwrap(), 2);
+    }
+
+    #[test]
+    fn decode_stream_rejects_trailing_bytes() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        let mut src = encode_stream(&weights, &[0, 1, 4, 5]);
+        src.push(0xFF);
+        assert_matches!(
+            decode_stream(&decoder, &src, 4),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
+
+    #[test]
+    fn decode_stream_rejects_zero_dst_size() {
+        let weights = [4, 3, 2, 0, 1, 1];
+        let decoder = HuffmanDecoder::new(&weights).unwrap();
+        let src = encode_stream(&weights, &[0, 1, 4, 5]);
+        assert_matches!(
+            decode_stream(&decoder, &src, 0),
+            Err(Error::InvalidHuffmanCode)
+        );
+    }
 }
+

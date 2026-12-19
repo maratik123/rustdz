@@ -746,4 +746,89 @@ mod tests {
         let out = decoder.decode_stream(&src, symbols.len()).unwrap();
         assert_eq!(out, symbols);
     }
+
+    #[test]
+    fn new_with_base_custom_base_values_and_additional_bits() {
+        let decoder =
+            FseDecoder::new_with_base(5, 1, &[16, 16], &[10, 20], &[2, 3]).unwrap();
+        let sym0 = decoder.table.iter().find(|c| c.symbol == 0).unwrap();
+        let sym1 = decoder.table.iter().find(|c| c.symbol == 1).unwrap();
+        assert_eq!(sym0.base_value, 10);
+        assert_eq!(sym0.nb_additional_bits, 2);
+        assert_eq!(sym1.base_value, 20);
+        assert_eq!(sym1.nb_additional_bits, 3);
+    }
+
+    #[test]
+    fn new_with_base_base_values_len_mismatch_rejected() {
+        assert_matches!(
+            FseDecoder::new_with_base(5, 1, &[16, 16], &[10], &[2, 3]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn new_with_base_additional_bits_len_mismatch_rejected() {
+        assert_matches!(
+            FseDecoder::new_with_base(5, 1, &[16, 16], &[10, 20], &[2]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn new_with_base_table_log_out_of_range_rejected() {
+        assert_matches!(
+            FseDecoder::new_with_base(4, 1, &[16, 16], &[10, 20], &[0, 0]),
+            Err(Error::InvalidHuffmanTable)
+        );
+        assert_matches!(
+            FseDecoder::new_with_base(13, 1, &[16, 16], &[10, 20], &[0, 0]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn new_with_base_counter_len_mismatch_rejected() {
+        assert_matches!(
+            FseDecoder::new_with_base(5, 1, &[16], &[10, 20], &[0, 0]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn new_with_base_sum_mismatch_rejected() {
+        assert_matches!(
+            FseDecoder::new_with_base(5, 1, &[16, 15], &[10, 20], &[0, 0]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn all_zero_counter_rejected() {
+        assert_matches!(
+            FseDecoder::new(5, 1, &[0, 0]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+
+    #[test]
+    fn ncount_empty_input_rejected() {
+        assert_matches!(
+            parse_ncount_body(&[], 1),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn ncount_single_symbol_remaining_mismatch_rejected() {
+        // Same NCount bytes with max_symbol_value 0: only one symbol is
+        // decoded, remaining ends at 32 -> error.
+        let bytes = [0x20, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_matches!(
+            parse_ncount_body(&bytes, 0),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
 }
+

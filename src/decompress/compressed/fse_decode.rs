@@ -154,3 +154,72 @@ pub(crate) fn decode_symbol(
     *state = u32::from(cell.new_state) + low_bits;
     Ok(cell.symbol)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::direct_tree;
+    use std::assert_matches;
+
+    #[test]
+    fn empty_src_rejected() {
+        assert_matches!(parse_huffman_tree(&[]), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn direct_mode_truncated_header_rejected() {
+        // Header says o_size=2 (i_size=1) but the body is missing.
+        assert_matches!(
+            parse_huffman_tree(&[129]),
+            Err(Error::InvalidHuffmanTable)
+        );
+        // Single-byte direct header with no body.
+        assert_matches!(
+            parse_huffman_tree(&[128]),
+            Err(Error::InvalidHuffmanTable)
+        );
+    }
+
+    #[test]
+    fn direct_mode_oversized_weight_rejected() {
+        // Weight 13 > 12 is rejected.
+        let src = [128u8, 0x0D];
+        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn direct_mode_all_zero_weights_rejected() {
+        // o_size=2, both weights zero -> weight_total == 0.
+        let src = [129u8, 0x00];
+        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn direct_mode_verif_mismatch_rejected() {
+        // weights [1,2,2]: sum=5, table_log=3, rest_total=3, verif=2 -> mismatch.
+        let src = [130u8, 0x12, 0x20];
+        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn direct_mode_valid_header() {
+        let src = direct_tree(&[1, 1, 2, 2]);
+        let (table_log, weights, rest) = parse_huffman_tree(&src).unwrap();
+        assert_eq!(table_log, 3);
+        assert_eq!(weights, vec![1, 1, 2, 2, 2]);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn fse_mode_truncated_header_rejected() {
+        // FSE header claims 255 bytes of NCount but none follow.
+        assert_matches!(parse_huffman_tree(&[255]), Err(Error::InvalidHuffmanTable));
+    }
+
+    #[test]
+    fn fse_mode_table_log_too_large_rejected() {
+        // Low nibble 2 -> nb_bits=7 -> table_log=7 > 6.
+        let src = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+    }
+}

@@ -378,12 +378,24 @@ pub fn from_continuous(
         return Err(Error::InvalidArgument("sample sizes don't add up"));
     }
 
-    let mut samples = Vec::with_capacity(sample_sizes.len());
     let mut offset = 0usize;
-    for &s in sample_sizes {
-        samples.push(&sample_data[offset..offset + s]);
+    let samples = sample_sizes.iter().map(|&s| {
+        let slice = &sample_data[offset..offset + s];
         offset += s;
-    }
+        slice
+    });
+
+    train_from_iter(samples, max_size)
+}
+
+/// Shared training pipeline for all dictionary-training entry points:
+/// allocate the buffer up front, collect sample statistics, assemble the
+/// dictionary, and validate the result.
+fn train_from_iter<'a>(
+    samples: impl Iterator<Item = &'a [u8]>,
+    max_size: usize,
+) -> Result<Vec<u8>, Error> {
+    let samples: Vec<&[u8]> = samples.collect();
 
     // Allocate the dict buffer capacity up front (OutOfMemory propagates).
     let mut buffer: Vec<u8> = Vec::new();

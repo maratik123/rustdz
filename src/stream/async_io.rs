@@ -376,7 +376,7 @@ macro_rules! drain_pending_or_return {
 fn drain_ready_slots<W: AsyncWrite>(
     inner: Pin<&mut W>,
     state: &mut EncoderState,
-    queue: &RingBuffer,
+    queue: &QueueType,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
     let mut inner = inner;
@@ -412,7 +412,7 @@ fn drain_ready_slots<W: AsyncWrite>(
 /// Dispatches the currently buffered chunk through the queue (parallel path).
 #[cfg(feature = "parallel")]
 fn dispatch_chunk(
-    queue: &RingBuffer,
+    queue: &QueueType,
     cancel: &Arc<CancelFlag>,
     state: &mut EncoderState,
     idx: usize,
@@ -564,7 +564,7 @@ fn accumulate_chunk<W: AsyncWrite>(
 }
 
 #[cfg(feature = "parallel")]
-fn release_slot(queue: &RingBuffer, idx: usize, state: &mut EncoderState) {
+fn release_slot(queue: &QueueType, idx: usize, state: &mut EncoderState) {
     queue.release_slot(idx);
     if state.dispatched.front() == Some(&idx) {
         state.dispatched.pop_front();
@@ -572,7 +572,7 @@ fn release_slot(queue: &RingBuffer, idx: usize, state: &mut EncoderState) {
 }
 
 #[cfg(not(feature = "parallel"))]
-const fn release_slot(_queue: &(), _idx: usize, _state: &mut EncoderState) {}
+const fn release_slot(_queue: &QueueType, _idx: usize, _state: &mut EncoderState) {}
 
 impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
     fn poll_write(

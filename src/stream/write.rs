@@ -2436,4 +2436,69 @@ mod tests {
         dec.read_to_end(&mut out).unwrap();
         assert_eq!(out, data);
     }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn do_finish_parallel_already_finished_returns_ok() {
+        let mut z = Encoder::new(Vec::new(), 3).unwrap();
+        z.do_finish().unwrap();
+        z.do_finish().unwrap();
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn do_finish_parallel_parallel_none_returns_ok_and_marks_finished() {
+        let mut z = Encoder::with_writer(Vec::new());
+        z.do_finish().unwrap();
+        assert!(z.finished);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn flush_parallel_parallel_none_returns_ok() {
+        let mut z = Encoder::with_writer(Vec::new());
+        z.flush().unwrap();
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn flush_parallel_retry_pending_frame_success() {
+        let mut z = setup_try_finish();
+        z.get_mut().set_ops(iter::repeat(PartialOp::Unlimited));
+        z.flush().unwrap();
+        assert!(
+            z.parallel
+                .as_ref()
+                .is_none_or(|p| p.pending_frame.is_none())
+        );
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn flush_parallel_retry_pending_frame_failure_keeps_frame() {
+        let mut z = setup_try_finish();
+        let err = z.flush().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let pending = z.parallel.as_ref().and_then(|p| p.pending_frame.clone());
+        assert!(pending.is_some());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn do_finish_parallel_retry_pending_frame_failure_keeps_frame() {
+        let mut z = setup_try_finish();
+        let err = z.do_finish().unwrap_err();
+        assert!(matches!(err, Error::Io(_)));
+        let pending = z.parallel.as_ref().and_then(|p| p.pending_frame.clone());
+        assert!(pending.is_some());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn do_finish_parallel_retry_pending_frame_success() {
+        let mut z = setup_try_finish();
+        z.get_mut().set_ops(iter::repeat(PartialOp::Unlimited));
+        z.do_finish().unwrap();
+        assert!(z.finished);
+    }
 }

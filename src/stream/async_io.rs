@@ -1119,4 +1119,224 @@ mod tests {
             panic!("expected Ready(Ok)")
         };
     }
+
+    struct FlushErrorWriter;
+    impl AsyncWrite for FlushErrorWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::other("flush boom")))
+        }
+        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct ErrorReader;
+    impl AsyncRead for ErrorReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::other("reader boom")))
+        }
+    }
+
+    struct FixedReader {
+        data: Vec<u8>,
+        pos: usize,
+    }
+    impl AsyncRead for FixedReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            if this.pos >= this.data.len() {
+                return Poll::Ready(Ok(0));
+            }
+            let n = buf.len().min(this.data.len() - this.pos);
+            buf[..n].copy_from_slice(&this.data[this.pos..this.pos + n]);
+            this.pos += n;
+            Poll::Ready(Ok(n))
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn drain_pending_releases_out_slot() {
+        let queue = test_queue();
+        let idx = queue.submit(|| Ok(vec![0u8; 4]));
+        let mut state = EncoderState::new(0, None);
+        state.dispatched = vec![idx];
+        state.output_pending = vec![1, 2, 3];
+        state.out_slot = Some(idx);
+        let mut writer = FixedWriter;
+        let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+        let Poll::Ready(Ok(())) = r else {
+            panic!("expected Ready(Ok)")
+        };
+        assert_eq!(state.output_pending, Vec::<u8>::new());
+        assert_eq!(state.out_slot, None);
+        assert_eq!(state.dispatched, Vec::<usize>::new());
+        assert!(queue.poll_free_slot(&cx()).is_ready());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn drain_ready_slots_queue_error_breaks() {
+        let queue = test_queue();
+        let idx = queue.submit(|| Err(Error::InvalidState));
+        let mut state = EncoderState::new(0, None);
+        state.dispatched = vec![idx];
+        let mut writer = FixedWriter;
+        let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+        let Poll::Ready(Err(e)) = r else {
+            panic!("expected Ready(Err)")
+        };
+        assert_ne!(e.to_string(), "");
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn drain_ready_slots_pending_job_defers() {
+        let release = Arc::new(AtomicBool::new(false));
+        let executor = Arc::new(ParkedExecutor {
+            release: Arc::clone(&release),
+        });
+        let queue = RingBuffer::with_cancel_flag(executor, Arc::new(CancelFlag::new()));
+        let idx = queue.submit(|| Ok(vec![1u8; 4]));
+        let mut state = EncoderState::new(0, None);
+        state.dispatched = vec![idx];
+        let mut writer = FixedWriter;
+        let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+        assert!(matches!(r, Poll::Pending));
+        release.store(true, Ordering::SeqCst);
+        let _ = queue.poll_ready(idx, &cx());
+    }
+
+    #[test]
+    fn poll_write_drain_pending_error_breaks() {
+        let queue = test_queue();
+        let mut state = EncoderState::new(0, None);
+        state.output_pending = vec![1, 2, 3];
+        let mut state = EncoderState::new(0, None);
+        state.output_pending = vec![1, 2, 3];
+        let mut inner = ErrorWriter;
+        let r = drain_pending(Pin::new(&mut inner), &mut state, &queue, &mut cx());
+        assert!(matches!(r, Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn poll_flush_error_returned() {
+        let mut enc = Box::pin(AsyncEncoder::new(FlushErrorWriter, 0));
+        let r = enc.as_mut().poll_flush(&mut cx());
+        let Poll::Ready(Err(e)) = r else {
+            panic!("expected Ready(Err)")
+        };
+        assert_eq!(e.to_string(), "flush boom");
+    }
+
+    #[test]
+    fn poll_close_pending_via_drain_pending() {
+        let mut enc = Box::pin(AsyncEncoder::new(PendingWriter, 0));
+        enc.state.output_pending = vec![1, 2, 3];
+        let r = enc.as_mut().poll_close(&mut cx());
+        assert!(matches!(r, Poll::Pending));
+        enc.state.output_pending.clear();
+    }
+
+    #[test]
+    fn poll_close_drain_ready_error_returned() {
+        let mut enc = Box::pin(AsyncEncoder::with_executor(
+            ErrorWriter,
+            Arc::new(SequentialExecutor),
+        ));
+        let idx = enc.queue.submit(|| Err(Error::InvalidState));
+        enc.state.dispatched = vec![idx];
+        let r = enc.as_mut().poll_close(&mut cx());
+        let Poll::Ready(Err(_)) = r else {
+            panic!("expected Ready(Err)")
+        };
+    }
+
+    #[test]
+    fn finish_future_error_returned() {
+        let mut enc = AsyncEncoder::with_executor(ErrorWriter, Arc::new(SequentialExecutor));
+        enc.state.buffered = vec![0u8; 4];
+        let mut future = Box::pin(enc.finish());
+        let r = future.as_mut().poll(&mut cx());
+        let Poll::Ready(Err(_)) = r else {
+            panic!("expected Ready(Err)")
+        };
+    }
+
+    #[test]
+    fn decoder_poll_read_error_reader() {
+        let mut r = Box::pin(AsyncDecoder::new(ErrorReader));
+        let mut buf = [0u8; 16];
+        let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
+        let Poll::Ready(Err(e)) = resp else {
+            panic!("expected Ready(Err)")
+        };
+        assert_eq!(e.to_string(), "reader boom");
+    }
+
+    #[test]
+    fn decoder_poll_read_invalid_input_error() {
+        let reader = FixedReader {
+            data: vec![0xde, 0xad, 0xbe, 0xef],
+            pos: 0,
+        };
+        let mut r = Box::pin(AsyncDecoder::new(reader));
+        let mut buf = [0u8; 16];
+        let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
+        let Poll::Ready(Err(_)) = resp else {
+            panic!("expected Ready(Err)")
+        };
+    }
+
+    #[test]
+    fn decoder_poll_read_ok_then_eof() {
+        let data = crate::compress::encode_frame(b"hello world", false, 3).unwrap();
+        let reader = FixedReader { data, pos: 0 };
+        let mut r = Box::pin(AsyncDecoder::new(reader));
+        let mut buf = [0u8; 64];
+        let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
+        let Poll::Ready(Ok(n)) = resp else {
+            panic!("expected Ready(Ok)")
+        };
+        assert_eq!(&buf[..n], b"hello world");
+        let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
+        let Poll::Ready(Ok(0)) = resp else {
+            panic!("expected Ready(Ok(0))")
+        };
+    }
+
+    #[test]
+    fn poll_write_drain_pending_pending_breaks() {
+        let mut enc = Box::pin(AsyncEncoder::new(PendingWriter, 0));
+        enc.state.output_pending = vec![1, 2, 3];
+        let buf = vec![0u8; 10];
+        let r = enc.as_mut().poll_write(&mut cx(), &buf);
+        assert!(matches!(r, Poll::Pending));
+    }
+
+    #[test]
+    fn poll_write_small_buf_accepted_without_drain() {
+        let mut enc = Box::pin(AsyncEncoder::new(FixedWriter, 0));
+        let buf = vec![0u8; 10];
+        let r = enc.as_mut().poll_write(&mut cx(), &buf);
+        let Poll::Ready(Ok(n)) = r else {
+            panic!("expected Ready(Ok)")
+        };
+        assert_eq!(n, 10);
+    }
 }

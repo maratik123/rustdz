@@ -1123,8 +1123,8 @@ mod tests {
         // 131 symbols sharing the same weight: FSE path skipped (largest_count
         // == wt_size), so the raw 4-bit path runs and must reject the table.
         let mut table = HuffmanTable::default();
-        for i in 0..131usize {
-            table.weights[i] = 5;
+        for w in table.weights.iter_mut().take(131) {
+            *w = 5;
         }
         let err = write_header(&table, 4096).unwrap_err();
         assert!(matches!(err, Error::InvalidHuffmanTable));
@@ -1152,7 +1152,7 @@ mod tests {
         counts[2] = 20;
         let table = build_table(&counts, 11).unwrap();
         let hdr = write_header(&table, 4096).unwrap();
-        assert!(!hdr.is_empty());
+        assert_ne!(hdr, Vec::<u8>::new());
         let op0 = hdr[0];
         // Either the FSE path (op[0] = hSize, followed by hSize bytes) or the
         // raw path (op[0] = 128 + max_symbol_value - 1).
@@ -1165,4 +1165,3 @@ mod tests {
         }
     }
 }
-

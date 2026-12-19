@@ -687,9 +687,9 @@ mod tests {
     fn mixed_literals() -> Vec<u8> {
         // > 63 bytes, dominant symbol + mixed tail — reaches the FSE path.
         let mut lit = vec![0u8; 1200];
-        for i in 0..1200usize {
+        for (i, item) in lit.iter_mut().enumerate() {
             if i % 10 == 0 {
-                lit[i] = 1 + u8::try_from(i % 20).unwrap();
+                *item = 1 + u8::try_from(i % 20).unwrap();
             }
         }
         lit
@@ -712,7 +712,10 @@ mod tests {
     #[test]
     fn estimate_literals_section_basic_for_small_input() {
         let lit: Vec<u8> = (0..40).map(|i| u8::try_from(i).unwrap()).collect();
-        assert_eq!(estimate_literals_section(&lit, None, Strategy::BtOpt), lit.len());
+        assert_eq!(
+            estimate_literals_section(&lit, None, Strategy::BtOpt),
+            lit.len()
+        );
     }
 
     #[test]
@@ -775,13 +778,21 @@ mod tests {
         // 800 sequences spread across two similar halves; literals = mostly one symbol.
         let mut seqs = Vec::new();
         for i in 0..800usize {
-            seqs.push(CompressSeq::plain(
-                u32::try_from(i % 8).unwrap() % 8,
-                u32::try_from(i % 1000 + 3).unwrap(),
-                4,
-            ).unwrap());
+            seqs.push(
+                CompressSeq::plain(
+                    u32::try_from(i % 8).unwrap() % 8,
+                    u32::try_from(i % 1000 + 3).unwrap(),
+                    4,
+                )
+                .unwrap(),
+            );
         }
-        let literals = vec![0u8; seqs.iter().map(|s| s.literals_length as usize).sum::<usize>()];
+        let literals = vec![
+            0u8;
+            seqs.iter()
+                .map(|s| s.literals_length as usize)
+                .sum::<usize>()
+        ];
         let params = params_for_level_with_window(22, 1_048_576, 17).unwrap();
         let mut out = Vec::new();
         derive_block_splits_helper(&mut out, 0, seqs.len(), &seqs, &literals, &params, None);
@@ -826,7 +837,7 @@ mod tests {
                 data.push(if rep % 2 == 0 {
                     u8::try_from((i % 200 + i / 1000) % 255).unwrap()
                 } else {
-                    u8::try_from((i % 255) as u8).unwrap()
+                    u8::try_from(i % 255).unwrap()
                 });
             }
         }
@@ -839,7 +850,14 @@ mod tests {
             let length = 8usize.min(data.len() - pos);
             let offset = 4usize.min(pos + 1);
             literals.extend_from_slice(&data[pos..pos]);
-            sequences.push(CompressSeq::plain(0, offset as u32, length as u32).unwrap());
+            sequences.push(
+                CompressSeq::plain(
+                    0,
+                    u32::try_from(offset).unwrap(),
+                    u32::try_from(length).unwrap(),
+                )
+                .unwrap(),
+            );
             pos += length;
         }
         let input = SplitBlockInput {
@@ -848,13 +866,12 @@ mod tests {
             block_end: data.len(),
             last_block: true,
             first_block: true,
-            params: params.clone(),
+            params,
             literals: &literals,
             sequences: &sequences,
         };
         let mut shared = FrameShared::default();
         let out = encode_split_block(&input, &mut shared, 128 * 1024).unwrap();
-        assert!(!out.is_empty());
+        assert_ne!(out, Vec::<u8>::new());
     }
-
 }

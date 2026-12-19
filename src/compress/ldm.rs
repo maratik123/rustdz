@@ -1356,7 +1356,7 @@ mod tests {
         assert_eq!(matches[0].len, 20 - 12 - (14 - 12)); // end - start - posDiff = 8 - 2 = 6
     }
 
-#[test]
+    #[test]
     fn window_correct_overflow_sets_limits_to_window_start_index() {
         let mut state = LdState {
             base: 0,
@@ -1364,7 +1364,13 @@ mod tests {
             dict_limit: 500,
             low_limit: 500,
             loaded_dict_end: 0,
-            hash_table: vec![LdEntry { offset: 0, checksum: 0 }; 1 << 6],
+            hash_table: vec![
+                LdEntry {
+                    offset: 0,
+                    checksum: 0
+                };
+                1 << 6
+            ],
             bucket_offsets: vec![0u8; 1 << 6],
         };
         // Absurdly large absolute position → correction exceeds the limits,
@@ -1386,7 +1392,13 @@ mod tests {
             dict_limit: 10_000,
             low_limit: 10_000,
             loaded_dict_end: 0,
-            hash_table: vec![LdEntry { offset: 0, checksum: 0 }; 1 << 6],
+            hash_table: vec![
+                LdEntry {
+                    offset: 0,
+                    checksum: 0
+                };
+                1 << 6
+            ],
             bucket_offsets: vec![0u8; 1 << 6],
         };
         // curr = max_dist + WINDOW_START_INDEX + 5 → correction = 5.
@@ -1402,10 +1414,22 @@ mod tests {
     #[test]
     fn ldm_reduce_table_zeros_entries_below_reducer_and_shifts_others() {
         let mut table = vec![
-            LdEntry { offset: 10, checksum: 0 },
-            LdEntry { offset: 3, checksum: 0 },
-            LdEntry { offset: 5, checksum: 0 },
-            LdEntry { offset: 7, checksum: 0 },
+            LdEntry {
+                offset: 10,
+                checksum: 0,
+            },
+            LdEntry {
+                offset: 3,
+                checksum: 0,
+            },
+            LdEntry {
+                offset: 5,
+                checksum: 0,
+            },
+            LdEntry {
+                offset: 7,
+                checksum: 0,
+            },
         ];
         ldm_reduce_table(&mut table, 4, 5);
         assert_eq!(table[0].offset, 5);

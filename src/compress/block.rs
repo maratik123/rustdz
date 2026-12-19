@@ -1114,17 +1114,19 @@ mod tests {
             target_length: 0,
             strategy: Strategy::BtUltra2,
         };
-        let (literals, sequences) =
-            scan_block_sequences(data, 4, 4, &mut table, &params).unwrap();
-        assert!(literals.is_empty());
-        assert!(sequences.is_empty());
+        let (literals, sequences) = scan_block_sequences(data, 4, 4, &mut table, &params).unwrap();
+        assert_eq!(literals, Vec::<u8>::new());
+        assert_eq!(sequences, Vec::<CompressSeq>::new());
     }
 
     #[test]
     fn dict_window_sequences_seeds_prefix_positions_and_scans() {
         let data = b"AAAAAAABBBBBBBCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
-        let mut shared = FrameShared::default();
-        shared.prefix_len = 7; // claim a 7-byte dictionary prefix
+        // claim a 7-byte dictionary prefix
+        let mut shared = FrameShared {
+            prefix_len: 7,
+            ..Default::default()
+        };
         let params = CParams {
             window_log: 20,
             chain_log: 16,
@@ -1144,8 +1146,10 @@ mod tests {
     fn build_sequences_uses_dict_window_path_with_prefix_len() {
         // Call site: build_sequences -> fallback branch -> dict_window_sequences.
         let data = b"the quick brown fox jumps over the lazy dog the quick brown fox jumps over";
-        let mut shared = FrameShared::default();
-        shared.prefix_len = 10;
+        let mut shared = FrameShared {
+            prefix_len: 10,
+            ..Default::default()
+        };
         let params = CParams {
             window_log: 20,
             chain_log: 16,

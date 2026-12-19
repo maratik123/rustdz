@@ -612,7 +612,7 @@ impl<R: AsyncRead> Future for DecoderFinish<R> {
         loop {
             match p.encoder.as_mut().poll_read(cx, &mut buf) {
                 Poll::Ready(Ok(0) | Err(_)) => return Poll::Ready(Ok(())),
-                Poll::Ready(Ok(_)) => continue,
+                Poll::Ready(Ok(_)) => {}
                 Poll::Pending => return Poll::Pending,
             }
         }

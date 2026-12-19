@@ -384,7 +384,6 @@ async fn tokio_compat_encoder_runs_on_runtime() {
     assert_eq!(decoded, data);
 }
 
-
 // ---- finish() futures and decoder poll error paths ----
 
 // Writer whose poll_close reports an error.
@@ -417,13 +416,12 @@ fn async_finish_future_completes_and_writes_all_bytes() {
     let data = input();
     let (sink, out) = shared_sink();
     let mut enc = AsyncEncoder::new(sink, 3);
-    let data_owned = data.clone();
     let outcome = run_future(async move {
         let mut off = 0usize;
         {
             let mut pinned = Pin::new(&mut enc);
-            while off < data_owned.len() {
-                let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data_owned[off..]))
+            while off < data.len() {
+                let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..]))
                     .await
                     .map_err(rustdz::Error::from)?;
                 off += n;
@@ -447,13 +445,12 @@ fn async_finish_future_propagates_close_error() {
         },
         3,
     );
-    let data_owned = data.clone();
     let outcome = run_future(async move {
         let mut off = 0usize;
         {
             let mut pinned = Pin::new(&mut enc);
-            while off < data_owned.len() {
-                let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data_owned[off..]))
+            while off < data.len() {
+                let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..]))
                     .await
                     .map_err(rustdz::Error::from)?;
                 off += n;
@@ -461,7 +458,10 @@ fn async_finish_future_propagates_close_error() {
         }
         enc.finish().await
     });
-    assert!(outcome.is_err(), "finish() must surface the writer close error");
+    assert!(
+        outcome.is_err(),
+        "finish() must surface the writer close error"
+    );
 }
 
 #[test]
@@ -469,8 +469,7 @@ fn decoder_finish_future_completes_and_returns_eof() {
     let data = input();
     let (sink, out) = shared_sink();
     let enc = AsyncEncoder::new(sink, 3);
-    let data_owned = data.clone();
-    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+    run_future(async move { drive_encode(enc, data).await }).expect("encode failed");
 
     let compressed = out.lock().expect("sink lock").clone();
     let dec = AsyncDecoder::new(Reader {
@@ -490,7 +489,10 @@ fn async_decoder_poll_read_error_path() {
         pos: 0,
     });
     let outcome = run_future(async { drive_decode(dec).await });
-    assert!(outcome.is_err(), "invalid input must surface a decode error");
+    assert!(
+        outcome.is_err(),
+        "invalid input must surface a decode error"
+    );
 }
 
 #[test]
@@ -498,8 +500,7 @@ fn decoder_finish_future_drains_without_error_on_clean_input() {
     let data = input();
     let (sink, out) = shared_sink();
     let enc = AsyncEncoder::new(sink, 3);
-    let data_owned = data.clone();
-    run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
+    run_future(async move { drive_encode(enc, data).await }).expect("encode failed");
     let compressed = out.lock().expect("sink lock").clone();
 
     let dec = AsyncDecoder::new(Reader {

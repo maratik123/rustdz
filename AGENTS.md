@@ -32,6 +32,7 @@ Work TDD: write/port the failing test first, then implement.
 - Reference tests (read-only, do not edit): `cd zstd-rs && cargo test` (requires building the C lib via zstd-sys; heavy)
 - Full verification: `./checks.sh`
 - Coverage report (HTML + machine-readable JSON): `./coverage.sh` — produces `target/llvm-cov/html`, `target/llvm-cov/coverage.json` (region-level JSON for agents: find uncovered code/functions, plan tests for a function, audit defensive/unreachable conditions) and `target/llvm-cov/lcov.info` (lcov for external tools).
+  Do NOT load `coverage.json` (~14 MB, 21k functions) into context; query it with a script (jq/python), e.g. filter by filename (`data[].files[].filename`) or function name (`data[].functions[].name`, region data at `functions[].regions` with `segments` per file).
 - Shell files: run `shellcheck` (e.g. `shellcheck checks.sh`)
 - CI workflow files: run `actionlint`
 

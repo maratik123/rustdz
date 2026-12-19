@@ -444,23 +444,24 @@ struct FrameCoreInput<'a> {
     job_first: bool,
 }
 
-/// Core frame encoding: computes the header, blocks, and content to write.
-fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
-    let FrameCoreInput {
-        data,
-        with_checksum,
-        level,
-        window_log,
-        settings,
-        cancel,
-        sub_chunk_size,
-        job_last,
-        job_first,
-    } = *input;
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let mut params = params_for_level_with_window(level, data.len(), window_log)?;
+/// Resolved frame staging: header bits, the window/prefix bookkeeping and
+/// the sizing knobs derived from the input, ready for worker dispatch.
+struct ResolvedFrame {
+    header: FrameHeader,
+    fh_size: usize,
+    params: super::params::CParams,
+    prefix_len: usize,
+    block_size_max: usize,
+    target: Option<usize>,
+    /// Prefix+data window contents (empty when no dictionary prefix).
+    full: Vec<u8>,
+}
+
+/// Determination stage: derives params, header and fhSize from the input.
+fn resolve_header(input: &FrameCoreInput<'_>) -> Result<ResolvedFrame, Error> {
+    let data = input.data;
+    let settings = input.settings;
+    let mut params = params_for_level_with_window(input.level, data.len(), input.window_log)?;
     if let Some(strategy) = settings.strategy {
         params.strategy = strategy;
     }
@@ -470,7 +471,6 @@ fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec
         full.extend_from_slice(prefix);
         full.extend_from_slice(data);
     }
-    let window: &[u8] = if prefix.is_empty() { data } else { &full };
     let prefix_len = prefix.len();
     let total = data.len();
     let config_max = if settings.block_size_max == 0 {
@@ -496,13 +496,13 @@ fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec
             window_size
         },
         single_segment,
-        checksum: with_checksum,
+        checksum: input.with_checksum,
         content_size,
         dict_id: dict_id_for(settings),
     };
     // fhSize: the frame header bytes emitted on the first chunk call of the
     // job (tracked for savings bookkeeping; assembly happens outside).
-    let fh_size = if job_first {
+    let fh_size = if input.job_first {
         (if header_magicbytes(settings) {
             MAGIC.len()
         } else {
@@ -511,34 +511,52 @@ fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec
     } else {
         0
     };
-
-    // Frame loop (C reference: ZSTD_compress_frameChunk): serial blocks of
-    // at most `optimal_block_size`, accumulating savings to gate pre-splitting.
-    // In MT mode the loop is run per 524288-byte sub-chunk (C worker:
-    // `chunkSize`), fixing `savings = consumedSrcSize - producedCSize` at
-    // each sub-chunk start and flushing a block at every boundary.
-    // Match-finding state (tables, repcodes) persists across the blocks of a
-    // job, as in the C reference's frame-level match state.
-    let mut shared = FrameShared::default();
-    shared.prefix_len = prefix_len;
-    shared.enable_ldm = settings.enable_ldm;
     let target = settings
         .target_cblock_size
         .filter(|&t| t > 0)
         .map(|t| t as usize);
-    let mut work = BlockWork {
-        data,
-        window,
+    Ok(ResolvedFrame {
+        header,
+        fh_size,
+        params,
         prefix_len,
         block_size_max,
         target,
-        sub_chunk_size,
-        job_last,
-        job_first,
-        fh_size,
-        params,
+        full,
+    })
+}
+
+/// Shared match-finding stage: the frame-level match state passed to workers.
+fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize) -> FrameShared {
+    let mut shared = FrameShared::default();
+    shared.prefix_len = prefix_len;
+    shared.enable_ldm = settings.enable_ldm;
+    shared
+}
+
+/// Execution stage: dispatches the block loop and appends the trailing empty
+/// raw block for empty frames.
+fn run(input: &FrameCoreInput<'_>, resolved: &ResolvedFrame) -> Result<Vec<Vec<u8>>, Error> {
+    let data = input.data;
+    let window: &[u8] = if resolved.full.is_empty() {
+        data
+    } else {
+        &resolved.full
+    };
+    let mut shared = build_shared(input.settings, resolved.prefix_len);
+    let mut work = BlockWork {
+        data,
+        window,
+        prefix_len: resolved.prefix_len,
+        block_size_max: resolved.block_size_max,
+        target: resolved.target,
+        sub_chunk_size: input.sub_chunk_size,
+        job_last: input.job_last,
+        job_first: input.job_first,
+        fh_size: resolved.fh_size,
+        params: resolved.params,
         shared: &mut shared,
-        cancel,
+        cancel: input.cancel,
     };
     let mut blocks = encode_blocks(&mut work)?;
     // C reference: an empty frame emits a single last empty raw block
@@ -546,8 +564,17 @@ fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec
     if blocks.is_empty() {
         blocks.push(encode_raw_block(&[], true));
     }
+    Ok(blocks)
+}
 
-    Ok((header, blocks))
+/// Core frame encoding: computes the header, blocks, and content to write.
+fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
+    if input.cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let resolved = resolve_header(input)?;
+    let blocks = run(input, &resolved)?;
+    Ok((resolved.header, blocks))
 }
 
 /// Assembles a frame into `destination`, returning the number of bytes written.

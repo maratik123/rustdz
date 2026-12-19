@@ -24,7 +24,7 @@
   - [x] 8.1.10 — Распад крупных функций на именованные этапы (decode_sequences, parse_ncount_body, build_content, huf_compress, encode_sequences_body)
   - [x] 8.1.11 — Консолидация тестовых фикстур в test_util.rs
   - [ ] 8.1.12 — Финальная проверка: ./checks.sh + закрытие 8.1
-  - [ ] 8.1.13 — Распад encode_frame_core на resolve_header/build_shared/run
+  - [x] 8.1.13 — Распад encode_frame_core на resolve_header/build_shared/run
   - [ ] 8.1.14 — Fingerprint/split_block/merge_events → compress/split_plan.rs
   - [ ] 8.1.15 — literals_slice O(n²) → предвычисленный prefix array
   - [ ] 8.1.16 — FrameToggles → FrameSettings

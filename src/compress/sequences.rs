@@ -11,6 +11,7 @@ use crate::compress::fse::{
     init_c_state, init_c_state2, normalize_count, optimal_table_log, rle_c_table,
     write_ncount_body,
 };
+use crate::consts::{LL_FSE_LOG, MAXLL, MAXML, MAXOF, ML_FSE_LOG, OF_FSE_LOG};
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_DEFAULT_NORM,
 };
@@ -18,18 +19,12 @@ use crate::error::Error;
 use crate::parameters::Strategy;
 
 pub(crate) const MINMATCH: u32 = 3;
-pub(crate) const LL_FSE_LOG: u32 = 9;
-pub(crate) const ML_FSE_LOG: u32 = 9;
-pub(crate) const OF_FSE_LOG: u32 = 8;
 pub(crate) const LL_DEFAULT_LOG: u32 = 6;
 pub(crate) const OF_DEFAULT_LOG: u32 = 5;
 pub(crate) const ML_DEFAULT_LOG: u32 = 6;
 pub(crate) const DEFAULTMAXOF: usize = 28;
 pub(crate) const LONGNBSEQ: usize = 0x7F00;
 const STREAM_ACCUMULATOR_MIN: u32 = 57;
-pub(crate) const MAXLL: usize = 35;
-pub(crate) const MAXOF: usize = 31;
-pub(crate) const MAXML: usize = 52;
 const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
 
 /// -log2(x / 256) lookup table for x in [0, 256).

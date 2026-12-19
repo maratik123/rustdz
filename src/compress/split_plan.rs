@@ -1,5 +1,6 @@
 //! Pre-split block planning (fingerprints, split decisions, optimal block size).
 
+use crate::consts::{HASHLENGTH, HASHTABLESIZE};
 use crate::error::Error;
 use crate::parameters::Strategy;
 
@@ -12,9 +13,6 @@ const MIN_SAVINGS_FOR_SPLIT: isize = 3;
 
 const CHUNKSIZE: usize = 8 << 10;
 const SEGMENT_SIZE: usize = 512;
-const HASHLENGTH: usize = 2;
-const HASHLOG_MAX: u32 = 10;
-const HASHTABLESIZE: usize = 1 << HASHLOG_MAX;
 const KNUTH: u32 = 0x9e37_79b9;
 
 const THRESHOLD_PENALTY_RATE: u64 = 16;

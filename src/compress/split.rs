@@ -19,22 +19,21 @@ use super::huffman::{
 };
 use super::params::CParams;
 use super::sequences::{
-    CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LL_FSE_LOG, LONGNBSEQ, MAXLL, MAXML,
-    ML_DEFAULT_LOG, ML_FSE_LOG, OF_DEFAULT_LOG, OF_FSE_LOG, RepeatMode, SymbolEncodingType,
-    build_table as build_fse_table, count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode,
-    ofcode, resolve_repcode_to_raw_offset, select_encoding_type, update_rep,
+    CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LONGNBSEQ, ML_DEFAULT_LOG,
+    OF_DEFAULT_LOG, RepeatMode, SymbolEncodingType, build_table as build_fse_table, count_codes,
+    cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, resolve_repcode_to_raw_offset,
+    select_encoding_type, update_rep,
 };
 use crate::common::{REP_START_LEN, RepStartType};
+use crate::consts::{
+    LL_FSE_LOG, MAX_NB_BLOCK_SPLITS, MAXLL, MAXML, MIN_SEQUENCES_BLOCK_SPLITTING, ML_FSE_LOG,
+    OF_FSE_LOG,
+};
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_BITS, OF_DEFAULT_NORM,
 };
 use crate::error::Error;
 use crate::parameters::Strategy;
-
-/// Minimum sequences per half of a block (C reference: `MIN_SEQUENCES_BLOCK_SPLITTING`).
-const MIN_SEQUENCES_BLOCK_SPLITTING: usize = 300;
-/// Maximum number of splits within one block (C reference: `ZSTD_MAX_NB_BLOCK_SPLITS`).
-const MAX_NB_BLOCK_SPLITS: usize = 196;
 
 pub(crate) fn splitter_enabled(params: &CParams) -> bool {
     params.strategy >= Strategy::BtOpt && params.window_log >= 17

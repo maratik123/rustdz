@@ -32,7 +32,7 @@
   - [x] 8.1.18 — Мелкие чистки (mt.rs constants + largest_count)
   - [x] 8.1.19 — Clippy warnings в тестах
   - [x] 8.1.20 — lib.rs устаревшая doc
-  - [ ] 8.1.21 — magic constants → consts.rs
+  - [x] 8.1.21 — magic constants → consts.rs
 
 ## Цепочка запуска субагентов
 

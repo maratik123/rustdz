@@ -4,11 +4,9 @@
 
 use xxhash_rust::xxh64::xxh64;
 
-const LDM_BATCH_SIZE: usize = 64;
+use crate::consts::WINDOW_START_INDEX;
 
-/// Mirrors C `ZSTD_WINDOW_START_INDEX`: the window base points 2 bytes before
-/// the first frame byte. Window-relative offsets = raw position + 2.
-const WINDOW_START_INDEX: u32 = 2;
+const LDM_BATCH_SIZE: usize = 64;
 
 pub(crate) const GEAR_TAB: [u64; 256] = [
     0xf5b8_f72c_5f77_775c,

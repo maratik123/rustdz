@@ -622,6 +622,16 @@ impl<'a, W: Write> Encoder<'a, W> {
             self.finished = true;
             return Ok(());
         }
+        self.emit_final_frame()?;
+        self.finished = true;
+        Ok(())
+    }
+
+    /// Emits the final frame: retries a pending failed write, encodes via the
+    /// MT path when configured, or dispatches the final chunk through the
+    /// queue and drains it, restoring the source bytes on failure.
+    #[cfg(feature = "parallel")]
+    fn emit_final_frame(&mut self) -> Result<(), Error> {
         let Some(state) = self.parallel.as_mut() else {
             return Err(Error::InvalidState);
         };
@@ -631,7 +641,6 @@ impl<'a, W: Write> Encoder<'a, W> {
             match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
                 Ok(()) => {
                     state.pending_frame = None;
-                    self.finished = true;
                     return Ok(());
                 }
                 Err(e) => {
@@ -658,25 +667,22 @@ impl<'a, W: Write> Encoder<'a, W> {
                 }
             };
             let mut offset = 0usize;
-            match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
-                Ok(()) => {
-                    self.finished = true;
-                    return Ok(());
-                }
+            return match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                Ok(()) => Ok(()),
                 Err(e) => {
                     state.pending_frame = Some((frame, offset));
-                    return Err(Error::from(e));
+                    Err(Error::from(e))
                 }
-            }
+            };
         }
         // Encode the final chunk even when empty, so an empty stream still
         // emits a (possibly empty) frame.
         let chunk = std::mem::take(&mut state.buffered);
-        let total = chunk.len();
+        let len = chunk.len();
         let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
             self.toggles,
             self.pledged_src_size,
-            total,
+            len,
             state.dictionary_bytes.clone(),
             self.enable_ldm,
             self.target_cblock_size,
@@ -701,10 +707,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             &mut self.writer,
             &mut state.pending_frame,
         ) {
-            Ok(()) => {
-                self.finished = true;
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(e) => {
                 if state.pending_frame.is_none() {
                     // Worker failed to encode: the chunk was never encoded,
@@ -824,88 +827,36 @@ impl<W: Write> Encoder<'_, W> {
         if self.parallel.is_none() {
             return Ok(());
         }
-        let Some(state) = self.parallel.as_mut() else {
-            return Err(io::Error::other("encoder internal state missing"));
-        };
-        // Retry of an earlier failed write: resume from the kept offset.
-        if let Some((ref frame, mut offset)) = state.pending_frame {
-            let frame = frame.clone();
-            match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
-                Ok(()) => {
-                    state.pending_frame = None;
-                    return Ok(());
-                }
-                Err(e) => {
-                    state.pending_frame = Some((frame, offset));
-                    return Err(e);
-                }
-            }
-        }
-        check_pledged_size(self.pledged_src_size, state.buffered.len()).map_err(io::Error::from)?;
+        self.emit_final_frame().map_err(io::Error::from)
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn encode_final_chunk(&self, data: &[u8]) -> Result<Vec<u8>, Error> {
         if let Some(n_workers) = self.nb_workers {
-            let chunk = std::mem::take(&mut state.buffered);
-            let frame = match crate::compress::mt::mt_encode(
-                &chunk,
+            crate::compress::mt::mt_encode(
+                data,
                 self.window_log.cast_signed(),
                 self.level,
                 n_workers,
-                self.custom_executor.clone(),
-                &state.cancel,
-            ) {
-                Ok(frame) => frame,
-                Err(e) => {
-                    state.buffered = chunk;
-                    return Err(io::Error::from(e));
-                }
-            };
-            let mut offset = 0usize;
-            return match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    state.pending_frame = Some((frame, offset));
-                    Err(e)
-                }
-            };
-        }
-        // Encode the remainder (even when empty) and drain it.
-        let chunk = std::mem::take(&mut state.buffered);
-        let len = chunk.len();
-        let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
-            self.toggles,
-            self.pledged_src_size,
-            len,
-            state.dictionary_bytes.clone(),
-            self.enable_ldm,
-            self.target_cblock_size,
-            self.strategy,
-        ));
-        let Some(idx) = sync_parallel::dispatch_chunk(
-            &state.queue,
-            &state.cancel,
-            chunk.clone(),
-            self.toggles.checksum,
-            self.level,
-            self.window_log,
-            settings,
-        ) else {
-            state.buffered = chunk;
-            return Err(Error::Cancelled.into());
-        };
-        state.dispatched.push(idx);
-        match sync_parallel::drain_ready(
-            &state.queue,
-            &mut state.dispatched,
-            &mut self.writer,
-            &mut state.pending_frame,
-        ) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if state.pending_frame.is_none() {
-                    // Worker failed to encode: the chunk was never encoded.
-                    state.buffered = chunk;
-                }
-                Err(e)
-            }
+                CancelFlag::NEVER,
+            )
+        } else {
+            encode_frame_with_settings(
+                data,
+                self.toggles.checksum,
+                self.level,
+                self.window_log,
+                &make_frame_settings(
+                    self.toggles,
+                    self.pledged_src_size,
+                    data.len(),
+                    self.dictionary.clone(),
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                ),
+                CancelFlag::NEVER,
+            )
         }
     }
 
@@ -914,38 +865,12 @@ impl<W: Write> Encoder<'_, W> {
         if self.pending.is_empty() {
             let data = std::mem::take(&mut self.buffer);
             check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
-            self.pending = if let Some(n_workers) = self.nb_workers {
-                match crate::compress::mt::mt_encode(
-                    &data,
-                    self.window_log.cast_signed(),
-                    self.level,
-                    n_workers,
-                    CancelFlag::NEVER,
-                ) {
-                    Ok(frame) => frame,
-                    Err(e) => {
-                        self.buffer = data;
-                        return Err(io::Error::from(e));
-                    }
+            self.pending = match self.encode_final_chunk(&data) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    self.buffer = data;
+                    return Err(io::Error::from(e));
                 }
-            } else {
-                encode_frame_with_settings(
-                    &data,
-                    self.toggles.checksum,
-                    self.level,
-                    self.window_log,
-                    &make_frame_settings(
-                        self.toggles,
-                        self.pledged_src_size,
-                        data.len(),
-                        self.dictionary.clone(),
-                        self.enable_ldm,
-                        self.target_cblock_size,
-                        self.strategy,
-                    ),
-                    CancelFlag::NEVER,
-                )
-                .map_err(io::Error::from)?
             };
             self.pending_offset = 0;
         }

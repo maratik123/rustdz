@@ -13,7 +13,7 @@
 
 - [ ] 8.1 — Локальный рефакторинг high-value-рисков (этот документ)
   - [x] 8.1.1 — RayonExecutor: исправить execute (rayon::spawn(job).wait())
-  - [ ] 8.1.2 — RingBuffer::Drop: wake parked threads + cancel checks в циклах wait/poll
+  - [x] 8.1.2 — RingBuffer::Drop: wake parked threads + cancel checks в циклах wait/poll
   - [ ] 8.1.3 — Один frame-walk helper в decompress/frame.rs (4 потребителя)
   - [ ] 8.1.4 — Общий apply_cparam/apply_dparam для set_parameter (write.rs/read.rs)
   - [ ] 8.1.5 — make_frame_settings/make_owned_frame_input + base-state builder для конструкторов

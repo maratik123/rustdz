@@ -115,13 +115,13 @@ pub(crate) fn dispatch_chunk(
     level: i32,
     window_log: u32,
     settings: FrameSettings<'static>,
-) -> usize {
-    let idx = queue.wait_free_slot_sync();
+) -> Option<usize> {
+    let idx = queue.wait_free_slot_sync()?;
     let cancel = Arc::clone(cancel);
     queue.dispatch(idx, move || {
         encode_frame_with_settings(&chunk, checksum, level, window_log, &settings, &cancel)
     });
-    idx
+    Some(idx)
 }
 
 /// Write `frame` (from `offset`) into `writer`; on error, return the error and

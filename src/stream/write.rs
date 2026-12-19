@@ -671,7 +671,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
         });
-        let idx = sync_parallel::dispatch_chunk(
+        let Some(idx) = sync_parallel::dispatch_chunk(
             &state.queue,
             &state.cancel,
             chunk.clone(),
@@ -679,7 +679,10 @@ impl<'a, W: Write> Encoder<'a, W> {
             self.level,
             self.window_log,
             settings,
-        );
+        ) else {
+            state.buffered = chunk;
+            return Err(Error::Cancelled);
+        };
         state.dispatched.push(idx);
         match sync_parallel::drain_ready(
             &state.queue,
@@ -883,7 +886,7 @@ impl<W: Write> Encoder<'_, W> {
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
         });
-        let idx = sync_parallel::dispatch_chunk(
+        let Some(idx) = sync_parallel::dispatch_chunk(
             &state.queue,
             &state.cancel,
             chunk.clone(),
@@ -891,7 +894,10 @@ impl<W: Write> Encoder<'_, W> {
             self.level,
             self.window_log,
             settings,
-        );
+        ) else {
+            state.buffered = chunk;
+            return Err(Error::Cancelled.into());
+        };
         state.dispatched.push(idx);
         match sync_parallel::drain_ready(
             &state.queue,
@@ -1211,7 +1217,7 @@ impl<W: Write> Write for Encoder<'_, W> {
                         target_cblock_size: self.target_cblock_size,
                         strategy: self.strategy,
                     });
-                let idx = sync_parallel::dispatch_chunk(
+                let Some(idx) = sync_parallel::dispatch_chunk(
                     &state.queue,
                     &state.cancel,
                     chunk.clone(),
@@ -1219,7 +1225,10 @@ impl<W: Write> Write for Encoder<'_, W> {
                     self.level,
                     self.window_log,
                     settings,
-                );
+                ) else {
+                    state.buffered = chunk;
+                    return Err(Error::Cancelled.into());
+                };
                 state.dispatched.push(idx);
                 if let Err(e) = sync_parallel::drain_ready(
                     &state.queue,

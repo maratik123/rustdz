@@ -493,11 +493,13 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
             #[cfg(feature = "parallel")]
             {
                 let idx = match p.queue.poll_free_slot(cx) {
-                    Poll::Ready(i) => Some(i),
+                    Poll::Ready(Ok(i)) => Some(i),
+                    Poll::Ready(Err(e)) => break Poll::Ready(Err(e.into())),
                     Poll::Pending => {
                         match drain_ready_slots(p.inner.as_mut(), state, p.queue, cx) {
                             Poll::Ready(Ok(())) => match p.queue.poll_free_slot(cx) {
-                                Poll::Ready(i) => Some(i),
+                                Poll::Ready(Ok(i)) => Some(i),
+                                Poll::Ready(Err(e)) => break Poll::Ready(Err(e.into())),
                                 Poll::Pending => None,
                             },
                             Poll::Pending => None,
@@ -551,10 +553,12 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         #[cfg(feature = "parallel")]
         if !state.buffered.is_empty() {
             let idx = match p.queue.poll_free_slot(cx) {
-                Poll::Ready(i) => i,
+                Poll::Ready(Ok(i)) => i,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
                 Poll::Pending => match drain_ready_slots(p.inner.as_mut(), state, p.queue, cx) {
                     Poll::Ready(Ok(())) => match p.queue.poll_free_slot(cx) {
-                        Poll::Ready(i) => i,
+                        Poll::Ready(Ok(i)) => i,
+                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
                         Poll::Pending => return Poll::Pending,
                     },
                     Poll::Pending => return Poll::Pending,

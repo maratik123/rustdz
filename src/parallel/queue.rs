@@ -124,17 +124,25 @@ impl RingBuffer {
         None
     }
 
-    /// Wait (synchronously) for a free slot and claim it.
-    pub(crate) fn wait_free_slot_sync(&self) -> usize {
+    /// Wait (synchronously) for a free slot and claim it. Returns `None` when
+    /// the cancellation flag is set.
+    ///
+    /// The flag is cloned before the loop so the loop no longer dereferences
+    /// the ring after it is dropped.
+    pub(crate) fn wait_free_slot_sync(&self) -> Option<usize> {
+        let cancel = Arc::clone(&self.cancel_flag);
         loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
             if let Some(idx) = self.claim_free_slot() {
                 *lock(&self.free_slot_sync) = None;
-                return idx;
+                return Some(idx);
             }
             *lock(&self.free_slot_sync) = Some(std::thread::current());
             if let Some(idx) = self.claim_free_slot() {
                 *lock(&self.free_slot_sync) = None;
-                return idx;
+                return Some(idx);
             }
             std::thread::park();
         }
@@ -149,7 +157,9 @@ impl RingBuffer {
         &self,
         job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
     ) -> usize {
-        let idx = self.wait_free_slot_sync();
+        let idx = self
+            .wait_free_slot_sync()
+            .unwrap_or_else(|| unreachable!("cancel flag checked; test only"));
         self.dispatch(idx, job);
         idx
     }
@@ -160,7 +170,10 @@ impl RingBuffer {
         &self,
         job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
     ) -> Result<CompressedChunk, Error> {
-        let idx = self.submit(job);
+        let Some(idx) = self.wait_free_slot_sync() else {
+            return Err(Error::Cancelled);
+        };
+        self.dispatch(idx, job);
         let result = self.wait_ready_sync(idx);
         self.release_slot(idx);
         result
@@ -194,8 +207,12 @@ impl RingBuffer {
 
     /// Wait (synchronously) for slot `idx` to become READY and take its result.
     pub(crate) fn wait_ready_sync(&self, idx: usize) -> Result<CompressedChunk, Error> {
+        let cancel = Arc::clone(&self.cancel_flag);
         let slot = &self.slots[idx];
         loop {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             if let Some(r) = take_ready_result(slot) {
                 return r;
             }
@@ -220,13 +237,19 @@ impl RingBuffer {
     }
 
     #[cfg(feature = "async")]
-    pub(crate) fn poll_free_slot(&self, cx: &std::task::Context<'_>) -> std::task::Poll<usize> {
+    pub(crate) fn poll_free_slot(
+        &self,
+        cx: &std::task::Context<'_>,
+    ) -> std::task::Poll<Result<usize, Error>> {
+        if self.cancel_flag.is_cancelled() {
+            return std::task::Poll::Ready(Err(Error::Cancelled));
+        }
         if let Some(idx) = self.claim_free_slot() {
-            return std::task::Poll::Ready(idx);
+            return std::task::Poll::Ready(Ok(idx));
         }
         self.free_slot_waker.register(cx.waker());
         if let Some(idx) = self.claim_free_slot() {
-            return std::task::Poll::Ready(idx);
+            return std::task::Poll::Ready(Ok(idx));
         }
         std::task::Poll::Pending
     }
@@ -237,6 +260,9 @@ impl RingBuffer {
         idx: usize,
         cx: &std::task::Context<'_>,
     ) -> std::task::Poll<Result<CompressedChunk, Error>> {
+        if self.cancel_flag.is_cancelled() {
+            return std::task::Poll::Ready(Err(Error::Cancelled));
+        }
         let slot = &self.slots[idx];
         if let Some(r) = take_ready_result(slot) {
             return std::task::Poll::Ready(r);
@@ -252,6 +278,18 @@ impl RingBuffer {
 impl Drop for RingBuffer {
     fn drop(&mut self) {
         self.cancel_flag.store_cancelled();
+        self.free_slot_waker.wake();
+        let waiter = lock(&self.free_slot_sync).take();
+        if let Some(t) = waiter {
+            t.unpark();
+        }
+        for slot in &self.slots {
+            slot.ready_waker.wake();
+            let waiter = lock(&slot.sync_waiter).take();
+            if let Some(t) = waiter {
+                t.unpark();
+            }
+        }
     }
 }
 
@@ -276,7 +314,7 @@ mod tests {
     fn producer_acquires_free_slot_fast_path() {
         let ring = seq_ring();
         // Sequential executor completes inline, but slots start FREE.
-        let idx = ring.wait_free_slot_sync();
+        let idx = ring.wait_free_slot_sync().expect("free slot");
         assert!(idx < ring.capacity());
     }
 
@@ -296,7 +334,7 @@ mod tests {
         // Take all slots in IN_PROGRESS by claiming them without jobs.
         let mut claimed = Vec::new();
         for _ in 0..cap {
-            claimed.push(ring.wait_free_slot_sync());
+            claimed.push(ring.wait_free_slot_sync().expect("free slot"));
         }
         // Now the pool is exhausted; a spawned thread must park until release.
         let ring2 = RingBuffer::new(Arc::new(SequentialExecutor));
@@ -307,7 +345,7 @@ mod tests {
         std::thread::scope(|s| {
             s.spawn(|| {
                 // This blocks until we release a slot from the main thread.
-                let idx = ring.wait_free_slot_sync();
+                let idx = ring.wait_free_slot_sync().expect("free slot");
                 arrived_clone.lock().expect("lock").push(idx);
             });
             // Release one slot after a short delay.
@@ -315,6 +353,23 @@ mod tests {
             ring.release_slot(claimed[0]);
         });
         assert_eq!(arrived.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn wait_free_slot_sync_returns_none_when_cancelled() {
+        let flag = Arc::new(CancelFlag::new());
+        let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
+        flag.store_cancelled();
+        assert_eq!(ring.wait_free_slot_sync(), None);
+    }
+
+    #[test]
+    fn wait_ready_sync_returns_error_when_cancelled() {
+        let flag = Arc::new(CancelFlag::new());
+        let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
+        flag.store_cancelled();
+        let r = ring.wait_ready_sync(0);
+        assert!(matches!(r, Err(Error::Cancelled)));
     }
 
     #[test]

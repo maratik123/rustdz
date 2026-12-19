@@ -245,7 +245,9 @@ fn compress_mt_parallel(
         let job_last = i == n_jobs - 1;
         let job_first = i == 0;
         let cancel_arc = Arc::clone(cancel);
-        let handle = ring.wait_free_slot_sync();
+        let Some(handle) = ring.wait_free_slot_sync() else {
+            return Err(Error::Cancelled);
+        };
         ring.dispatch(handle, move || {
             encode_job_blocks(&JobBlocksInput {
                 data: &job_chunk,

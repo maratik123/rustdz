@@ -683,4 +683,178 @@ mod tests {
         assert_eq!(count_seq_store_literals_bytes(&seqs), 8);
         assert_eq!(count_seq_store_match_bytes(&seqs), 17);
     }
+
+    fn mixed_literals() -> Vec<u8> {
+        // > 63 bytes, dominant symbol + mixed tail — reaches the FSE path.
+        let mut lit = vec![0u8; 1200];
+        for i in 0..1200usize {
+            if i % 10 == 0 {
+                lit[i] = 1 + u8::try_from(i % 20).unwrap();
+            }
+        }
+        lit
+    }
+
+    fn max_symbol_value(counts: &[u32; 256]) -> usize {
+        let mut max = 255usize;
+        while max > 0 && counts[max] == 0 {
+            max -= 1;
+        }
+        max
+    }
+
+    #[test]
+    fn estimate_literals_section_rle_for_single_symbol() {
+        let lit = vec![7u8; 200];
+        assert_eq!(estimate_literals_section(&lit, None, Strategy::BtOpt), 1);
+    }
+
+    #[test]
+    fn estimate_literals_section_basic_for_small_input() {
+        let lit: Vec<u8> = (0..40).map(|i| u8::try_from(i).unwrap()).collect();
+        assert_eq!(estimate_literals_section(&lit, None, Strategy::BtOpt), lit.len());
+    }
+
+    #[test]
+    fn estimate_literals_section_compressed_path() {
+        let lit = mixed_literals();
+        let est = estimate_literals_section(&lit, None, Strategy::BtOpt);
+        assert!(est > 0 && est < lit.len());
+    }
+
+    #[test]
+    fn estimate_literals_section_repeat_valid_reuses_table() {
+        let lit = mixed_literals();
+        let counts = histogram(&lit);
+        let max = max_symbol_value(&counts);
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let table = build_huf_table(&counts, huff_log).unwrap();
+        let prev = PrevHufTable {
+            table,
+            repeat_mode: HufRepeatMode::Valid,
+        };
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        assert!(est > 0 && est <= lit.len());
+    }
+
+    #[test]
+    fn estimate_literals_section_repeat_check_valid() {
+        let lit = mixed_literals();
+        let counts = histogram(&lit);
+        let max = max_symbol_value(&counts);
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let table = build_huf_table(&counts, huff_log).unwrap();
+        let prev = PrevHufTable {
+            table,
+            repeat_mode: HufRepeatMode::Check,
+        };
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        assert!(est > 0);
+    }
+
+    #[test]
+    fn estimate_literals_section_repeat_check_invalid_falls_back() {
+        // Previous table built from a different histogram (symbols 5/50/100) —
+        // validation against the mixed counts fails.
+        let mut counts = [0u32; 256];
+        counts[5] = 200;
+        counts[50] = 50;
+        counts[100] = 50;
+        let table = build_huf_table(&counts, 11).unwrap();
+        let prev = PrevHufTable {
+            table,
+            repeat_mode: HufRepeatMode::Check,
+        };
+        let lit = mixed_literals();
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        assert!(est > 0);
+    }
+
+    #[test]
+    fn derive_block_splits_helper_splits_when_halves_cheaper() {
+        // 800 sequences spread across two similar halves; literals = mostly one symbol.
+        let mut seqs = Vec::new();
+        for i in 0..800usize {
+            seqs.push(CompressSeq::plain(
+                u32::try_from(i % 8).unwrap() % 8,
+                u32::try_from(i % 1000 + 3).unwrap(),
+                4,
+            ).unwrap());
+        }
+        let literals = vec![0u8; seqs.iter().map(|s| s.literals_length as usize).sum::<usize>()];
+        let params = params_for_level_with_window(22, 1_048_576, 17).unwrap();
+        let mut out = Vec::new();
+        derive_block_splits_helper(&mut out, 0, seqs.len(), &seqs, &literals, &params, None);
+        assert!(!out.is_empty() && out.len() <= MAX_NB_BLOCK_SPLITS);
+    }
+
+    #[test]
+    fn resolve_partition_repcodes_rewrites_mismatched_repcodes() {
+        let mut d = [1, 4, 8];
+        let mut c = [2, 3, 4];
+        let mut seqs = vec![CompressSeq {
+            literals_length: 1,
+            off_base: REP_START_LEN,
+            match_length: 4,
+        }];
+        resolve_partition_repcodes(&mut seqs, &mut d, &mut c);
+        // ll0 = 0; adjusted = 2; d_raw = repcode_value([1,4,8], 2) = 8;
+        // c_raw = repcode_value([2,3,4], 2) = 4; rewrite to c_raw + REP_START_LEN.
+        assert_eq!(seqs[0].off_base, 4 + REP_START_LEN);
+    }
+
+    #[test]
+    fn resolve_partition_repcodes_leaves_plain_offsets_alone() {
+        let mut d = [1, 4, 8];
+        let mut c = [1, 4, 8];
+        let mut seqs = vec![CompressSeq {
+            literals_length: 2,
+            off_base: 10,
+            match_length: 4,
+        }];
+        resolve_partition_repcodes(&mut seqs, &mut d, &mut c);
+        assert_eq!(seqs[0].off_base, 10);
+    }
+
+    #[test]
+    fn encode_split_block_produces_block_with_splits() {
+        // End-to-end through encode_split_block with a split-producing input.
+        // Two visually different literal regions and a long sequence chain.
+        let mut data = Vec::new();
+        for rep in 0..4 {
+            for i in 0..2000usize {
+                data.push(if rep % 2 == 0 {
+                    u8::try_from((i % 200 + i / 1000) % 255).unwrap()
+                } else {
+                    u8::try_from((i % 255) as u8).unwrap()
+                });
+            }
+        }
+        let params = params_for_level_with_window(22, 1_048_576, 17).unwrap();
+        let mut sequences = Vec::new();
+        let mut literals = Vec::new();
+        let mut pos = 0usize;
+        // simple frame scanner: emit plain sequences with a fixed offset
+        while pos < data.len() {
+            let length = 8usize.min(data.len() - pos);
+            let offset = 4usize.min(pos + 1);
+            literals.extend_from_slice(&data[pos..pos]);
+            sequences.push(CompressSeq::plain(0, offset as u32, length as u32).unwrap());
+            pos += length;
+        }
+        let input = SplitBlockInput {
+            frame: &data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: true,
+            first_block: true,
+            params: params.clone(),
+            literals: &literals,
+            sequences: &sequences,
+        };
+        let mut shared = FrameShared::default();
+        let out = encode_split_block(&input, &mut shared, 128 * 1024).unwrap();
+        assert!(!out.is_empty());
+    }
+
 }

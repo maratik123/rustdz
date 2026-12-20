@@ -6,6 +6,7 @@
 - `roadmap.md` — phased plan (Phase 1–7).
 - `7-tests-and-dod.md` — Phase 7: tests and DoD (inventory 7.1.1/7.1.2, datagen 7.2, ports 7.3–7.6, final audit 7.7).
 - `8-refactoring.md` — Phase 8: refactoring and cleanup (8.1 local code refactoring incl. correctness fixes; 8.2 large-file split; 8.3 zero-allocation/workspace architecture; 8.N reserved for later refactoring/optimizations).
+- `8.4-cpu-hotpath-optimization.md` — Phase 8.4: CPU hot-path optimization (histogram unification, huffman decoding, match finders, entropy coding; 8.4.1–8.4.5).
 - `8.3-zero-allocation.md` — Phase 8.3: zero-allocation / workspace architecture (8.3.1 workspace frames, 8.3.2 stack optimizations < 16 KiB, 8.3.3 EntropyScratch/SequenceScratch, 8.3.4 MatchFinderScratch/BlockScratch, 8.3.5 decompress on DecompressWorkspace, 8.3.6 MT pooling, 8.3.7 streaming/async_io 16 KiB futures, 8.3.8 public zero-allocation API + Criterion benchmarks).
 - `8.2-split-large-files.md` — Phase 8.2: split the largest .rs files (tests extraction + logical submodule split).
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
@@ -24,7 +25,7 @@
 - Phase 5 (Feature parity with zstd-rs): done — 5.4 parity audit, 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility). See `docs/5-parity.md`.
 - Phase 6 (Async, concurrency and cancellation): done (6.1–6.8; 6.8 ZSTDMT single-frame MT-пайплайн — byte-exact -T1 fixtures, multithread(n) routing, golden matrix green).
 - Phase 7 (Tests and DoD): done — all zstd-rs tests and all Zstandard tests pass in rustdz (see `docs/7-tests-and-dod.md` and `docs/roadmap.md`). Note: the full Miri verification was not run per owner decision; slow tests are marked `#[cfg_attr(miri, ignore = ...)]`.
-- Phase 8 (Refactoring): 8.1 done (local code refactoring, see `docs/8-refactoring.md`); 8.2 — large-file split done (see `docs/8.2-split-large-files.md`); 8.3 — zero-allocation/workspace architecture (see `docs/8.3-zero-allocation.md`) — done (8.3.1–8.3.8).
+- Phase 8 (Refactoring): 8.1 done (local code refactoring, see `docs/8-refactoring.md`); 8.2 — large-file split done (see `docs/8.2-split-large-files.md`); 8.3 — zero-allocation/workspace architecture (see `docs/8.3-zero-allocation.md`) — done (8.3.1–8.3.8); 8.4 — CPU hot-path optimization (see `docs/8.4-cpu-hotpath-optimization.md`) — pending (8.4.1–8.4.5).
 
 ## Workflow
 

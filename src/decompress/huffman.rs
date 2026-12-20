@@ -20,6 +20,7 @@ pub trait BitReader {
 pub struct HuffmanDecoder {
     table: Vec<Option<(u8, u8)>>,
     max_bits: u8,
+    mask: usize,
 }
 
 impl HuffmanDecoder {
@@ -71,6 +72,7 @@ impl HuffmanDecoder {
         let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
         order.sort_by_key(|&i| weights[i]);
         let mut table = vec![None; 1 << max_bits];
+        let mask = (1usize << max_bits) - 1;
         let mut u_start = 0usize;
         for &i in &order {
             let w = weights[i];
@@ -82,7 +84,11 @@ impl HuffmanDecoder {
             }
             u_start += length;
         }
-        Ok(Self { table, max_bits })
+        Ok(Self {
+            table,
+            max_bits,
+            mask,
+        })
     }
 
     /// Decodes a single symbol.
@@ -93,7 +99,9 @@ impl HuffmanDecoder {
         let bits = reader
             .peek_bits(self.max_bits)
             .ok_or(Error::UnexpectedEof)?;
-        let (symbol, nb_bits) = self.table[bits as usize].ok_or(Error::InvalidHuffmanCode)?;
+        let table = self.table.as_slice();
+        let (symbol, nb_bits) =
+            table[(bits as usize) & self.mask].ok_or(Error::InvalidHuffmanCode)?;
         reader.skip_bits(nb_bits).ok_or(Error::UnexpectedEof)?;
         Ok(symbol)
     }
@@ -363,9 +371,25 @@ fn decode_segment(
     seg_len: usize,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    for _ in 0..seg_len {
-        let _ = reader.is_unfinished();
-        out.push(decoder.decode(reader)?);
+    let start = out.len();
+    out.resize(start + seg_len, 0);
+    let dst = &mut out[start..start + seg_len];
+    let max_bits = u32::from(decoder.max_bits);
+    let (chunks, remainder) = dst.as_chunks_mut::<4>();
+    for chunk in chunks {
+        if reader.bits_consumed + max_bits * 4 > 64 {
+            let _ = reader.is_unfinished();
+        }
+        chunk[0] = decoder.decode(reader)?;
+        chunk[1] = decoder.decode(reader)?;
+        chunk[2] = decoder.decode(reader)?;
+        chunk[3] = decoder.decode(reader)?;
+    }
+    for byte in remainder {
+        if reader.bits_consumed + max_bits > 64 {
+            let _ = reader.is_unfinished();
+        }
+        *byte = decoder.decode(reader)?;
     }
     let _ = reader.is_unfinished();
     if !reader.is_end_of_stream() {

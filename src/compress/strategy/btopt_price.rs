@@ -23,6 +23,7 @@
 use crate::common::{REP_START, RepStartType, highbit32};
 use crate::decompress::sequences::{LL_BITS, ML_BITS};
 
+use crate::compress::histogram::histogram;
 use crate::compress::sequences::{llcode, mlcode};
 
 /// Mirrors `ZSTD_OPT_NUM` (1 << 12).
@@ -157,12 +158,7 @@ const BASE_OFC_FREQS: [u32; MAX_OFF + 1] = {
 /// Mirrors `HIST_count_simple` (noDict): zeroes the histogram and counts
 /// literals.
 fn count_literals(lit_freq: &mut [u32; MAX_LIT + 1], src: &[u8]) {
-    for v in lit_freq.iter_mut() {
-        *v = 0;
-    }
-    for &b in src {
-        lit_freq[b as usize] += 1;
-    }
+    *lit_freq = histogram(src);
 }
 
 impl OptPriceState {

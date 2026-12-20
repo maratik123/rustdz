@@ -702,14 +702,8 @@ fn suspect_uncompressible_raw(
     if !suspect || src_size < 40960 {
         return None;
     }
-    let mut first = [0u32; 256];
-    let mut last = [0u32; 256];
-    for &b in &literals[..4096] {
-        first[usize::from(b)] += 1;
-    }
-    for &b in &literals[src_size - 4096..] {
-        last[usize::from(b)] += 1;
-    }
+    let first = histogram(&literals[..4096]);
+    let last = histogram(&literals[src_size - 4096..]);
     let largest_begin = num_sym(&first);
     let largest_end = num_sym(&last);
     if largest_begin + largest_end <= ((2 * 4096) >> 7) + 4 {

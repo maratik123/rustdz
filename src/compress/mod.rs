@@ -8,7 +8,7 @@ mod block;
 mod frame;
 pub(crate) mod fse;
 pub(crate) mod hash_table;
-mod histogram;
+pub(crate) mod histogram;
 pub(crate) mod huffman;
 pub(crate) mod ldm;
 pub(crate) mod match_common;

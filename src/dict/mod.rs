@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::io;
 
+use crate::compress::histogram::histogram;
 use crate::error::Error;
 
 const ZSTD_MAGIC_DICTIONARY: u32 = 0xEC30_A437;
@@ -822,8 +823,9 @@ impl TrainingStats {
                 let ll = u32::try_from(pos - lit_start).unwrap_or(u32::MAX);
                 let off_base = m.offset + REP_NUM;
                 sequences.push((ll, off_base, m.length));
-                for &b in &data[lit_start..pos] {
-                    self.count_lit[b as usize] += 1;
+                let h = histogram(&data[lit_start..pos]);
+                for (c, &ch) in self.count_lit.iter_mut().zip(h.iter()) {
+                    *c += ch;
                 }
                 pos += m.length as usize;
                 lit_start = pos;
@@ -834,8 +836,9 @@ impl TrainingStats {
 
         // trailing literal run
         if lit_start < data.len() {
-            for &b in &data[lit_start..] {
-                self.count_lit[b as usize] += 1;
+            let h = histogram(&data[lit_start..]);
+            for (c, &ch) in self.count_lit.iter_mut().zip(h.iter()) {
+                *c += ch;
             }
         }
 

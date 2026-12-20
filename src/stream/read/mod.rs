@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read};
 
-use crate::cancel::CancelFlag;
+use crate::cancel::NeverCancelled;
 use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
@@ -243,7 +243,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
                 self.dictionary.as_ref(),
                 self.window_log_max,
                 self.magicbytes,
-                CancelFlag::NEVER,
+                NeverCancelled,
             )
             .map_err(io::Error::from)?;
             self.output = Some(out);
@@ -486,7 +486,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     self.target_cblock_size,
                     self.strategy,
                 ),
-                CancelFlag::NEVER,
+                NeverCancelled,
             )?;
             self.pending_offset = 0;
             self.encoded = true;

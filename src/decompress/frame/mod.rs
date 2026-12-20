@@ -1,6 +1,6 @@
 //! Shared frame-walk helpers used by bulk and stream decompression.
 
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::compressed::{
     CompressedBlock, LiteralBlockKind, decode_compressed_literals, decode_raw_literals,
@@ -324,7 +324,7 @@ pub(crate) fn decompress_frame_with_dict(
     dict: Option<&DictState<'_>>,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck + Copy,
 ) -> Result<usize, Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -388,7 +388,7 @@ pub(crate) fn decompress_frame_with_dict(
 }
 
 pub(crate) fn decompress_all(data: &[u8], single_frame: bool) -> Result<Vec<u8>, Error> {
-    decompress_all_with_dict(data, single_frame, None, None, None, CancelFlag::NEVER)
+    decompress_all_with_dict(data, single_frame, None, None, None, NeverCancelled)
 }
 
 /// Same as [`decompress_all`], but passes the dictionary prefix to each frame
@@ -399,7 +399,7 @@ pub(crate) fn decompress_all_with_dict(
     dict: Option<&DictState<'_>>,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);

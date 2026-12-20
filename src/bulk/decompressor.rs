@@ -1,6 +1,6 @@
 //! Bulk decompressor.
 
-use crate::cancel::CancelFlag;
+use crate::cancel::NeverCancelled;
 use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
 use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
@@ -94,7 +94,7 @@ impl<'a> Decompressor<'a> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )?;
         destination.write_bytes(0, &out)?;
         Ok(out.len())
@@ -128,7 +128,7 @@ impl<'a> Decompressor<'a> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )?;
         if out.len() > capacity {
             return Err(Error::DestinationTooSmall);

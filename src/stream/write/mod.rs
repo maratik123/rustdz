@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
+#[cfg(feature = "parallel")]
 use crate::cancel::CancelFlag;
+use crate::cancel::NeverCancelled;
 #[cfg(not(feature = "parallel"))]
 use crate::compress::encode_frame_with_settings;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
@@ -820,7 +822,7 @@ impl<W: Write> Encoder<'_, W> {
                 self.window_log.cast_signed(),
                 self.level,
                 n_workers,
-                CancelFlag::NEVER,
+                NeverCancelled,
             )
         } else {
             encode_frame_with_settings(
@@ -837,7 +839,7 @@ impl<W: Write> Encoder<'_, W> {
                     self.target_cblock_size,
                     self.strategy,
                 ),
-                CancelFlag::NEVER,
+                NeverCancelled,
             )
         }
     }
@@ -1116,7 +1118,7 @@ impl<W: Write> Write for Decoder<'_, W> {
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .map_err(io::Error::from)?;
         if let Some(pledged) = self.pledged_src_size

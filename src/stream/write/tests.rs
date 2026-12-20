@@ -877,7 +877,7 @@ fn decoder_with_dictionary_round_trip() {
             strategy: None,
             dict_id: None,
         },
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     let mut out = Vec::new();
@@ -1204,7 +1204,7 @@ fn flush_parallel_cancelled_dispatch_restores_buffered_chunk() {
     let mut z = Encoder::with_executor(Vec::new(), Arc::new(SequentialExecutor));
     z.write_all(b"hello").unwrap();
     let state = z.parallel.as_mut().expect("parallel state");
-    state.cancel.store_cancelled();
+    state.cancel.cancel();
     let err = z.flush().unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     let state = z.parallel.as_ref().expect("parallel state");

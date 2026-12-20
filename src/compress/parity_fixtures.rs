@@ -10,7 +10,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 
 use super::frame::encode_frame_with_window;
-use crate::cancel::CancelFlag;
+use crate::cancel::NeverCancelled;
 
 pub(crate) fn fill_deterministic(n: usize) -> Vec<u8> {
     fill_deterministic_with(&mut SplitMix64::seed_from_u64(0x5EED), n)
@@ -196,7 +196,7 @@ mod tests {
                 false,
                 f.level,
                 f.window_log,
-                CancelFlag::NEVER,
+                NeverCancelled,
             );
             let golden = std::fs::read(fixture_path().join(f.name)).unwrap();
             match ours {
@@ -259,7 +259,7 @@ mod l1_saved_offset_fixture {
         // window_log 13 — see tests/data/README.md ("L1 saved-offset fixture").
         let data = fill_deterministic(300 * 1024);
         let golden = std::fs::read(fixture_path().join("multi-block-l3-w13.zst")).unwrap();
-        let ours = encode_frame_with_window(&data, false, 3, 13, CancelFlag::NEVER)
+        let ours = encode_frame_with_window(&data, false, 3, 13, NeverCancelled)
             .expect("rustdz encode failed");
         assert_eq!(
             ours.len(),

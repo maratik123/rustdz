@@ -1,4 +1,5 @@
 use super::*;
+use crate::cancel::CancelFlag;
 use crate::test_util::{
     block_header, direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings,
     raw_frame_no_fcs, synthetic_slack_frame,
@@ -17,7 +18,7 @@ fn compressed_block_with_trailing_slack_is_rejected() {
             None,
             None,
             None,
-            CancelFlag::NEVER
+            NeverCancelled
         ),
         Err(Error::InvalidBlock)
     );
@@ -68,7 +69,7 @@ fn declared_content_size_above_literals_sum_errors() {
     data.extend_from_slice(b"12345");
     let mut out = Vec::new();
     assert_matches!(
-        decompress_frame_with_dict(&data, &mut out, None, None, None, None, CancelFlag::NEVER),
+        decompress_frame_with_dict(&data, &mut out, None, None, None, None, NeverCancelled),
         Err(Error::InvalidHeader)
     );
     assert_eq!(out, Vec::<u8>::new());
@@ -79,9 +80,8 @@ fn treeless_block_in_second_block_decompresses() {
     let weights = [1u8, 1u8, 2u8];
     let data = treeless_frame(&weights, &[0, 1, 0, 1], &[0, 1, 0, 1, 0, 1]);
     let mut out = Vec::new();
-    let len =
-        decompress_frame_with_dict(&data, &mut out, None, None, None, None, CancelFlag::NEVER)
-            .unwrap();
+    let len = decompress_frame_with_dict(&data, &mut out, None, None, None, None, NeverCancelled)
+        .unwrap();
     assert_eq!(out, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
     assert_eq!(len, data.len());
 }
@@ -96,7 +96,7 @@ fn treeless_block_without_previous_compressed_block_errors() {
     data.extend_from_slice(&body);
     let mut out = Vec::new();
     assert_matches!(
-        decompress_frame_with_dict(&data, &mut out, None, None, None, None, CancelFlag::NEVER),
+        decompress_frame_with_dict(&data, &mut out, None, None, None, None, NeverCancelled),
         Err(Error::InvalidBlock)
     );
 }
@@ -117,7 +117,7 @@ fn frame_with_dict_id_matches_and_mismatches() {
         3,
         0,
         &prepared_dict_settings(&dict, data),
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     let r = &frame[4..];
@@ -132,7 +132,7 @@ fn frame_with_dict_id_matches_and_mismatches() {
         None,
         None,
         None,
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     assert_eq!(out, data);
@@ -146,7 +146,7 @@ fn frame_with_dict_id_matches_and_mismatches() {
             None,
             None,
             None,
-            CancelFlag::NEVER
+            NeverCancelled
         ),
         Err(Error::InvalidHeader)
     );
@@ -162,7 +162,7 @@ fn raw_dict_frame_has_no_dict_id_check() {
         3,
         0,
         &raw_dict_settings(b"raw", data),
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     let r = &frame[4..];
@@ -177,7 +177,7 @@ fn raw_dict_frame_has_no_dict_id_check() {
         None,
         None,
         None,
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     assert_eq!(out, data);
@@ -190,8 +190,7 @@ fn raw_dict_roundtrip_through_decompress_all() {
     let dict = b"some dictionary context that appears in the data too";
     let data = b"some dictionary context that appears in the data too";
     let settings = raw_dict_settings(dict, data);
-    let frame =
-        encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+    let frame = encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
     let r = &frame[4..];
     let (header, _) = parse_header(r).unwrap();
     assert!(header.dict_id.is_none());
@@ -202,7 +201,7 @@ fn raw_dict_roundtrip_through_decompress_all() {
         Some(&DictState::Raw(Cow::Borrowed(dict))),
         None,
         None,
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     assert_eq!(out, data);
@@ -219,8 +218,7 @@ fn prepared_dict_roundtrip_through_decompress_all() {
     let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
     let data = b"some full-dictionary content shared by the data";
     let settings = prepared_dict_settings(&dict, data);
-    let frame =
-        encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+    let frame = encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
     let r = &frame[4..];
     let (header, _) = parse_header(r).unwrap();
     assert_eq!(header.dict_id, Some(0xCAFE_BABE));
@@ -231,7 +229,7 @@ fn prepared_dict_roundtrip_through_decompress_all() {
         Some(&DictState::Prepared(&dict)),
         None,
         None,
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     assert_eq!(out, data);
@@ -251,15 +249,14 @@ fn prepared_dict_with_wrong_dict_id_errors() {
     let wrong = EncoderDictionary::try_copy(&wrong_bytes, 3).unwrap();
     let data = b"some full-dictionary content shared by the data";
     let settings = prepared_dict_settings(&dict, data);
-    let frame =
-        encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+    let frame = encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
     let out = decompress_all_with_dict(
         &frame,
         false,
         Some(&DictState::Prepared(&wrong)),
         None,
         None,
-        CancelFlag::NEVER,
+        NeverCancelled,
     );
     assert_matches!(out, Err(Error::InvalidHeader));
 }
@@ -274,7 +271,7 @@ fn compressed_block_without_slack_decodes() {
         None,
         None,
         None,
-        CancelFlag::NEVER,
+        NeverCancelled,
     )
     .unwrap();
     assert_eq!(out, [0xAA, 0xBB, 0xCC, 0xDD]);
@@ -333,7 +330,7 @@ fn cancelled_flag_aborts_multi_block_decode() {
     }
     let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
     let flag = CancelFlag::default();
-    flag.store_cancelled();
+    flag.cancel();
     let mut out = Vec::new();
     let result = decompress_frame_with_dict(&frame, &mut out, None, None, None, None, &flag);
     assert_matches!(result, Err(Error::Cancelled));
@@ -347,9 +344,8 @@ fn never_flag_decodes_multi_block_frame_normally() {
     }
     let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
     let mut out = Vec::new();
-    let len =
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
-            .unwrap();
+    let len = decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
+        .unwrap();
     assert!(len > 0);
     assert_eq!(out, data);
 }
@@ -358,7 +354,7 @@ fn never_flag_decodes_multi_block_frame_normally() {
 #[test]
 fn treeless_size_format_2_frame_decodes() {
     let mut out = Vec::new();
-    decompress_frame_with_dict(GOLDEN, &mut out, None, None, None, None, CancelFlag::NEVER)
+    decompress_frame_with_dict(GOLDEN, &mut out, None, None, None, None, NeverCancelled)
         .expect("frame with treeless size_format=2 block must decode");
 }
 #[test]
@@ -466,7 +462,7 @@ mod magicless_tests {
             dict_id: None,
         };
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
         assert!(!frame.starts_with(&crate::format::magic::MAGIC));
         frame
     }
@@ -476,7 +472,7 @@ mod magicless_tests {
         let data = b"hello world";
         let frame = magicless_frame(data);
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -495,13 +491,13 @@ mod magicless_tests {
         // Descriptor with reserved bit set — neither magic nor a valid magicless header.
         let data = [0x08, 0x00, 0x00];
         assert!(
-            decompress_frame_with_dict(&data, &mut out, None, None, None, None, CancelFlag::NEVER)
+            decompress_frame_with_dict(&data, &mut out, None, None, None, None, NeverCancelled)
                 .is_err()
         );
         // Too short to parse as a magicless header.
         let data = [0x00];
         assert!(
-            decompress_frame_with_dict(&data, &mut out, None, None, None, None, CancelFlag::NEVER)
+            decompress_frame_with_dict(&data, &mut out, None, None, None, None, NeverCancelled)
                 .is_err()
         );
     }

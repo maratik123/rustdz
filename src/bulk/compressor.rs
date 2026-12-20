@@ -5,7 +5,7 @@ use std::fmt;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
-use crate::cancel::CancelFlag;
+use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
@@ -220,7 +220,7 @@ impl<'a> Compressor<'a> {
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_self(data.len() as u64),
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
     }
 
@@ -237,7 +237,7 @@ impl<'a> Compressor<'a> {
             window_log,
             self.level,
             n_workers,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )?;
         Ok(frame)
     }
@@ -268,7 +268,7 @@ impl<'a> Compressor<'a> {
             self.window_log.unwrap_or(0),
             &self.settings_for_self(source.len() as u64),
             destination,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
     }
 
@@ -298,7 +298,7 @@ impl<'a> Compressor<'a> {
             self.window_log.unwrap_or(0),
             &self.settings_for_prefix(source_len, prefix),
             destination,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
     }
 
@@ -319,7 +319,7 @@ impl<'a> Compressor<'a> {
             self.level,
             self.window_log.unwrap_or(0),
             &self.settings_for_prefix(data_len, prefix),
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
     }
 
@@ -681,7 +681,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -697,7 +697,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -755,7 +755,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -775,7 +775,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -796,7 +796,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -829,7 +829,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -854,7 +854,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -889,7 +889,7 @@ mod tests {
                 None,
                 None,
                 None,
-                CancelFlag::NEVER,
+                NeverCancelled,
             )
             .unwrap();
             assert_eq!(out, data);
@@ -920,7 +920,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -940,7 +940,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);

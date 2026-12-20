@@ -288,7 +288,7 @@ impl RingBuffer {
 
 impl Drop for RingBuffer {
     fn drop(&mut self) {
-        self.cancel_flag.store_cancelled();
+        self.cancel_flag.cancel();
         self.free_slot_waker.wake();
         let waiter = lock(&self.free_slot_sync).take();
         if let Some(t) = waiter {
@@ -370,7 +370,7 @@ mod tests {
     fn wait_free_slot_sync_returns_none_when_cancelled() {
         let flag = Arc::new(CancelFlag::default());
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
-        flag.store_cancelled();
+        flag.cancel();
         assert_eq!(ring.wait_free_slot_sync(), None);
     }
 
@@ -378,7 +378,7 @@ mod tests {
     fn wait_ready_sync_returns_error_when_cancelled() {
         let flag = Arc::new(CancelFlag::default());
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
-        flag.store_cancelled();
+        flag.cancel();
         let r = ring.wait_ready_sync(0);
         assert!(matches!(r, Err(Error::Cancelled)));
     }
@@ -395,7 +395,7 @@ mod tests {
     fn dispatch_cancels_job_and_reports_error() {
         let flag = Arc::new(CancelFlag::default());
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
-        flag.store_cancelled();
+        flag.cancel();
         let result = ring.submit_and_wait(|| Ok(vec![0u8]));
         assert!(matches!(result, Err(Error::Cancelled)));
     }

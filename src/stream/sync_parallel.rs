@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn dispatch_and_drain_cancelled_returns_none_and_leaves_slots() {
         let cancel = Arc::new(CancelFlag::default());
-        cancel.store_cancelled();
+        cancel.cancel();
         let queue = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&cancel));
         let input = DispatchInput {
             chunk: b"data",

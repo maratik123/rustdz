@@ -8,7 +8,7 @@
 //! encoded in a loop that tracks savings, and a checksum is written at the end
 //! of the frame when enabled.
 
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
@@ -39,7 +39,7 @@ use super::split_plan::optimal_block_size;
 /// Returns an error if the level is outside the accepted range, or if block
 /// building or header/checksum writing fails.
 pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<u8>, Error> {
-    encode_frame_with_window(data, with_checksum, level, 0, CancelFlag::NEVER)
+    encode_frame_with_window(data, with_checksum, level, 0, NeverCancelled)
 }
 
 /// Additional frame-level options beyond level/checksum/window.
@@ -120,7 +120,7 @@ pub(crate) fn encode_frame_with_window(
     with_checksum: bool,
     level: i32,
     window_log: u32,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
     encode_frame_with_settings(
         data,
@@ -149,7 +149,7 @@ fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
     Ok(tmp.len())
 }
 
-struct BlockWork<'a> {
+struct BlockWork<'a, C: CancelCheck> {
     data: &'a [u8],
     window: &'a [u8],
     prefix_len: usize,
@@ -161,10 +161,10 @@ struct BlockWork<'a> {
     fh_size: usize,
     params: super::params::CParams,
     shared: &'a mut FrameShared,
-    cancel: &'a CancelFlag,
+    cancel: C,
 }
 
-fn encode_blocks(work: &mut BlockWork<'_>) -> Result<Vec<Vec<u8>>, Error> {
+fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<Vec<Vec<u8>>, Error> {
     let data = work.data;
     let window = work.window;
     let prefix_len = work.prefix_len;
@@ -176,7 +176,7 @@ fn encode_blocks(work: &mut BlockWork<'_>) -> Result<Vec<Vec<u8>>, Error> {
     let fh_size = work.fh_size;
     let params = work.params;
     let shared = &mut *work.shared;
-    let cancel = work.cancel;
+    let cancel = &work.cancel;
     let total = data.len();
     let sub_size = sub_chunk_size.unwrap_or(usize::MAX);
     let mut blocks = Vec::new();
@@ -237,13 +237,13 @@ fn encode_blocks(work: &mut BlockWork<'_>) -> Result<Vec<Vec<u8>>, Error> {
 /// Inputs for the core frame-encoding worker: the data, the encoder's
 /// frame settings, and the job-framing knobs (sub-chunk size, and whether
 /// this is the job's first/last chunk, which governs header/checksum emission).
-struct FrameCoreInput<'a> {
+struct FrameCoreInput<'a, C: CancelCheck> {
     data: &'a [u8],
     with_checksum: bool,
     level: i32,
     window_log: u32,
     settings: &'a FrameSettings<'a>,
-    cancel: &'a CancelFlag,
+    cancel: C,
     sub_chunk_size: Option<usize>,
     job_last: bool,
     job_first: bool,
@@ -263,7 +263,7 @@ struct ResolvedFrame {
 }
 
 /// Determination stage: derives params, header and fhSize from the input.
-fn resolve_header(input: &FrameCoreInput<'_>) -> Result<ResolvedFrame, Error> {
+fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<ResolvedFrame, Error> {
     let data = input.data;
     let settings = input.settings;
     let mut params = params_for_level_with_window(input.level, data.len(), input.window_log)?;
@@ -341,27 +341,38 @@ fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize) -> FrameShared 
 
 /// Execution stage: dispatches the block loop and appends the trailing empty
 /// raw block for empty frames.
-fn run(input: &FrameCoreInput<'_>, resolved: &ResolvedFrame) -> Result<Vec<Vec<u8>>, Error> {
-    let data = input.data;
+fn run<C: CancelCheck>(
+    input: FrameCoreInput<'_, C>,
+    resolved: &ResolvedFrame,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let FrameCoreInput {
+        data,
+        settings,
+        sub_chunk_size,
+        job_last,
+        job_first,
+        cancel,
+        ..
+    } = input;
     let window: &[u8] = if resolved.full.is_empty() {
         data
     } else {
         &resolved.full
     };
-    let mut shared = build_shared(input.settings, resolved.prefix_len);
+    let mut shared = build_shared(settings, resolved.prefix_len);
     let mut work = BlockWork {
         data,
         window,
         prefix_len: resolved.prefix_len,
         block_size_max: resolved.block_size_max,
         target: resolved.target,
-        sub_chunk_size: input.sub_chunk_size,
-        job_last: input.job_last,
-        job_first: input.job_first,
+        sub_chunk_size,
+        job_last,
+        job_first,
         fh_size: resolved.fh_size,
         params: resolved.params,
         shared: &mut shared,
-        cancel: input.cancel,
+        cancel,
     };
     let mut blocks = encode_blocks(&mut work)?;
     // C reference: an empty frame emits a single last empty raw block
@@ -373,11 +384,13 @@ fn run(input: &FrameCoreInput<'_>, resolved: &ResolvedFrame) -> Result<Vec<Vec<u
 }
 
 /// Core frame encoding: computes the header, blocks, and content to write.
-fn encode_frame_core(input: &FrameCoreInput<'_>) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
+fn encode_frame_core<C: CancelCheck>(
+    input: FrameCoreInput<'_, C>,
+) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
     if input.cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let resolved = resolve_header(input)?;
+    let resolved = resolve_header(&input)?;
     let blocks = run(input, &resolved)?;
     Ok((resolved.header, blocks))
 }
@@ -419,9 +432,9 @@ pub(crate) fn encode_frame_with_settings(
     level: i32,
     window_log: u32,
     settings: &FrameSettings<'_>,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
-    let (header, blocks) = encode_frame_core(&FrameCoreInput {
+    let (header, blocks) = encode_frame_core(FrameCoreInput {
         data,
         with_checksum,
         level,
@@ -458,7 +471,7 @@ pub(crate) fn encode_frame_with_settings(
 /// Inputs for a single MT job's block-encoding worker: the chunk and its
 /// raw overlap prefix, the encoder settings, and the sub-chunk/job framing
 /// knobs.
-pub(crate) struct JobBlocksInput<'a> {
+pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub data: &'a [u8],
     pub prefix: &'a [u8],
     pub level: i32,
@@ -466,10 +479,12 @@ pub(crate) struct JobBlocksInput<'a> {
     pub sub_chunk_size: Option<usize>,
     pub job_last: bool,
     pub job_first: bool,
-    pub cancel: &'a CancelFlag,
+    pub cancel: C,
 }
 
-pub(crate) fn encode_job_blocks(input: &JobBlocksInput<'_>) -> Result<Vec<u8>, Error> {
+pub(crate) fn encode_job_blocks<C: CancelCheck>(
+    input: JobBlocksInput<'_, C>,
+) -> Result<Vec<u8>, Error> {
     let JobBlocksInput {
         data,
         prefix,
@@ -479,7 +494,7 @@ pub(crate) fn encode_job_blocks(input: &JobBlocksInput<'_>) -> Result<Vec<u8>, E
         job_last,
         job_first,
         cancel,
-    } = *input;
+    } = input;
     let settings = FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
         magicbytes: None,
@@ -491,7 +506,7 @@ pub(crate) fn encode_job_blocks(input: &JobBlocksInput<'_>) -> Result<Vec<u8>, E
         dict_id: None,
         strategy: None,
     };
-    let (_header, blocks) = encode_frame_core(&FrameCoreInput {
+    let (_header, blocks) = encode_frame_core(FrameCoreInput {
         data,
         with_checksum: false,
         level,
@@ -520,9 +535,9 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     window_log: u32,
     settings: &FrameSettings<'_>,
     destination: &mut C,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck,
 ) -> Result<usize, Error> {
-    let (header, blocks) = encode_frame_core(&FrameCoreInput {
+    let (header, blocks) = encode_frame_core(FrameCoreInput {
         data,
         with_checksum,
         level,
@@ -539,6 +554,7 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cancel::CancelFlag;
     use crate::decompress::frame::decompress_frame_with_dict;
     use crate::dict::EncoderDictionary;
     use crate::format::header::parse::parse_header;
@@ -560,7 +576,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
         assert!(
             !frame.starts_with(&MAGIC),
             "magicless frame must not start with the 4-byte magic"
@@ -577,8 +593,7 @@ mod tests {
             ..settings.clone()
         };
         let magic_frame =
-            encode_frame_with_settings(data, false, 3, 0, &magic_settings, CancelFlag::NEVER)
-                .unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &magic_settings, NeverCancelled).unwrap();
         assert_eq!(frame.len() + MAGIC.len(), magic_frame.len());
         assert!(magic_frame.starts_with(&MAGIC));
         // Round-trip is not supported here: the decompress core requires magic
@@ -589,7 +604,7 @@ mod tests {
     fn single_segment_empty_frame_roundtrip() {
         let frame = encode_frame(&[], false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, []);
     }
@@ -599,7 +614,7 @@ mod tests {
         let data = b"hello world";
         let frame = encode_frame(data, true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -608,7 +623,7 @@ mod tests {
     fn single_segment_empty_frame_with_checksum() {
         let frame = encode_frame(&[], true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, []);
     }
@@ -635,7 +650,7 @@ mod tests {
         };
         let data = b"hello world";
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x1234_5678));
@@ -647,7 +662,7 @@ mod tests {
             None,
             None,
             None,
-            CancelFlag::NEVER,
+            NeverCancelled,
         )
         .unwrap();
         assert_eq!(out, data);
@@ -661,19 +676,19 @@ mod tests {
                 None,
                 None,
                 None,
-                CancelFlag::NEVER
+                NeverCancelled
             ),
             Err(Error::InvalidHeader)
         );
 
         let mut out3 = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out3, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out3, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out3, data);
 
         settings.dictionary = Some(DictState::Raw(Cow::Borrowed(b"raw")));
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
@@ -688,21 +703,15 @@ mod tests {
         let data = b"some dictionary context that appears in the data too";
         let settings = raw_dict_settings(dict, data);
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
         // The data is identical to the dictionary prefix, so the frame should be
         // much smaller than the raw block encoding (3-byte header + data).
-        let no_dict = encode_frame_with_settings(
-            data,
-            false,
-            3,
-            0,
-            &no_dict_settings(data),
-            CancelFlag::NEVER,
-        )
-        .unwrap();
+        let no_dict =
+            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data), NeverCancelled)
+                .unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -716,21 +725,15 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let settings = prepared_dict_settings(&dict, data);
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x7777_7777));
         // Compress-side only (4.2.8b decompress core pending): the frame parses
         // and is smaller than a no-dictionary frame (dict content matched).
-        let no_dict = encode_frame_with_settings(
-            data,
-            false,
-            3,
-            0,
-            &no_dict_settings(data),
-            CancelFlag::NEVER,
-        )
-        .unwrap();
+        let no_dict =
+            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data), NeverCancelled)
+                .unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -739,7 +742,7 @@ mod tests {
         let data = vec![0xAA; 300];
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -753,7 +756,7 @@ mod tests {
         let data = data.repeat(10);
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -767,7 +770,7 @@ mod tests {
         }
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -785,9 +788,9 @@ mod tests {
     fn cancelled_flag_aborts_frame_encoding() {
         let data = multi_block_data();
         let flag = CancelFlag::default();
-        flag.store_cancelled();
+        flag.cancel();
         let settings = no_dict_settings(&data);
-        let result = encode_frame_with_settings(&data, false, 3, 0, &settings, &flag);
+        let result = encode_frame_with_settings(&data, false, 3, 0, &settings, flag);
         assert_matches!(result, Err(Error::Cancelled));
     }
 
@@ -797,9 +800,9 @@ mod tests {
         let data = multi_block_data();
         let settings = no_dict_settings(&data);
         let frame =
-            encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -823,7 +826,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, mut rest) = parse_header(r).unwrap();
         assert!(header.single_segment);
@@ -843,7 +846,7 @@ mod tests {
         }
         assert!(blocks >= 90, "expected ~100 blocks, got {blocks}");
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -876,9 +879,9 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 0, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, CancelFlag::NEVER)
+        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
             .unwrap();
         assert_eq!(out, data);
     }
@@ -900,7 +903,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 10, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(&data, false, 3, 10, &settings, NeverCancelled).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, None);
@@ -921,7 +924,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 10, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(&data, false, 3, 10, &settings, NeverCancelled).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(parsed.single_segment);
         assert_eq!(parsed.content_size, Some(100));
@@ -942,7 +945,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 10, &settings, CancelFlag::NEVER).unwrap();
+            encode_frame_with_settings(&data, false, 3, 10, &settings, NeverCancelled).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, Some(3000));

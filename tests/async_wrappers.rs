@@ -274,7 +274,7 @@ fn cancel_flag_stops_encode() {
 
     // Cancel the flag before writing: the chunk encoding must fail with
     // `Cancelled` instead of producing output.
-    flag.store_cancelled();
+    flag.cancel();
     let result = run_future(async move {
         let data = data;
         let mut pinned = std::pin::pin!(enc);

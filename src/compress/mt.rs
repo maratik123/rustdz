@@ -23,6 +23,8 @@
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
+use crate::cancel::CancelCheck;
+#[cfg(feature = "parallel")]
 use crate::cancel::CancelFlag;
 use crate::error::Error;
 use crate::format::header::FrameHeader;
@@ -110,7 +112,7 @@ pub(crate) fn compress_mt_single_job(
     chunk: &[u8],
     window_log: i32,
     level: i32,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     // window_log <= 0 selects the C default.
     let window_log = window_log.max(0);
@@ -126,7 +128,7 @@ fn multi_job_compress(
     chunk: &[u8],
     window_log: i32,
     level: i32,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     let (header_bytes, jobs, overlap_size, window_log_eff) =
         build_mt_jobs(chunk, window_log, level)?;
@@ -187,7 +189,7 @@ fn run_mt_jobs(
     window_log: u32,
     level: i32,
     header_bytes: Vec<u8>,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     let n_jobs = jobs.len();
     let mut out = header_bytes;
@@ -201,7 +203,7 @@ fn run_mt_jobs(
         } else {
             &chunk[offset.saturating_sub(overlap_size)..offset]
         };
-        let blocks = encode_job_blocks(&JobBlocksInput {
+        let blocks = encode_job_blocks(JobBlocksInput {
             data: job_chunk,
             prefix,
             level,
@@ -250,7 +252,7 @@ fn compress_mt_parallel(
             return Err(Error::Cancelled);
         };
         ring.dispatch(handle, move || {
-            encode_job_blocks(&JobBlocksInput {
+            encode_job_blocks(JobBlocksInput {
                 data: &job_chunk,
                 prefix: &prefix,
                 level,
@@ -258,7 +260,7 @@ fn compress_mt_parallel(
                 sub_chunk_size: Some(SUB_CHUNK_SIZE),
                 job_last,
                 job_first,
-                cancel: &cancel_arc,
+                cancel: cancel_arc,
             })
         });
         handles.push(handle);
@@ -280,7 +282,7 @@ pub(crate) fn mt_encode(
     window_log: i32,
     level: i32,
     _nb_workers: u32,
-    cancel: &CancelFlag,
+    cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     compress_mt_single_job(chunk, window_log, level, cancel)
 }
@@ -317,6 +319,7 @@ pub(crate) fn mt_encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cancel::NeverCancelled;
     use crate::compress::parity_fixtures::{
         fill_deterministic, fill_deterministic_with, fill_text2,
     };
@@ -332,7 +335,7 @@ mod tests {
     #[test]
     fn empty_frame_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&[], 17, 3, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&[], 17, 3, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -343,7 +346,7 @@ mod tests {
         // in a fresh 0x5EED PRNG.
         let data = fill_deterministic(100 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 17, 3, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&data, 17, 3, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -357,7 +360,7 @@ mod tests {
         let _small = fill_deterministic_with(&mut rng, 100 * 1024);
         let data = fill_deterministic_with(&mut rng, 512 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-single-job-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 17, 3, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&data, 17, 3, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -371,7 +374,7 @@ mod tests {
         let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 17, 3, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&data, 17, 3, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -384,7 +387,7 @@ mod tests {
         let _l3 = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l1-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 17, 1, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&data, 17, 1, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -398,7 +401,7 @@ mod tests {
         let _l1 = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l19-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 17, 19, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&data, 17, 19, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -408,7 +411,7 @@ mod tests {
         // Text fixture: 2 MiB, generated via fill_text2 (no PRNG consumption).
         let data = fill_text2(2 * 1024 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-text-l3-2mb-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, 0, 3, CancelFlag::NEVER).unwrap();
+        let ours = compress_mt_single_job(&data, 0, 3, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
     }
 

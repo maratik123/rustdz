@@ -41,7 +41,7 @@ use crate::parallel::SequentialExecutor;
 #[cfg(feature = "parallel")]
 use crate::parallel::queue::RingBuffer;
 
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelFlag, NeverCancelled};
 use crate::compress::encode_frame_with_settings;
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::DictState;
@@ -236,7 +236,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
     ///
     /// The writer should stop accepting new data; pending jobs are cancelled.
     pub fn cancel(&self) {
-        self.cancel.store_cancelled();
+        self.cancel.cancel();
     }
 
     /// Sets the expected size of the input.
@@ -797,7 +797,7 @@ impl<R: AsyncRead> AsyncRead for AsyncDecoder<R> {
                 state.dictionary.as_ref(),
                 state.window_log_max,
                 state.magicbytes,
-                CancelFlag::NEVER,
+                NeverCancelled,
             )
             .map_err(io::Error::from);
             match out {

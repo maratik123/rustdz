@@ -58,6 +58,7 @@ const PINNED_CODES: [(usize, u8, u32); 40] = [
 
 use super::*;
 use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
+use crate::error::Error;
 use crate::test_util::hex_decode;
 use std::assert_matches;
 

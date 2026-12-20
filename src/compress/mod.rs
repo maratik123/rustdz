@@ -28,3 +28,5 @@ pub(crate) use block::DEFAULT_MAX_BLOCK_SIZE;
 pub(crate) use frame::FrameSettings;
 pub(crate) use frame::encode_frame_into_buf;
 pub(crate) use frame::encode_frame_with_settings;
+#[cfg(feature = "parallel")]
+pub(crate) use frame::{FrameCoreInput, encode_frame_into_out};

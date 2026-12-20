@@ -163,10 +163,11 @@ struct BlockWork<'a, C: CancelCheck> {
     params: super::params::CParams,
     shared: &'a mut FrameShared,
     workspace: &'a mut CompressWorkspace,
+    out: &'a mut Vec<u8>,
     cancel: C,
 }
 
-fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<Vec<Vec<u8>>, Error> {
+fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
     let data = work.data;
     let window = work.window;
     let prefix_len = work.prefix_len;
@@ -178,10 +179,11 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<Vec<Vec<
     let fh_size = work.fh_size;
     let params = work.params;
     let shared = &mut *work.shared;
+    let workspace = &mut *work.workspace;
+    let out = &mut *work.out;
     let cancel = &work.cancel;
     let total = data.len();
     let sub_size = sub_chunk_size.unwrap_or(usize::MAX);
-    let mut blocks = Vec::new();
     let mut base = 0usize;
     let mut first_block = true;
     let mut produced = 0isize;
@@ -217,13 +219,13 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<Vec<Vec<
                 first_block,
                 params,
                 shared,
-                work.workspace,
+                workspace,
                 block_size_max,
             )?;
             savings += block_size.cast_signed() - block.len().cast_signed();
             sub_block_bytes += block.len().cast_signed();
             first_block = false;
-            blocks.push(block);
+            out.extend_from_slice(&block);
             sub_start += block_size;
         }
         consumed += (sub_end - base).cast_signed();
@@ -234,22 +236,22 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<Vec<Vec<
         produced += sub_produced;
         base = sub_end;
     }
-    Ok(blocks)
+    Ok(())
 }
 
 /// Inputs for the core frame-encoding worker: the data, the encoder's
 /// frame settings, and the job-framing knobs (sub-chunk size, and whether
 /// this is the job's first/last chunk, which governs header/checksum emission).
-struct FrameCoreInput<'a, C: CancelCheck> {
-    data: &'a [u8],
-    with_checksum: bool,
-    level: i32,
-    window_log: u32,
-    settings: &'a FrameSettings<'a>,
-    cancel: C,
-    sub_chunk_size: Option<usize>,
-    job_last: bool,
-    job_first: bool,
+pub(crate) struct FrameCoreInput<'a, C: CancelCheck> {
+    pub data: &'a [u8],
+    pub with_checksum: bool,
+    pub level: i32,
+    pub window_log: u32,
+    pub settings: &'a FrameSettings<'a>,
+    pub cancel: C,
+    pub sub_chunk_size: Option<usize>,
+    pub job_last: bool,
+    pub job_first: bool,
 }
 
 /// Resolved frame staging: header bits, the window/prefix bookkeeping and
@@ -342,12 +344,14 @@ fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize) -> FrameShared 
     shared
 }
 
-/// Execution stage: dispatches the block loop and appends the trailing empty
-/// raw block for empty frames.
+/// Execution stage: dispatches the block loop into `out` and appends the
+/// trailing empty raw block for empty frames. `out` is cleared by the caller.
 fn run<C: CancelCheck>(
     input: FrameCoreInput<'_, C>,
     resolved: &ResolvedFrame,
-) -> Result<Vec<Vec<u8>>, Error> {
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     let FrameCoreInput {
         data,
         settings,
@@ -362,7 +366,6 @@ fn run<C: CancelCheck>(
     } else {
         &resolved.full
     };
-    let mut workspace = CompressWorkspace::new();
     let mut shared = build_shared(settings, resolved.prefix_len);
     let mut work = BlockWork {
         data,
@@ -376,34 +379,38 @@ fn run<C: CancelCheck>(
         fh_size: resolved.fh_size,
         params: resolved.params,
         shared: &mut shared,
-        workspace: &mut workspace,
+        workspace,
+        out: &mut *out,
         cancel,
     };
-    let mut blocks = encode_blocks(&mut work)?;
-    // C reference: an empty frame emits a single last empty raw block
-    // (ZSTD_writeEpilogue).
-    if blocks.is_empty() {
-        blocks.push(encode_raw_block(&[], true));
+    encode_blocks(&mut work)?;
+    if out.is_empty() {
+        // C reference: an empty frame emits a single last empty raw block
+        // (ZSTD_writeEpilogue).
+        out.extend_from_slice(&encode_raw_block(&[], true));
     }
-    Ok(blocks)
+    Ok(())
 }
 
-/// Core frame encoding: computes the header, blocks, and content to write.
+/// Core frame encoding: computes the header and writes blocks into `out`
+/// (cleared by the caller). Returns the header.
 fn encode_frame_core<C: CancelCheck>(
     input: FrameCoreInput<'_, C>,
-) -> Result<(FrameHeader, Vec<Vec<u8>>), Error> {
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+) -> Result<FrameHeader, Error> {
     if input.cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
     let resolved = resolve_header(&input)?;
-    let blocks = run(input, &resolved)?;
-    Ok((resolved.header, blocks))
+    run(input, &resolved, workspace, out)?;
+    Ok(resolved.header)
 }
 
 /// Assembles a frame into `destination`, returning the number of bytes written.
 fn assemble_frame(
     header: &FrameHeader,
-    blocks: &[Vec<u8>],
+    blocks: &[u8],
     settings: &FrameSettings<'_>,
     data: &[u8],
     destination: &mut (impl WriteBuf + ?Sized),
@@ -417,10 +424,8 @@ fn assemble_frame(
     write_header(header, &mut header_buf)?;
     destination.write_bytes(pos, &header_buf)?;
     pos += header_buf.len();
-    for block in blocks {
-        destination.write_bytes(pos, block)?;
-        pos += block.len();
-    }
+    destination.write_bytes(pos, blocks)?;
+    pos += blocks.len();
     if header.checksum {
         let mut buf = Vec::new();
         write_checksum(checksum(data), &mut buf);
@@ -439,40 +444,30 @@ pub(crate) fn encode_frame_with_settings(
     settings: &FrameSettings<'_>,
     cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
-    let (header, blocks) = encode_frame_core(FrameCoreInput {
-        data,
-        with_checksum,
-        level,
-        window_log,
-        settings,
-        cancel,
-        sub_chunk_size: None,
-        job_last: true,
-        job_first: true,
-    })?;
-    let mut out = vec![0u8; crate::compress_bound(data.len())?];
-    let n = assemble_frame(&header, &blocks, settings, data, &mut out)?;
-    out.truncate(n);
-    Ok(out)
+    let mut workspace = CompressWorkspace::new();
+    workspace.clear();
+    let mut blocks = Vec::new();
+    let header = encode_frame_core(
+        FrameCoreInput {
+            data,
+            with_checksum,
+            level,
+            window_log,
+            settings,
+            cancel,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        },
+        &mut workspace,
+        &mut blocks,
+    )?;
+    let mut buf = vec![0u8; crate::compress_bound(data.len())?];
+    let n = assemble_frame(&header, &blocks, settings, data, &mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
 }
 
-/// Encodes the blocks of a single MT job (non-first jobs carry a raw overlap
-/// prefix and no frame header). Returns the concatenated block bytes; the
-/// caller writes the frame header and checksum around them.
-///
-/// `sub_chunk_size` mirrors the C reference worker: each job chunk is encoded
-/// in 512 KiB sub-chunks (4 * `ZSTD_BLOCKSIZE_MAX`), with a flush block (`Last_Block = 0`)
-/// at every sub-chunk boundary (and at the end of non-last jobs).
-///
-/// `job_first` selects whether the job is the first job (its first chunk call
-/// writes the frame header, tracked for the savings bookkeeping) or a later
-/// job (header bytes are discarded; no shared state).
-///
-/// Non-first jobs mirror the C reference: repcode invalidation (rep=[0,0]),
-/// forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics, matches
-/// limited to the within-window prefix range), deterministicRefPrefix=0
-/// (prefix treated as raw content, no magic/dictID header emitted). The
-/// repcodes and window bounds are handled inside the Fast matcher.
 /// Inputs for a single MT job's block-encoding worker: the chunk and its
 /// raw overlap prefix, the encoder settings, and the sub-chunk/job framing
 /// knobs.
@@ -487,9 +482,31 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub cancel: C,
 }
 
-pub(crate) fn encode_job_blocks<C: CancelCheck>(
+/// Encodes the blocks/frame of `data` into `out` (cleared by the caller).
+/// Returns the header. Both the single-threaded and MT paths share this code.
+#[cfg(feature = "parallel")]
+pub(crate) fn encode_frame_into_out<C: CancelCheck>(
+    input: FrameCoreInput<'_, C>,
+    workspace: &mut CompressWorkspace,
+    blocks_scratch: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    workspace.clear();
+    let settings = input.settings;
+    let data = input.data;
+    let header = encode_frame_core(input, workspace, blocks_scratch)?;
+    out.clear();
+    let n = assemble_frame(&header, blocks_scratch, settings, data, out)?;
+    out.truncate(n);
+    Ok(())
+}
+
+/// Encodes the blocks/frame of a single MT job into `out` (cleared by the caller).
+pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
     input: JobBlocksInput<'_, C>,
-) -> Result<Vec<u8>, Error> {
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     let JobBlocksInput {
         data,
         prefix,
@@ -511,28 +528,26 @@ pub(crate) fn encode_job_blocks<C: CancelCheck>(
         dict_id: None,
         strategy: None,
     };
-    let (_header, blocks) = encode_frame_core(FrameCoreInput {
-        data,
-        with_checksum: false,
-        level,
-        window_log,
-        settings: &settings,
-        cancel,
-        sub_chunk_size,
-        job_last,
-        job_first,
-    })?;
-    let mut out = Vec::new();
-    for block in blocks {
-        out.extend_from_slice(&block);
-    }
-    Ok(out)
+    out.clear();
+    workspace.clear();
+    let _header = encode_frame_core(
+        FrameCoreInput {
+            data,
+            with_checksum: false,
+            level,
+            window_log,
+            settings: &settings,
+            cancel,
+            sub_chunk_size,
+            job_last,
+            job_first,
+        },
+        workspace,
+        out,
+    )?;
+    Ok(())
 }
 
-/// Encodes `data` as a zstd frame directly into `destination`.
-///
-/// Returns the number of bytes written. Fails with `DestinationTooSmall`
-/// when the frame does not fit in `destination`.
 pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     data: &[u8],
     with_checksum: bool,
@@ -542,17 +557,24 @@ pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
     destination: &mut C,
     cancel: impl CancelCheck,
 ) -> Result<usize, Error> {
-    let (header, blocks) = encode_frame_core(FrameCoreInput {
-        data,
-        with_checksum,
-        level,
-        window_log,
-        settings,
-        cancel,
-        sub_chunk_size: None,
-        job_last: true,
-        job_first: true,
-    })?;
+    let mut workspace = CompressWorkspace::new();
+    workspace.clear();
+    let mut blocks = Vec::new();
+    let header = encode_frame_core(
+        FrameCoreInput {
+            data,
+            with_checksum,
+            level,
+            window_log,
+            settings,
+            cancel,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        },
+        &mut workspace,
+        &mut blocks,
+    )?;
     assemble_frame(&header, &blocks, settings, data, destination)
 }
 

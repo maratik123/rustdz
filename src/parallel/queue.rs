@@ -1,17 +1,21 @@
 //! Job-slot ring buffer: non-blocking transport of compressed chunks
 //! between workers and the consumer (Phase 6.4).
+//!
+//! Each slot pools a reusable `CompressWorkspace` and output buffer so the
+//! steady-state MT path performs no per-job heap allocations: jobs write
+//! directly into the slot's buffers (cleared, not reallocated, before dispatch)
+//! and the consumer reads the bytes through a guard without copying.
 
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use atomic_waker::AtomicWaker;
 
 use crate::cancel::CancelFlag;
 use crate::error::Error;
 use crate::parallel::SharedExecutor;
-
-/// Compressed chunk payload handed from a worker to the consumer.
-pub(crate) type CompressedChunk = Vec<u8>;
+use crate::workspace::CompressWorkspace;
 
 #[repr(u8)]
 enum SlotState {
@@ -26,10 +30,22 @@ impl From<SlotState> for u8 {
     }
 }
 
+/// Reusable buffers owned by one slot: cleared (capacity retained) before
+/// each dispatch and after release.
+struct SlotBuffers {
+    workspace: CompressWorkspace,
+    /// Concatenated block bytes of the job (scratch used by full-frame
+    /// encoding; jobs that write blocks straight into `output` ignore it).
+    blocks: Vec<u8>,
+    output: Vec<u8>,
+}
+
 /// One ring slot: a state machine (`FREE` -> `IN_PROGRESS` -> `READY` -> `FREE`).
 struct JobSlot {
     state: AtomicU8,
-    data: Mutex<Option<Result<CompressedChunk, Error>>>,
+    /// Job error (`Some` exactly when the slot is READY).
+    data: Mutex<Option<Result<(), Error>>>,
+    buffers: Mutex<SlotBuffers>,
     ready_waker: AtomicWaker,
     sync_waiter: Mutex<Option<std::thread::Thread>>,
 }
@@ -39,20 +55,37 @@ impl Default for JobSlot {
         Self {
             state: AtomicU8::new(SlotState::Free.into()),
             data: Mutex::new(None),
+            buffers: Mutex::new(SlotBuffers {
+                workspace: CompressWorkspace::new(),
+                blocks: Vec::new(),
+                output: Vec::new(),
+            }),
             ready_waker: AtomicWaker::new(),
             sync_waiter: Mutex::new(None),
         }
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Take the slot's result if the slot is READY. Returns `None` when the slot
-/// is not ready yet; `Some(Err(Error::InvalidState))` when READY but the
-/// payload is missing.
-fn take_ready_result(slot: &JobSlot) -> Option<Result<CompressedChunk, Error>> {
+/// Borrowed view of the slot's output bytes. Dropping it releases the borrow;
+/// the slot itself is freed with [`RingBuffer::release_slot`].
+pub(crate) struct SlotOutput<'a> {
+    guard: MutexGuard<'a, SlotBuffers>,
+}
+
+impl Deref for SlotOutput<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.guard.output
+    }
+}
+
+/// Take the slot's job error if the slot is READY. Returns `None` when the
+/// slot is not ready yet.
+fn take_ready_err(slot: &JobSlot) -> Option<Result<(), Error>> {
     if slot.state.load(Ordering::Acquire) != u8::from(SlotState::Ready) {
         return None;
     }
@@ -63,7 +96,7 @@ fn take_ready_result(slot: &JobSlot) -> Option<Result<CompressedChunk, Error>> {
 /// Ring buffer of `num_threads * 2` slots.
 ///
 /// Producer claims a free slot (`submit`), a worker fills it and the consumer
-/// takes the result (`wait_ready_sync`/`release_slot`). All methods take an
+/// reads the bytes (`wait_ready_sync`/`release_slot`). All methods take an
 /// explicit slot index; the caller owns the tail bookkeeping.
 pub(crate) struct RingBuffer {
     slots: Vec<Arc<JobSlot>>,
@@ -159,43 +192,18 @@ impl RingBuffer {
         }
     }
 
-    /// Submit `job` to the executor on a claimed free slot. Returns the slot index.
-    ///
-    /// The worker checks the cancellation flag before running `job`, writes the
-    /// result into the slot, marks it READY and wakes the consumer.
-    #[cfg(test)]
-    pub(crate) fn submit(
-        &self,
-        job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
-    ) -> Result<usize, Error> {
-        let Some(idx) = self.wait_free_slot_sync() else {
-            return Err(Error::Cancelled);
-        };
-        self.dispatch(idx, job);
-        Ok(idx)
-    }
-
-    /// Submit a job and return its result (sync consumer).
-    #[cfg(test)]
-    pub(crate) fn submit_and_wait(
-        &self,
-        job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
-    ) -> Result<CompressedChunk, Error> {
-        let Some(idx) = self.wait_free_slot_sync() else {
-            return Err(Error::Cancelled);
-        };
-        self.dispatch(idx, job);
-        let result = self.wait_ready_sync(idx);
-        self.release_slot(idx);
-        result
-    }
-
-    /// Clone `slot` and run `job` on the executor; on completion write the
-    /// result into the slot, set state READY (Release) and wake the consumer.
-    pub(crate) fn dispatch(
+    /// Submit a pooled job to the executor on a claimed free slot. The slot
+    /// owns the `CompressWorkspace`/output buffer: the job writes directly
+    /// into them (cleared before dispatch). The job closure must be `'static`
+    /// because custom executors may run it later on spawned threads; pass
+    /// owned data (or `Arc` clones) into the closure.
+    pub(crate) fn dispatch_pooled(
         &self,
         idx: usize,
-        job: impl FnOnce() -> Result<CompressedChunk, Error> + Send + Sync + 'static,
+        job: impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error>
+        + Send
+        + Sync
+        + 'static,
     ) {
         let slot = Arc::clone(&self.slots[idx]);
         let cancel = Arc::clone(&self.cancel_flag);
@@ -204,7 +212,16 @@ impl RingBuffer {
             let result = if cancel.is_cancelled() {
                 Err(Error::Cancelled)
             } else {
-                job()
+                let mut guard = lock(&slot.buffers);
+                let buffers = &mut *guard;
+                buffers.workspace.clear();
+                buffers.blocks.clear();
+                buffers.output.clear();
+                job(
+                    &mut buffers.workspace,
+                    &mut buffers.blocks,
+                    &mut buffers.output,
+                )
             };
             *lock(&slot.data) = Some(result);
             slot.state.store(SlotState::Ready.into(), Ordering::Release);
@@ -216,28 +233,84 @@ impl RingBuffer {
         }));
     }
 
-    /// Wait (synchronously) for slot `idx` to become READY and take its result.
-    pub(crate) fn wait_ready_sync(&self, idx: usize) -> Result<CompressedChunk, Error> {
+    /// Submit a scoped pooled job directly to slot `idx`, running it inline
+    /// on the calling thread (no executor boxing). The job may capture stack
+    /// borrows (`'a`) — sound because the job completes before this returns.
+    /// Only for synchronous dispatch paths (MT default executor, where
+    /// jobs run sequentially inside a blocking scope); do NOT use with custom
+    /// executors.
+    pub(crate) fn dispatch_pooled_scoped<'a>(
+        &self,
+        idx: usize,
+        job: impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error>
+        + Send
+        + Sync
+        + 'a,
+    ) {
+        let slot = &self.slots[idx];
+        let inner_result = if self.cancel_flag.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            let mut guard = lock(&slot.buffers);
+            let buffers = &mut *guard;
+            buffers.workspace.clear();
+            buffers.blocks.clear();
+            buffers.output.clear();
+            job(
+                &mut buffers.workspace,
+                &mut buffers.blocks,
+                &mut buffers.output,
+            )
+        };
+        *lock(&slot.data) = Some(inner_result);
+        slot.state.store(SlotState::Ready.into(), Ordering::Release);
+        slot.ready_waker.wake();
+        let waiter = lock(&slot.sync_waiter).take();
+        if let Some(t) = waiter {
+            t.unpark();
+        }
+    }
+
+    /// Wait (synchronously) for slot `idx` to become READY and return its
+    /// output as a guard. The guard borrows the slot's buffers; read the bytes
+    /// directly and release with [`RingBuffer::release_slot`].
+    ///
+    /// On a job error the slot is left READY with the error reported; call
+    /// [`RingBuffer::release_slot`] afterwards.
+    pub(crate) fn wait_ready_sync(&self, idx: usize) -> Result<SlotOutput<'_>, Error> {
         let cancel = Arc::clone(&self.cancel_flag);
         let slot = &self.slots[idx];
         loop {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            if let Some(r) = take_ready_result(slot) {
-                return r;
+            if let Some(r) = take_ready_err(slot) {
+                r?;
+                return Ok(SlotOutput {
+                    guard: lock(&slot.buffers),
+                });
             }
             *lock(&slot.sync_waiter) = Some(std::thread::current());
-            if let Some(r) = take_ready_result(slot) {
-                return r;
+            if let Some(r) = take_ready_err(slot) {
+                r?;
+                return Ok(SlotOutput {
+                    guard: lock(&slot.buffers),
+                });
             }
             std::thread::park();
         }
     }
 
-    /// Free slot `idx` (after taking the result) and wake a parked producer.
+    /// Free slot `idx` (after the result was consumed), clearing the pooled
+    /// buffers (capacity retained) and waking a parked producer.
     pub(crate) fn release_slot(&self, idx: usize) {
         let slot = &self.slots[idx];
+        {
+            let mut guard = lock(&slot.buffers);
+            guard.workspace.clear();
+            guard.blocks.clear();
+            guard.output.clear();
+        }
         *lock(&slot.data) = None;
         slot.state.store(SlotState::Free.into(), Ordering::Release);
         self.free_slot_waker.wake();
@@ -245,6 +318,42 @@ impl RingBuffer {
         if let Some(t) = waiter {
             t.unpark();
         }
+    }
+
+    // ---- test-only legacy API (owned-payload path) ----
+
+    #[cfg(test)]
+    pub(crate) fn submit(
+        &self,
+        job: impl FnOnce() -> Result<Vec<u8>, Error> + Send + Sync + 'static,
+    ) -> Result<usize, Error> {
+        let Some(idx) = self.wait_free_slot_sync() else {
+            return Err(Error::Cancelled);
+        };
+        self.dispatch_pooled(idx, move |_, _, out| {
+            let bytes = job()?;
+            out.extend_from_slice(&bytes);
+            Ok(())
+        });
+        Ok(idx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_and_wait(
+        &self,
+        job: impl FnOnce() -> Result<Vec<u8>, Error> + Send + Sync + 'static,
+    ) -> Result<Vec<u8>, Error> {
+        let Some(idx) = self.wait_free_slot_sync() else {
+            return Err(Error::Cancelled);
+        };
+        self.dispatch_pooled(idx, move |_, _, out| {
+            let bytes = job()?;
+            out.extend_from_slice(&bytes);
+            Ok(())
+        });
+        let result = self.wait_ready_sync(idx).map(|guard| guard.to_vec());
+        self.release_slot(idx);
+        result
     }
 
     #[cfg(feature = "async")]
@@ -270,17 +379,27 @@ impl RingBuffer {
         &self,
         idx: usize,
         cx: &std::task::Context<'_>,
-    ) -> std::task::Poll<Result<CompressedChunk, Error>> {
+    ) -> std::task::Poll<Result<SlotOutput<'_>, Error>> {
         if self.cancel_flag.is_cancelled() {
             return std::task::Poll::Ready(Err(Error::Cancelled));
         }
         let slot = &self.slots[idx];
-        if let Some(r) = take_ready_result(slot) {
-            return std::task::Poll::Ready(r);
+        if let Some(r) = take_ready_err(slot) {
+            if let Err(e) = r {
+                return std::task::Poll::Ready(Err(e));
+            }
+            return std::task::Poll::Ready(Ok(SlotOutput {
+                guard: lock(&slot.buffers),
+            }));
         }
         slot.ready_waker.register(cx.waker());
-        if let Some(r) = take_ready_result(slot) {
-            return std::task::Poll::Ready(r);
+        if let Some(r) = take_ready_err(slot) {
+            if let Err(e) = r {
+                return std::task::Poll::Ready(Err(e));
+            }
+            return std::task::Poll::Ready(Ok(SlotOutput {
+                guard: lock(&slot.buffers),
+            }));
         }
         std::task::Poll::Pending
     }
@@ -347,7 +466,6 @@ mod tests {
         for _ in 0..cap {
             claimed.push(ring.wait_free_slot_sync().expect("free slot"));
         }
-        // Now the pool is exhausted; a spawned thread must park until release.
         let ring2 = RingBuffer::new(Arc::new(SequentialExecutor));
         let ring2_cap = ring2.capacity();
         let _ = ring2_cap;
@@ -398,5 +516,29 @@ mod tests {
         flag.cancel();
         let result = ring.submit_and_wait(|| Ok(vec![0u8]));
         assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn pooled_job_output_readable_via_guard_without_copy() {
+        let ring = seq_ring();
+        let idx = ring.wait_free_slot_sync().expect("free slot");
+        ring.dispatch_pooled(idx, |_, _, out| {
+            out.extend_from_slice(&[1u8, 2, 3]);
+            Ok(())
+        });
+        let bytes = ring.wait_ready_sync(idx).expect("ready");
+        assert_eq!(&*bytes, &[1u8, 2, 3]);
+        drop(bytes);
+        ring.release_slot(idx);
+    }
+
+    #[test]
+    fn pooled_job_error_reported_and_released() {
+        let ring = seq_ring();
+        let idx = ring.wait_free_slot_sync().expect("free slot");
+        ring.dispatch_pooled(idx, |_, _, _| Err(Error::InvalidState));
+        let r = ring.wait_ready_sync(idx);
+        assert!(matches!(r, Err(Error::InvalidState)));
+        ring.release_slot(idx);
     }
 }

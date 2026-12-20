@@ -43,7 +43,10 @@ use crate::parallel::SequentialExecutor;
 use crate::parallel::queue::RingBuffer;
 
 use crate::cancel::{CancelFlag, NeverCancelled};
+#[cfg(not(feature = "parallel"))]
 use crate::compress::encode_frame_with_settings;
+#[cfg(feature = "parallel")]
+use crate::compress::{FrameCoreInput, encode_frame_into_out};
 use crate::decompress::frame::decompress_all_with_dict;
 use crate::dict::DictState;
 use crate::error::Error;
@@ -97,7 +100,7 @@ struct EncoderState {
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
     strategy: Option<Strategy>,
-    dictionary: Option<DictState<'static>>,
+    dictionary: Option<Arc<[u8]>>,
     finished: bool,
     /// Input bytes buffered but not yet dispatched.
     buffered: Vec<u8>,
@@ -114,21 +117,9 @@ impl EncoderState {
     fn new(level: i32, dictionary: Option<Vec<u8>>) -> Self {
         Self {
             level,
-            dictionary: dictionary.map(|d| DictState::Raw(std::borrow::Cow::Owned(d))),
+            dictionary: dictionary.map(Arc::from),
             ..Default::default()
         }
-    }
-
-    fn frame_settings(&self, len: usize) -> crate::compress::FrameSettings<'static> {
-        make_frame_settings(
-            self.toggles,
-            self.pledged_src_size,
-            len,
-            self.dictionary.clone(),
-            self.enable_ldm,
-            self.target_cblock_size,
-            self.strategy,
-        )
     }
 }
 
@@ -153,7 +144,8 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
 
     /// Creates a new async encoder, using an existing dictionary.
     ///
-    /// The dictionary is owned by the encoder (cloned into `'static`).
+    /// The dictionary is stored as one `Arc<[u8]>` (one allocation per
+    /// encoder, shared across chunks).
     pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> Self {
         Self::build(
             writer,
@@ -389,18 +381,37 @@ fn drain_ready_slots<W: AsyncWrite>(
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
             Poll::Ready(Ok(chunk)) => {
-                match poll_write_slice(inner.as_mut(), chunk.as_slice(), cx) {
-                    PollWriteSlice::Pending { written: off } => {
+                // Write while the guard borrow is alive; release the slot
+                // only after the guard is dropped (the buffers lock must be
+                // free for release_slot).
+                enum WriteOutcome {
+                    Pending(Vec<u8>),
+                    Err(io::Error),
+                    Ok,
+                }
+                let outcome = {
+                    let bytes = &*chunk;
+                    match poll_write_slice(inner.as_mut(), bytes, cx) {
+                        PollWriteSlice::Pending { written: off } => {
+                            WriteOutcome::Pending(bytes[off..].to_vec())
+                        }
+                        PollWriteSlice::Done(Err(e)) => WriteOutcome::Err(e),
+                        PollWriteSlice::Done(Ok(())) => WriteOutcome::Ok,
+                    }
+                };
+                drop(chunk);
+                match outcome {
+                    WriteOutcome::Pending(tail) => {
                         state.dispatched.pop_front();
-                        state.output_pending = chunk[off..].to_vec();
+                        state.output_pending = tail;
                         state.out_slot = Some(idx);
                         return Poll::Pending;
                     }
-                    PollWriteSlice::Done(Err(e)) => {
+                    WriteOutcome::Err(e) => {
                         release_slot(queue, idx, state);
                         return Poll::Ready(Err(e));
                     }
-                    PollWriteSlice::Done(Ok(())) => {
+                    WriteOutcome::Ok => {
                         release_slot(queue, idx, state);
                         state.out_slot = None;
                     }
@@ -419,13 +430,44 @@ fn dispatch_chunk(
     idx: usize,
 ) {
     let chunk = std::mem::take(&mut state.buffered);
-    let settings = state.frame_settings(chunk.len());
+    let toggles = state.toggles;
+    let pledged = state.pledged_src_size;
+    let enable_ldm = state.enable_ldm;
+    let target_cblock_size = state.target_cblock_size;
+    let strategy = state.strategy;
+    let dictionary = state.dictionary.clone();
     let checksum = state.toggles.checksum;
     let level = state.level;
     let window_log = state.window_log;
     let cancel = Arc::clone(cancel);
-    queue.dispatch(idx, move || {
-        encode_frame_with_settings(&chunk, checksum, level, window_log, &settings, &cancel)
+    queue.dispatch_pooled(idx, move |workspace, blocks, out| {
+        let settings = make_frame_settings(
+            toggles,
+            pledged,
+            chunk.len(),
+            dictionary
+                .as_ref()
+                .map(|d| DictState::Raw(std::borrow::Cow::Borrowed(&**d))),
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+        );
+        encode_frame_into_out(
+            FrameCoreInput {
+                data: &chunk,
+                with_checksum: checksum,
+                level,
+                window_log,
+                settings: &settings,
+                cancel: &cancel,
+                sub_chunk_size: None,
+                job_last: true,
+                job_first: true,
+            },
+            workspace,
+            blocks,
+            out,
+        )
     });
     state.dispatched.push_back(idx);
 }
@@ -435,7 +477,18 @@ fn dispatch_chunk(
 #[cfg(not(feature = "parallel"))]
 fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<(), Error> {
     let chunk = std::mem::take(&mut state.buffered);
-    let settings = state.frame_settings(chunk.len());
+    let settings = make_frame_settings(
+        state.toggles,
+        state.pledged_src_size,
+        chunk.len(),
+        state
+            .dictionary
+            .as_ref()
+            .map(|d| DictState::Raw(std::borrow::Cow::Borrowed(&**d))),
+        state.enable_ldm,
+        state.target_cblock_size,
+        state.strategy,
+    );
     match encode_frame_with_settings(
         &chunk,
         state.toggles.checksum,

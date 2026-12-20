@@ -113,30 +113,6 @@ fn encoder_base<W: Write>(
     }
 }
 
-/// Builds the [`sync_parallel::OwnedFrameInput`] for the given chunk length,
-/// centralising the field construction (magic bytes / content size / pledged /
-/// dict bytes / dict id / LDM / block / strategy).
-#[cfg(feature = "parallel")]
-const fn owned_frame_input(
-    toggles: FrameToggles,
-    pledged: Option<u64>,
-    len: usize,
-    dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
-    enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
-    strategy: Option<crate::parameters::Strategy>,
-) -> sync_parallel::OwnedFrameInput {
-    sync_parallel::OwnedFrameInput {
-        toggles,
-        pledged,
-        len,
-        dictionary_bytes,
-        enable_ldm,
-        target_cblock_size,
-        strategy,
-    }
-}
-
 #[cfg(not(feature = "parallel"))]
 fn reserved_buffer() -> Result<Vec<u8>, Error> {
     let mut buffer: Vec<u8> = Vec::new();
@@ -508,7 +484,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     fn build_parallel(
         writer: W,
         level: i32,
-        dictionary: Option<(Vec<u8>, Option<u32>)>,
+        dictionary: Option<(Arc<[u8]>, Option<u32>)>,
         executor: Option<Arc<dyn BlockExecutor>>,
         cancel: &Arc<CancelFlag>,
     ) -> Self {
@@ -652,7 +628,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                     self.window_log.cast_signed(),
                     self.level,
                     n_workers,
-                    self.custom_executor.clone(),
+                    self.custom_executor.as_ref(),
                     &state.cancel,
                 ) {
                     Ok(frame) => frame,
@@ -687,38 +663,39 @@ impl<'a, W: Write> Encoder<'a, W> {
             return Err(Error::InvalidState);
         };
         let chunk = std::mem::take(&mut state.buffered);
-        let len = chunk.len();
-        let settings = sync_parallel::frame_settings_owned(&owned_frame_input(
-            self.toggles,
-            self.pledged_src_size,
-            len,
-            state.dictionary_bytes.clone(),
-            self.enable_ldm,
-            self.target_cblock_size,
-            self.strategy,
-        ));
-        let Some(result) = sync_parallel::dispatch_and_drain(
+        let chunk_arc: Arc<[u8]> = Arc::from(chunk);
+        let input = sync_parallel::DispatchInput {
+            chunk: chunk_arc.clone(),
+            toggles: self.toggles,
+            pledged: self.pledged_src_size,
+            enable_ldm: self.enable_ldm,
+            target_cblock_size: self.target_cblock_size,
+            strategy: self.strategy,
+            dictionary: state.dictionary_bytes.clone(),
+            checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log,
+        };
+        let result = sync_parallel::dispatch_and_drain(
             &state.queue,
             &state.cancel,
-            &sync_parallel::DispatchInput {
-                chunk: &chunk,
-                settings,
-                checksum: self.toggles.checksum,
-                level: self.level,
-                window_log: self.window_log,
-            },
+            input,
             &mut state.dispatched,
             &mut state.pending_frame,
             &mut self.writer,
-        ) else {
-            state.buffered = chunk;
-            return Err(Error::Cancelled);
+        );
+        let result = match result {
+            Err(input) => {
+                state.buffered = input.chunk.to_vec();
+                return Err(Error::Cancelled);
+            }
+            Ok(r) => r,
         };
         if let Err(e) = result {
             if state.pending_frame.is_none() {
                 // Worker failed to encode: the chunk was never encoded,
                 // so restore the source bytes.
-                state.buffered = chunk;
+                state.buffered = chunk_arc.to_vec();
             }
             return Err(Error::from(e));
         }

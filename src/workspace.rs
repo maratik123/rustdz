@@ -117,6 +117,29 @@ impl CompressWorkspace {
             },
         }
     }
+
+    /// Clears all per-job output buffers while retaining capacity. Safe to call
+    /// before each frame/job dispatch. The persistent matcher tables live in
+    /// `FrameShared` (not in the workspace), so reusing this workspace across
+    /// jobs does not leak stale matcher state into a fresh job.
+    pub(crate) fn clear(&mut self) {
+        self.entropy.fse_normalized.clear();
+        self.entropy.fse_cumul.clear();
+        self.entropy.fse_cumul_copy.clear();
+        self.entropy.fse_table_symbol.clear();
+        self.entropy.fse_ct.table_log = 0;
+        self.entropy.fse_ct.max_symbol_value = 0;
+        self.entropy.fse_ct.state_table.clear();
+        self.entropy.fse_ct.symbols.clear();
+        self.entropy.huf_header_buf.clear();
+        self.entropy.huf_stream_buf.clear();
+        self.entropy.huf_stream_temp.clear();
+        self.entropy.bitstream_buf.clear();
+        self.sequences.seq_store.clear_keep_capacity();
+        self.block.block_body.clear();
+        self.block.probe_body.clear();
+        self.block.repaired_seqs.clear();
+    }
 }
 
 /// Decompress-side workspace: reusable scratch buffers for one frame decode.

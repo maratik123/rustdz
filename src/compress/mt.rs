@@ -40,8 +40,9 @@ use crate::parallel::SequentialExecutor;
 use crate::parallel::queue::RingBuffer;
 use crate::parameters::Strategy;
 
-use super::frame::{JobBlocksInput, encode_frame_with_window, encode_job_blocks};
+use super::frame::{JobBlocksInput, encode_frame_with_window, encode_job_blocks_into_out};
 use super::params::params_for_level_with_window;
+use crate::workspace::CompressWorkspace;
 
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
 const JOBSIZE_MIN: usize = 512 * 1024;
@@ -193,6 +194,8 @@ fn run_mt_jobs(
 ) -> Result<Vec<u8>, Error> {
     let n_jobs = jobs.len();
     let mut out = header_bytes;
+    let mut workspace = CompressWorkspace::new();
+    let mut blocks = Vec::new();
     for (i, &(offset, len)) in jobs.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -203,16 +206,20 @@ fn run_mt_jobs(
         } else {
             &chunk[offset.saturating_sub(overlap_size)..offset]
         };
-        let blocks = encode_job_blocks(JobBlocksInput {
-            data: job_chunk,
-            prefix,
-            level,
-            window_log,
-            sub_chunk_size: Some(SUB_CHUNK_SIZE),
-            job_last: i == n_jobs - 1,
-            job_first: i == 0,
-            cancel,
-        })?;
+        encode_job_blocks_into_out(
+            JobBlocksInput {
+                data: job_chunk,
+                prefix,
+                level,
+                window_log,
+                sub_chunk_size: Some(SUB_CHUNK_SIZE),
+                job_last: i == n_jobs - 1,
+                job_first: i == 0,
+                cancel,
+            },
+            &mut workspace,
+            &mut blocks,
+        )?;
         out.extend_from_slice(&blocks);
     }
     Ok(out)
@@ -229,46 +236,84 @@ fn compress_mt_parallel(
     level: i32,
     cancel: &Arc<CancelFlag>,
     executor: Arc<dyn BlockExecutor>,
+    custom_executor: bool,
 ) -> Result<Vec<u8>, Error> {
     let (header_bytes, jobs, overlap_size, encode_window_log) =
         build_mt_jobs(chunk, window_log, level)?;
     let n_jobs = jobs.len();
     let ring = RingBuffer::with_cancel_flag(executor, Arc::clone(cancel));
     let mut handles: Vec<usize> = Vec::with_capacity(n_jobs);
+    // Custom executors may run the job later on spawned threads, so jobs must
+    // own their captured data (one Arc<[u8]> per frame; jobs share it).
+    // The default executors run jobs synchronously inside the call, so jobs
+    // there borrow the source bytes directly (no input-byte copies).
+    let owned = custom_executor.then(|| Arc::<[u8]>::from(chunk));
     for (i, &(offset, len)) in jobs.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let job_chunk = chunk[offset..offset + len].to_vec();
-        let prefix = if i == 0 {
-            vec![]
-        } else {
-            chunk[offset.saturating_sub(overlap_size)..offset].to_vec()
-        };
         let job_last = i == n_jobs - 1;
         let job_first = i == 0;
         let cancel_arc = Arc::clone(cancel);
         let Some(handle) = ring.wait_free_slot_sync() else {
             return Err(Error::Cancelled);
         };
-        ring.dispatch(handle, move || {
-            encode_job_blocks(JobBlocksInput {
-                data: &job_chunk,
-                prefix: &prefix,
-                level,
-                window_log: encode_window_log,
-                sub_chunk_size: Some(SUB_CHUNK_SIZE),
-                job_last,
-                job_first,
-                cancel: cancel_arc,
-            })
-        });
+        if let Some(owned_chunk) = owned.as_ref() {
+            let prefix_len = if i == 0 { 0 } else { overlap_size.min(offset) };
+            let owned_chunk = Arc::clone(owned_chunk);
+            ring.dispatch_pooled(handle, move |workspace, _, out| {
+                let job_chunk = &owned_chunk[offset..offset + len];
+                let prefix = if prefix_len == 0 {
+                    &[][..]
+                } else {
+                    &owned_chunk[offset - prefix_len..offset]
+                };
+                encode_job_blocks_into_out(
+                    JobBlocksInput {
+                        data: job_chunk,
+                        prefix,
+                        level,
+                        window_log: encode_window_log,
+                        sub_chunk_size: Some(SUB_CHUNK_SIZE),
+                        job_last,
+                        job_first,
+                        cancel: &cancel_arc,
+                    },
+                    workspace,
+                    out,
+                )
+            });
+        } else {
+            let job_chunk = &chunk[offset..offset + len];
+            let prefix = if i == 0 {
+                &[][..]
+            } else {
+                &chunk[offset.saturating_sub(overlap_size)..offset]
+            };
+            ring.dispatch_pooled_scoped(handle, move |workspace, _, out| {
+                encode_job_blocks_into_out(
+                    JobBlocksInput {
+                        data: job_chunk,
+                        prefix,
+                        level,
+                        window_log: encode_window_log,
+                        sub_chunk_size: Some(SUB_CHUNK_SIZE),
+                        job_last,
+                        job_first,
+                        cancel: &cancel_arc,
+                    },
+                    workspace,
+                    out,
+                )
+            });
+        }
         handles.push(handle);
     }
     let mut out = header_bytes;
     for &handle in &handles {
-        let blocks = ring.wait_ready_sync(handle)?;
-        out.extend_from_slice(&blocks);
+        let bytes = ring.wait_ready_sync(handle)?;
+        out.extend_from_slice(&bytes);
+        drop(bytes);
         ring.release_slot(handle);
     }
     Ok(out)
@@ -306,14 +351,15 @@ pub(crate) fn mt_encode(
     window_log: i32,
     level: i32,
     nb_workers: u32,
-    custom: Option<Arc<dyn BlockExecutor>>,
+    custom: Option<&Arc<dyn BlockExecutor>>,
     cancel: &Arc<CancelFlag>,
 ) -> Result<Vec<u8>, Error> {
     if nb_workers == 1 || chunk.len() <= JOBSIZE_MIN {
         return compress_mt_single_job(chunk, window_log, level, cancel);
     }
-    let executor = custom.unwrap_or_else(default_executor);
-    compress_mt_parallel(chunk, window_log, level, cancel, executor)
+    let custom_executor = custom.is_some();
+    let executor = custom.map_or_else(default_executor, Clone::clone);
+    compress_mt_parallel(chunk, window_log, level, cancel, executor, custom_executor)
 }
 
 #[cfg(test)]

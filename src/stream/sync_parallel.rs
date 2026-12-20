@@ -6,13 +6,19 @@
 //! chunking strategy as the async wrapper). The default executor
 //! (`SequentialExecutor`) completes jobs inline, so the fast path behaves like
 //! the single-thread path (no parking).
+//!
+//! Dictionaries are shared as one `Arc<[u8]>` per encoder (created once at
+//! construction), and the job closures borrow the chunk and settings fields —
+//! steady-state streaming does zero per-chunk heap allocations: the workspace
+//! and the output buffers are owned by the ring slot and reused across chunks.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 
 use crate::cancel::CancelFlag;
-use crate::compress::{FrameSettings, encode_frame_with_settings};
+use crate::compress::FrameSettings;
+use crate::compress::{FrameCoreInput, encode_frame_into_out};
 use crate::dict::DictState;
 use crate::parallel::queue::RingBuffer;
 use crate::stream::make_frame_settings;
@@ -20,56 +26,34 @@ use crate::stream::make_frame_settings;
 /// Input bytes dispatched per job.
 pub(crate) const JOB_SIZE: usize = 128 * 1024;
 
-/// Dictionary snapshot taken at construction time: owned bytes so job
-/// closures can be `'static`/`Send` even when the encoder borrows the
-/// dictionary (`with_ref_prefix` / `with_prepared_dictionary`). Returns the
+/// Dictionary snapshot taken at construction time: a shared `Arc<[u8]>` so
+/// job closures borrow the bytes instead of cloning them. Returns the
 /// `(bytes, dict_id)` pair the frame should emit.
-pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Vec<u8>, Option<u32>)> {
+pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Arc<[u8]>, Option<u32>)> {
     let d = dict?;
     Some(match d {
-        DictState::Raw(s) => (s.to_vec(), None),
-        DictState::Prepared(p) => (p.bytes().to_vec(), Some(p.dict_id())),
+        DictState::Raw(s) => (Arc::from(&*s), None),
+        DictState::Prepared(p) => (Arc::from(p.bytes()), Some(p.dict_id())),
         DictState::DecoderPrepared(_) => {
             unreachable!("sync Encoder cannot hold a DecoderPrepared dictionary")
         }
     })
 }
 
-/// Everything needed to build frame settings for a chunk dispatched through
-/// the queue. Carried in a struct so the helper stays under the argument limit.
-pub(crate) struct OwnedFrameInput {
+/// Everything needed to dispatch one chunk. `chunk` is shared via `Arc`
+/// (one allocation for the chunk, no per-job copies); the dictionary is also
+/// shared via `Arc`.
+pub(crate) struct DispatchInput {
+    pub chunk: Arc<[u8]>,
     pub toggles: crate::frame_toggles::FrameToggles,
     pub pledged: Option<u64>,
-    pub len: usize,
-    pub dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
     pub enable_ldm: Option<bool>,
     pub target_cblock_size: Option<u32>,
     pub strategy: Option<crate::parameters::Strategy>,
-}
-
-/// Builds `FrameSettings<'static>` for a chunk: the dictionary is cloned into
-/// an owned `DictState` so the dispatched closure can be `'static`.
-pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'static> {
-    // Presence of `dictionary_bytes` means "a raw dictionary is present",
-    // even when it is empty; absence is `None`.
-    let (dict_id, dictionary) = match input.dictionary_bytes.as_ref() {
-        None => (None, None),
-        Some((bytes, dict_id)) => (
-            *dict_id,
-            Some(DictState::Raw(std::borrow::Cow::Owned(bytes.clone()))),
-        ),
-    };
-    let mut settings = make_frame_settings(
-        input.toggles,
-        input.pledged,
-        input.len,
-        dictionary,
-        input.enable_ldm,
-        input.target_cblock_size,
-        input.strategy,
-    );
-    settings.dict_id = dict_id;
-    settings
+    pub dictionary: Option<(Arc<[u8]>, Option<u32>)>,
+    pub checksum: bool,
+    pub level: i32,
+    pub window_log: u32,
 }
 
 /// Shared state for the parallel path: the ring queue plus the bookkeeping
@@ -77,7 +61,7 @@ pub(crate) fn frame_settings_owned(input: &OwnedFrameInput) -> FrameSettings<'st
 pub(crate) struct ParallelState {
     pub(crate) queue: RingBuffer,
     pub(crate) cancel: Arc<CancelFlag>,
-    pub(crate) dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+    pub(crate) dictionary_bytes: Option<(Arc<[u8]>, Option<u32>)>,
     pub(crate) dispatched: VecDeque<usize>,
     pub(crate) buffered: Vec<u8>,
     /// Frame bytes + write offset when a writing failed mid-frame. A retry must
@@ -90,7 +74,7 @@ impl ParallelState {
     pub(crate) fn new(
         executor: Arc<dyn crate::parallel::BlockExecutor>,
         cancel: Arc<CancelFlag>,
-        dictionary_bytes: Option<(Vec<u8>, Option<u32>)>,
+        dictionary_bytes: Option<(Arc<[u8]>, Option<u32>)>,
     ) -> Self {
         Self {
             queue: RingBuffer::with_cancel_flag(executor, Arc::clone(&cancel)),
@@ -103,24 +87,90 @@ impl ParallelState {
     }
 }
 
-/// Dispatch `chunk` through the ring buffer on a claimed slot; returns the slot
-/// index (caller pushes it to `dispatched`). Blocks until a free slot is
-/// claimed — the fast path (`SequentialExecutor`) claims inline.
+/// Builds the frame settings inside the job closure, borrowing the shared
+/// dictionary bytes (never cloning).
+fn settings_for(
+    toggles: crate::frame_toggles::FrameToggles,
+    pledged: Option<u64>,
+    strategy: Option<crate::parameters::Strategy>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<u32>,
+    dictionary: Option<&(Arc<[u8]>, Option<u32>)>,
+    chunk_len: usize,
+) -> FrameSettings<'_> {
+    let (dict_id, dictionary_state) = match dictionary {
+        None => (None, None),
+        Some((bytes, dict_id)) => (
+            *dict_id,
+            Some(DictState::Raw(std::borrow::Cow::Borrowed(bytes))),
+        ),
+    };
+    let mut settings = make_frame_settings(
+        toggles,
+        pledged,
+        chunk_len,
+        dictionary_state,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    );
+    settings.dict_id = dict_id;
+    settings
+}
+
+/// Dispatch `input.chunk` through the ring buffer on a claimed slot; returns
+/// the slot index (caller pushes it to `dispatched`). Blocks until a free slot
+/// is claimed — the fast path (`SequentialExecutor`) claims inline.
 pub(crate) fn dispatch_chunk(
     queue: &RingBuffer,
     cancel: &Arc<CancelFlag>,
-    chunk: Vec<u8>,
-    checksum: bool,
-    level: i32,
-    window_log: u32,
-    settings: FrameSettings<'static>,
-) -> Option<usize> {
-    let idx = queue.wait_free_slot_sync()?;
+    input: DispatchInput,
+) -> Result<usize, DispatchInput> {
+    let Some(idx) = queue.wait_free_slot_sync() else {
+        return Err(input);
+    };
     let cancel = Arc::clone(cancel);
-    queue.dispatch(idx, move || {
-        encode_frame_with_settings(&chunk, checksum, level, window_log, &settings, &cancel)
+    let DispatchInput {
+        chunk,
+        toggles,
+        pledged,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+        dictionary,
+        checksum,
+        level,
+        window_log,
+    } = input;
+    queue.dispatch_pooled(idx, move |workspace, blocks, out| {
+        let chunk_len = chunk.len();
+        let settings = settings_for(
+            toggles,
+            pledged,
+            strategy,
+            enable_ldm,
+            target_cblock_size,
+            dictionary.as_ref(),
+            chunk_len,
+        );
+        encode_frame_into_out(
+            FrameCoreInput {
+                data: &chunk,
+                with_checksum: checksum,
+                level,
+                window_log,
+                settings: &settings,
+                cancel: &cancel,
+                sub_chunk_size: None,
+                job_last: true,
+                job_first: true,
+            },
+            workspace,
+            blocks,
+            out,
+        )
     });
-    Some(idx)
+    Ok(idx)
 }
 
 /// Write `frame` (from `offset`) into `writer`; on error, return the error and
@@ -157,7 +207,7 @@ pub(crate) fn drain_ready<W: Write>(
 ) -> io::Result<()> {
     while let Some(&idx) = dispatched.front() {
         let frame = match queue.wait_ready_sync(idx) {
-            Ok(chunk) => chunk,
+            Ok(bytes) => bytes,
             Err(e) => {
                 queue.release_slot(idx);
                 dispatched.pop_front();
@@ -167,54 +217,40 @@ pub(crate) fn drain_ready<W: Write>(
         };
         let mut offset = 0usize;
         let write_result = write_frame(writer, &frame, &mut offset);
+        if write_result.is_err() {
+            // Keep the frame bytes for a retry: clone only on the rare failure
+            // path.
+            let owned = frame.to_vec();
+            drop(frame);
+            queue.release_slot(idx);
+            dispatched.pop_front();
+            *pending_frame = Some((owned, offset));
+            return write_result;
+        }
+        drop(frame);
         queue.release_slot(idx);
         dispatched.pop_front();
-        match write_result {
-            Ok(()) => {
-                *pending_frame = None;
-            }
-            Err(_) => {
-                *pending_frame = Some((frame, offset));
-                return write_result;
-            }
-        }
+        *pending_frame = None;
     }
     Ok(())
 }
 
-/// Everything needed to dispatch one full chunk.
-pub(crate) struct DispatchInput<'a> {
-    pub chunk: &'a [u8],
-    pub settings: FrameSettings<'static>,
-    pub checksum: bool,
-    pub level: i32,
-    pub window_log: u32,
-}
-
 /// Dispatch `input.chunk` on a free slot and drain every dispatched slot
-/// (oldest first, including this one) into `writer`. Returns `None` when the
-/// dispatch was cancelled (the caller must keep `input.chunk`); on drain error
-/// the caller restores `input.chunk` iff `pending_frame` is `None` (worker
-/// failure, frame lost).
+/// (oldest first, including this one) into `writer`. Returns `Err(input)`
+/// (chunk included) when the dispatch was cancelled (the caller must keep
+/// `input.chunk`); on drain error the caller restores `input.chunk` iff
+/// `pending_frame` is `None` (worker failure, frame lost).
 pub(crate) fn dispatch_and_drain<W: Write>(
     queue: &RingBuffer,
     cancel: &Arc<CancelFlag>,
-    input: &DispatchInput<'_>,
+    input: DispatchInput,
     dispatched: &mut VecDeque<usize>,
     pending_frame: &mut Option<(Vec<u8>, usize)>,
     writer: &mut W,
-) -> Option<io::Result<()>> {
-    let idx = dispatch_chunk(
-        queue,
-        cancel,
-        input.chunk.to_vec(),
-        input.checksum,
-        input.level,
-        input.window_log,
-        input.settings.clone(),
-    )?;
+) -> Result<io::Result<()>, DispatchInput> {
+    let idx = dispatch_chunk(queue, cancel, input)?;
     dispatched.push_back(idx);
-    Some(drain_ready(queue, dispatched, writer, pending_frame))
+    Ok(drain_ready(queue, dispatched, writer, pending_frame))
 }
 
 #[cfg(test)]
@@ -225,49 +261,17 @@ mod tests {
     use crate::parallel::SequentialExecutor;
 
     #[test]
-    fn dict_bytes_and_id_clones_borrowed_and_owned() {
+    fn dict_bytes_and_id_shares_borrowed_and_owned() {
         let raw = &[1u8, 2, 3];
-        assert_eq!(
-            dict_bytes_and_id(Some(DictState::Raw(std::borrow::Cow::Borrowed(raw)))),
-            Some((vec![1u8, 2, 3], None))
-        );
-        assert_eq!(
-            dict_bytes_and_id(Some(DictState::Raw(std::borrow::Cow::Owned(vec![9u8])))),
-            Some((vec![9u8], None))
-        );
+        let d = dict_bytes_and_id(Some(DictState::Raw(std::borrow::Cow::Borrowed(raw))))
+            .expect("borrowed");
+        assert_eq!(&*d.0, &[1u8, 2, 3]);
+        assert_eq!(d.1, None);
+        let d = dict_bytes_and_id(Some(DictState::Raw(std::borrow::Cow::Owned(vec![9u8]))))
+            .expect("owned");
+        assert_eq!(&*d.0, &[9u8]);
+        assert_eq!(d.1, None);
         assert_eq!(dict_bytes_and_id(None), None);
-    }
-
-    #[test]
-    fn frame_settings_owned_keeps_empty_raw_dictionary() {
-        let input = OwnedFrameInput {
-            toggles: FrameToggles::default(),
-            pledged: None,
-            len: 1,
-            dictionary_bytes: Some((Vec::new(), None)),
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
-        let settings = frame_settings_owned(&input);
-        assert!(
-            matches!(settings.dictionary, Some(DictState::Raw(std::borrow::Cow::Owned(ref v))) if v.is_empty())
-        );
-    }
-
-    #[test]
-    fn frame_settings_owned_maps_absent_dictionary_to_none() {
-        let input = OwnedFrameInput {
-            toggles: FrameToggles::default(),
-            pledged: None,
-            len: 1,
-            dictionary_bytes: None,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-        };
-        let settings = frame_settings_owned(&input);
-        assert!(settings.dictionary.is_none());
     }
 
     #[test]
@@ -346,18 +350,13 @@ mod tests {
         cancel.cancel();
         let queue = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&cancel));
         let input = DispatchInput {
-            chunk: b"data",
-            settings: FrameSettings {
-                magicbytes: None,
-                content_size: None,
-                dictionary: None,
-                dict_id: None,
-                block_size_max: 0,
-                include_dictid: true,
-                enable_ldm: None,
-                target_cblock_size: None,
-                strategy: None,
-            },
+            chunk: Arc::from(b"data".as_slice()),
+            toggles: FrameToggles::default(),
+            pledged: None,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+            dictionary: None,
             checksum: false,
             level: 1,
             window_log: 16,
@@ -368,12 +367,12 @@ mod tests {
         let result = dispatch_and_drain(
             &queue,
             &cancel,
-            &input,
+            input,
             &mut dispatched,
             &mut pending,
             &mut writer,
         );
-        assert!(result.is_none());
+        assert!(result.is_err());
         assert!(dispatched.is_empty());
         assert!(pending.is_none());
     }

@@ -54,7 +54,7 @@ Work TDD: write/port the failing test first, then implement.
 - Comments: keep only why-comments that the code can't express; never re-state the code; minimize them.
 - Paths to embedded data: build with `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/..."))`, not relative literals.
 - Detailed lints and product-code rules: `docs/conventions.md`.
-
+- Known pitfall: an `E0282`/`E0283` inference failure on `assert_eq!(x, [])` (or `assert_ne!(x, [])`) in test code — e.g. "multiple `impl`s satisfying `u8: PartialEq<_>`" — is a symptom of broken internal visibility/imports from a module split (`mod.rs` vs submodule), NOT a serde_json inference problem. Do NOT rewrite the assertion into `is_empty()` or downgrade `serde_json` to "fix" it: fix the visibility/imports in the split (e.g. `pub(crate)` on fields/helpers, `use super::*` in `tests.rs`, correct `#[cfg(test)]` re-exports). `assert_eq!(x, [])` stays as-is.
 ## CI
 
 `checks.sh` is the local CI-like verification. When CI workflow files change, run `actionlint`; when shell files change, run `shellcheck`.

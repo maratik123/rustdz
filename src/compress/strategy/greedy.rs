@@ -218,23 +218,41 @@ impl<'a> ColumnState<'a> {
             lowest_valid
         };
         let low_limit = within_max_distance;
-        let chain_size = self.chain_size();
-        let min_chain = curr.saturating_sub(chain_size);
+        let min_chain = curr.saturating_sub(self.chain_size());
         let mut nb_attempts = 1usize << self.search_log;
         let mut ml = ml_init;
         let mut offbase_found = u32::MAX;
 
         let mut match_index = self.insert_and_find_first_index(curr, mls);
 
+        // Hoist loop invariants: data/chain_table slices, masks and limits.
+        let data = self.data;
+        let chain_table = self.chain_table.as_slice();
+        let chain_mask = self.chain_mask();
+        let mut end_byte: Option<u8> = data.get(ip + ml).copied();
+
         while match_index >= low_limit && nb_attempts > 0 {
+            // End-byte check before read_ne32/count_match: a match longer than ml
+            // requires byte at position ml to match; skip the candidate otherwise.
+            if let Some(eb) = end_byte
+                && data.get(match_index + ml) != Some(&eb)
+            {
+                if match_index <= min_chain {
+                    break;
+                }
+                match_index = chain_table[match_index & chain_mask] as usize;
+                nb_attempts -= 1;
+                continue;
+            }
             let mut current_ml = 0usize;
             // Column path: match = base + match_index, no dict.
             let match_pos = base + match_index;
-            if read_ne32(self.data, match_pos + ml - 3) == read_ne32(self.data, ip + ml - 3) {
-                current_ml = count_match(self.data, ip, match_pos, i_limit);
+            if read_ne32(data, match_pos + ml - 3) == read_ne32(data, ip + ml - 3) {
+                current_ml = count_match(data, ip, match_pos, i_limit);
             }
             if current_ml > ml {
                 ml = current_ml;
+                end_byte = data.get(ip + ml).copied();
                 offbase_found =
                     offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(u32::MAX));
                 if ip + current_ml == i_limit {
@@ -244,7 +262,7 @@ impl<'a> ColumnState<'a> {
             if match_index <= min_chain {
                 break;
             }
-            match_index = self.chain_table[match_index & self.chain_mask()] as usize;
+            match_index = chain_table[match_index & chain_mask] as usize;
             nb_attempts -= 1;
         }
         (ml, offbase_found)

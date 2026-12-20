@@ -24,6 +24,7 @@
 //! - `AsyncEncoder` has no `auto_finish()` helper; the sync `AutoFinishEncoder`
 //!   keeps a callback + panic-safe drop, which is not mirrored here.
 
+#[cfg(feature = "parallel")]
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
@@ -504,6 +505,7 @@ fn dispatch_full_chunk<W: AsyncWrite>(
     }
     #[cfg(not(feature = "parallel"))]
     {
+        let _ = (&inner, &queue, &cx);
         state.buffered.extend_from_slice(&buf[..room]);
         if let Err(e) = encoding_chunk_sync(cancel, state) {
             return Poll::Ready(Err(e.into()));

@@ -96,6 +96,9 @@ opt-level = 2
 split-debuginfo = "unpacked" # faster debug builds on Mac
 opt-level = 1                # Make debug builds run faster
 
+[profile.bench]
+debug = "line-tables-only"
+
 [package.metadata.cargo-machete]
 # Optional deps for Phase 6 subtasks; not yet referenced in code.
 ignored = ["atomic-waker", "futures-io", "pin-project-lite", "rayon"]

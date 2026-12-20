@@ -17,7 +17,6 @@ pub(crate) trait CancelCheck {
 pub(crate) struct NeverCancelled;
 
 impl CancelCheck for NeverCancelled {
-    #[inline]
     fn is_cancelled(&self) -> bool {
         false
     }
@@ -40,7 +39,6 @@ impl CancelFlag {
 }
 
 impl CancelCheck for CancelFlag {
-    #[inline]
     fn is_cancelled(&self) -> bool {
         self.is_cancelled()
     }
@@ -48,7 +46,6 @@ impl CancelCheck for CancelFlag {
 
 /// Pass `&CancelFlag` (or `&impl CancelCheck`) without extra wrappers.
 impl<T: CancelCheck + ?Sized> CancelCheck for &T {
-    #[inline]
     fn is_cancelled(&self) -> bool {
         (**self).is_cancelled()
     }
@@ -56,7 +53,6 @@ impl<T: CancelCheck + ?Sized> CancelCheck for &T {
 
 /// Pass `Arc<CancelFlag>` without extra wrappers.
 impl<T: CancelCheck + ?Sized> CancelCheck for Arc<T> {
-    #[inline]
     fn is_cancelled(&self) -> bool {
         (**self).is_cancelled()
     }

@@ -13,7 +13,7 @@ use crate::error::Error;
 // Mirrors C `ZSTD_optLdm_t` / `ZSTD_optLdm_skipRawSeqStoreBytes` /
 // `ZSTD_opt_getNextMatchAndUpdateSeqStore` / `ZSTD_optLdm_maybeAddMatch` /
 // `ZSTD_optLdm_processMatchCandidate` (`zstd_opt.c`, noDict).
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RawSeq {
     pub(crate) offset: u32,
     pub(crate) lit_length: u32,

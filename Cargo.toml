@@ -70,6 +70,7 @@ rayon = ["parallel", "dep:rayon"]
 
 [dependencies]
 thiserror = "2"
+tinyvec = { version = "1", default-features = false }
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
 futures-io = { version = "0.3", optional = true }
 pin-project-lite = { version = "0.2", optional = true }

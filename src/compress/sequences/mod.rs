@@ -152,15 +152,16 @@ pub(crate) enum RepeatMode {
 }
 
 /// Long-length type (mirror C `ZSTD_llt_type`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum LongLengthType {
+    #[default]
     None,
     LiteralLength,
     MatchLength,
 }
 
 /// A sequences store mirroring C `SeqStore_t`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SeqStore {
     pub sequences: Vec<CompressSeq>,
     pub ll_code: Vec<u8>,
@@ -171,8 +172,28 @@ pub(crate) struct SeqStore {
 }
 
 impl SeqStore {
+    pub(crate) const fn new() -> Self {
+        Self {
+            sequences: Vec::new(),
+            ll_code: Vec::new(),
+            of_code: Vec::new(),
+            ml_code: Vec::new(),
+            long_length_type: LongLengthType::None,
+            long_length_pos: 0,
+        }
+    }
+
     pub(crate) const fn nb_seq(&self) -> usize {
         self.sequences.len()
+    }
+
+    pub(crate) fn clear_keep_capacity(&mut self) {
+        self.sequences.clear();
+        self.ll_code.clear();
+        self.of_code.clear();
+        self.ml_code.clear();
+        self.long_length_type = LongLengthType::None;
+        self.long_length_pos = 0;
     }
 }
 

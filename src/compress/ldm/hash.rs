@@ -274,7 +274,7 @@ pub(crate) struct RollingHashState {
     pub(crate) rolling: u64,
     pub(crate) stop_mask: u64,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LdEntry {
     pub(crate) offset: u32,
     pub(crate) checksum: u32,

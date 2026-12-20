@@ -35,7 +35,7 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
 
     // FSE-compressed path.
     {
-        let mut count = vec![0u32; MAX_WEIGHTS];
+        let mut count = [0u32; MAX_WEIGHTS];
         for &w in weights.iter().take(max_symbol_value) {
             let w = usize::from(w);
             count[w] += 1;

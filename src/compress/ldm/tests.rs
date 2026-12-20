@@ -527,7 +527,7 @@ mod enablement_tests {
         let mut store = RawSeqStore::new(1);
         generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
             .expect("should succeed");
-        assert!(store.seq.is_empty());
+        assert_eq!(store.seq, Vec::<RawSeq>::new());
     }
 
     #[cfg_attr(miri, ignore = "slow under miri")]

@@ -57,6 +57,7 @@ pub mod format;
 pub mod parallel;
 pub mod parameters;
 pub mod stream;
+pub(crate) mod workspace;
 
 pub use self::cancel::CancelFlag;
 pub use self::error::Error;

@@ -34,6 +34,7 @@ use crate::decompress::sequences::{
 };
 use crate::error::Error;
 use crate::parameters::Strategy;
+use tinyvec::ArrayVec;
 
 pub(crate) fn splitter_enabled(params: &CParams) -> bool {
     params.strategy >= Strategy::BtOpt && params.window_log >= 17
@@ -327,7 +328,7 @@ struct BlockSplitCtx<'a> {
 }
 
 fn derive_block_splits_helper(
-    out: &mut Vec<usize>,
+    out: &mut ArrayVec<[usize; MAX_NB_BLOCK_SPLITS + 1]>,
     start_idx: usize,
     end_idx: usize,
     ctx: &BlockSplitCtx<'_>,
@@ -381,7 +382,7 @@ fn derive_block_splits(
     if nb_seq <= 4 {
         return Ok(Vec::new());
     }
-    let mut splits = Vec::new();
+    let mut splits = ArrayVec::<[usize; MAX_NB_BLOCK_SPLITS + 1]>::new();
     let lit_prefix = literal_offsets(sequences);
     let ctx = BlockSplitCtx {
         sequences,
@@ -391,7 +392,7 @@ fn derive_block_splits(
         prev_huf,
     };
     derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx)?;
-    Ok(splits)
+    Ok(splits.to_vec())
 }
 
 pub(crate) struct SplitBlockInput<'a> {
@@ -799,7 +800,7 @@ mod tests {
                 .sum::<usize>()
         ];
         let params = params_for_level_with_window(22, 1_048_576, 17).unwrap();
-        let mut out = Vec::new();
+        let mut out = ArrayVec::<[usize; MAX_NB_BLOCK_SPLITS + 1]>::new();
         let lit_prefix = literal_offsets(&seqs);
         let ctx = BlockSplitCtx {
             sequences: &seqs,

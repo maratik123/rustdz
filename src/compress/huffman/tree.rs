@@ -4,6 +4,7 @@
 
 use crate::common::highbit32;
 use crate::error::Error;
+use tinyvec::ArrayVec;
 
 pub(crate) const HUF_TABLELOG_MAX: u8 = 12;
 pub(crate) const HUF_SYMBOLVALUE_MAX: usize = 255;
@@ -532,18 +533,20 @@ pub(crate) fn build_table(counts: &[u32; 256], max_table_log: u8) -> Result<Huff
         return Err(Error::InvalidHuffmanTable);
     };
 
-    let mut nodes = vec![Node::default(); TABLE_NODES];
-    huf_sort(&mut nodes, counts, max_symbol)?;
+    let mut nodes: ArrayVec<[Node; TABLE_NODES]> =
+        ArrayVec::<[Node; TABLE_NODES]>::from([Node::default(); TABLE_NODES]);
+    huf_sort(nodes.as_mut_slice(), counts, max_symbol)?;
 
-    let non_null_rank = huf_build_tree(&mut nodes, u32::try_from(max_symbol).unwrap_or(0))?;
+    let non_null_rank =
+        huf_build_tree(nodes.as_mut_slice(), u32::try_from(max_symbol).unwrap_or(0))?;
 
-    let max_nb_bits = huf_set_max_height(&mut nodes, non_null_rank, max_table_log)?;
+    let max_nb_bits = huf_set_max_height(nodes.as_mut_slice(), non_null_rank, max_table_log)?;
     if max_nb_bits > HUF_TABLELOG_MAX {
         return Err(Error::InvalidHuffmanTable);
     }
 
     let (weights, codes) =
-        huf_build_ctable_from_tree(&nodes, non_null_rank, max_symbol, max_nb_bits)?;
+        huf_build_ctable_from_tree(nodes.as_slice(), non_null_rank, max_symbol, max_nb_bits)?;
 
     Ok(HuffmanTable {
         weights,

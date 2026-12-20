@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::EntropyScratch;
 
 fn seq(literals: u32, off_base: u32, match_len: u32) -> CompressSeq {
     CompressSeq {
@@ -27,7 +28,7 @@ fn store(
 }
 
 #[test]
-fn seq_to_codes_reallocs_code_vecs_when_mismatched() {
+fn seq_to_codes_resizes_code_vecs_when_mismatched() {
     let mut s = store(
         vec![seq(0, 5, 3), seq(1, 6, 4)],
         vec![],
@@ -46,7 +47,7 @@ fn seq_to_codes_reallocs_code_vecs_when_mismatched() {
 }
 
 #[test]
-fn seq_to_codes_keeps_matching_code_vecs() {
+fn seq_to_codes_keeps_capacity_across_mismatches() {
     let mut s = store(
         vec![seq(0, 5, 3)],
         vec![0],
@@ -101,18 +102,18 @@ fn build_table_basic_success() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let size = build_table(
         &ctx,
         SymbolEncodingType::Basic,
         &[0u8, 1],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect("basic table");
     assert_eq!(size, 0);
-    assert_eq!(header, []);
+    assert_eq!(scratch.huf_header_buf, []);
     assert!(next.max_symbol_value <= 35);
 }
 
@@ -129,18 +130,18 @@ fn build_table_rle_success() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let size = build_table(
         &ctx,
         SymbolEncodingType::Rle,
         &[7u8],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect("rle table");
     assert_eq!(size, 1);
-    assert_eq!(header, vec![7u8]);
+    assert_eq!(scratch.huf_header_buf, vec![7u8]);
 }
 
 #[test]
@@ -156,14 +157,14 @@ fn build_table_rle_empty_code_table_fails() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let err = build_table(
         &ctx,
         SymbolEncodingType::Rle,
         &[],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect_err("empty code table");
     assert!(matches!(err, Error::InvalidBlock));
@@ -188,18 +189,18 @@ fn build_table_repeat_clones_prev() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let size = build_table(
         &ctx,
         SymbolEncodingType::Repeat,
         &[0u8, 1],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect("repeat table");
     assert_eq!(size, 0);
-    assert_eq!(header, []);
+    assert_eq!(scratch.huf_header_buf, []);
     assert_eq!(next.table_log, 5);
     assert_eq!(next.max_symbol_value, 10);
 }
@@ -217,14 +218,14 @@ fn build_table_compressed_zero_nb_seq_fails() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let err = build_table(
         &ctx,
         SymbolEncodingType::Compressed,
         &[],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect_err("zero nb_seq");
     assert!(matches!(err, Error::InvalidBlock));
@@ -244,14 +245,14 @@ fn build_table_compressed_fails_when_nb_seq_1_lt_2() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let err = build_table(
         &ctx,
         SymbolEncodingType::Compressed,
         &[0u8, 1],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect_err("nb_seq_1 < 2");
     assert!(matches!(err, Error::InvalidHuffmanTable));
@@ -272,16 +273,16 @@ fn build_table_compressed_success() {
         default_log: LL_DEFAULT_LOG,
     };
     let mut next = CTable::default();
-    let mut header = Vec::new();
+    let mut scratch = EntropyScratch::default();
     let size = build_table(
         &ctx,
         SymbolEncodingType::Compressed,
         &[0u8, 1, 1],
         MAXLL,
         &mut next,
-        &mut header,
+        &mut scratch,
     )
     .expect("compressed table");
     assert!(size > 0);
-    assert_eq!(header.len(), size);
+    assert_eq!(scratch.huf_header_buf.len(), size);
 }

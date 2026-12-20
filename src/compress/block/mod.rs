@@ -13,9 +13,7 @@ use super::huffman::{
 };
 use super::match_finding::longest_match;
 use super::params::CParams;
-use super::sequences::{
-    CompressSeq, FseEntropy, LongLengthType, RepeatMode, SeqStore, encode_sequences_section,
-};
+use super::sequences::{CompressSeq, FseEntropy, RepeatMode, encode_sequences_section};
 use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::btopt_sequences::{
     BtOptShared, btopt_sequences_frame, btultra2_sequences_frame,
@@ -27,6 +25,7 @@ use crate::compress::strategy::lazy::lazy_sequences;
 use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
+use crate::workspace::{EntropyScratch, SequenceScratch};
 
 /// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
 /// caller does not provide a `maxBlockSize` config value.
@@ -193,8 +192,12 @@ fn literals_header_bytes(
 }
 
 /// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
-fn encode_huffman_tree_header(table: &HuffmanTable) -> Result<Vec<u8>, Error> {
-    write_header(table, 131_072)
+/// Writes into `scratch.huf_header_buf`.
+fn encode_huffman_tree_header(
+    table: &HuffmanTable,
+    scratch: &mut EntropyScratch,
+) -> Result<(), Error> {
+    write_header(table, 131_072, scratch)
 }
 
 /// Previous-block Huffman table retained across blocks of a frame. Mirrors the
@@ -324,6 +327,10 @@ fn btopt_branch(
 /// Builds the matching-finding sequences and literals for the block
 /// `frame[block_start..block_end]`. Matches may point back into earlier blocks
 /// of the same frame (absolute positions).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: threads entropy/sequence scratch through block building"
+)]
 pub(crate) fn build_sequences(
     frame: &[u8],
     block_start: usize,
@@ -331,6 +338,8 @@ pub(crate) fn build_sequences(
     params: CParams,
     shared: &mut FrameShared,
     max_block_size: usize,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<SeqOutput, Error> {
     match params.strategy {
         Strategy::Fast => {
@@ -363,6 +372,8 @@ pub(crate) fn build_sequences(
                 shared_dfast,
                 max_block_size,
                 shared.prefix_len,
+                entropy,
+                seq_scratch,
             )
         }
         _ => {
@@ -399,34 +410,43 @@ pub(crate) fn build_sequences(
 /// C reference: single-symbol literals emit the `set_rle` literals section
 /// (`ZSTD_compressRleLiteralsBlock`) instead of a Huffman table.
 fn encode_sequences_tail(
-    sequences: Vec<CompressSeq>,
+    sequences: &[CompressSeq],
     params: CParams,
     out: &mut Vec<u8>,
     prev: &FseEntropy,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<FseEntropy, Error> {
-    let mut store = SeqStore {
-        sequences,
-        ll_code: Vec::new(),
-        of_code: Vec::new(),
-        ml_code: Vec::new(),
-        long_length_type: LongLengthType::None,
-        long_length_pos: 0,
-    };
+    {
+        let store = &mut seq_scratch.seq_store;
+        store.clear_keep_capacity();
+        store.sequences.clear();
+        store.sequences.extend_from_slice(sequences);
+    }
     let mut next = FseEntropy::default();
-    encode_sequences_section(&mut store, prev, &mut next, params.strategy, out)?;
+    encode_sequences_section(
+        &mut seq_scratch.seq_store,
+        prev,
+        &mut next,
+        params.strategy,
+        out,
+        entropy,
+    )?;
     Ok(next)
 }
 
 fn raw_literals_section(
     literals: &[u8],
-    sequences: Vec<CompressSeq>,
+    sequences: &[CompressSeq],
     params: CParams,
     out: &mut Vec<u8>,
     prev_fse: &FseEntropy,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<EncodedLiteralSection, Error> {
     let start = out.len();
     out.extend_from_slice(&raw_literals_bytes(literals)?);
-    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse)?;
+    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
         fresh_table: None,
@@ -434,13 +454,19 @@ fn raw_literals_section(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: threads entropy/sequence scratch through literals encoding"
+)]
 fn encode_rle_literals_section(
     out: &mut Vec<u8>,
     literals: &[u8],
-    sequences: Vec<CompressSeq>,
+    sequences: &[CompressSeq],
     params: CParams,
     src_size_u32: u32,
     prev_fse: &FseEntropy,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<EncodedLiteralSection, Error> {
     let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
     let mut lit_header = Vec::new();
@@ -458,7 +484,7 @@ fn encode_rle_literals_section(
     lit_header.push(literals[0]);
     let start = out.len();
     out.extend_from_slice(&lit_header);
-    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse)?;
+    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
         fresh_table: None,
@@ -470,32 +496,35 @@ fn encode_stream_with(
     single_stream: bool,
     table: &HuffmanTable,
     symbols: &[u8],
-) -> Result<Vec<u8>, Error> {
+    entropy: &mut EntropyScratch,
+) -> Result<(), Error> {
     if single_stream {
-        encode_stream(table, symbols)
+        encode_stream(table, symbols, &mut entropy.huf_stream_buf)
     } else {
-        encode_stream_4(table, symbols)
+        encode_stream_4(table, symbols, entropy)
     }
 }
 
 /// Heuristic outcome of the literals compression pass (mirrors
-/// `HUF_compress_internal`): stream bytes for the compressed/repeat path, or
-/// a raw/RLE decision.
+/// `HUF_compress_internal`): the stream length (bytes, written into the scratch
+/// buffer by the caller) and a raw/RLE decision, or the fresh table retained
+/// for the next block.
 enum HufOutcome {
     /// Raw literals section (no stream).
     Raw,
     /// Single-symbol literals: RLE section.
     Rle,
-    /// Reused previous table (hType=3); `stream` = content bytes.
+    /// Reused previous table (hType=3); stream written into `entropy.huf_stream_buf`.
     Repeat {
-        stream: Vec<u8>,
+        stream_len: usize,
         single_stream: bool,
     },
-    /// Fresh table (hType=2); `stream` = content bytes, `table` retained for next block.
+    /// Fresh table (hType=2); stream written into `entropy.huf_stream_buf` and the
+    /// tree header into `entropy.huf_header_buf`.
     Fresh {
-        stream: Vec<u8>,
         table: Box<HuffmanTable>,
-        tree_header: Vec<u8>,
+        stream_len: usize,
+        tree_header_len: usize,
         single_stream: bool,
     },
 }
@@ -509,6 +538,7 @@ fn huf_compress(
     sequences: &[CompressSeq],
     params: CParams,
     prev_huf: Option<&PrevHufTable>,
+    entropy: &mut EntropyScratch,
 ) -> Result<HufOutcome, Error> {
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
@@ -529,8 +559,14 @@ fn huf_compress(
     // PreferRepeat && repeat == valid: early return reusing the table.
     if prefer_repeat
         && repeat == RepeatMode::Valid
-        && let Some(outcome) =
-            prefer_repeat_reuse(repeat, prefer_repeat, prev_table, single_stream, literals)?
+        && let Some(outcome) = prefer_repeat_reuse(
+            repeat,
+            prefer_repeat,
+            prev_table,
+            single_stream,
+            literals,
+            entropy,
+        )?
     {
         return Ok(outcome);
     }
@@ -570,22 +606,31 @@ fn huf_compress(
     // PreferRepeat && repeat != none: reuse the table.
     if prefer_repeat
         && repeat != RepeatMode::None
-        && let Some(outcome) =
-            prefer_repeat_reuse(repeat, prefer_repeat, prev_table, single_stream, literals)?
+        && let Some(outcome) = prefer_repeat_reuse(
+            repeat,
+            prefer_repeat,
+            prev_table,
+            single_stream,
+            literals,
+            entropy,
+        )?
     {
         return Ok(outcome);
     }
 
-    fresh_table_or_repeat(FreshCtx {
-        counts: &counts,
-        max_symbol_value,
-        src_size,
-        optimal_depth,
-        repeat,
-        prev_table,
-        single_stream,
-        literals,
-    })
+    fresh_table_or_repeat(
+        FreshCtx {
+            counts: &counts,
+            max_symbol_value,
+            src_size,
+            optimal_depth,
+            repeat,
+            prev_table,
+            single_stream,
+            literals,
+        },
+        entropy,
+    )
 }
 
 fn prefer_repeat_reuse(
@@ -594,14 +639,15 @@ fn prefer_repeat_reuse(
     prev_table: Option<&HuffmanTable>,
     single_stream: bool,
     literals: &[u8],
+    entropy: &mut EntropyScratch,
 ) -> Result<Option<HufOutcome>, Error> {
     if !(prefer_repeat && repeat != RepeatMode::None) {
         return Ok(None);
     }
     let table = prev_table.ok_or(Error::InvalidBlock)?;
-    let stream = encode_stream_with(single_stream, table, literals)?;
+    encode_stream_with(single_stream, table, literals, entropy)?;
     Ok(Some(HufOutcome::Repeat {
-        stream,
+        stream_len: entropy.huf_stream_buf.len(),
         single_stream,
     }))
 }
@@ -642,7 +688,10 @@ struct FreshCtx<'a> {
     literals: &'a [u8],
 }
 
-fn fresh_table_or_repeat(ctx: FreshCtx<'_>) -> Result<HufOutcome, Error> {
+fn fresh_table_or_repeat(
+    ctx: FreshCtx<'_>,
+    entropy: &mut EntropyScratch,
+) -> Result<HufOutcome, Error> {
     let FreshCtx {
         counts,
         max_symbol_value,
@@ -654,11 +703,18 @@ fn fresh_table_or_repeat(ctx: FreshCtx<'_>) -> Result<HufOutcome, Error> {
         literals,
     } = ctx;
     // Build the fresh table.
-    let huff_log = optimal_huff_log(counts, max_symbol_value, src_size, 11, optimal_depth);
+    let huff_log = optimal_huff_log(
+        counts,
+        max_symbol_value,
+        src_size,
+        11,
+        optimal_depth,
+        entropy,
+    );
     let table = build_table(counts, huff_log)?;
 
-    let tree_header = encode_huffman_tree_header(&table)?;
-    let h_size = tree_header.len();
+    encode_huffman_tree_header(&table, entropy)?;
+    let h_size = entropy.huf_header_buf.len();
     let new_size = estimate_compressed_size(&table, counts, max_symbol_value);
 
     if repeat != RepeatMode::None {
@@ -667,9 +723,9 @@ fn fresh_table_or_repeat(ctx: FreshCtx<'_>) -> Result<HufOutcome, Error> {
         });
         if old_size <= h_size + new_size || h_size + 12 >= src_size {
             let table = prev_table.ok_or(Error::InvalidBlock)?;
-            let stream = encode_stream_with(single_stream, table, literals)?;
+            encode_stream_with(single_stream, table, literals, entropy)?;
             return Ok(HufOutcome::Repeat {
-                stream,
+                stream_len: entropy.huf_stream_buf.len(),
                 single_stream,
             });
         }
@@ -679,11 +735,11 @@ fn fresh_table_or_repeat(ctx: FreshCtx<'_>) -> Result<HufOutcome, Error> {
     if h_size + 12 >= src_size {
         return Ok(HufOutcome::Raw);
     }
-    let stream = encode_stream_with(single_stream, &table, literals)?;
+    encode_stream_with(single_stream, &table, literals, entropy)?;
     Ok(HufOutcome::Fresh {
-        stream,
         table: Box::new(table),
-        tree_header,
+        stream_len: entropy.huf_stream_buf.len(),
+        tree_header_len: entropy.huf_header_buf.len(),
         single_stream,
     })
 }
@@ -695,14 +751,20 @@ pub(crate) struct EncodeBodyCtx<'a> {
     pub prev_huf: Option<&'a PrevHufTable>,
     pub prev_fse: &'a FseEntropy,
     pub max_block_size: usize,
+    pub entropy: &'a mut EntropyScratch,
+    pub sequences: &'a mut SequenceScratch,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "8.3.3: single block-encode dispatcher; per-arm helpers are kept inline to preserve C's verbatim structure"
+)]
 pub(crate) fn encode_compressed_body(
     data: &[u8],
     literals: &[u8],
-    sequences: Vec<CompressSeq>,
+    sequences: &[CompressSeq],
     out: &mut Vec<u8>,
-    ctx: &EncodeBodyCtx<'_>,
+    ctx: &mut EncodeBodyCtx<'_>,
 ) -> Result<EncodedLiteralSection, Error> {
     if data.is_empty() {
         return Err(Error::InvalidBlock);
@@ -723,28 +785,50 @@ pub(crate) fn encode_compressed_body(
         8usize << shift
     };
     if src_size < mintc {
-        return raw_literals_section(literals, sequences, ctx.params, out, ctx.prev_fse);
+        return raw_literals_section(
+            literals,
+            sequences,
+            ctx.params,
+            out,
+            ctx.prev_fse,
+            &mut *ctx.entropy,
+            &mut *ctx.sequences,
+        );
     }
 
-    let outcome = huf_compress(literals, &sequences, ctx.params, ctx.prev_huf)?;
+    let outcome = huf_compress(
+        literals,
+        sequences,
+        ctx.params,
+        ctx.prev_huf,
+        &mut *ctx.entropy,
+    )?;
     let c_lit_size: u32 = match &outcome {
         HufOutcome::Raw => 0,
         HufOutcome::Rle => 1,
-        HufOutcome::Repeat { stream, .. } => {
-            u32::try_from(stream.len()).map_err(|_| Error::InvalidBlock)?
+        HufOutcome::Repeat { stream_len, .. } => {
+            u32::try_from(*stream_len).map_err(|_| Error::InvalidBlock)?
         }
         HufOutcome::Fresh {
-            stream,
-            tree_header,
+            stream_len,
+            tree_header_len,
             ..
-        } => u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?,
+        } => u32::try_from(*tree_header_len + *stream_len).map_err(|_| Error::InvalidBlock)?,
     };
 
     // minGain check (C `ZSTD_compressLiterals`): emit raw when the section
     // does not beat the raw literals section.
     let min_gain_c = min_gain(src_size, ctx.params.strategy);
     if c_lit_size == 0 || c_lit_size as usize >= src_size.saturating_sub(min_gain_c) {
-        return raw_literals_section(literals, sequences, ctx.params, out, ctx.prev_fse);
+        return raw_literals_section(
+            literals,
+            sequences,
+            ctx.params,
+            out,
+            ctx.prev_fse,
+            &mut *ctx.entropy,
+            &mut *ctx.sequences,
+        );
     }
 
     // Single-symbol literals: RLE section (C `ZSTD_compressRleLiteralsBlock`).
@@ -758,6 +842,8 @@ pub(crate) fn encode_compressed_body(
                 ctx.params,
                 src_size_u32,
                 ctx.prev_fse,
+                &mut *ctx.entropy,
+                &mut *ctx.sequences,
             );
         }
     }
@@ -770,37 +856,44 @@ pub(crate) fn encode_compressed_body(
         }
         HufOutcome::Rle => unreachable!("single-symbol literals already emitted the RLE section"),
         HufOutcome::Repeat {
-            stream,
+            stream_len,
             single_stream,
         } => {
             let lit_header = literals_header_bytes(
                 src_size_u32,
-                u32::try_from(stream.len()).map_err(|_| Error::InvalidBlock)?,
+                u32::try_from(stream_len).map_err(|_| Error::InvalidBlock)?,
                 single_stream,
                 3,
             )?;
             out.extend_from_slice(&lit_header);
-            out.extend_from_slice(&stream);
+            out.extend_from_slice(&ctx.entropy.huf_stream_buf[..stream_len]);
         }
         HufOutcome::Fresh {
-            stream,
             table,
-            tree_header,
+            stream_len,
+            tree_header_len,
             single_stream,
         } => {
             let lit_header = literals_header_bytes(
                 src_size_u32,
-                u32::try_from(tree_header.len() + stream.len()).map_err(|_| Error::InvalidBlock)?,
+                u32::try_from(tree_header_len + stream_len).map_err(|_| Error::InvalidBlock)?,
                 single_stream,
                 2,
             )?;
             out.extend_from_slice(&lit_header);
-            out.extend_from_slice(&tree_header);
-            out.extend_from_slice(&stream);
+            out.extend_from_slice(&ctx.entropy.huf_header_buf[..tree_header_len]);
+            out.extend_from_slice(&ctx.entropy.huf_stream_buf[..stream_len]);
             fresh_table = Some(*table);
         }
     }
-    let next_fse = encode_sequences_tail(sequences, ctx.params, out, ctx.prev_fse)?;
+    let next_fse = encode_sequences_tail(
+        sequences,
+        ctx.params,
+        out,
+        ctx.prev_fse,
+        &mut *ctx.entropy,
+        &mut *ctx.sequences,
+    )?;
     let size = out.len() - start;
     if size > ctx.max_block_size {
         return Err(Error::InvalidBlock);
@@ -814,6 +907,10 @@ pub(crate) fn encode_compressed_body(
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
 /// C reference, which suppresses RLE emission for the first frame block.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: threads entropy/sequence scratch through block encoding"
+)]
 pub(crate) fn encode_block(
     frame: &[u8],
     range: std::ops::Range<usize>,
@@ -822,6 +919,8 @@ pub(crate) fn encode_block(
     params: CParams,
     shared: &mut FrameShared,
     max_block_size: usize,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
     let data = &frame[range.clone()];
     if data.is_empty() {
@@ -838,6 +937,8 @@ pub(crate) fn encode_block(
         params,
         shared,
         max_block_size,
+        entropy,
+        seq_scratch,
     )?;
 
     if super::split::splitter_enabled(&params) && sequences.len() > 4 {
@@ -851,21 +952,24 @@ pub(crate) fn encode_block(
             literals: &literals,
             sequences: &sequences,
         };
-        return super::split::encode_split_block(&input, shared, max_block_size);
+        return super::split::encode_split_block(
+            &input,
+            shared,
+            max_block_size,
+            entropy,
+            seq_scratch,
+        );
     }
     let mut body = Vec::new();
-    let section = encode_compressed_body(
-        data,
-        &literals,
-        sequences,
-        &mut body,
-        &EncodeBodyCtx {
-            params,
-            prev_huf: shared.prev_huf.as_ref(),
-            prev_fse: &shared.fse,
-            max_block_size,
-        },
-    )?;
+    let mut ctx = EncodeBodyCtx {
+        params,
+        prev_huf: shared.prev_huf.as_ref(),
+        prev_fse: &shared.fse,
+        max_block_size,
+        entropy,
+        sequences: seq_scratch,
+    };
+    let section = encode_compressed_body(data, &literals, &sequences, &mut body, &mut ctx)?;
     // Fresh table produced by this block is retained for the next block
     // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
     if let Some(table) = section.fresh_table {

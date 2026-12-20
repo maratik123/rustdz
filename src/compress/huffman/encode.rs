@@ -5,6 +5,7 @@ use crate::compress::fse::{
     build_c_table, compress_using_c_table, normalize_count, optimal_table_log, write_ncount_body,
 };
 use crate::error::Error;
+use crate::workspace::EntropyScratch;
 
 use super::tree::{HUF_SYMBOLVALUE_MAX, HuffmanTable, build_table};
 
@@ -17,7 +18,11 @@ use super::tree::{HUF_SYMBOLVALUE_MAX, HuffmanTable, build_table};
 /// # Errors
 /// Returns `InvalidHuffmanTable` if the table cannot be represented (e.g.
 /// maxSymbolValue > 128 with the raw path, or both paths fail).
-pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn write_header(
+    table: &HuffmanTable,
+    max_dst_size: usize,
+    scratch: &mut EntropyScratch,
+) -> Result<(), Error> {
     const MAX_FSE_TABLELOG_FOR_HUFF_HEADER: u8 = 6;
     const MAX_WEIGHTS: usize = 13; // HUF_TABLELOG_MAX + 1
 
@@ -55,24 +60,49 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
                 wt_size,
                 largest_present,
             );
-            let normalized = normalize_count(
+            normalize_count(
+                &mut scratch.fse_normalized,
                 &count,
                 largest_present,
                 u32::try_from(wt_size).map_err(|_| Error::InvalidHuffmanTable)?,
                 table_log,
                 false,
             )?;
-            let ncount = write_ncount_body(&normalized, largest_present, table_log)?;
-            let ct = build_c_table(&normalized, largest_present, table_log)?;
-            let fse_bytes = compress_using_c_table(&weights[..wt_size], &ct, true)?;
+            write_ncount_body(
+                &mut scratch.huf_stream_temp,
+                &scratch.fse_normalized,
+                largest_present,
+                table_log,
+            )?;
+            build_c_table(
+                &scratch.fse_normalized,
+                largest_present,
+                table_log,
+                &mut scratch.fse_ct,
+                &mut scratch.fse_cumul,
+                &mut scratch.fse_table_symbol,
+                &mut scratch.fse_cumul_copy,
+            )?;
+            let fse_len = compress_using_c_table(
+                &weights[..wt_size],
+                &scratch.fse_ct,
+                true,
+                &mut scratch.huf_stream_buf,
+            )?;
             // hSize = FSE stream size (ncount header + encoded symbols)
-            let h_size = ncount.len() + fse_bytes.len();
+            let h_size = scratch.huf_stream_temp.len() + fse_len;
             if h_size > 1 && h_size < max_symbol_value / 2 {
-                let mut out = Vec::with_capacity(h_size + 1);
-                out.push(u8::try_from(h_size).map_err(|_| Error::InvalidHuffmanTable)?);
-                out.extend_from_slice(&ncount);
-                out.extend_from_slice(&fse_bytes);
-                return Ok(out);
+                scratch.huf_header_buf.clear();
+                scratch
+                    .huf_header_buf
+                    .push(u8::try_from(h_size).map_err(|_| Error::InvalidHuffmanTable)?);
+                scratch
+                    .huf_header_buf
+                    .extend_from_slice(&scratch.huf_stream_temp);
+                scratch
+                    .huf_header_buf
+                    .extend_from_slice(&scratch.huf_stream_buf[..fse_len]);
+                return Ok(());
             }
         }
     }
@@ -84,8 +114,13 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
     if max_symbol_value.div_ceil(2) + 1 > max_dst_size {
         return Err(Error::InvalidHuffmanTable);
     }
-    let mut out = Vec::with_capacity(max_symbol_value.div_ceil(2) + 1);
-    out.push(128 + u8::try_from(max_symbol_value - 1).map_err(|_| Error::InvalidHuffmanTable)?);
+    scratch.huf_header_buf.clear();
+    scratch
+        .huf_header_buf
+        .reserve(max_symbol_value.div_ceil(2) + 1);
+    scratch
+        .huf_header_buf
+        .push(128 + u8::try_from(max_symbol_value - 1).map_err(|_| Error::InvalidHuffmanTable)?);
     for n in (0..max_symbol_value).step_by(2) {
         let w0 = weights[n] << 4;
         let w1 = if n + 1 < max_symbol_value {
@@ -93,9 +128,9 @@ pub(crate) fn write_header(table: &HuffmanTable, max_dst_size: usize) -> Result<
         } else {
             0
         } & 0x0F;
-        out.push(w0 | w1);
+        scratch.huf_header_buf.push(w0 | w1);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Number of distinct symbols present (all entries with count != 0).
@@ -167,6 +202,7 @@ pub(crate) fn optimal_huff_log(
     src_size: usize,
     max_table_log: u8,
     optimal_depth: bool,
+    scratch: &mut EntropyScratch,
 ) -> u8 {
     let max_table_log_u32 = u32::from(max_table_log);
     if !optimal_depth {
@@ -202,10 +238,10 @@ pub(crate) fn optimal_huff_log(
         if max_bits < guess && guess > min_table_log {
             break;
         }
-        let Ok(header) = write_header(&table, 131_072) else {
+        let Ok(()) = write_header(&table, 131_072, scratch) else {
             continue;
         };
-        let h_size = header.len();
+        let h_size = scratch.huf_header_buf.len();
         let new_size = estimate_compressed_size(&table, counts, max_symbol_value) + h_size;
         if new_size > opt_size + 1 {
             break;
@@ -218,8 +254,12 @@ pub(crate) fn optimal_huff_log(
     u8::try_from(opt_log).unwrap_or(u8::MAX)
 }
 
-pub(crate) fn encode_stream(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut bytes = Vec::new();
+pub(crate) fn encode_stream(
+    table: &HuffmanTable,
+    symbols: &[u8],
+    bytes: &mut Vec<u8>,
+) -> Result<(), Error> {
+    bytes.clear();
     let mut container: u64 = 0;
     let mut bit_pos: u32 = 0;
     for &sym in symbols.iter().rev() {
@@ -229,7 +269,7 @@ pub(crate) fn encode_stream(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<
         }
         let nb_bits = u32::from(table.max_bits) + 1 - u32::from(weight);
         if bit_pos + nb_bits > 63 {
-            flush(&mut container, &mut bit_pos, &mut bytes)?;
+            flush(&mut container, &mut bit_pos, bytes)?;
         }
         let code = table.codes[sym as usize];
         container |= u64::from(code) << bit_pos;
@@ -237,13 +277,13 @@ pub(crate) fn encode_stream(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<
     }
     container |= 1u64 << bit_pos;
     bit_pos += 1;
-    flush(&mut container, &mut bit_pos, &mut bytes)?;
+    flush(&mut container, &mut bit_pos, bytes)?;
     if !bit_pos.is_multiple_of(8) {
         let byte = u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF)
             .map_err(|_| Error::UnexpectedEof)?;
         bytes.push(byte);
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn flush(container: &mut u64, bit_pos: &mut u32, bytes: &mut Vec<u8>) -> Result<(), Error> {
@@ -267,30 +307,41 @@ fn flush(container: &mut u64, bit_pos: &mut u32, bytes: &mut Vec<u8>) -> Result<
 /// # Errors
 /// Returns `InvalidHuffmanCode` if a symbol is not present in the table, the
 /// stream is too small for 4 streams, or a stream length overflows u16.
-pub(crate) fn encode_stream_4(table: &HuffmanTable, symbols: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn encode_stream_4(
+    table: &HuffmanTable,
+    symbols: &[u8],
+    scratch: &mut EntropyScratch,
+) -> Result<(), Error> {
     if symbols.len() < 12 {
         return Err(Error::InvalidHuffmanCode);
     }
     let segment_size = symbols.len().div_ceil(4);
+    // Placeholder for the 3 u16 lengths (patched after the streams are written).
+    scratch.huf_stream_buf.clear();
+    scratch.huf_stream_buf.resize(3 * 2, 0);
     let mut lengths = [0u16; 3];
-    let mut streams = Vec::new();
     let mut offset = 0usize;
     for length in &mut lengths {
         let len = segment_size.min(symbols.len() - offset);
-        let encoded = encode_stream(table, &symbols[offset..offset + len])?;
-        *length = u16::try_from(encoded.len()).map_err(|_| Error::InvalidHuffmanCode)?;
-        streams.push(encoded);
+        encode_stream(
+            table,
+            &symbols[offset..offset + len],
+            &mut scratch.huf_stream_temp,
+        )?;
+        *length =
+            u16::try_from(scratch.huf_stream_temp.len()).map_err(|_| Error::InvalidHuffmanCode)?;
+        scratch
+            .huf_stream_buf
+            .extend_from_slice(&scratch.huf_stream_temp);
         offset += len;
     }
-    let encoded = encode_stream(table, &symbols[offset..])?;
-    streams.push(encoded);
+    encode_stream(table, &symbols[offset..], &mut scratch.huf_stream_temp)?;
+    scratch
+        .huf_stream_buf
+        .extend_from_slice(&scratch.huf_stream_temp);
 
-    let mut out = Vec::new();
-    for length in lengths {
-        out.extend_from_slice(&length.to_le_bytes());
+    for (i, length) in lengths.iter().enumerate() {
+        scratch.huf_stream_buf[i * 2..i * 2 + 2].copy_from_slice(&length.to_le_bytes());
     }
-    for s in &streams {
-        out.extend_from_slice(s);
-    }
-    Ok(out)
+    Ok(())
 }

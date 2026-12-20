@@ -891,6 +891,7 @@ impl TrainingStats {
 
 use crate::compress::fse::{normalize_count, write_ncount_body};
 use crate::compress::huffman::{build_table, write_header};
+use crate::workspace::EntropyScratch;
 
 // C `zdict.c`: HBUFFSIZE — the bound for the header buffer (entropy tables + rep values).
 const HEADER_MAX_SIZE: usize = 256;
@@ -925,7 +926,9 @@ fn write_entropy_tables(
     // --- FSE normalize ×3 (C: FSE_normalizeCount, useLowProbCount=1) ---
     let offcode_max = usize::from(offcode_max);
     let off_total: u32 = stats.offcode_count[..=offcode_max].iter().sum();
-    let off_norm = normalize_count(
+    let mut off_norm = vec![0i16; offcode_max + 1];
+    normalize_count(
+        &mut off_norm,
         &stats.offcode_count,
         offcode_max,
         off_total,
@@ -933,7 +936,9 @@ fn write_entropy_tables(
         true,
     )?;
     let ml_total: u32 = stats.match_length_count.iter().sum();
-    let ml_norm = normalize_count(
+    let mut ml_norm = vec![0i16; stats.match_length_count.len()];
+    normalize_count(
+        &mut ml_norm,
         &stats.match_length_count,
         MAX_ML,
         ml_total,
@@ -941,24 +946,36 @@ fn write_entropy_tables(
         true,
     )?;
     let ll_total: u32 = stats.lit_length_count.iter().sum();
-    let ll_norm = normalize_count(&stats.lit_length_count, MAX_LL, ll_total, LLLOG_INIT, true)?;
+    let mut ll_norm = vec![0i16; stats.lit_length_count.len()];
+    normalize_count(
+        &mut ll_norm,
+        &stats.lit_length_count,
+        MAX_LL,
+        ll_total,
+        LLLOG_INIT,
+        true,
+    )?;
 
     // --- Write (C: HUF_writeCTable_wksp + FSE_writeNCount ×3) ---
     let mut bytes = Vec::new();
-    let huff_bytes = write_header(&table, HEADER_MAX_SIZE)?;
-    bytes.extend_from_slice(&huff_bytes);
+    let mut entropy = EntropyScratch::default();
+    write_header(&table, HEADER_MAX_SIZE, &mut entropy)?;
+    bytes.extend_from_slice(&entropy.huf_header_buf);
 
     // Entries beyond offcode_max are absent from the normalized table (writeNCount
     // writes the full OFFCODE_MAX range, mirroring C's FSE_writeNCount).
     let mut off_write = vec![0i16; MAX_OFFCODE + 1];
     off_write[..=offcode_max].copy_from_slice(&off_norm);
-    let off_bytes = write_ncount_body(&off_write, MAX_OFFCODE, OFFLOG_INIT)?;
+    let mut off_bytes = Vec::new();
+    write_ncount_body(&mut off_bytes, &off_write, MAX_OFFCODE, OFFLOG_INIT)?;
     bytes.extend_from_slice(&off_bytes);
 
-    let ml_bytes = write_ncount_body(&ml_norm, MAX_ML, MLLOG_INIT)?;
+    let mut ml_bytes = Vec::new();
+    write_ncount_body(&mut ml_bytes, &ml_norm, MAX_ML, MLLOG_INIT)?;
     bytes.extend_from_slice(&ml_bytes);
 
-    let ll_bytes = write_ncount_body(&ll_norm, MAX_LL, LLLOG_INIT)?;
+    let mut ll_bytes = Vec::new();
+    write_ncount_body(&mut ll_bytes, &ll_norm, MAX_LL, LLLOG_INIT)?;
     bytes.extend_from_slice(&ll_bytes);
 
     // --- Rep offsets: 12-byte repStartValue (C: repStartValue[0,1,2] = 1,4,8) ---

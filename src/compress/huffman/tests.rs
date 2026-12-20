@@ -60,6 +60,7 @@ use super::*;
 use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
 use crate::error::Error;
 use crate::test_util::hex_decode;
+use crate::workspace::EntropyScratch;
 use std::assert_matches;
 
 fn counts_from(symbols: &[u8]) -> [u32; 256] {
@@ -74,7 +75,8 @@ fn assert_roundtrip(symbols: &[u8]) {
     let counts = counts_from(symbols);
     let table = build_table(&counts, 11).unwrap();
     let decoder = HuffmanDecoder::new(&table.weights).unwrap();
-    let src = encode_stream(&table, symbols).unwrap();
+    let mut src = Vec::new();
+    encode_stream(&table, symbols, &mut src).unwrap();
     let out = decode_stream(&decoder, &src, symbols.len()).unwrap();
     assert_eq!(out, symbols);
 }
@@ -151,8 +153,9 @@ fn roundtrip_4stream_decodes() {
     let counts = counts_from(symbols);
     let table = build_table(&counts, 11).unwrap();
     let decoder = HuffmanDecoder::new(&table.weights).unwrap();
-    let src = encode_stream_4(&table, symbols).unwrap();
-    let out = decode_stream_4(&decoder, &src, symbols.len()).unwrap();
+    let mut scratch = EntropyScratch::default();
+    encode_stream_4(&table, symbols, &mut scratch).unwrap();
+    let out = decode_stream_4(&decoder, &scratch.huf_stream_buf, symbols.len()).unwrap();
     assert_eq!(out, symbols);
 }
 
@@ -162,8 +165,9 @@ fn encode_stream_rejects_missing_symbol() {
     counts[1] = 2;
     counts[2] = 2;
     let table = build_table(&counts, 11).unwrap();
+    let mut src = Vec::new();
     assert_matches!(
-        encode_stream(&table, &[123]),
+        encode_stream(&table, &[123], &mut src),
         Err(Error::InvalidHuffmanCode)
     );
 }
@@ -200,10 +204,12 @@ fn pinned_block_streams_match_c_reference() {
     let (symbols, _header, stream_1x, stream_4x) = parse_fixture();
     let counts = counts_from(&symbols);
     let table = build_table(&counts, 11).unwrap();
-    let encoded_1x = encode_stream(&table, &symbols).unwrap();
+    let mut encoded_1x = Vec::new();
+    encode_stream(&table, &symbols, &mut encoded_1x).unwrap();
     assert_eq!(encoded_1x, stream_1x);
-    let encoded_4x = encode_stream_4(&table, &symbols).unwrap();
-    assert_eq!(encoded_4x, stream_4x);
+    let mut scratch = EntropyScratch::default();
+    encode_stream_4(&table, &symbols, &mut scratch).unwrap();
+    assert_eq!(scratch.huf_stream_buf, stream_4x);
 }
 
 #[test]
@@ -250,13 +256,15 @@ fn pinned_block_header_matches_c_reference() {
     let (symbols, header, _s1x, _s4x) = parse_fixture();
     let counts = counts_from(&symbols);
     let table = build_table(&counts, 11).unwrap();
-    let hdr = write_header(&table, 4096).unwrap();
-    assert_eq!(hdr, header);
+    let mut scratch = EntropyScratch::default();
+    write_header(&table, 4096, &mut scratch).unwrap();
+    assert_eq!(scratch.huf_header_buf, header);
 }
 #[test]
 fn write_header_rejects_table_with_no_present_symbols() {
     let table = HuffmanTable::default();
-    let err = write_header(&table, 4096).unwrap_err();
+    let mut scratch = EntropyScratch::default();
+    let err = write_header(&table, 4096, &mut scratch).unwrap_err();
     assert!(matches!(err, Error::InvalidHuffmanTable));
 }
 
@@ -266,7 +274,8 @@ fn write_header_rejects_zero_max_dst_size() {
     counts[10] = 100;
     counts[11] = 100;
     let table = build_table(&counts, 11).unwrap();
-    let err = write_header(&table, 0).unwrap_err();
+    let mut scratch = EntropyScratch::default();
+    let err = write_header(&table, 0, &mut scratch).unwrap_err();
     assert!(matches!(err, Error::InvalidHuffmanTable));
 }
 
@@ -278,7 +287,8 @@ fn write_header_raw_path_rejects_max_symbol_value_over_128() {
     for w in table.weights.iter_mut().take(131) {
         *w = 5;
     }
-    let err = write_header(&table, 4096).unwrap_err();
+    let mut scratch = EntropyScratch::default();
+    let err = write_header(&table, 4096, &mut scratch).unwrap_err();
     assert!(matches!(err, Error::InvalidHuffmanTable));
 }
 
@@ -292,7 +302,8 @@ fn write_header_raw_path_rejects_oversized_header() {
     counts[2] = 10;
     counts[3] = 10;
     let table = build_table(&counts, 11).unwrap();
-    let err = write_header(&table, 2).unwrap_err();
+    let mut scratch = EntropyScratch::default();
+    let err = write_header(&table, 2, &mut scratch).unwrap_err();
     assert!(matches!(err, Error::InvalidHuffmanTable));
 }
 
@@ -303,7 +314,9 @@ fn write_header_encodes_happy_path() {
     counts[1] = 30;
     counts[2] = 20;
     let table = build_table(&counts, 11).unwrap();
-    let hdr = write_header(&table, 4096).unwrap();
+    let mut scratch = EntropyScratch::default();
+    write_header(&table, 4096, &mut scratch).unwrap();
+    let hdr = scratch.huf_header_buf.clone();
     assert_ne!(hdr, Vec::<u8>::new());
     let op0 = hdr[0];
     // Either the FSE path (op[0] = hSize, followed by hSize bytes) or the

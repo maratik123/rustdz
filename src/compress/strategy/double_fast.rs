@@ -15,6 +15,7 @@ use crate::compress::block::{EncodeBodyCtx, encode_compressed_body};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::CParams;
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
+use crate::workspace::{EntropyScratch, SequenceScratch};
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
@@ -359,6 +360,8 @@ fn finish_block(
     state: &mut DoubleFastState<'_>,
     history: &mut SharedUpdates<'_>,
     ctx: &mut BlockEncodingCtx<'_>,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) {
     if state.anchor < ctx.iend {
         ctx.literals
@@ -375,17 +378,20 @@ fn finish_block(
     // emission). The matcher doesn't know whether the caller will compress this
     // block, so it replays the exact same decision deterministically.
     let mut probe_body = Vec::new();
+    let mut body_ctx = EncodeBodyCtx {
+        params: ctx.params,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: ctx.max_block_size,
+        entropy,
+        sequences: seq_scratch,
+    };
     let compressed = encode_compressed_body(
         &ctx.data[ctx.block_start..ctx.block_end],
         ctx.literals,
-        ctx.sequences.to_vec(),
+        ctx.sequences,
         &mut probe_body,
-        &EncodeBodyCtx {
-            params: ctx.params,
-            prev_huf: None,
-            prev_fse: &FseEntropy::default(),
-            max_block_size: ctx.max_block_size,
-        },
+        &mut body_ctx,
     )
     .is_ok();
     if compressed {
@@ -513,6 +519,10 @@ fn run_outer(
 }
 
 /// Runs the double-fast matchfinder on one block and returns `(literals, sequences)`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: threads entropy/sequence scratch through match encoding"
+)]
 pub(crate) fn double_fast_sequences(
     data: &[u8],
     block_start: usize,
@@ -521,6 +531,8 @@ pub(crate) fn double_fast_sequences(
     shared: &mut DoubleFastShared,
     max_block_size: usize,
     prefix_len: usize,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
     if block_end <= block_start {
         return Ok((Vec::new(), Vec::new()));
@@ -583,6 +595,8 @@ pub(crate) fn double_fast_sequences(
             literals: &mut literals,
             sequences: &mut sequences,
         },
+        entropy,
+        seq_scratch,
     );
 
     Ok((literals, sequences))
@@ -629,6 +643,8 @@ mod tests {
         let data = repeat_data(n);
         let params = params_for_level_with_window(3, n, 13).unwrap();
         let mut shared = clamped_shared(&params, [5000, 3000]);
+        let mut entropy = crate::workspace::EntropyScratch::default();
+        let mut sequences = crate::workspace::SequenceScratch::default();
         let _ = super::double_fast_sequences(
             &data,
             0,
@@ -637,6 +653,8 @@ mod tests {
             &mut shared,
             131_072usize,
             0usize,
+            &mut entropy,
+            &mut sequences,
         )
         .unwrap();
         // After _cleanup rotation: saved1 (5000) must have been rotated into
@@ -660,6 +678,8 @@ mod tests {
         let mut shared = clamped_shared(&params, [5000, 3000]);
         // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
         // finds a match (this block is raw-fallback-safe: we don't care about compression).
+        let mut entropy = crate::workspace::EntropyScratch::default();
+        let mut sequences = crate::workspace::SequenceScratch::default();
         let _ = super::double_fast_sequences(
             &data,
             0,
@@ -668,6 +688,8 @@ mod tests {
             &mut shared,
             131_072usize,
             0usize,
+            &mut entropy,
+            &mut sequences,
         )
         .unwrap();
         assert!(
@@ -687,6 +709,8 @@ mod tests {
             &mut block2_shared,
             131_072usize,
             0usize,
+            &mut entropy,
+            &mut sequences,
         )
         .unwrap();
         assert_eq!(
@@ -727,17 +751,22 @@ mod tests {
 
     fn block_savings_delta(ctx: &SavingsCtx<'_>) -> (isize, bool) {
         let mut body = Vec::new();
+        let mut entropy = crate::workspace::EntropyScratch::default();
+        let mut sequences_scratch = crate::workspace::SequenceScratch::default();
+        let mut body_ctx = EncodeBodyCtx {
+            params: ctx.params,
+            prev_huf: None,
+            prev_fse: &FseEntropy::default(),
+            max_block_size: ctx.block_size_max,
+            entropy: &mut entropy,
+            sequences: &mut sequences_scratch,
+        };
         match encode_compressed_body(
             &ctx.data[ctx.base..ctx.block_end],
             ctx.literals,
-            ctx.sequences.to_vec(),
+            ctx.sequences,
             &mut body,
-            &EncodeBodyCtx {
-                params: ctx.params,
-                prev_huf: None,
-                prev_fse: &FseEntropy::default(),
-                max_block_size: ctx.block_size_max,
-            },
+            &mut body_ctx,
         ) {
             Ok(section) => (
                 ctx.block_size.cast_signed() - (section.size.cast_signed() + 3),
@@ -773,6 +802,8 @@ mod tests {
             let block_size =
                 optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
+            let mut entropy = crate::workspace::EntropyScratch::default();
+            let mut sequences_scratch = crate::workspace::SequenceScratch::default();
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
                 base,
@@ -781,6 +812,8 @@ mod tests {
                 &mut shared,
                 block_size_max,
                 0usize,
+                &mut entropy,
+                &mut sequences_scratch,
             )
             .unwrap();
             let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
@@ -860,6 +893,8 @@ mod tests {
             let block_size =
                 optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
+            let mut entropy = crate::workspace::EntropyScratch::default();
+            let mut sequences_scratch = crate::workspace::SequenceScratch::default();
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
                 base,
@@ -868,6 +903,8 @@ mod tests {
                 &mut shared,
                 block_size_max,
                 0usize,
+                &mut entropy,
+                &mut sequences_scratch,
             )
             .unwrap();
             let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
@@ -944,6 +981,8 @@ mod tests {
             let block_size =
                 optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
+            let mut entropy = crate::workspace::EntropyScratch::default();
+            let mut sequences_scratch = crate::workspace::SequenceScratch::default();
             let (literals, sequences) = super::double_fast_sequences(
                 &data,
                 base,
@@ -952,20 +991,27 @@ mod tests {
                 &mut shared,
                 block_size_max,
                 0usize,
+                &mut entropy,
+                &mut sequences_scratch,
             )
             .unwrap();
             let mut body = Vec::new();
+            let mut entropy2 = crate::workspace::EntropyScratch::default();
+            let mut sequences_scratch2 = crate::workspace::SequenceScratch::default();
+            let mut body_ctx2 = EncodeBodyCtx {
+                params,
+                prev_huf: None,
+                prev_fse: &FseEntropy::default(),
+                max_block_size: block_size_max,
+                entropy: &mut entropy2,
+                sequences: &mut sequences_scratch2,
+            };
             let compressed = encode_compressed_body(
                 &data[base..block_end],
                 &literals,
-                sequences,
+                &sequences,
                 &mut body,
-                &EncodeBodyCtx {
-                    params,
-                    prev_huf: None,
-                    prev_fse: &FseEntropy::default(),
-                    max_block_size: block_size_max,
-                },
+                &mut body_ctx2,
             )
             .is_ok();
             assert_eq!(
@@ -996,6 +1042,8 @@ mod tests_orig {
         let buf = crate::compress::parity_fixtures::fill_deterministic(n);
         let params = params_for_level_with_window(3, n, 17).unwrap();
         let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut entropy3 = crate::workspace::EntropyScratch::default();
+        let mut sequences_scratch3 = crate::workspace::SequenceScratch::default();
         let (lit, seq) = super::double_fast_sequences(
             &buf,
             0,
@@ -1004,6 +1052,8 @@ mod tests_orig {
             &mut shared,
             131_072usize,
             0usize,
+            &mut entropy3,
+            &mut sequences_scratch3,
         )
         .unwrap();
         assert_eq!(params.strategy, Strategy::DFast);

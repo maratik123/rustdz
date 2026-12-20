@@ -24,6 +24,7 @@ use super::block::{
 };
 use super::params::params_for_level_with_window;
 use super::split_plan::optimal_block_size;
+use crate::workspace::{EntropyScratch, SequenceScratch};
 
 /// Encodes `data` as a zstd frame.
 ///
@@ -161,6 +162,8 @@ struct BlockWork<'a, C: CancelCheck> {
     fh_size: usize,
     params: super::params::CParams,
     shared: &'a mut FrameShared,
+    entropy: &'a mut EntropyScratch,
+    sequences: &'a mut SequenceScratch,
     cancel: C,
 }
 
@@ -216,6 +219,8 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<Vec<Vec<
                 params,
                 shared,
                 block_size_max,
+                work.entropy,
+                work.sequences,
             )?;
             savings += block_size.cast_signed() - block.len().cast_signed();
             sub_block_bytes += block.len().cast_signed();
@@ -360,6 +365,8 @@ fn run<C: CancelCheck>(
         &resolved.full
     };
     let mut shared = build_shared(settings, resolved.prefix_len);
+    let mut entropy = EntropyScratch::default();
+    let mut sequences = SequenceScratch::default();
     let mut work = BlockWork {
         data,
         window,
@@ -372,6 +379,8 @@ fn run<C: CancelCheck>(
         fh_size: resolved.fh_size,
         params: resolved.params,
         shared: &mut shared,
+        entropy: &mut entropy,
+        sequences: &mut sequences,
         cancel,
     };
     let mut blocks = encode_blocks(&mut work)?;

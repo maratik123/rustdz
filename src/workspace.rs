@@ -4,7 +4,7 @@
 //! the workspace and reused across calls; `clear()` retains capacities so
 //! subsequent frames do not reallocate. No unsafe code.
 
-use crate::compress::fse::SymbolTransform;
+use crate::compress::fse::{CTable, SymbolTransform};
 use crate::compress::ldm::{LdEntry, RawSeq};
 use crate::compress::sequences::SeqStore;
 use crate::compress::strategy::FoundMatch;
@@ -12,39 +12,56 @@ use crate::compress::strategy::btopt_price::Stretch;
 use crate::decompress::literals::Sequence;
 
 /// Entropy-coding scratch: FSE tables, Huffman buffers, bitstream.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "8.3.1 creates the workspace framework; consumers arrive in 8.3.3-8.3.4"
-    )
-)]
 #[derive(Debug, Default)]
 pub(crate) struct EntropyScratch {
     pub fse_normalized: Vec<i16>,
-    pub fse_cumul: Vec<u32>,
-    pub fse_table_symbol: Vec<u16>,
+    pub fse_cumul: Vec<u16>,
+    pub fse_cumul_copy: Vec<u16>,
+    pub fse_table_symbol: Vec<u8>,
     pub fse_state_table: Vec<u16>,
     pub fse_symbols: Vec<SymbolTransform>,
+    /// Table built during header emission (reused across probe iterations).
+    pub fse_ct: CTable,
     pub huf_header_buf: Vec<u8>,
     pub huf_stream_buf: Vec<u8>,
+    /// Intermediate stream buffer for the 4-stream Huffman jump table.
+    pub huf_stream_temp: Vec<u8>,
     pub bitstream_buf: Vec<u8>,
 }
 
+impl EntropyScratch {
+    /// Clears all buffers while retaining capacity.
+    pub(crate) fn clear(&mut self) {
+        self.fse_normalized.clear();
+        self.fse_cumul.clear();
+        self.fse_cumul_copy.clear();
+        self.fse_table_symbol.clear();
+        self.fse_state_table.clear();
+        self.fse_symbols.clear();
+        self.fse_ct.state_table.clear();
+        self.fse_ct.symbols.clear();
+        self.fse_ct.table_log = 0;
+        self.fse_ct.max_symbol_value = 0;
+        self.huf_header_buf.clear();
+        self.huf_stream_buf.clear();
+        self.huf_stream_temp.clear();
+        self.bitstream_buf.clear();
+    }
+}
+
 /// Sequence store and header scratch.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "8.3.1 creates the workspace framework; consumers arrive in 8.3.3-8.3.5"
-    )
-)]
 #[derive(Debug, Default)]
 pub(crate) struct SequenceScratch {
     pub seq_store: SeqStore,
-    /// Borrowed `EntropyContext` counts buffer (temporary, per-call).
-    pub entropy_counts: Vec<u32>,
     pub seq_header_buf: Vec<u8>,
+}
+
+impl SequenceScratch {
+    /// Clears all buffers while retaining capacity.
+    pub(crate) fn clear(&mut self) {
+        self.seq_store.clear_keep_capacity();
+        self.seq_header_buf.clear();
+    }
 }
 
 /// Match-finder scratch: hash tables, matches, raw sequences, splits.
@@ -113,16 +130,23 @@ impl CompressWorkspace {
             entropy: EntropyScratch {
                 fse_normalized: Vec::new(),
                 fse_cumul: Vec::new(),
+                fse_cumul_copy: Vec::new(),
                 fse_table_symbol: Vec::new(),
                 fse_state_table: Vec::new(),
                 fse_symbols: Vec::new(),
+                fse_ct: CTable {
+                    table_log: 0,
+                    max_symbol_value: 0,
+                    state_table: Vec::new(),
+                    symbols: Vec::new(),
+                },
                 huf_header_buf: Vec::new(),
                 huf_stream_buf: Vec::new(),
+                huf_stream_temp: Vec::new(),
                 bitstream_buf: Vec::new(),
             },
             sequences: SequenceScratch {
                 seq_store: SeqStore::new(),
-                entropy_counts: Vec::new(),
                 seq_header_buf: Vec::new(),
             },
             matcher: MatchFinderScratch {
@@ -147,17 +171,8 @@ impl CompressWorkspace {
 
     /// Clears all buffers while retaining capacity.
     pub(crate) fn clear(&mut self) {
-        self.entropy.fse_normalized.clear();
-        self.entropy.fse_cumul.clear();
-        self.entropy.fse_table_symbol.clear();
-        self.entropy.fse_state_table.clear();
-        self.entropy.fse_symbols.clear();
-        self.entropy.huf_header_buf.clear();
-        self.entropy.huf_stream_buf.clear();
-        self.entropy.bitstream_buf.clear();
-        self.sequences.seq_store.clear_keep_capacity();
-        self.sequences.entropy_counts.clear();
-        self.sequences.seq_header_buf.clear();
+        self.entropy.clear();
+        self.sequences.clear();
         self.matcher.hash_table.clear();
         self.matcher.chain_table.clear();
         self.matcher.literals_buf.clear();
@@ -233,7 +248,6 @@ mod tests {
         let mut ws = CompressWorkspace::new();
         assert_eq!(ws.entropy.fse_normalized, Vec::<i16>::new());
         assert_eq!(ws.entropy.huf_stream_buf, Vec::<u8>::new());
-        assert_eq!(ws.sequences.entropy_counts, Vec::<u32>::new());
         assert_eq!(
             ws.sequences.seq_store.sequences,
             Vec::<crate::compress::sequences::CompressSeq>::new()

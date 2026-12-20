@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_util::text_data;
+use crate::workspace::{EntropyScratch, SequenceScratch};
 
 #[test]
 fn raw_block_roundtrip() {
@@ -34,19 +35,18 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
         strategy: Strategy::DFast,
     };
     let mut body = Vec::new();
-    let section = encode_compressed_body(
-        &data,
-        &literals,
-        sequences,
-        &mut body,
-        &EncodeBodyCtx {
-            params,
-            prev_huf: None,
-            prev_fse: &FseEntropy::default(),
-            max_block_size: 131_072usize,
-        },
-    )
-    .expect("single-symbol literals must encode, not error");
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let mut ctx = EncodeBodyCtx {
+        params,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 131_072usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
+    let section = encode_compressed_body(&data, &literals, &sequences, &mut body, &mut ctx)
+        .expect("single-symbol literals must encode, not error");
     // flSize=2 for 32..4095 literals; header starts with set_rle (bits 0-1).
     assert!(section.size > 0);
     // First byte of the literals section is the set_rle marker (hType=1).
@@ -56,6 +56,8 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
 #[test]
 fn build_sequences_finds_known_match() {
     let data = b"ABCDEFGHABCDEFGHABCDEFGH";
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
     let (literals, seq) = build_sequences(
         data,
         0,
@@ -71,6 +73,8 @@ fn build_sequences_finds_known_match() {
         },
         &mut FrameShared::default(),
         131_072usize,
+        &mut entropy,
+        &mut seq_scratch,
     )
     .unwrap();
     assert_eq!(literals, b"ABCDEFGH");
@@ -88,6 +92,8 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
     let data = text_data(2 * 5000);
     let params = crate::compress::params::params_for_level_with_window(3, data.len(), 13).unwrap();
     let mut shared = FrameShared::default();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
     let block0 = encode_block(
         &data,
         0..5000,
@@ -96,6 +102,8 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         params,
         &mut shared,
         131_072usize,
+        &mut entropy,
+        &mut seq_scratch,
     )
     .unwrap();
     let block1 = encode_block(
@@ -106,6 +114,8 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         params,
         &mut shared,
         131_072usize,
+        &mut entropy,
+        &mut seq_scratch,
     )
     .unwrap();
     // Block header: 3 bytes; then literals header (2 bits hType + size bits).
@@ -179,6 +189,8 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
     let mut blocks = Vec::new();
     for i in 0..3 {
         let start = i * 5000;
+        let mut entropy = EntropyScratch::default();
+        let mut seq_scratch = SequenceScratch::default();
         let block = encode_block(
             &data,
             start..start + 5000,
@@ -187,6 +199,8 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
             params,
             &mut shared,
             131_072usize,
+            &mut entropy,
+            &mut seq_scratch,
         )
         .unwrap();
         blocks.push(block);
@@ -290,8 +304,19 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
         target_length: 0,
         strategy: Strategy::Greedy,
     };
-    let (literals, sequences) =
-        build_sequences(data, 10, data.len(), params, &mut shared, 131_072usize).unwrap();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let (literals, sequences) = build_sequences(
+        data,
+        10,
+        data.len(),
+        params,
+        &mut shared,
+        131_072usize,
+        &mut entropy,
+        &mut seq_scratch,
+    )
+    .unwrap();
     assert!(!literals.is_empty() || !sequences.is_empty());
 }
 
@@ -317,15 +342,17 @@ fn huf_compress_prefer_repeat_valid_early_returns() {
         repeat_mode: RepeatMode::Valid,
     };
     // strategy < Lazy and src_size <= 1024 → prefer_repeat; Valid → early return.
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Greedy),
         Some(&prev),
+        &mut entropy,
     )
     .unwrap();
     match outcome {
-        HufOutcome::Repeat { stream, .. } => assert_ne!(stream, []),
+        HufOutcome::Repeat { stream_len, .. } => assert_ne!(stream_len, 0usize),
         _ => panic!("expected Repeat outcome"),
     }
 }
@@ -337,7 +364,15 @@ fn huf_compress_suspect_uncompressible_large_returns_raw() {
     let literals: Vec<u8> = (0..40_960u32)
         .map(|i| u8::try_from(i % 256).unwrap())
         .collect();
-    let outcome = huf_compress(&literals, &[], small_params(Strategy::Greedy), None).unwrap();
+    let mut entropy = EntropyScratch::default();
+    let outcome = huf_compress(
+        &literals,
+        &[],
+        small_params(Strategy::Greedy),
+        None,
+        &mut entropy,
+    )
+    .unwrap();
     assert!(matches!(outcome, HufOutcome::Raw));
 }
 
@@ -348,11 +383,13 @@ fn huf_compress_histogram_raw_when_largest_too_small() {
     let literals: Vec<u8> = (0..4096u32)
         .map(|i| u8::try_from(i % 256).unwrap())
         .collect();
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Greedy),
         None,
+        &mut entropy,
     )
     .unwrap();
     assert!(matches!(outcome, HufOutcome::Raw));
@@ -361,11 +398,13 @@ fn huf_compress_histogram_raw_when_largest_too_small() {
 #[test]
 fn huf_compress_single_symbol_returns_rle() {
     let literals = vec![b'q'; 128];
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Greedy),
         None,
+        &mut entropy,
     )
     .unwrap();
     assert!(matches!(outcome, HufOutcome::Rle));
@@ -381,11 +420,13 @@ fn huf_compress_check_repeat_validate_ok_reuses_table() {
         repeat_mode: RepeatMode::Check,
     };
     // Greedy, src 200 <= 1024 → prefer_repeat; Check validates → reuse.
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Greedy),
         Some(&prev),
+        &mut entropy,
     )
     .unwrap();
     assert!(matches!(outcome, HufOutcome::Repeat { .. }));
@@ -405,11 +446,13 @@ fn huf_compress_check_repeat_validate_fails_falls_back_to_fresh() {
         table: stale,
         repeat_mode: RepeatMode::Check,
     };
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Greedy),
         Some(&prev),
+        &mut entropy,
     )
     .unwrap();
     assert!(matches!(outcome, HufOutcome::Fresh { .. }));
@@ -419,15 +462,19 @@ fn huf_compress_check_repeat_validate_fails_falls_back_to_fresh() {
 fn huf_compress_fresh_table_when_prev_none() {
     // src_size large and compressible so fresh table is emitted.
     let literals: Vec<u8> = (0..512u32).map(|i| (i % 50) as u8).collect();
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Lazy),
         None,
+        &mut entropy,
     )
     .unwrap();
     match outcome {
-        HufOutcome::Fresh { tree_header, .. } => assert_ne!(tree_header, []),
+        HufOutcome::Fresh {
+            tree_header_len, ..
+        } => assert_ne!(tree_header_len, 0usize),
         _ => panic!("expected Fresh outcome"),
     }
 }
@@ -445,11 +492,13 @@ fn huf_compress_repeat_old_table_reuses_when_smaller() {
         table,
         repeat_mode: RepeatMode::Check,
     };
+    let mut entropy = EntropyScratch::default();
     let outcome = huf_compress(
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         small_params(Strategy::Lazy), // prefer_repeat false
         Some(&prev),
+        &mut entropy,
     )
     .unwrap();
     assert!(matches!(
@@ -459,39 +508,35 @@ fn huf_compress_repeat_old_table_reuses_when_smaller() {
 }
 
 fn encode_raw_empty_section(literals: &[u8], data: &[u8]) -> EncodedLiteralSection {
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let mut ctx = EncodeBodyCtx {
+        params: small_params(Strategy::Greedy),
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 131_072usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
     let mut body = Vec::new();
-    encode_compressed_body(
-        data,
-        literals,
-        vec![],
-        &mut body,
-        &EncodeBodyCtx {
-            params: small_params(Strategy::Greedy),
-            prev_huf: None,
-            prev_fse: &FseEntropy::default(),
-            max_block_size: 131_072usize,
-        },
-    )
-    .unwrap()
+    encode_compressed_body(data, literals, &[], &mut body, &mut ctx).unwrap()
 }
 
 #[test]
 fn encode_body_rejects_empty_data() {
     let literals = vec![b'x'; 16];
     let mut body = Vec::new();
-    let err = encode_compressed_body(
-        &[],
-        &literals,
-        vec![],
-        &mut body,
-        &EncodeBodyCtx {
-            params: small_params(Strategy::Greedy),
-            prev_huf: None,
-            prev_fse: &FseEntropy::default(),
-            max_block_size: 131_072usize,
-        },
-    )
-    .unwrap_err();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let mut ctx = EncodeBodyCtx {
+        params: small_params(Strategy::Greedy),
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 131_072usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
+    let err = encode_compressed_body(&[], &literals, &[], &mut body, &mut ctx).unwrap_err();
     assert!(matches!(err, Error::InvalidBlock));
 }
 
@@ -520,17 +565,22 @@ fn encode_body_fresh_path_returns_fresh_table() {
     let literals: Vec<u8> = (0..512u32).map(|i| (i % 50) as u8).collect();
     let data = literals.clone();
     let mut body = Vec::new();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let mut ctx = EncodeBodyCtx {
+        params: small_params(Strategy::Greedy),
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 131_072usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
     let section = encode_compressed_body(
         &data,
         &literals,
-        vec![CompressSeq::plain(0, 1, 5).unwrap()],
+        &[CompressSeq::plain(0, 1, 5).unwrap()],
         &mut body,
-        &EncodeBodyCtx {
-            params: small_params(Strategy::Greedy),
-            prev_huf: None,
-            prev_fse: &FseEntropy::default(),
-            max_block_size: 131_072usize,
-        },
+        &mut ctx,
     )
     .unwrap();
     // Fresh literals section emits a table for the next block.
@@ -548,17 +598,22 @@ fn encode_body_repeat_outcome_reuses_prev_table() {
         repeat_mode: RepeatMode::Valid,
     };
     let mut body = Vec::new();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let mut ctx = EncodeBodyCtx {
+        params: small_params(Strategy::Greedy),
+        prev_huf: Some(&prev),
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 131_072usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
     let section = encode_compressed_body(
         &literals,
         &literals,
-        vec![CompressSeq::plain(0, 1, 5).unwrap()],
+        &[CompressSeq::plain(0, 1, 5).unwrap()],
         &mut body,
-        &EncodeBodyCtx {
-            params: small_params(Strategy::Greedy),
-            prev_huf: Some(&prev),
-            prev_fse: &FseEntropy::default(),
-            max_block_size: 131_072usize,
-        },
+        &mut ctx,
     )
     .unwrap();
     // repeat path → fresh_table is None, stream header carries hType=3.
@@ -572,17 +627,22 @@ fn encode_body_exceeding_max_block_size_errors() {
     let literals: Vec<u8> = (0..512u32).map(|i| (i % 50) as u8).collect();
     let data = literals.clone();
     let mut body = Vec::new();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let mut ctx = EncodeBodyCtx {
+        params: small_params(Strategy::Lazy),
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 1usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
     let err = encode_compressed_body(
         &data,
         &literals,
-        vec![CompressSeq::plain(0, 1, 5).unwrap()],
+        &[CompressSeq::plain(0, 1, 5).unwrap()],
         &mut body,
-        &EncodeBodyCtx {
-            params: small_params(Strategy::Lazy),
-            prev_huf: None,
-            prev_fse: &FseEntropy::default(),
-            max_block_size: 1usize,
-        },
+        &mut ctx,
     )
     .unwrap_err();
     assert!(matches!(err, Error::InvalidBlock));

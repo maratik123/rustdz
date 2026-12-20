@@ -34,6 +34,7 @@ use crate::decompress::sequences::{
 };
 use crate::error::Error;
 use crate::parameters::Strategy;
+use crate::workspace::{EntropyScratch, SequenceScratch};
 use tinyvec::ArrayVec;
 
 pub(crate) fn splitter_enabled(params: &CParams) -> bool {
@@ -61,6 +62,7 @@ fn estimate_literals_section(
     literals: &[u8],
     prev_huf: Option<&PrevHufTable>,
     strategy: Strategy,
+    entropy: &mut EntropyScratch,
 ) -> usize {
     let lit_size = literals.len();
     let header = 3usize + usize::from(lit_size >= 1024) + usize::from(lit_size >= 16384);
@@ -98,15 +100,22 @@ fn estimate_literals_section(
 
     // Build Huffman Tree
     let optimal_depth = strategy >= Strategy::BtUltra;
-    let huff_log = optimal_huff_log(&counts, max_symbol_value, lit_size, 11, optimal_depth);
+    let huff_log = optimal_huff_log(
+        &counts,
+        max_symbol_value,
+        lit_size,
+        11,
+        optimal_depth,
+        entropy,
+    );
     let Ok(table) = build_huf_table(&counts, huff_log) else {
         return lit_size; // C: return litSize on error
     };
-    let Ok(tree_header) = write_header(&table, 131_072) else {
+    let Ok(()) = write_header(&table, 131_072, entropy) else {
         return lit_size; // C: return litSize on error
     };
     let new_size = estimate_compressed_size(&table, &counts, max_symbol_value);
-    let h_size = tree_header.len();
+    let h_size = entropy.huf_header_buf.len();
 
     // Check against repeating the previous CTable
     if repeat != RepeatMode::None {
@@ -154,12 +163,17 @@ struct EstimateSectionCtx<'a> {
 
 /// Shared LL/ML/OF estimate skeleton: counts codes, selects the encoding
 /// type, builds the FSE table/header and folds in the additional-bit cost.
-fn estimate_section(ctx: &mut EstimateSectionCtx<'_>) -> Result<(), Error> {
-    let (count, max, most_frequent) = count_codes(ctx.codes, ctx.max_code);
+fn estimate_section(
+    ctx: &mut EstimateSectionCtx<'_>,
+    entropy: &mut EntropyScratch,
+) -> Result<(), Error> {
+    let mut count = [0u32; 258];
+    let (max, most_frequent) = count_codes(ctx.codes, ctx.max_code, &mut count)?;
+    let count_slice = &count[..=max];
     let default_allowed = ctx.default_allowed_limit.is_none_or(|limit| max <= limit);
     let mut repeat = RepeatMode::None;
     let entropy_ctx = EntropyContext {
-        count: &count,
+        count: count_slice,
         max,
         nb_seq: ctx.nb_seq,
         fse_log: ctx.fse_log,
@@ -173,6 +187,7 @@ fn estimate_section(ctx: &mut EstimateSectionCtx<'_>) -> Result<(), Error> {
         most_frequent,
         default_allowed,
         ctx.strategy,
+        entropy,
     )?;
     let mut table = CTable::default();
     let size = build_fse_table(
@@ -181,16 +196,16 @@ fn estimate_section(ctx: &mut EstimateSectionCtx<'_>) -> Result<(), Error> {
         ctx.codes,
         ctx.max_code,
         &mut table,
-        &mut Vec::new(),
+        entropy,
     )?;
     *ctx.fse_tables_size += size;
     let mut bits = match encoding_type {
         SymbolEncodingType::Basic => {
-            cross_entropy_cost(ctx.default_norm, ctx.default_log, &count, max)
+            cross_entropy_cost(ctx.default_norm, ctx.default_log, count_slice, max)
         }
         SymbolEncodingType::Rle => 0,
         SymbolEncodingType::Compressed | SymbolEncodingType::Repeat => {
-            fse_bit_cost(&table, &count, max)?
+            fse_bit_cost(&table, count_slice, max)?
         }
     };
     bits += ctx
@@ -205,7 +220,11 @@ fn estimate_section(ctx: &mut EstimateSectionCtx<'_>) -> Result<(), Error> {
 /// Port of C `ZSTD_buildBlockEntropyStats_sequences` +
 /// `ZSTD_estimateBlockSize_sequences`. Returns the estimated sequences
 /// section size (header + table bytes + content, mirroring C's `writeEntropy=1`).
-fn estimate_sequences(seqs: &[CompressSeq], strategy: Strategy) -> Result<usize, Error> {
+fn estimate_sequences(
+    seqs: &[CompressSeq],
+    strategy: Strategy,
+    entropy: &mut EntropyScratch,
+) -> Result<usize, Error> {
     let nb_seq = seqs.len();
     if nb_seq == 0 {
         // C: dummy stats (all types basic, zero size); estimate is the header only.
@@ -227,49 +246,58 @@ fn estimate_sequences(seqs: &[CompressSeq], strategy: Strategy) -> Result<usize,
     let mut section_size = 0usize;
 
     // LL
-    estimate_section(&mut EstimateSectionCtx {
-        codes: &ll_codes,
-        max_code: MAXLL,
-        fse_log: LL_FSE_LOG,
-        default_norm: LL_DEFAULT_NORM,
-        default_log: LL_DEFAULT_LOG,
-        bits_table: LL_BITS,
-        default_allowed_limit: None,
-        strategy,
-        nb_seq,
-        fse_tables_size: &mut fse_tables_size,
-        section_size: &mut section_size,
-    })?;
+    estimate_section(
+        &mut EstimateSectionCtx {
+            codes: &ll_codes,
+            max_code: MAXLL,
+            fse_log: LL_FSE_LOG,
+            default_norm: LL_DEFAULT_NORM,
+            default_log: LL_DEFAULT_LOG,
+            bits_table: LL_BITS,
+            default_allowed_limit: None,
+            strategy,
+            nb_seq,
+            fse_tables_size: &mut fse_tables_size,
+            section_size: &mut section_size,
+        },
+        entropy,
+    )?;
 
     // OF (defaultPolicy disallowed when max > DefaultMaxOff)
-    estimate_section(&mut EstimateSectionCtx {
-        codes: &of_codes,
-        max_code: DEFAULTMAXOF,
-        fse_log: OF_FSE_LOG,
-        default_norm: OF_DEFAULT_NORM,
-        default_log: OF_DEFAULT_LOG,
-        bits_table: OF_BITS,
-        default_allowed_limit: Some(DEFAULTMAXOF),
-        strategy,
-        nb_seq,
-        fse_tables_size: &mut fse_tables_size,
-        section_size: &mut section_size,
-    })?;
+    estimate_section(
+        &mut EstimateSectionCtx {
+            codes: &of_codes,
+            max_code: DEFAULTMAXOF,
+            fse_log: OF_FSE_LOG,
+            default_norm: OF_DEFAULT_NORM,
+            default_log: OF_DEFAULT_LOG,
+            bits_table: OF_BITS,
+            default_allowed_limit: Some(DEFAULTMAXOF),
+            strategy,
+            nb_seq,
+            fse_tables_size: &mut fse_tables_size,
+            section_size: &mut section_size,
+        },
+        entropy,
+    )?;
 
     // ML
-    estimate_section(&mut EstimateSectionCtx {
-        codes: &ml_codes,
-        max_code: MAXML,
-        fse_log: ML_FSE_LOG,
-        default_norm: ML_DEFAULT_NORM,
-        default_log: ML_DEFAULT_LOG,
-        bits_table: ML_BITS,
-        default_allowed_limit: None,
-        strategy,
-        nb_seq,
-        fse_tables_size: &mut fse_tables_size,
-        section_size: &mut section_size,
-    })?;
+    estimate_section(
+        &mut EstimateSectionCtx {
+            codes: &ml_codes,
+            max_code: MAXML,
+            fse_log: ML_FSE_LOG,
+            default_norm: ML_DEFAULT_NORM,
+            default_log: ML_DEFAULT_LOG,
+            bits_table: ML_BITS,
+            default_allowed_limit: None,
+            strategy,
+            nb_seq,
+            fse_tables_size: &mut fse_tables_size,
+            section_size: &mut section_size,
+        },
+        entropy,
+    )?;
 
     // C: writeEntropy=1 (always) — add fseTablesSize, then the header.
     Ok(nb_seq_header_bytes(nb_seq) + section_size + fse_tables_size)
@@ -281,9 +309,10 @@ fn estimate_chunk(
     seqs: &[CompressSeq],
     params: &CParams,
     prev_huf: Option<&PrevHufTable>,
+    entropy: &mut EntropyScratch,
 ) -> usize {
-    let lit = estimate_literals_section(literals, prev_huf, params.strategy);
-    let seq = estimate_sequences(seqs, params.strategy).unwrap_or(seqs.len() * 10);
+    let lit = estimate_literals_section(literals, prev_huf, params.strategy, entropy);
+    let seq = estimate_sequences(seqs, params.strategy, entropy).unwrap_or(seqs.len() * 10);
     3 + lit + seq
 }
 
@@ -332,6 +361,7 @@ fn derive_block_splits_helper(
     start_idx: usize,
     end_idx: usize,
     ctx: &BlockSplitCtx<'_>,
+    entropy: &mut EntropyScratch,
 ) -> Result<(), Error> {
     if end_idx - start_idx < MIN_SEQUENCES_BLOCK_SPLITTING || out.len() >= MAX_NB_BLOCK_SPLITS {
         return Ok(());
@@ -345,26 +375,29 @@ fn derive_block_splits_helper(
         &ctx.sequences[start_idx..end_idx],
         ctx.params,
         ctx.prev_huf,
+        entropy,
     );
     let estimated_first = estimate_chunk(
         &first_literals,
         &ctx.sequences[start_idx..mid_idx],
         ctx.params,
         ctx.prev_huf,
+        entropy,
     );
     let estimated_second = estimate_chunk(
         &second_literals,
         &ctx.sequences[mid_idx..end_idx],
         ctx.params,
         ctx.prev_huf,
+        entropy,
     );
     if estimated_first + estimated_second < estimated_original {
-        derive_block_splits_helper(out, start_idx, mid_idx, ctx)?;
+        derive_block_splits_helper(out, start_idx, mid_idx, ctx, entropy)?;
         if out.len() >= MAX_NB_BLOCK_SPLITS {
             return Ok(());
         }
         out.push(mid_idx);
-        derive_block_splits_helper(out, mid_idx, end_idx, ctx)?;
+        derive_block_splits_helper(out, mid_idx, end_idx, ctx, entropy)?;
     }
     Ok(())
 }
@@ -377,6 +410,7 @@ fn derive_block_splits(
     literals: &[u8],
     params: &CParams,
     prev_huf: Option<&PrevHufTable>,
+    entropy: &mut EntropyScratch,
 ) -> Result<Vec<usize>, Error> {
     let nb_seq = sequences.len();
     if nb_seq <= 4 {
@@ -391,7 +425,7 @@ fn derive_block_splits(
         params,
         prev_huf,
     };
-    derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx)?;
+    derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx, entropy)?;
     Ok(splits.to_vec())
 }
 
@@ -448,22 +482,21 @@ fn encode_single_block(
     input: &SplitBlockInput,
     shared: &mut FrameShared,
     max_block_size: usize,
-    repaired: Vec<CompressSeq>,
+    repaired: &[CompressSeq],
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
     let data = &input.frame[input.block_start..input.block_end];
     let mut body = Vec::new();
-    let section = encode_compressed_body(
-        data,
-        input.literals,
-        repaired,
-        &mut body,
-        &EncodeBodyCtx {
-            params: input.params,
-            prev_huf: shared.prev_huf.as_ref(),
-            prev_fse: &shared.fse,
-            max_block_size,
-        },
-    )?;
+    let mut ctx = EncodeBodyCtx {
+        params: input.params,
+        prev_huf: shared.prev_huf.as_ref(),
+        prev_fse: &shared.fse,
+        max_block_size,
+        entropy,
+        sequences: seq_scratch,
+    };
+    let section = encode_compressed_body(data, input.literals, repaired, &mut body, &mut ctx)?;
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
             table,
@@ -504,6 +537,10 @@ fn resolve_partition_repcodes(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: threads entropy/sequence scratch through partition encoding"
+)]
 fn encode_partition(
     input: &SplitBlockInput,
     state: &mut PartitionState,
@@ -511,6 +548,8 @@ fn encode_partition(
     last_partition: bool,
     shared: &mut FrameShared,
     max_block_size: usize,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<(), Error> {
     let partition_start = state.partition_start;
     let partition_seqs = &input.sequences[partition_start..boundary];
@@ -538,18 +577,15 @@ fn encode_partition(
 
     let last_block_flag = last_partition && input.last_block;
     let mut body = Vec::new();
-    let section = encode_compressed_body(
-        data,
-        &partition_literals,
-        repaired,
-        &mut body,
-        &EncodeBodyCtx {
-            params: input.params,
-            prev_huf: shared.prev_huf.as_ref(),
-            prev_fse: &shared.fse,
-            max_block_size,
-        },
-    );
+    let mut ctx = EncodeBodyCtx {
+        params: input.params,
+        prev_huf: shared.prev_huf.as_ref(),
+        prev_fse: &shared.fse,
+        max_block_size,
+        entropy,
+        sequences: seq_scratch,
+    };
+    let section = encode_compressed_body(data, &partition_literals, &repaired, &mut body, &mut ctx);
     match section {
         Ok(section) => {
             let all_identical = data.iter().all(|&b| b == data[0]);
@@ -588,6 +624,8 @@ pub(crate) fn encode_split_block(
     input: &SplitBlockInput,
     shared: &mut FrameShared,
     max_block_size: usize,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
     let nb_seq = input.sequences.len();
     let splits = derive_block_splits(
@@ -595,9 +633,17 @@ pub(crate) fn encode_split_block(
         input.literals,
         &input.params,
         shared.prev_huf.as_ref(),
+        entropy,
     )?;
     if splits.is_empty() {
-        return encode_single_block(input, shared, max_block_size, input.sequences.to_vec());
+        return encode_single_block(
+            input,
+            shared,
+            max_block_size,
+            input.sequences,
+            entropy,
+            seq_scratch,
+        );
     }
 
     let mut out = Vec::new();
@@ -619,6 +665,8 @@ pub(crate) fn encode_split_block(
             last_partition,
             shared,
             max_block_size,
+            entropy,
+            seq_scratch,
         )?;
     }
     Ok(out)
@@ -655,7 +703,7 @@ mod tests {
         let literals = vec![0u8; 8];
         let p = params_for_level_with_window(22, 1_048_576, 17).unwrap();
         assert_eq!(
-            derive_block_splits(&seqs, &literals, &p, None)
+            derive_block_splits(&seqs, &literals, &p, None, &mut EntropyScratch::default())
                 .unwrap()
                 .len(),
             0
@@ -676,7 +724,8 @@ mod tests {
             .collect();
         let literals = vec![0u8; 2000 * 40];
         let p = params_for_level_with_window(22, 1_048_576, 17).unwrap();
-        let splits = derive_block_splits(&seqs, &literals, &p, None).unwrap();
+        let mut entropy = EntropyScratch::default();
+        let splits = derive_block_splits(&seqs, &literals, &p, None, &mut entropy).unwrap();
         assert!(splits.len() <= MAX_NB_BLOCK_SPLITS);
     }
 
@@ -712,14 +761,17 @@ mod tests {
     #[test]
     fn estimate_literals_section_rle_for_single_symbol() {
         let lit = vec![7u8; 200];
-        assert_eq!(estimate_literals_section(&lit, None, Strategy::BtOpt), 1);
+        assert_eq!(
+            estimate_literals_section(&lit, None, Strategy::BtOpt, &mut EntropyScratch::default()),
+            1
+        );
     }
 
     #[test]
     fn estimate_literals_section_basic_for_small_input() {
         let lit: Vec<u8> = (0..40).map(|i| u8::try_from(i).unwrap()).collect();
         assert_eq!(
-            estimate_literals_section(&lit, None, Strategy::BtOpt),
+            estimate_literals_section(&lit, None, Strategy::BtOpt, &mut EntropyScratch::default()),
             lit.len()
         );
     }
@@ -727,7 +779,8 @@ mod tests {
     #[test]
     fn estimate_literals_section_compressed_path() {
         let lit = mixed_literals();
-        let est = estimate_literals_section(&lit, None, Strategy::BtOpt);
+        let mut entropy = EntropyScratch::default();
+        let est = estimate_literals_section(&lit, None, Strategy::BtOpt, &mut entropy);
         assert!(est > 0 && est < lit.len());
     }
 
@@ -736,13 +789,14 @@ mod tests {
         let lit = mixed_literals();
         let counts = histogram(&lit);
         let max = max_symbol_value(&counts);
-        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let mut entropy = EntropyScratch::default();
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false, &mut entropy);
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
             repeat_mode: RepeatMode::Valid,
         };
-        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt, &mut entropy);
         assert!(est > 0 && est <= lit.len());
     }
 
@@ -751,13 +805,14 @@ mod tests {
         let lit = mixed_literals();
         let counts = histogram(&lit);
         let max = max_symbol_value(&counts);
-        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let mut entropy = EntropyScratch::default();
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false, &mut entropy);
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
             repeat_mode: RepeatMode::Check,
         };
-        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt, &mut entropy);
         assert!(est > 0);
     }
 
@@ -775,7 +830,8 @@ mod tests {
             repeat_mode: RepeatMode::Check,
         };
         let lit = mixed_literals();
-        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        let mut entropy = EntropyScratch::default();
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt, &mut entropy);
         assert!(est > 0);
     }
 
@@ -809,7 +865,8 @@ mod tests {
             params: &params,
             prev_huf: None,
         };
-        derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx).unwrap();
+        let mut entropy = EntropyScratch::default();
+        derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx, &mut entropy).unwrap();
         assert!(!out.is_empty() && out.len() <= MAX_NB_BLOCK_SPLITS);
     }
 
@@ -885,7 +942,16 @@ mod tests {
             sequences: &sequences,
         };
         let mut shared = FrameShared::default();
-        let out = encode_split_block(&input, &mut shared, 128 * 1024).unwrap();
+        let mut entropy = EntropyScratch::default();
+        let mut sequences = SequenceScratch::default();
+        let out = encode_split_block(
+            &input,
+            &mut shared,
+            128 * 1024,
+            &mut entropy,
+            &mut sequences,
+        )
+        .unwrap();
         assert_ne!(out, Vec::<u8>::new());
     }
 
@@ -895,14 +961,22 @@ mod tests {
         let lit = vec![1u8; 6];
         let counts = histogram(&mixed_literals());
         let max = max_symbol_value(&counts);
-        let huff_log = optimal_huff_log(&counts, max, mixed_literals().len(), 11, false);
+        let mut entropy = EntropyScratch::default();
+        let huff_log = optimal_huff_log(
+            &counts,
+            max,
+            mixed_literals().len(),
+            11,
+            false,
+            &mut entropy,
+        );
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
             repeat_mode: RepeatMode::Valid,
         };
         assert_eq!(
-            estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt),
+            estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt, &mut entropy),
             6
         );
     }
@@ -917,7 +991,7 @@ mod tests {
             }
         }
         assert_eq!(
-            estimate_literals_section(&lit, None, Strategy::BtOpt),
+            estimate_literals_section(&lit, None, Strategy::BtOpt, &mut EntropyScratch::default()),
             lit.len()
         );
     }
@@ -927,13 +1001,14 @@ mod tests {
         let lit = mixed_literals();
         let counts = histogram(&lit);
         let max = max_symbol_value(&counts);
-        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let mut entropy = EntropyScratch::default();
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false, &mut entropy);
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
             repeat_mode: RepeatMode::Valid,
         };
-        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt, &mut entropy);
         // Single-stream is false (lit_size >= 256): header 3 + 1 (1024) = 4, est = old+6+4.
         let old = estimate_compressed_size(&prev.table, &counts, max);
         assert_eq!(est, old + 6 + 4);
@@ -944,13 +1019,14 @@ mod tests {
         let lit = mixed_literals();
         let counts = histogram(&lit);
         let max = max_symbol_value(&counts);
-        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false);
+        let mut entropy = EntropyScratch::default();
+        let huff_log = optimal_huff_log(&counts, max, lit.len(), 11, false, &mut entropy);
         let table = build_huf_table(&counts, huff_log).unwrap();
         let prev = PrevHufTable {
             table,
             repeat_mode: RepeatMode::Check,
         };
-        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt);
+        let est = estimate_literals_section(&lit, Some(&prev), Strategy::BtOpt, &mut entropy);
         let old = estimate_compressed_size(&prev.table, &counts, max);
         assert!(est <= lit.len());
         assert!(est == old + 6 + 4 || est > old);
@@ -958,7 +1034,7 @@ mod tests {
 
     #[test]
     fn estimate_sequences_empty_seqs_header_only() {
-        let est = estimate_sequences(&[], Strategy::BtOpt).unwrap();
+        let est = estimate_sequences(&[], Strategy::BtOpt, &mut EntropyScratch::default()).unwrap();
         assert_eq!(est, nb_seq_header_bytes(0));
     }
 
@@ -968,7 +1044,8 @@ mod tests {
             CompressSeq::plain(1, 4, 8).unwrap(),
             CompressSeq::plain(3, 8, 12).unwrap(),
         ];
-        let est = estimate_sequences(&seqs, Strategy::BtOpt).unwrap();
+        let est =
+            estimate_sequences(&seqs, Strategy::BtOpt, &mut EntropyScratch::default()).unwrap();
         assert!(est > nb_seq_header_bytes(2));
     }
 
@@ -996,7 +1073,17 @@ mod tests {
             d_rep: [0, 0, 0],
             c_rep: [0, 0, 0],
         };
-        encode_partition(&input, &mut state, 1, true, &mut shared, 128 * 1024).unwrap();
+        encode_partition(
+            &input,
+            &mut state,
+            1,
+            true,
+            &mut shared,
+            128 * 1024,
+            &mut EntropyScratch::default(),
+            &mut SequenceScratch::default(),
+        )
+        .unwrap();
         assert_ne!(out, []);
         // First byte is an RLE marker in the raw literals section
         assert!(out[0] & 0xF0 != 0x00 || out.len() == 3 + 100);
@@ -1029,7 +1116,17 @@ mod tests {
             d_rep: [0, 0, 0],
             c_rep: [0, 0, 0],
         };
-        encode_partition(&input, &mut state, 1, true, &mut shared, 128 * 1024).unwrap();
+        encode_partition(
+            &input,
+            &mut state,
+            1,
+            true,
+            &mut shared,
+            128 * 1024,
+            &mut EntropyScratch::default(),
+            &mut SequenceScratch::default(),
+        )
+        .unwrap();
         assert_ne!(out, []);
     }
 }

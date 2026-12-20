@@ -17,6 +17,7 @@ use crate::decompress::sequences::{
 };
 use crate::error::Error;
 use crate::parameters::Strategy;
+use crate::workspace::EntropyScratch;
 
 pub(crate) const MINMATCH: u32 = 3;
 pub(crate) const LL_DEFAULT_LOG: u32 = 6;
@@ -200,11 +201,12 @@ impl SeqStore {
 /// Mirrors C `ZSTD_seqToCodes` (`MEM_64bits` — longOffsets always 0).
 fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
     let nb_seq = store.sequences.len();
-    if store.ll_code.len() != nb_seq {
-        store.ll_code = vec![0u8; nb_seq];
-        store.of_code = vec![0u8; nb_seq];
-        store.ml_code = vec![0u8; nb_seq];
-    }
+    store.ll_code.clear();
+    store.of_code.clear();
+    store.ml_code.clear();
+    store.ll_code.resize(nb_seq, 0);
+    store.of_code.resize(nb_seq, 0);
+    store.ml_code.resize(nb_seq, 0);
     for (u, seq) in store.sequences.iter().enumerate() {
         let llv = seq.literals_length;
         let of_code = ofcode(seq.off_base);
@@ -294,22 +296,49 @@ pub(crate) fn fse_bit_cost(ct: &CTable, count: &[u32], max: usize) -> Result<usi
 }
 
 /// Mirrors C `ZSTD_NCountCost` (bit cost of the `NCount` header, in bits).
-fn n_count_cost(count: &[u32], max: usize, nb_seq: usize, fse_log: u32) -> Result<usize, Error> {
+fn n_count_cost(
+    count: &[u32],
+    max: usize,
+    nb_seq: usize,
+    fse_log: u32,
+    scratch: &mut EntropyScratch,
+) -> Result<usize, Error> {
     let table_log = optimal_table_log(fse_log, nb_seq, max);
     let use_low_prob = use_low_prob_count(nb_seq);
     let nb_seq32 = u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?;
-    let norm = normalize_count(count, max, nb_seq32, table_log, use_low_prob)?;
-    let wksp = write_ncount_body(&norm, max, table_log)?;
-    Ok(wksp.len())
+    normalize_count(
+        &mut scratch.fse_normalized,
+        count,
+        max,
+        nb_seq32,
+        table_log,
+        use_low_prob,
+    )?;
+    write_ncount_body(
+        &mut scratch.huf_stream_temp,
+        &scratch.fse_normalized,
+        max,
+        table_log,
+    )?;
+    Ok(scratch.huf_stream_temp.len())
 }
 
 /// Mirrors C `HIST_countFast_wksp` (fast path): counts codes in `codes`,
-/// trims `maxSymbolValue` down to the highest present symbol, returns the
-/// counts [0..=max], the trimmed max, and the largest count (most frequent).
-pub(crate) fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, usize, usize) {
-    let mut count = vec![0u32; max_symbol_value + 1];
+/// trims `maxSymbolValue` down to the highest present symbol, writes the
+/// counts [0..=max] into `count`, and returns (trimmed max, most frequent).
+pub(crate) fn count_codes(
+    codes: &[u8],
+    max_symbol_value: usize,
+    count: &mut [u32; 258],
+) -> Result<(usize, usize), Error> {
+    if max_symbol_value >= count.len() {
+        return Err(Error::InvalidBlock);
+    }
+    for entry in count.iter_mut() {
+        *entry = 0u32;
+    }
     if codes.is_empty() {
-        return (count, 0, 0);
+        return Ok((0, 0));
     }
     let mut max = max_symbol_value;
     for &c in codes {
@@ -322,7 +351,7 @@ pub(crate) fn count_codes(codes: &[u8], max_symbol_value: usize) -> (Vec<u32>, u
         max -= 1;
     }
     let most_frequent = count.iter().copied().max().unwrap_or(0) as usize;
-    (count, max, most_frequent)
+    Ok((max, most_frequent))
 }
 
 /// Shared entropy-context args for the LL/OF/ML table construction
@@ -344,6 +373,7 @@ pub(crate) fn select_encoding_type(
     most_frequent: usize,
     default_allowed: bool,
     strategy: Strategy,
+    scratch: &mut EntropyScratch,
 ) -> Result<SymbolEncodingType, Error> {
     let count = ctx.count;
     let max = ctx.max;
@@ -388,7 +418,7 @@ pub(crate) fn select_encoding_type(
             let rc = fse_bit_cost(prev_ctable, count, max);
             rc.unwrap_or(usize::MAX)
         };
-        let n_count_cost_val = n_count_cost(count, max, nb_seq, fse_log)?;
+        let n_count_cost_val = n_count_cost(count, max, nb_seq, fse_log, scratch)?;
         let compressed_cost =
             (n_count_cost_val << 3).saturating_add(entropy_cost(count, max, nb_seq));
 
@@ -406,16 +436,16 @@ pub(crate) fn select_encoding_type(
 
 /// Mirrors C `ZSTD_buildCTable` (`set_rle` / `set_basic` / `set_repeat` / `set_compressed`).
 ///
-/// On success, `next` holds the table and `header` is appended with the serialized
-/// table description (1 byte for `set_rle`, 0 bytes for basic/repeat, the
-/// `NCount` header for `set_compressed`).
+/// On success, `next` holds the table and the serialized table description
+/// (1 byte for `set_rle`, 0 bytes for basic/repeat, the `NCount` header for
+/// `set_compressed`) is written into `scratch.huf_header_buf`. Returns its length.
 pub(crate) fn build_table(
     ctx: &EntropyContext<'_>,
     type_: SymbolEncodingType,
     code_table: &[u8],
     default_max: usize,
     next: &mut CTable,
-    header: &mut Vec<u8>,
+    scratch: &mut EntropyScratch,
 ) -> Result<usize, Error> {
     let count = ctx.count;
     let max = ctx.max;
@@ -424,6 +454,7 @@ pub(crate) fn build_table(
     let prev_ctable = ctx.prev_ctable;
     let default_norm = ctx.default_norm;
     let default_log = ctx.default_log;
+    let header = &mut scratch.huf_header_buf;
     match type_ {
         SymbolEncodingType::Rle => {
             let table = rle_c_table(u8::try_from(max).map_err(|_| Error::InvalidBlock)?);
@@ -436,12 +467,15 @@ pub(crate) fn build_table(
             Ok(1)
         }
         SymbolEncodingType::Basic => {
-            let table = build_c_table(
+            build_c_table(
                 default_norm,
                 default_max,
                 u8::try_from(default_log).map_err(|_| Error::InvalidBlock)?,
+                next,
+                &mut scratch.fse_cumul,
+                &mut scratch.fse_table_symbol,
+                &mut scratch.fse_cumul_copy,
             )?;
-            *next = table;
             header.clear();
             Ok(0)
         }
@@ -455,7 +489,8 @@ pub(crate) fn build_table(
                 return Err(Error::InvalidBlock);
             }
             let code_last = code_table[nb_seq - 1] as usize;
-            let mut count_work = count.to_vec();
+            let mut count_work = [0u32; 258];
+            count_work[..=max].copy_from_slice(count);
             let mut nb_seq_1 = nb_seq;
             if count_work[code_last] > 1 {
                 count_work[code_last] -= 1;
@@ -466,19 +501,26 @@ pub(crate) fn build_table(
             }
             let table_log = optimal_table_log(fse_log, nb_seq, max);
             let use_low_prob = use_low_prob_count(nb_seq_1);
-            let norm = normalize_count(
-                &count_work,
+            normalize_count(
+                &mut scratch.fse_normalized,
+                &count_work[..=max],
                 max,
                 u32::try_from(nb_seq_1).map_err(|_| Error::InvalidBlock)?,
                 table_log,
                 use_low_prob,
             )?;
-            let ncount = write_ncount_body(&norm, max, table_log)?;
-            let table = build_c_table(&norm, max, table_log)?;
-            *next = table;
             header.clear();
-            header.extend_from_slice(&ncount);
-            Ok(ncount.len())
+            write_ncount_body(header, &scratch.fse_normalized, max, table_log)?;
+            build_c_table(
+                &scratch.fse_normalized,
+                max,
+                table_log,
+                next,
+                &mut scratch.fse_cumul,
+                &mut scratch.fse_table_symbol,
+                &mut scratch.fse_cumul_copy,
+            )?;
+            Ok(header.len())
         }
     }
 }
@@ -504,11 +546,14 @@ fn build_one_table(
     job: &mut TableJob<'_>,
     out: &mut Vec<u8>,
     last_count_size: &mut usize,
+    entropy: &mut EntropyScratch,
 ) -> Result<SymbolEncodingType, Error> {
-    let (count, max, most_frequent) = count_codes(job.codes, job.count_max);
+    let mut count = [0u32; 258];
+    let (max, most_frequent) = count_codes(job.codes, job.count_max, &mut count)?;
+    let count_slice = &count[..=max];
     let default_allowed = job.default_allowed.unwrap_or(max <= DEFAULTMAXOF);
     let ctx = EntropyContext {
-        count: &count,
+        count: count_slice,
         max,
         nb_seq: job.nb_seq,
         fse_log: job.fse_log,
@@ -522,20 +567,20 @@ fn build_one_table(
         most_frequent,
         default_allowed,
         job.strategy,
+        entropy,
     )?;
-    let mut header = Vec::new();
     let size = build_table(
         &ctx,
         type_,
         job.codes,
         job.default_max,
         job.next_table,
-        &mut header,
+        entropy,
     )?;
     if type_ == SymbolEncodingType::Compressed {
         *last_count_size = size;
     }
-    out.extend_from_slice(&header);
+    out.extend_from_slice(&entropy.huf_header_buf[..size]);
     Ok(type_)
 }
 
@@ -548,6 +593,7 @@ fn build_sequences_statistics(
     next: &mut FseEntropy,
     strategy: Strategy,
     out: &mut Vec<u8>,
+    entropy: &mut EntropyScratch,
 ) -> Result<
     (
         SymbolEncodingType,
@@ -578,7 +624,7 @@ fn build_sequences_statistics(
         repeat_mode: prev.litlength_repeat_mode,
         strategy,
     };
-    let ll_type = build_one_table(&mut job, out, &mut last_count_size)?;
+    let ll_type = build_one_table(&mut job, out, &mut last_count_size, entropy)?;
     next.litlength_repeat_mode = job.repeat_mode;
 
     // Offset bits
@@ -596,7 +642,7 @@ fn build_sequences_statistics(
         repeat_mode: prev.offcode_repeat_mode,
         strategy,
     };
-    let of_type = build_one_table(&mut job, out, &mut last_count_size)?;
+    let of_type = build_one_table(&mut job, out, &mut last_count_size, entropy)?;
     next.offcode_repeat_mode = job.repeat_mode;
 
     // Match length
@@ -614,7 +660,7 @@ fn build_sequences_statistics(
         repeat_mode: prev.matchlength_repeat_mode,
         strategy,
     };
-    let ml_type = build_one_table(&mut job, out, &mut last_count_size)?;
+    let ml_type = build_one_table(&mut job, out, &mut last_count_size, entropy)?;
     next.matchlength_repeat_mode = job.repeat_mode;
 
     Ok((ll_type, of_type, ml_type, last_count_size))
@@ -738,10 +784,11 @@ fn encode_sequences_body(
     store: &SeqStore,
     next: &FseEntropy,
     out: &mut Vec<u8>,
+    entropy: &mut EntropyScratch,
 ) -> Result<usize, Error> {
     let nb_seq = store.nb_seq();
     let bound = nb_seq * 3 + 4096;
-    let mut stream = BitCStream::new(bound)?;
+    let mut stream = BitCStream::new(&mut entropy.bitstream_buf, bound)?;
 
     let (mut ml_state, mut of_state, mut ll_state) = encode_first_seq(&mut stream, next, store)?;
 
@@ -776,6 +823,7 @@ pub(crate) fn encode_sequences_section(
     next: &mut FseEntropy,
     strategy: Strategy,
     out: &mut Vec<u8>,
+    entropy: &mut EntropyScratch,
 ) -> Result<(usize, usize), Error> {
     let nb_seq = store.nb_seq();
     if nb_seq < 128 {
@@ -801,12 +849,12 @@ pub(crate) fn encode_sequences_section(
     out.push(0); // seqHead placeholder
 
     let (ll_type, of_type, ml_type, last_count_size) =
-        build_sequences_statistics(store, nb_seq, prev, next, strategy, out)?;
+        build_sequences_statistics(store, nb_seq, prev, next, strategy, out, entropy)?;
 
     let seq_head = ((ll_type as u8) << 6) | ((of_type as u8) << 4) | ((ml_type as u8) << 2);
     out[seq_head_pos] = seq_head;
 
-    let _bitstream_size = encode_sequences_body(store, next, out)?;
+    let _bitstream_size = encode_sequences_body(store, next, out, entropy)?;
 
     Ok((out.len(), last_count_size))
 }

@@ -564,6 +564,7 @@ mod tests {
     use crate::dict::EncoderDictionary;
     use crate::format::header::parse::parse_header;
     use crate::test_util::{no_dict_settings, prepared_dict_settings, raw_dict_settings};
+    use crate::workspace::DecompressWorkspace;
     use std::assert_matches;
 
     #[test]
@@ -609,8 +610,17 @@ mod tests {
     fn single_segment_empty_frame_roundtrip() {
         let frame = encode_frame(&[], false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, []);
     }
 
@@ -619,8 +629,17 @@ mod tests {
         let data = b"hello world";
         let frame = encode_frame(data, true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -628,8 +647,17 @@ mod tests {
     fn single_segment_empty_frame_with_checksum() {
         let frame = encode_frame(&[], true, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, []);
     }
 
@@ -668,6 +696,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -681,14 +710,24 @@ mod tests {
                 None,
                 None,
                 None,
-                NeverCancelled
+                NeverCancelled,
+                &mut DecompressWorkspace::new(),
             ),
             Err(Error::InvalidHeader)
         );
 
         let mut out3 = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out3, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out3,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out3, data);
 
         settings.dictionary = Some(DictState::Raw(Cow::Borrowed(b"raw")));
@@ -747,8 +786,17 @@ mod tests {
         let data = vec![0xAA; 300];
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -761,8 +809,17 @@ mod tests {
         let data = data.repeat(10);
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -775,8 +832,17 @@ mod tests {
         }
         let frame = encode_frame(&data, false, 3).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -807,8 +873,17 @@ mod tests {
         let frame =
             encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -851,8 +926,17 @@ mod tests {
         }
         assert!(blocks >= 90, "expected ~100 blocks, got {blocks}");
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 
@@ -886,8 +970,17 @@ mod tests {
         let frame =
             encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
         let mut out = Vec::new();
-        decompress_frame_with_dict(&frame, &mut out, None, None, None, None, NeverCancelled)
-            .unwrap();
+        decompress_frame_with_dict(
+            &frame,
+            &mut out,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
         assert_eq!(out, data);
     }
 

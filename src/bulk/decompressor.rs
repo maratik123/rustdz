@@ -15,16 +15,32 @@ pub struct Decompressor<'a> {
     magicbytes: Option<bool>,
 }
 
-impl Decompressor<'static> {
+impl<'a> Decompressor<'a> {
     /// Creates a new zstd decompressor, using the given dictionary.
     ///
     /// # Errors
     ///
     /// Returns an error if the dictionary cannot be loaded.
-    pub fn with_dictionary(dictionary: &[u8]) -> Result<Self, Error> {
+    pub fn with_dictionary(dictionary: &'a [u8]) -> Result<Self, Error> {
         let _ = validate(dictionary)?;
         Ok(Self {
-            dictionary: Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
+            dictionary: Some(DictState::Raw(Cow::Borrowed(dictionary))),
+            window_log_max: None,
+            magicbytes: None,
+        })
+    }
+}
+
+impl Decompressor<'static> {
+    /// Creates a new zstd decompressor, taking ownership of the dictionary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn with_owned_dictionary(dictionary: Vec<u8>) -> Result<Self, Error> {
+        let _ = validate(&dictionary)?;
+        Ok(Self {
+            dictionary: Some(DictState::Raw(Cow::Owned(dictionary))),
             window_log_max: None,
             magicbytes: None,
         })

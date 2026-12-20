@@ -77,7 +77,8 @@ fn assert_roundtrip(symbols: &[u8]) {
     let decoder = HuffmanDecoder::new(&table.weights).unwrap();
     let mut src = Vec::new();
     encode_stream(&table, symbols, &mut src).unwrap();
-    let out = decode_stream(&decoder, &src, symbols.len()).unwrap();
+    let mut out = Vec::new();
+    decode_stream(&decoder, &src, symbols.len(), &mut out).unwrap();
     assert_eq!(out, symbols);
 }
 
@@ -155,7 +156,8 @@ fn roundtrip_4stream_decodes() {
     let decoder = HuffmanDecoder::new(&table.weights).unwrap();
     let mut scratch = EntropyScratch::default();
     encode_stream_4(&table, symbols, &mut scratch).unwrap();
-    let out = decode_stream_4(&decoder, &scratch.huf_stream_buf, symbols.len()).unwrap();
+    let mut out = Vec::new();
+    decode_stream_4(&decoder, &scratch.huf_stream_buf, symbols.len(), &mut out).unwrap();
     assert_eq!(out, symbols);
 }
 

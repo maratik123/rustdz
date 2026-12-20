@@ -141,18 +141,18 @@ fn build_decoder(mode: u8, rest: &mut &[u8], config: &DecoderConfig) -> Result<F
             Ok(FseDecoder::rle(symbol, base_value, nb_additional_bits))
         }
         2 => {
-            let (table_log, max_symbol_value, normalized_counter, consumed) =
-                parse_ncount_body(rest, config.max_symbol_value)?;
+            let mut normalized_counter = Vec::new();
+            let (table_log, max_symbol_value, consumed) =
+                parse_ncount_body(rest, config.max_symbol_value, &mut normalized_counter)?;
             *rest = &rest[consumed..];
             let n = usize::from(max_symbol_value) + 1;
             if config.base.len() < n || config.bits.len() < n {
                 return Err(Error::InvalidHuffmanTable);
             }
-            let counters: Vec<i16> = normalized_counter.into_iter().take(n).collect();
             FseDecoder::new_with_base(
                 table_log,
                 max_symbol_value,
-                &counters,
+                &normalized_counter[..n],
                 &config.base[..n],
                 &config.bits[..n],
             )
@@ -358,7 +358,8 @@ pub fn decode_sequences<'a>(
     number: u32,
     modes: u8,
     prev: Option<&RepeatTables>,
-) -> Result<(Vec<Sequence>, &'a [u8], RepeatTables), Error> {
+    sequences_out: &mut Vec<Sequence>,
+) -> Result<(RepeatTables, &'a [u8]), Error> {
     let mut rest = src;
     let rep: RepStartType = prev.map_or(REP_START, |p| p.rep);
     let (literals_decoder, offsets_decoder, match_decoder) =
@@ -373,7 +374,8 @@ pub fn decode_sequences<'a>(
         &match_decoder,
     )?;
 
-    let mut sequences = Vec::with_capacity(number as usize);
+    sequences_out.clear();
+    sequences_out.reserve(number as usize);
     let mut prev_offset = rep;
 
     for i in 0..number {
@@ -390,18 +392,17 @@ pub fn decode_sequences<'a>(
         literals_state = new_states.0;
         offset_state = new_states.1;
         match_state = new_states.2;
-        sequences.push(seq);
+        sequences_out.push(seq);
     }
 
     Ok((
-        sequences,
-        reader.remaining(),
         RepeatTables {
             literals: literals_decoder,
             offsets: offsets_decoder,
             match_: match_decoder,
             rep: prev_offset,
         },
+        reader.remaining(),
     ))
 }
 
@@ -469,7 +470,8 @@ mod tests {
     #[test]
     fn parses_simple_table_description() {
         let src = encode_table_description(5, &[1, 1, 30]);
-        let (table_log, max_symbol_value, counters, _) = parse_ncount_body(&src, 52).unwrap();
+        let mut counters = Vec::new();
+        let (table_log, max_symbol_value, _) = parse_ncount_body(&src, 52, &mut counters).unwrap();
         assert_eq!(table_log, 5);
         assert_eq!(max_symbol_value, 2);
         assert_eq!(
@@ -481,7 +483,8 @@ mod tests {
     #[test]
     fn parses_table_with_zero_repeats() {
         let src = encode_table_description(5, &[1, 0, 0, 31]);
-        let (table_log, max_symbol_value, counters, _) = parse_ncount_body(&src, 52).unwrap();
+        let mut counters = Vec::new();
+        let (table_log, max_symbol_value, _) = parse_ncount_body(&src, 52, &mut counters).unwrap();
         assert_eq!(table_log, 5);
         assert_eq!(max_symbol_value, 3);
         assert_eq!(
@@ -494,7 +497,7 @@ mod tests {
     fn rejects_truncated_description() {
         let src = encode_table_description(5, &[1, 1, 30]);
         assert_matches!(
-            parse_ncount_body(&src[..2], 52),
+            parse_ncount_body(&src[..2], 52, &mut Vec::new()),
             Err(Error::InvalidHuffmanTable)
         );
     }
@@ -502,13 +505,19 @@ mod tests {
     #[test]
     fn rejects_table_log_too_large() {
         let src = vec![8];
-        assert_matches!(parse_ncount_body(&src, 52), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_ncount_body(&src, 52, &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn rejects_sum_mismatch() {
         let src = encode_table_description(5, &[1, 1, 31]);
-        assert_matches!(parse_ncount_body(&src, 52), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_ncount_body(&src, 52, &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
@@ -516,12 +525,18 @@ mod tests {
         let src = encode_table_description(5, &[1, 1, 30]);
         // literals=3 (Repeat) without previous tables -> InvalidBlock
         assert_matches!(
-            decode_sequences(&src, 3, 0xC0, None),
+            decode_sequences(&src, 3, 0xC0, None, &mut Vec::new()),
             Err(Error::InvalidBlock)
         );
         // offsets=3 (Repeat) without previous tables -> InvalidBlock
         assert_matches!(
-            decode_sequences(&src, 3, (2u8 << 6) | (3u8 << 4) | (2u8 << 2), None),
+            decode_sequences(
+                &src,
+                3,
+                (2u8 << 6) | (3u8 << 4) | (2u8 << 2),
+                None,
+                &mut Vec::new()
+            ),
             Err(Error::InvalidBlock)
         );
     }
@@ -530,7 +545,10 @@ mod tests {
     fn decode_sequences_truncated_section_errors() {
         let src = encode_table_description(5, &[1, 1, 30]);
         // only 1 byte of table description -> truncated
-        assert_matches!(decode_sequences(&src[..1], 3, 0xA8, None), Err(_));
+        assert_matches!(
+            decode_sequences(&src[..1], 3, 0xA8, None, &mut Vec::new()),
+            Err(_)
+        );
     }
 
     #[test]
@@ -539,7 +557,8 @@ mod tests {
         // symbols: literals=0 (0 bytes), offset=0 (repeat code 1), match=0 (3 bytes)
         // Bitstream: no initial states (RLE), no extras (codes 0), end mark only.
         let src = vec![0x00u8, 0x00u8, 0x00u8, 0x01u8];
-        let (sequences, rest, _tables) = decode_sequences(&src, 1, 0x54, None).unwrap();
+        let mut sequences = Vec::new();
+        let (_tables, rest) = decode_sequences(&src, 1, 0x54, None, &mut sequences).unwrap();
         assert_eq!(
             sequences,
             [Sequence {
@@ -613,7 +632,8 @@ mod tests {
             bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
         }
 
-        let (sequences, rest, _tables) = decode_sequences(&bytes, 1, 0x00, None).unwrap();
+        let mut sequences = Vec::new();
+        let (_tables, rest) = decode_sequences(&bytes, 1, 0x00, None, &mut sequences).unwrap();
         assert_eq!(
             sequences,
             [Sequence {

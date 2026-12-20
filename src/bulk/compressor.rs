@@ -449,6 +449,7 @@ impl<'a> Compressor<'a> {
 mod tests {
     use super::*;
     use crate::format::header::parse::parse_header;
+    use crate::workspace::DecompressWorkspace;
     use std::assert_matches;
 
     #[test]
@@ -682,6 +683,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -698,6 +700,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -756,6 +759,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -776,6 +780,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -797,6 +802,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -830,6 +836,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -855,6 +862,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -890,6 +898,7 @@ mod tests {
                 None,
                 None,
                 NeverCancelled,
+                &mut DecompressWorkspace::new(),
             )
             .unwrap();
             assert_eq!(out, data);
@@ -921,6 +930,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);
@@ -941,6 +951,7 @@ mod tests {
             None,
             None,
             NeverCancelled,
+            &mut DecompressWorkspace::new(),
         )
         .unwrap();
         assert_eq!(out, data);

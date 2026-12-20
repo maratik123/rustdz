@@ -296,7 +296,8 @@ pub fn decode_stream_4(
     decoder: &HuffmanDecoder,
     src: &[u8],
     dst_size: usize,
-) -> Result<Vec<u8>, Error> {
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     if dst_size < 6 {
         return Err(Error::InvalidHuffmanCode);
     }
@@ -332,7 +333,7 @@ pub fn decode_stream_4(
         }
     }
     let segment_size = dst_size.div_ceil(4);
-    let mut out = Vec::new();
+    out.clear();
     out.try_reserve_exact(dst_size)
         .map_err(Error::OutOfMemory)?;
     let mut offset = 0usize;
@@ -346,18 +347,13 @@ pub fn decode_stream_4(
         let seg_len = remaining.min(segment_size);
         let slice = &src[start..start + len];
         let mut reader = StreamBitReader::new(slice)?;
-        let mut segment = Vec::new();
-        segment
-            .try_reserve_exact(seg_len)
-            .map_err(Error::OutOfMemory)?;
-        decode_segment(decoder, &mut reader, seg_len, &mut segment)?;
-        out.extend_from_slice(&segment);
+        decode_segment(decoder, &mut reader, seg_len, out)?;
         offset += seg_len;
     }
     if out.len() != dst_size {
         return Err(Error::InvalidHuffmanCode);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Decodes `seg_len` symbols from `reader`, requiring the stream to be fully consumed.
@@ -387,13 +383,14 @@ pub fn decode_stream(
     decoder: &HuffmanDecoder,
     src: &[u8],
     dst_size: usize,
-) -> Result<Vec<u8>, Error> {
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     let mut reader = StreamBitReader::new(src)?;
-    let mut out = Vec::new();
+    out.clear();
     out.try_reserve_exact(dst_size)
         .map_err(Error::OutOfMemory)?;
-    decode_segment(decoder, &mut reader, dst_size, &mut out)?;
-    Ok(out)
+    decode_segment(decoder, &mut reader, dst_size, out)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -550,14 +547,18 @@ mod tests {
         let weights = [4, 3, 2, 0, 1, 1];
         let decoder = HuffmanDecoder::new(&weights).unwrap();
         let src = encode_stream(&weights, &[0, 1, 4, 5]);
-        let out = decode_stream(&decoder, &src, 4).unwrap();
+        let mut out = Vec::new();
+        decode_stream(&decoder, &src, 4, &mut out).unwrap();
         assert_eq!(out, vec![0, 1, 4, 5]);
     }
 
     #[test]
     fn stream_reader_rejects_empty_stream() {
         let decoder = HuffmanDecoder::new(&[4, 3, 2, 0, 1, 1]).unwrap();
-        assert_matches!(decode_stream(&decoder, &[], 4), Err(Error::UnexpectedEof));
+        assert_matches!(
+            decode_stream(&decoder, &[], 4, &mut Vec::new()),
+            Err(Error::UnexpectedEof)
+        );
     }
 
     #[test]
@@ -565,7 +566,7 @@ mod tests {
         let decoder = HuffmanDecoder::new(&[4, 3, 2, 0, 1, 1]).unwrap();
         let src = vec![0x01, 0x00];
         assert_matches!(
-            decode_stream(&decoder, &src, 4),
+            decode_stream(&decoder, &src, 4, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -576,7 +577,7 @@ mod tests {
         let decoder = HuffmanDecoder::new(&[1, 1, 3]).unwrap();
         let src = vec![0x1C];
         assert_matches!(
-            decode_stream(&decoder, &src, 1),
+            decode_stream(&decoder, &src, 1, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -588,7 +589,7 @@ mod tests {
         let src = encode_stream(&weights, &[0, 1, 4, 5]);
         let truncated = &src[..src.len() - 1];
         assert_matches!(
-            decode_stream(&decoder, truncated, 4),
+            decode_stream(&decoder, truncated, 4, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -604,7 +605,8 @@ mod tests {
         let seg3 = [0u8, 1, 4, 5];
         let seg4 = [0u8];
         let src = encode_4stream(&weights, &[&seg1, &seg2, &seg3, &seg4]);
-        let out = decode_stream_4(&decoder, &src, 13).unwrap();
+        let mut out = Vec::new();
+        decode_stream_4(&decoder, &src, 13, &mut out).unwrap();
         assert_eq!(out, vec![0, 1, 4, 5, 0, 1, 4, 5, 0, 1, 4, 5, 0]);
     }
 
@@ -614,7 +616,7 @@ mod tests {
         let decoder = HuffmanDecoder::new(&weights).unwrap();
         let src = encode_4stream(&weights, &[&[0, 1], &[4, 5], &[0, 1], &[0, 1]]);
         assert_matches!(
-            decode_stream_4(&decoder, &src, 5),
+            decode_stream_4(&decoder, &src, 5, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -624,7 +626,7 @@ mod tests {
         let weights = [4, 3, 2, 0, 1, 1];
         let decoder = HuffmanDecoder::new(&weights).unwrap();
         assert_matches!(
-            decode_stream_4(&decoder, &[0u8; 9], 8),
+            decode_stream_4(&decoder, &[0u8; 9], 8, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -640,7 +642,7 @@ mod tests {
         src.extend_from_slice(&100u16.to_le_bytes());
         src.extend_from_slice(&[0u8; 4]);
         assert_matches!(
-            decode_stream_4(&decoder, &src, 8),
+            decode_stream_4(&decoder, &src, 8, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -674,7 +676,7 @@ mod tests {
         src.push(0x01);
         src.push(0x01);
         assert_matches!(
-            decode_stream_4(&decoder, &src, 8),
+            decode_stream_4(&decoder, &src, 8, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -756,7 +758,7 @@ mod tests {
         let mut src = encode_stream(&weights, &[0, 1, 4, 5]);
         src.push(0xFF);
         assert_matches!(
-            decode_stream(&decoder, &src, 4),
+            decode_stream(&decoder, &src, 4, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -767,7 +769,7 @@ mod tests {
         let decoder = HuffmanDecoder::new(&weights).unwrap();
         let src = encode_stream(&weights, &[0, 1, 4, 5]);
         assert_matches!(
-            decode_stream(&decoder, &src, 0),
+            decode_stream(&decoder, &src, 0, &mut Vec::new()),
             Err(Error::InvalidHuffmanCode)
         );
     }

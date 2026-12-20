@@ -245,18 +245,26 @@ impl FseDecoder {
         Ok(cell.symbol)
     }
 
-    /// Decodes `dst_size` symbols from the stream (RFC 8878 §4.1).
+    /// Decodes `dst_size` symbols from the stream (RFC 8878 §4.1), writing
+    /// into `out` (cleared first).
     ///
     /// # Errors
     /// Returns `UnexpectedEof` if the stream ends mid-symbol, `InvalidHuffmanCode` if the
     /// stream is empty, the last byte is zero (endMark missing), or the stream is not fully consumed.
-    pub fn decode_stream(&self, src: &[u8], dst_size: usize) -> Result<Vec<u8>, Error> {
+    pub fn decode_stream(
+        &self,
+        src: &[u8],
+        dst_size: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
         let mut reader = StreamBitReader::new(src)?;
         let mut state = reader
             .read_bits(self.table_log)
             .ok_or(Error::UnexpectedEof)? as usize;
         let _ = reader.is_unfinished();
-        let mut out = Vec::with_capacity(dst_size);
+        out.clear();
+        out.try_reserve_exact(dst_size)
+            .map_err(Error::OutOfMemory)?;
         for _ in 0..dst_size {
             let cell = self.table.get(state).ok_or(Error::InvalidHuffmanCode)?;
             out.push(cell.symbol);
@@ -267,7 +275,7 @@ impl FseDecoder {
         if !reader.is_end_of_stream() {
             return Err(Error::InvalidHuffmanCode);
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -418,7 +426,7 @@ struct NCountState<'a> {
     nb_bits: usize,
     remaining: i32,
     threshold: i32,
-    normalized_counter: Vec<i16>,
+    normalized_counter: &'a mut Vec<i16>,
     charnum: usize,
     previous0: bool,
     max_sv1: usize,
@@ -426,14 +434,6 @@ struct NCountState<'a> {
 
 // Faithful port of the C FSE_readNCount_body control flow; casts mirror the
 // C reference (small, bounded indices).
-/// Parses an FSE `NCount` header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
-///
-/// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
-/// `normalized_counter` has length `max_symbol_value + 1`; entries are the
-/// normalized counts (`-1` = low-probability symbol, `0` = absent, positive = count).
-///
-/// # Errors
-/// Returns `InvalidHuffmanTable` for a malformed or truncated header.
 fn run_bit_loop(state: &mut NCountState<'_>) -> Result<(), Error> {
     loop {
         if state.previous0
@@ -456,17 +456,16 @@ fn run_bit_loop(state: &mut NCountState<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_and_finalize(
-    state: NCountState<'_>,
+const fn validate_and_finalize(
+    state: &NCountState<'_>,
     orig_len: usize,
     istart: usize,
     table_log: u8,
-) -> Result<(u8, u8, Vec<i16>, usize), Error> {
+) -> Result<(u8, u8, usize), Error> {
     let mut ip = state.ip;
     let bit_count = state.bit_count;
     let remaining = state.remaining;
     let charnum = state.charnum;
-    let normalized_counter = state.normalized_counter;
     if remaining != 1 {
         return Err(Error::InvalidHuffmanTable);
     }
@@ -493,7 +492,7 @@ fn validate_and_finalize(
         reason = "max_sv is a byte-bounded symbol index"
     )]
     let max_sv_u8 = max_sv as u8;
-    Ok((table_log, max_sv_u8, normalized_counter, consumed))
+    Ok((table_log, max_sv_u8, consumed))
 }
 
 /// Faithful port of the C `FSE_readNCount_body` control flow; casts mirror the
@@ -501,16 +500,17 @@ fn validate_and_finalize(
 ///
 /// Parses an FSE `NCount` header (RFC 8878 §4.1.1 / C reference `FSE_readNCount_body`).
 ///
-/// Returns `(table_log, max_symbol_value, normalized_counter, consumed_bytes)`.
-/// `normalized_counter` has length `max_symbol_value + 1`; entries are the
-/// normalized counts (`-1` = low-probability symbol, `0` = absent, positive = count).
+/// Writes the normalized counter table (length `max_symbol_value + 1`; entries are
+/// the normalized counts: `-1` = low-probability symbol, `0` = absent, positive = count)
+/// into `out`. Returns `(table_log, max_symbol_value, consumed_bytes)`.
 ///
 /// # Errors
 /// Returns `InvalidHuffmanTable` for a malformed or truncated header.
 pub(crate) fn parse_ncount_body(
     src: &[u8],
     max_symbol_value: u8,
-) -> Result<(u8, u8, Vec<i16>, usize), Error> {
+    out: &mut Vec<i16>,
+) -> Result<(u8, u8, usize), Error> {
     let orig_len = src.len();
     let mut buffer;
     let src = if src.len() < 8 {
@@ -523,6 +523,10 @@ pub(crate) fn parse_ncount_body(
     let istart = 0usize;
     let iend = src.len();
     let bit_stream = u32::from_le_bytes(src[0..4].try_into().map_err(|_| Error::UnexpectedEof)?);
+    out.clear();
+    out.try_reserve_exact(usize::from(max_symbol_value) + 1)
+        .map_err(Error::OutOfMemory)?;
+    out.resize(usize::from(max_symbol_value) + 1, 0);
     let nb_bits = (bit_stream & 0xF) as usize + 5;
     if nb_bits > 12 {
         return Err(Error::InvalidHuffmanTable);
@@ -542,13 +546,13 @@ pub(crate) fn parse_ncount_body(
         nb_bits: nb_bits + 1,
         remaining: (1i32 << nb_bits) + 1,
         threshold: 1i32 << nb_bits,
-        normalized_counter: vec![0i16; usize::from(max_symbol_value) + 1],
+        normalized_counter: out,
         charnum: 0,
         previous0: false,
         max_sv1: usize::from(max_symbol_value) + 1,
     };
     run_bit_loop(&mut state)?;
-    validate_and_finalize(state, orig_len, istart, table_log)
+    validate_and_finalize(&state, orig_len, istart, table_log)
 }
 
 #[cfg(test)]
@@ -608,7 +612,10 @@ mod tests {
         let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
         let symbols = [0u8, 1, 2, 0, 1];
         let src = encode_fse(&decoder, &symbols);
-        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        let mut out = Vec::new();
+        decoder
+            .decode_stream(&src, symbols.len(), &mut out)
+            .unwrap();
         assert_eq!(out, symbols);
     }
 
@@ -617,7 +624,10 @@ mod tests {
         let decoder = FseDecoder::new(5, 0, &[32]).unwrap();
         let symbols = [0u8, 0, 0];
         let src = encode_fse(&decoder, &symbols);
-        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        let mut out = Vec::new();
+        decoder
+            .decode_stream(&src, symbols.len(), &mut out)
+            .unwrap();
         assert_eq!(out, symbols);
     }
 
@@ -627,7 +637,10 @@ mod tests {
         let decoder = FseDecoder::new(5, 2, &[-1, 16, 15]).unwrap();
         let symbols = [0u8, 1, 2, 0, 1];
         let src = encode_fse(&decoder, &symbols);
-        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        let mut out = Vec::new();
+        decoder
+            .decode_stream(&src, symbols.len(), &mut out)
+            .unwrap();
         assert_eq!(out, symbols);
     }
 
@@ -670,14 +683,19 @@ mod tests {
     #[test]
     fn empty_stream_rejected() {
         let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
-        assert_matches!(decoder.decode_stream(&[], 3), Err(Error::UnexpectedEof));
+        let mut out = Vec::new();
+        assert_matches!(
+            decoder.decode_stream(&[], 3, &mut out),
+            Err(Error::UnexpectedEof)
+        );
     }
 
     #[test]
     fn zero_last_byte_rejected() {
         let decoder = FseDecoder::new(5, 2, &[8, 12, 12]).unwrap();
+        let mut out = Vec::new();
         assert_matches!(
-            decoder.decode_stream(&[0x01, 0x00], 3),
+            decoder.decode_stream(&[0x01, 0x00], 3, &mut out),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -688,8 +706,9 @@ mod tests {
         let symbols = [0u8, 1, 2, 0, 1];
         let mut src = encode_fse(&decoder, &symbols);
         src.push(0x01);
+        let mut out = Vec::new();
         assert_matches!(
-            decoder.decode_stream(&src, symbols.len()),
+            decoder.decode_stream(&src, symbols.len(), &mut out),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -700,8 +719,9 @@ mod tests {
         let symbols = [0u8, 1, 2, 0, 1];
         let src = encode_fse(&decoder, &symbols);
         let truncated = &src[..src.len() - 1];
+        let mut out = Vec::new();
         assert_matches!(
-            decoder.decode_stream(truncated, symbols.len()),
+            decoder.decode_stream(truncated, symbols.len(), &mut out),
             Err(Error::InvalidHuffmanCode)
         );
     }
@@ -711,7 +731,8 @@ mod tests {
         // Hand-crafted valid NCount header (table_log 5, maxSV 1):
         // symbol 0 count 1, symbol 1 count 31, remaining ends at 1.
         let bytes = [0x20, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
-        let (table_log, max_sv, counter, consumed) = parse_ncount_body(&bytes, 1).unwrap();
+        let mut counter = Vec::new();
+        let (table_log, max_sv, consumed) = parse_ncount_body(&bytes, 1, &mut counter).unwrap();
         assert_eq!(table_log, 5);
         assert_eq!(max_sv, 1);
         assert_eq!(counter, vec![1, 31]);
@@ -724,7 +745,7 @@ mod tests {
         // remaining ends at 32 -> error.
         let bytes = [0x20, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
         assert_matches!(
-            parse_ncount_body(&bytes, 0),
+            parse_ncount_body(&bytes, 0, &mut Vec::new()),
             Err(Error::InvalidHuffmanTable)
         );
     }
@@ -734,7 +755,8 @@ mod tests {
         // Buffer shorter than 8 bytes is zero-padded; consumed must not exceed original length.
         let bytes = [0x20, 0x7E];
         // Padding zeros changes the decoded stream, so just assert it returns Ok or Err without panic.
-        let _ = parse_ncount_body(&bytes, 1);
+        let mut counter = Vec::new();
+        let _ = parse_ncount_body(&bytes, 1, &mut counter);
     }
 
     #[test]
@@ -767,7 +789,10 @@ mod tests {
         let decoder = FseDecoder::new(5, 2, &[-1, 16, 15]).unwrap();
         let symbols = [0u8, 1, 2, 0, 1];
         let src = encode_fse(&decoder, &symbols);
-        let out = decoder.decode_stream(&src, symbols.len()).unwrap();
+        let mut out = Vec::new();
+        decoder
+            .decode_stream(&src, symbols.len(), &mut out)
+            .unwrap();
         assert_eq!(out, symbols);
     }
 
@@ -836,7 +861,10 @@ mod tests {
 
     #[test]
     fn ncount_empty_input_rejected() {
-        assert_matches!(parse_ncount_body(&[], 1), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_ncount_body(&[], 1, &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
@@ -845,7 +873,7 @@ mod tests {
         // decoded, remaining ends at 32 -> error.
         let bytes = [0x20, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
         assert_matches!(
-            parse_ncount_body(&bytes, 0),
+            parse_ncount_body(&bytes, 0, &mut Vec::new()),
             Err(Error::InvalidHuffmanTable)
         );
     }

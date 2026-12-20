@@ -3,15 +3,16 @@
 use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::compressed::{
-    CompressedBlock, LiteralBlockKind, decode_compressed_literals, decode_raw_literals,
-    decode_rle_literals, decode_treeless_literals, parse_literals_header, parse_sequences_header,
+    LiteralBlockKind, decode_compressed_literals, decode_raw_literals, decode_rle_literals,
+    decode_treeless_literals, parse_literals_header, parse_sequences_header,
 };
-use crate::decompress::literals::{Sequence, execute_with_prev};
+use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;
+use crate::workspace::DecompressWorkspace;
 
 /// Parses the literals block header (C `ZSTD_decodeLiteralsBlock`,
 /// `istart[0]` encoding). Returns `(kind, lit_size, lit_csize, rest)` where
@@ -199,124 +200,120 @@ const fn check_window_log_max(
     Ok(())
 }
 
-struct DecodedLiterals<'a> {
-    literals: Vec<u8>,
-    rest: &'a [u8],
-    weights: Option<Vec<u8>>,
-}
-
-/// Literal decode stage: returns literals, rest after literals, and a new
-/// Huffman-weights vector if this was a compressed literals block.
-fn decode_literals<'a>(
+/// Literal decode stage: writes the decoded literals into the workspace,
+/// storing the rest of the block after the literals section.
+fn decode_literals_into<'a>(
     block_src: &'a [u8],
-    prev_weights: Option<&Vec<u8>>,
-) -> Result<DecodedLiterals<'a>, Error> {
+    workspace: &mut DecompressWorkspace,
+) -> Result<&'a [u8], Error> {
     let (lit_kind, size_format, regenerated, compressed, lit_rest) =
         parse_literals_header_c(block_src).map_err(|_| Error::InvalidBlock)?;
     match lit_kind {
         LiteralBlockKind::Raw => {
-            let (literals, rest) =
-                decode_raw_literals(lit_rest, regenerated).map_err(|_| Error::InvalidBlock)?;
-            Ok(DecodedLiterals {
-                literals,
-                rest,
-                weights: None,
-            })
+            decode_raw_literals(lit_rest, regenerated, &mut workspace.literals_buf)
+                .map_err(|_| Error::InvalidBlock)
         }
         LiteralBlockKind::Rle => {
-            let (literals, rest) =
-                decode_rle_literals(lit_rest, regenerated).map_err(|_| Error::InvalidBlock)?;
-            Ok(DecodedLiterals {
-                literals,
-                rest,
-                weights: None,
-            })
+            decode_rle_literals(lit_rest, regenerated, &mut workspace.literals_buf)
+                .map_err(|_| Error::InvalidBlock)
         }
         LiteralBlockKind::Compressed => {
-            let block = decode_compressed_literals(lit_rest, regenerated, compressed, size_format)
-                .map_err(|_| Error::InvalidBlock)?;
-            let CompressedBlock {
-                literals,
-                rest,
-                weights,
-            } = block;
-            Ok(DecodedLiterals {
-                literals,
-                rest,
-                weights: Some(weights),
-            })
+            let rest = decode_compressed_literals(
+                lit_rest,
+                regenerated,
+                compressed,
+                size_format,
+                &mut workspace.literals_buf,
+                &mut workspace.huf_weights,
+                &mut workspace.fse_normalized,
+            )
+            .map_err(|_| Error::InvalidBlock)?;
+            Ok(rest)
         }
         LiteralBlockKind::Treeless => {
             // RFC 8878 §3.1.1.2.2: treeless literals reuse the Huffman tree
-            // from the previous block, which is not present here.
-            let weights = prev_weights.ok_or(Error::InvalidBlock)?;
-            let (literals, rest) =
-                decode_treeless_literals(lit_rest, regenerated, compressed, weights, size_format)
-                    .map_err(|_| Error::InvalidBlock)?;
-            Ok(DecodedLiterals {
-                literals,
-                rest,
-                weights: None,
-            })
+            // from the previous block.
+            if workspace.huf_weights.is_empty() {
+                return Err(Error::InvalidBlock);
+            }
+            let weights = &workspace.huf_weights;
+            let lit_rest = decode_treeless_literals(
+                lit_rest,
+                regenerated,
+                compressed,
+                weights,
+                size_format,
+                &mut workspace.literals_buf,
+            )
+            .map_err(|_| Error::InvalidBlock)?;
+            Ok(lit_rest)
         }
     }
 }
 
-/// Sequence decode stage: returns sequences and the stream rest.
-fn decode_sequences_stage<'a>(
+/// Sequence decode stage: writes sequences into the workspace and stores the
+/// resolved tables in `last` for mode-3 (Repeat) reuse by the next block.
+fn decode_sequences_into<'a>(
     seq_src: &'a [u8],
+    workspace: &mut DecompressWorkspace,
     last: &mut Option<RepeatTables>,
-) -> Result<(Vec<Sequence>, &'a [u8]), Error> {
+) -> Result<&'a [u8], Error> {
     let (seq_count, modes, seq_rest) =
         parse_sequences_header(seq_src).map_err(|_| Error::InvalidBlock)?;
     if seq_count == 0 {
-        return Ok((Vec::new(), seq_rest));
+        workspace.sequences.clear();
+        return Ok(seq_rest);
     }
-    let (sequences, rest_after, resolved) =
-        decode_sequences(seq_rest, seq_count, modes, last.as_ref())
-            .map_err(|_| Error::InvalidBlock)?;
-    *last = Some(resolved);
-    Ok((sequences, rest_after))
+    let (tables, rest_after) = decode_sequences(
+        seq_rest,
+        seq_count,
+        modes,
+        last.as_ref(),
+        &mut workspace.sequences,
+    )
+    .map_err(|_| Error::InvalidBlock)?;
+    *last = Some(tables);
+    Ok(rest_after)
 }
 
 /// Decodes a compressed block: literals, sequences, and match expansion.
+/// `window` starts with the reference window (dictionary prefix plus the
+/// output accumulated so far in this frame); block output is appended to it.
 /// Returns the stream after this block.
 fn decode_compressed_block<'a>(
     rest: &'a [u8],
     consumed: usize,
     header: &crate::format::header::FrameHeader,
-    dict: Option<&DictState<'_>>,
+    workspace: &mut DecompressWorkspace,
     last: &mut Option<RepeatTables>,
-    prev_weights: &mut Option<Vec<u8>>,
-    out: &mut Vec<u8>,
+    window: &mut Vec<u8>,
 ) -> Result<&'a [u8], Error> {
     let block_src = &rest[..consumed];
-    let decoded = decode_literals(block_src, prev_weights.as_ref())?;
-    let literals = decoded.literals;
-    let seq_rest = decoded.rest;
-    if let Some(w) = decoded.weights {
-        *prev_weights = Some(w);
-    }
-    let (sequences, rest_after) = decode_sequences_stage(seq_rest, last)?;
+    let seq_rest = decode_literals_into(block_src, workspace)?;
+    let rest_after = decode_sequences_into(seq_rest, workspace, last)?;
     if !rest_after.is_empty() {
         return Err(Error::InvalidBlock);
     }
-    let mut prev = match dict {
-        Some(d) => dict_prefix(d).to_vec(),
-        None => Vec::new(),
-    };
-    prev.extend_from_slice(out);
-    let block_out = execute_with_prev(&prev, &literals, &sequences, effective_window(header))
-        .map_err(|_| Error::InvalidBlock)?;
-    out.extend_from_slice(&block_out);
+    let reference = window.len();
+    execute_with_prev(
+        window,
+        &workspace.literals_buf,
+        &workspace.sequences,
+        effective_window(header),
+        reference,
+    )
+    .map_err(|_| Error::InvalidBlock)?;
     Ok(&rest[consumed..])
 }
-
 /// Decompresses `data`, verifying the frame header's dictId (if present)
 /// against `expected_dict_id`. A raw dictionary carries no dictId check.
 /// `dict` supplies the reference window prefix (raw bytes or prepared-dict
 /// content) used for match expansion; entropy tables are not consulted.
 /// `window_log_max` (when set) rejects frames whose window size exceeds the bound.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.5: decoder pipeline threading"
+)]
 pub(crate) fn decompress_frame_with_dict(
     data: &[u8],
     out: &mut Vec<u8>,
@@ -325,6 +322,7 @@ pub(crate) fn decompress_frame_with_dict(
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
     cancel: impl CancelCheck + Copy,
+    workspace: &mut DecompressWorkspace,
 ) -> Result<usize, Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -345,34 +343,34 @@ pub(crate) fn decompress_frame_with_dict(
             return Err(Error::InvalidHeader);
         }
     }
+    let prefix: &[u8] = match dict {
+        Some(d) => dict_prefix(d),
+        None => &[],
+    };
+    let prefix_len = prefix.len();
+    let mut window = prefix.to_vec();
+    window.extend_from_slice(out);
     let mut last: Option<RepeatTables> = None;
-    let mut prev_weights: Option<Vec<u8>> = None;
     let rest_after = walk_frame_body(&header, rest, |block, consumed, r| {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         match block.kind {
-            BlockKind::Raw => out.extend_from_slice(&r[..consumed]),
+            BlockKind::Raw => window.extend_from_slice(&r[..consumed]),
             BlockKind::Rle => {
                 let Some(&byte) = r.first() else {
                     return Err(Error::InvalidBlock);
                 };
-                out.extend(std::iter::repeat_n(byte, block.size as usize));
+                window.extend(std::iter::repeat_n(byte, block.size as usize));
             }
             BlockKind::Compressed => {
-                decode_compressed_block(
-                    r,
-                    consumed,
-                    &header,
-                    dict,
-                    &mut last,
-                    &mut prev_weights,
-                    out,
-                )?;
+                decode_compressed_block(r, consumed, &header, workspace, &mut last, &mut window)?;
             }
         }
         Ok(())
     })?;
+    out.clear();
+    out.extend_from_slice(&window[prefix_len..]);
     let mut rest = rest_after;
     if header.checksum {
         let expected = parse_checksum(rest)?;
@@ -408,12 +406,14 @@ pub(crate) fn decompress_all_with_dict(
         return Err(Error::InvalidHeader);
     }
     let mut out = Vec::new();
+    let mut workspace = DecompressWorkspace::new();
     let mut rest = data;
     while !rest.is_empty() {
         if let Some(r) = skip_skippable(rest)? {
             rest = r;
             continue;
         }
+        workspace.clear();
         let frame_len = match dict {
             None => decompress_frame_with_dict(
                 rest,
@@ -423,6 +423,7 @@ pub(crate) fn decompress_all_with_dict(
                 window_log_max,
                 magicbytes,
                 cancel,
+                &mut workspace,
             )?,
             Some(d) => {
                 let expected_dict_id = match d {
@@ -438,6 +439,7 @@ pub(crate) fn decompress_all_with_dict(
                     window_log_max,
                     magicbytes,
                     cancel,
+                    &mut workspace,
                 )?
             }
         };

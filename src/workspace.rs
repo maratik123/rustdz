@@ -119,41 +119,28 @@ impl CompressWorkspace {
     }
 }
 
-/// Decompress-side workspace.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "8.3.1 creates the workspace framework; consumers arrive in 8.3.5"
-    )
-)]
+/// Decompress-side workspace: reusable scratch buffers for one frame decode.
 #[derive(Debug, Default)]
 pub(crate) struct DecompressWorkspace {
+    /// FSE normalized-counter table (`parse_ncount_body` out-param).
     pub fse_normalized: Vec<i16>,
+    /// Huffman tree weights from the last compressed block (reused by treeless blocks).
     pub huf_weights: Vec<u8>,
-    pub huf_order: Vec<u8>,
+    /// Decoded literals of the current block.
     pub literals_buf: Vec<u8>,
+    /// Decoded sequences of the current block.
     pub sequences: Vec<Sequence>,
-    pub dict_prefix_buf: Vec<u8>,
+    /// Small byte scratch (e.g. partial match copies).
     pub scratch_u8: Vec<u8>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "8.3.1 creates the workspace framework; consumers arrive in 8.3.5"
-    )
-)]
 impl DecompressWorkspace {
     pub(crate) const fn new() -> Self {
         Self {
             fse_normalized: Vec::new(),
             huf_weights: Vec::new(),
-            huf_order: Vec::new(),
             literals_buf: Vec::new(),
             sequences: Vec::new(),
-            dict_prefix_buf: Vec::new(),
             scratch_u8: Vec::new(),
         }
     }
@@ -161,10 +148,8 @@ impl DecompressWorkspace {
     pub(crate) fn clear(&mut self) {
         self.fse_normalized.clear();
         self.huf_weights.clear();
-        self.huf_order.clear();
         self.literals_buf.clear();
         self.sequences.clear();
-        self.dict_prefix_buf.clear();
         self.scratch_u8.clear();
     }
 }
@@ -205,6 +190,7 @@ mod tests {
             match_length: 0,
         });
         ws.literals_buf.reserve(32);
+
         let cap = ws.literals_buf.capacity();
         ws.clear();
         assert_eq!(ws.literals_buf, Vec::<u8>::new());

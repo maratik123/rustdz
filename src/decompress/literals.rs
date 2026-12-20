@@ -111,35 +111,37 @@ pub const fn offset_value(code: u8, extra_bits: u32) -> Result<u32, Error> {
     Ok((1u32 << code) + extra_bits)
 }
 
-/// Executes sequences against `literals`, producing the block output.
+/// Executes sequences against `literals`, writing the block output into `out`
+/// (which starts empty).
 ///
 /// Remaining literals after the last sequence are appended at the end.
 ///
 /// # Errors
 /// Returns `InvalidBlock` if literals are overrun, the offset exceeds the
 /// output produced so far, or the match length is out of range.
-pub fn execute(literals: &[u8], sequences: &[Sequence]) -> Result<Vec<u8>, Error> {
-    execute_with_prev(&[], literals, sequences, u64::MAX)
+pub fn execute(literals: &[u8], sequences: &[Sequence], out: &mut Vec<u8>) -> Result<(), Error> {
+    execute_with_prev(out, literals, sequences, u64::MAX, 0)
 }
 
-/// Same as `execute`, but allows matches to reference bytes produced by
-/// previous blocks.
+/// Same as `execute`, but the caller's output buffer already holds the
+/// reference window (dictionary prefix + already-decoded output).
 ///
-/// `prev` is the output of the previous blocks; the returned vector is only
-/// this block's new output.
+/// `out` starts with the reference-window bytes; `base` is the number of
+/// reference bytes at the start of `out` (0 for the standalone `execute`).
+/// Matches may reference those bytes; only the new bytes are appended to `out`.
 ///
 /// # Errors
 /// Returns `InvalidBlock` for a corrupt sequence.
 pub(crate) fn execute_with_prev(
-    prev: &[u8],
+    out: &mut Vec<u8>,
     literals: &[u8],
     sequences: &[Sequence],
     window_size: u64,
-) -> Result<Vec<u8>, Error> {
+    base: usize,
+) -> Result<(), Error> {
     let limit = window_size.min(131_072);
-    let mut out = prev.to_vec();
     let mut lit_pos = 0usize;
-    let new_out = |out: &[u8]| out.len() - prev.len();
+    let new_out = |len: usize| len - base;
     for seq in sequences {
         if seq.match_length < 3 {
             return Err(Error::InvalidBlock);
@@ -148,7 +150,7 @@ pub(crate) fn execute_with_prev(
         if lit_pos + need > literals.len() {
             return Err(Error::InvalidBlock);
         }
-        if new_out(&out) + need > limit as usize {
+        if new_out(out.len()) + need > limit as usize {
             return Err(Error::InvalidBlock);
         }
         out.extend_from_slice(&literals[lit_pos..lit_pos + need]);
@@ -158,7 +160,7 @@ pub(crate) fn execute_with_prev(
             return Err(Error::InvalidBlock);
         }
         let match_len = usize::try_from(seq.match_length).map_err(|_| Error::InvalidBlock)?;
-        if new_out(&out) + match_len > limit as usize {
+        if new_out(out.len()) + match_len > limit as usize {
             return Err(Error::InvalidBlock);
         }
         let start = out.len();
@@ -174,11 +176,11 @@ pub(crate) fn execute_with_prev(
         }
     }
     let rest = literals.len() - lit_pos;
-    if new_out(&out) + rest > limit as usize {
+    if new_out(out.len()) + rest > limit as usize {
         return Err(Error::InvalidBlock);
     }
     out.extend_from_slice(&literals[lit_pos..]);
-    Ok(out.split_off(prev.len()))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -236,7 +238,8 @@ mod tests {
 
     #[test]
     fn execute_literals_only() {
-        let out = execute(&[1, 2, 3], &[]).unwrap();
+        let mut out = Vec::new();
+        execute(&[1, 2, 3], &[], &mut out).unwrap();
         assert_eq!(out, vec![1, 2, 3]);
     }
 
@@ -248,7 +251,8 @@ mod tests {
             offset_value: 1,
             match_length: 3,
         };
-        let out = execute(b"ab", &[seq]).unwrap();
+        let mut out = Vec::new();
+        execute(b"ab", &[seq], &mut out).unwrap();
         assert_eq!(out, b"abbbb".to_vec());
     }
 
@@ -260,7 +264,8 @@ mod tests {
             offset_value: 1,
             match_length: 3,
         }];
-        let out = execute(b"hello", &seqs).unwrap();
+        let mut out = Vec::new();
+        execute(b"hello", &seqs, &mut out).unwrap();
         assert_eq!(out, b"heeeello".to_vec());
     }
 
@@ -271,7 +276,10 @@ mod tests {
             offset_value: 1,
             match_length: 0,
         };
-        assert_matches!(execute(&[], &[seq]), Err(Error::InvalidBlock));
+        assert_matches!(
+            execute(&[], &[seq], &mut Vec::new()),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]
@@ -281,7 +289,10 @@ mod tests {
             offset_value: 1,
             match_length: 3,
         };
-        assert_matches!(execute(&[1, 2], &[seq]), Err(Error::InvalidBlock));
+        assert_matches!(
+            execute(&[1, 2], &[seq], &mut Vec::new()),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]
@@ -291,7 +302,10 @@ mod tests {
             offset_value: 100,
             match_length: 3,
         };
-        assert_matches!(execute(&[1, 2, 3], &[seq]), Err(Error::InvalidBlock));
+        assert_matches!(
+            execute(&[1, 2, 3], &[seq], &mut Vec::new()),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]
@@ -301,7 +315,10 @@ mod tests {
             offset_value: 0,
             match_length: 3,
         };
-        assert_matches!(execute(&[1, 2, 3], &[seq]), Err(Error::InvalidBlock));
+        assert_matches!(
+            execute(&[1, 2, 3], &[seq], &mut Vec::new()),
+            Err(Error::InvalidBlock)
+        );
     }
 
     #[test]
@@ -312,7 +329,7 @@ mod tests {
             match_length: 131_074,
         };
         assert_matches!(
-            execute_with_prev(&[], &[0x41], &[seq], 1 << 30),
+            execute_with_prev(&mut Vec::new(), &[0x41], &[seq], 1 << 30, 0),
             Err(Error::InvalidBlock)
         );
     }
@@ -325,7 +342,7 @@ mod tests {
             match_length: 10,
         };
         assert_matches!(
-            execute_with_prev(&[], &[0x41], &[seq], 8),
+            execute_with_prev(&mut Vec::new(), &[0x41], &[seq], 8, 0),
             Err(Error::InvalidBlock)
         );
     }
@@ -338,7 +355,8 @@ mod tests {
             offset_value: 2,
             match_length: 5,
         };
-        let out = execute(b"abc", &[seq]).unwrap();
+        let mut out = Vec::new();
+        execute(b"abc", &[seq], &mut out).unwrap();
         assert_eq!(out, b"abcbcbcb".to_vec());
     }
 }

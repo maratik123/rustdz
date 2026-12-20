@@ -56,27 +56,32 @@ fn validate_full_header(table: &[u8]) -> Result<(), Error> {
     use crate::decompress::fse::parse_ncount_body;
 
     // Huffman literals table (C: HUF_readDTableX2_wksp).
-    let (_log, _weights, mut rest) = parse_huffman_tree(table).map_err(|_| invalid_dictionary())?;
+    let (_log, rest) = {
+        let mut weights = Vec::new();
+        let mut counter = Vec::new();
+        parse_huffman_tree(table, &mut weights, &mut counter).map_err(|_| invalid_dictionary())?
+    };
+    let mut rest = rest;
 
     // Offcode NCount (C: MaxOff=31, OffFSELog=8).
-    let (log, max_sv, _counts, consumed) =
-        parse_ncount_body(rest, 31).map_err(|_| invalid_dictionary())?;
+    let (log, max_sv, consumed) =
+        parse_ncount_body(rest, 31, &mut Vec::new()).map_err(|_| invalid_dictionary())?;
     if log > 8 || usize::from(max_sv) > 31 {
         return Err(invalid_dictionary());
     }
     rest = &rest[consumed..];
 
     // MatchLength NCount (C: MaxML=52, MLFSELog=9).
-    let (log, max_sv, _counts, consumed) =
-        parse_ncount_body(rest, 52).map_err(|_| invalid_dictionary())?;
+    let (log, max_sv, consumed) =
+        parse_ncount_body(rest, 52, &mut Vec::new()).map_err(|_| invalid_dictionary())?;
     if log > 9 || usize::from(max_sv) > 52 {
         return Err(invalid_dictionary());
     }
     rest = &rest[consumed..];
 
     // LitLength NCount (C: MaxLL=35, LLFSELog=9).
-    let (log, max_sv, _counts, consumed) =
-        parse_ncount_body(rest, 35).map_err(|_| invalid_dictionary())?;
+    let (log, max_sv, consumed) =
+        parse_ncount_body(rest, 35, &mut Vec::new()).map_err(|_| invalid_dictionary())?;
     if log > 9 || usize::from(max_sv) > 35 {
         return Err(invalid_dictionary());
     }

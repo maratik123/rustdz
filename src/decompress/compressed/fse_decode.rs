@@ -12,17 +12,21 @@ use crate::error::Error;
 /// header is an FSE-compressed `NCount` table describing the weights, decoded
 /// with a 6-bit table log.
 ///
-/// Returns `(table_log, weights, rest)` where `weights` includes the implied
-/// last symbol (length = number of decoded symbols + 1) and `rest` is the
-/// stream after the header.
+/// Writes `weights` (including the implied last symbol; length = number of decoded symbols + 1)
+/// into `weights_out`. Returns `(table_log, rest)` where `rest` is the stream after the header.
 ///
 /// # Errors
 /// Returns `InvalidHuffmanTable` if the header is malformed or truncated.
-pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
+pub fn parse_huffman_tree<'a>(
+    src: &'a [u8],
+    weights_out: &mut Vec<u8>,
+    counter_out: &mut Vec<i16>,
+) -> Result<(u8, &'a [u8]), Error> {
     let Some(&i_size_byte) = src.first() else {
         return Err(Error::InvalidHuffmanTable);
     };
-    let mut weights = Vec::new();
+    weights_out.clear();
+    let weights = weights_out;
     let consumed = if i_size_byte >= 128 {
         // Direct mode.
         let o_size = usize::from(i_size_byte) - 127;
@@ -48,23 +52,21 @@ pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
         if i_size + 1 > src.len() {
             return Err(Error::InvalidHuffmanTable);
         }
-        let (table_log, max_sv, counter, ncount_consumed) =
-            parse_ncount_body(&src[1..=i_size], 255)?;
+        let (table_log, max_sv, ncount_consumed) =
+            parse_ncount_body(&src[1..=i_size], 255, counter_out)?;
         if table_log > 6 {
             return Err(Error::InvalidHuffmanTable);
         }
-        let decoder = FseDecoder::new(table_log, max_sv, &counter[..=usize::from(max_sv)])?;
+        let decoder = FseDecoder::new(table_log, max_sv, &counter_out[..=usize::from(max_sv)])?;
         let mut reader = StreamBitReader::new(&src[1 + ncount_consumed..=i_size])?;
-        let mut out = Vec::new();
-        decode_fse_weights(&decoder, &mut reader, 255, &mut out)?;
-        weights = out;
+        decode_fse_weights(&decoder, &mut reader, 255, weights)?;
         1 + i_size
     };
 
     // Collect weight stats.
     let mut rank_stats = [0u32; 13];
     let mut weight_total = 0u32;
-    for &w in &weights {
+    for &w in weights.iter() {
         if usize::from(w) > 12 {
             return Err(Error::InvalidHuffmanTable);
         }
@@ -91,7 +93,6 @@ pub fn parse_huffman_tree(src: &[u8]) -> Result<(u8, Vec<u8>, &[u8]), Error> {
     }
     Ok((
         u8::try_from(table_log).map_err(|_| Error::InvalidHuffmanTable)?,
-        weights,
         &src[consumed..],
     ))
 }
@@ -163,42 +164,61 @@ mod tests {
 
     #[test]
     fn empty_src_rejected() {
-        assert_matches!(parse_huffman_tree(&[]), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&[], &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn direct_mode_truncated_header_rejected() {
         // Header says o_size=2 (i_size=1) but the body is missing.
-        assert_matches!(parse_huffman_tree(&[129]), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&[129], &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
         // Single-byte direct header with no body.
-        assert_matches!(parse_huffman_tree(&[128]), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&[128], &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn direct_mode_oversized_weight_rejected() {
         // Weight 13 > 12 is rejected.
         let src = [128u8, 0x0D];
-        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&src, &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn direct_mode_all_zero_weights_rejected() {
         // o_size=2, both weights zero -> weight_total == 0.
         let src = [129u8, 0x00];
-        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&src, &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn direct_mode_verif_mismatch_rejected() {
         // weights [1,2,2]: sum=5, table_log=3, rest_total=3, verif=2 -> mismatch.
         let src = [130u8, 0x12, 0x20];
-        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&src, &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn direct_mode_valid_header() {
         let src = direct_tree(&[1, 1, 2, 2]);
-        let (table_log, weights, rest) = parse_huffman_tree(&src).unwrap();
+        let mut weights = Vec::new();
+        let (table_log, rest) = parse_huffman_tree(&src, &mut weights, &mut Vec::new()).unwrap();
         assert_eq!(table_log, 3);
         assert_eq!(weights, vec![1, 1, 2, 2, 2]);
         assert_eq!(rest, []);
@@ -207,13 +227,19 @@ mod tests {
     #[test]
     fn fse_mode_truncated_header_rejected() {
         // FSE header claims 255 bytes of NCount but none follow.
-        assert_matches!(parse_huffman_tree(&[255]), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&[255], &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 
     #[test]
     fn fse_mode_table_log_too_large_rejected() {
         // Low nibble 2 -> nb_bits=7 -> table_log=7 > 6.
         let src = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
-        assert_matches!(parse_huffman_tree(&src), Err(Error::InvalidHuffmanTable));
+        assert_matches!(
+            parse_huffman_tree(&src, &mut Vec::new(), &mut Vec::new()),
+            Err(Error::InvalidHuffmanTable)
+        );
     }
 }

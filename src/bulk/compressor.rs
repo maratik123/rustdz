@@ -8,11 +8,12 @@ use std::sync::Arc;
 use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
-use crate::compress::{FrameSettings, encode_frame_into_buf, encode_frame_with_settings};
+use crate::compress::{FrameCoreInput, FrameSettings, encode_frame_into_out};
 use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::validate_level;
+use crate::workspace::CompressWorkspace;
 
 /// A bulk compressor.
 pub struct Compressor<'a> {
@@ -25,6 +26,9 @@ pub struct Compressor<'a> {
     strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
     nb_workers: Option<u32>,
+    workspace: CompressWorkspace,
+    blocks: Vec<u8>,
+    out: Vec<u8>,
 }
 
 impl fmt::Debug for Compressor<'_> {
@@ -51,8 +55,20 @@ impl Default for Compressor<'static> {
             strategy: None,
             pledged_src_size: None,
             nb_workers: None,
+            workspace: CompressWorkspace::new(),
+            blocks: Vec::new(),
+            out: Vec::new(),
         }
     }
+}
+
+fn encode_frame(
+    input: FrameCoreInput<'_, NeverCancelled>,
+    workspace: &mut CompressWorkspace,
+    blocks: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    encode_frame_into_out(input, workspace, blocks, out)
 }
 
 impl Compressor<'static> {
@@ -214,14 +230,89 @@ impl<'a> Compressor<'a> {
         if let Some(n_workers) = self.nb_workers {
             return self.mt_compress(data, n_workers);
         }
-        encode_frame_with_settings(
+        let settings = self.settings_for_self(data.len() as u64);
+        let input = FrameCoreInput {
             data,
-            self.toggles.checksum,
-            self.level,
-            self.window_log.unwrap_or(0),
-            &self.settings_for_self(data.len() as u64),
-            NeverCancelled,
-        )
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log.unwrap_or(0),
+            settings: &settings,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
+        Ok(self.out.clone())
+    }
+
+    /// Compresses `src` into `dst`, reusing `self.workspace` and `dst.capacity()`.
+    ///
+    /// `dst` is cleared first; on success its length is the number of
+    /// compressed bytes. The same `dst` buffer may be reused across calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the data cannot be encoded (or the pledged size mismatches).
+    pub fn compress_into_vec(&mut self, src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
+        self.check_pledged_size(src.len() as u64)?;
+        if let Some(n_workers) = self.nb_workers {
+            let frame = self.mt_compress(src, n_workers)?;
+            dst.clear();
+            dst.extend_from_slice(&frame);
+            return Ok(dst.len());
+        }
+        dst.clear();
+        let settings = self.settings_for_self(src.len() as u64);
+        let input = FrameCoreInput {
+            data: src,
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log.unwrap_or(0),
+            settings: &settings,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame(input, &mut self.workspace, &mut self.blocks, dst)?;
+        Ok(dst.len())
+    }
+
+    /// Compresses `src` into the provided slice.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::DestinationTooSmall` if `dst` is too small, or an error
+    /// if the data cannot be encoded.
+    pub fn compress_to_slice(&mut self, src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+        self.check_pledged_size(src.len() as u64)?;
+        if let Some(n_workers) = self.nb_workers {
+            let frame = self.mt_compress(src, n_workers)?;
+            if dst.len() < frame.len() {
+                return Err(Error::DestinationTooSmall);
+            }
+            dst[..frame.len()].copy_from_slice(&frame);
+            return Ok(frame.len());
+        }
+        let settings = self.settings_for_self(src.len() as u64);
+        let input = FrameCoreInput {
+            data: src,
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log.unwrap_or(0),
+            settings: &settings,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
+        if dst.len() < self.out.len() {
+            return Err(Error::DestinationTooSmall);
+        }
+        dst[..self.out.len()].copy_from_slice(&self.out);
+        Ok(self.out.len())
     }
 
     fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
@@ -261,15 +352,21 @@ impl<'a> Compressor<'a> {
             destination.write_bytes(0, &frame)?;
             return Ok(frame.len());
         }
-        encode_frame_into_buf(
-            source,
-            self.toggles.checksum,
-            self.level,
-            self.window_log.unwrap_or(0),
-            &self.settings_for_self(source.len() as u64),
-            destination,
-            NeverCancelled,
-        )
+        let settings = self.settings_for_self(source.len() as u64);
+        let input = FrameCoreInput {
+            data: source,
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log.unwrap_or(0),
+            settings: &settings,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
+        destination.write_bytes(0, &self.out)?;
+        Ok(self.out.len())
     }
 
     /// Compresses a block of data with `prefix` as its single-use dictionary,
@@ -287,19 +384,25 @@ impl<'a> Compressor<'a> {
         &mut self,
         source: &[u8],
         destination: &mut C,
-        prefix: &[u8],
+        prefix: &'a [u8],
     ) -> Result<usize, Error> {
         self.check_pledged_size(source.len() as u64)?;
         let source_len = source.len() as u64;
-        encode_frame_into_buf(
-            source,
-            self.toggles.checksum,
-            self.level,
-            self.window_log.unwrap_or(0),
-            &self.settings_for_prefix(source_len, prefix),
-            destination,
-            NeverCancelled,
-        )
+        let settings = self.settings_for_prefix(source_len, prefix);
+        let input = FrameCoreInput {
+            data: source,
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log.unwrap_or(0),
+            settings: &settings,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
+        destination.write_bytes(0, &self.out)?;
+        Ok(self.out.len())
     }
 
     /// Compresses a block of data with `prefix` as its single-use dictionary,
@@ -310,17 +413,27 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the data cannot be encoded.
-    pub fn compress_with_prefix(&mut self, data: &[u8], prefix: &[u8]) -> Result<Vec<u8>, Error> {
+    pub fn compress_with_prefix(
+        &mut self,
+        data: &[u8],
+        prefix: &'a [u8],
+    ) -> Result<Vec<u8>, Error> {
         self.check_pledged_size(data.len() as u64)?;
         let data_len = data.len() as u64;
-        encode_frame_with_settings(
+        let settings = self.settings_for_prefix(data_len, prefix);
+        let input = FrameCoreInput {
             data,
-            self.toggles.checksum,
-            self.level,
-            self.window_log.unwrap_or(0),
-            &self.settings_for_prefix(data_len, prefix),
-            NeverCancelled,
-        )
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log.unwrap_or(0),
+            settings: &settings,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
+        Ok(self.out.clone())
     }
 
     /// Sets a compression parameter for this compressor.
@@ -998,5 +1111,103 @@ mod tests {
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, Some(0x1234_5678));
+    }
+}
+
+#[cfg(test)]
+mod zero_alloc_tests {
+    use super::*;
+    use crate::bulk::Decompressor;
+
+    fn text_data(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| b"the quick brown fox jumps over the lazy dog. "[i % 45])
+            .collect()
+    }
+
+    #[test]
+    fn compress_into_vec_roundtrips_single_and_multi_block() {
+        let data_64k = text_data(64 * 1024);
+        let data_300k = text_data(300 * 1024);
+        let mut c = Compressor::new(3).unwrap();
+        let mut dst = Vec::new();
+        let n = c.compress_into_vec(&data_64k, &mut dst).unwrap();
+        assert!(n > 0);
+        assert_eq!(dst.len(), n);
+        let mut d = Decompressor::default();
+        let mut out = Vec::new();
+        d.decompress_into_vec(&dst, &mut out).unwrap();
+        assert_eq!(out, data_64k);
+
+        let n = c.compress_into_vec(&data_300k, &mut dst).unwrap();
+        assert!(n > 0);
+        let mut out2 = Vec::new();
+        d.decompress_into_vec(&dst, &mut out2).unwrap();
+        assert_eq!(out2, data_300k);
+    }
+
+    #[test]
+    fn compress_into_vec_retains_dst_capacity_across_calls() {
+        let data = text_data(64 * 1024);
+        let mut c = Compressor::new(3).unwrap();
+        let mut dst = Vec::new();
+        c.compress_into_vec(&data, &mut dst).unwrap();
+        let cap = dst.capacity();
+        assert!(cap > 0);
+        c.compress_into_vec(&data, &mut dst).unwrap();
+        assert!(dst.capacity() >= cap);
+    }
+
+    #[test]
+    fn compress_to_slice_exact_fit_and_undersized() {
+        let data = text_data(64 * 1024);
+        let mut c = Compressor::new(3).unwrap();
+        // First exact-fit call to learn the required size.
+        let mut scratch = Vec::new();
+        c.compress_into_vec(&data, &mut scratch).unwrap();
+        let n = scratch.len();
+
+        let mut dst = vec![0u8; n];
+        let written = c.compress_to_slice(&data, &mut dst).unwrap();
+        assert_eq!(written, n);
+        assert_eq!(dst, scratch);
+
+        let mut small = vec![0u8; n - 1];
+        let err = c.compress_to_slice(&data, &mut small).unwrap_err();
+        assert_eq!(err.to_string(), "destination buffer is too small");
+
+        let mut tiny = [0u8; 1];
+        let err = c.compress_to_slice(&data, &mut tiny).unwrap_err();
+        assert_eq!(err.to_string(), "destination buffer is too small");
+    }
+
+    #[test]
+    fn compress_to_slice_with_checksum() {
+        let data = text_data(1024);
+        let mut c = Compressor::new(3).unwrap();
+        c.include_checksum(true);
+        let mut scratch = Vec::new();
+        c.compress_into_vec(&data, &mut scratch).unwrap();
+        let mut dst = vec![0u8; scratch.len()];
+        let written = c.compress_to_slice(&data, &mut dst).unwrap();
+        assert_eq!(written, scratch.len());
+        assert_eq!(dst, scratch);
+    }
+
+    #[test]
+    fn compress_into_vec_same_buffer_reused_across_data_sizes() {
+        let mut c = Compressor::new(3).unwrap();
+        let mut dst = Vec::new();
+        let small = b"tiny".to_vec();
+        let big = text_data(300 * 1024);
+        c.compress_into_vec(&small, &mut dst).unwrap();
+        let small_n = dst.len();
+        c.compress_into_vec(&big, &mut dst).unwrap();
+        assert!(dst.len() > small_n);
+        let mut out = Vec::new();
+        Decompressor::default()
+            .decompress_into_vec(&dst, &mut out)
+            .unwrap();
+        assert_eq!(out, big);
     }
 }

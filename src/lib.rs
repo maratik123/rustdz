@@ -28,6 +28,15 @@
 //!   (`CParameter`/`DParameter`).
 //! * `stream` — streaming encoder/decoder (`stream::Encoder`, `stream::Decoder`).
 //!
+//! # Zero-allocation API
+//!
+//! `bulk::Compressor` and `bulk::Decompressor` hold a reusable internal
+//! workspace. The `*_into_vec` methods write into the caller-owned `Vec`
+//! (reusing its capacity) and `*_to_slice` methods write into a caller slice
+//! (returning `Error::DestinationTooSmall` when it cannot hold the result).
+//! Both reuse the internal workspace, so repeated calls avoid fresh
+//! allocation (except the final result buffer).
+//!
 //! # Window-size cap (RFC 9659)
 //!
 //! RFC 9659 §4 requires HTTP "zstd" content coders to support a `Window_Size` up

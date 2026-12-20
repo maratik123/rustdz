@@ -548,36 +548,6 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
     Ok(())
 }
 
-pub(crate) fn encode_frame_into_buf<C: WriteBuf + ?Sized>(
-    data: &[u8],
-    with_checksum: bool,
-    level: i32,
-    window_log: u32,
-    settings: &FrameSettings<'_>,
-    destination: &mut C,
-    cancel: impl CancelCheck,
-) -> Result<usize, Error> {
-    let mut workspace = CompressWorkspace::new();
-    workspace.clear();
-    let mut blocks = Vec::new();
-    let header = encode_frame_core(
-        FrameCoreInput {
-            data,
-            with_checksum,
-            level,
-            window_log,
-            settings,
-            cancel,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        },
-        &mut workspace,
-        &mut blocks,
-    )?;
-    assemble_frame(&header, &blocks, settings, data, destination)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

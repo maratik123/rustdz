@@ -1,9 +1,12 @@
 //! Bulk decompressor.
 
 use crate::cancel::NeverCancelled;
-use crate::decompress::frame::{decompress_all_with_dict, total_decompressed_size, upper_bound};
+use crate::decompress::frame::{
+    decompress_all_with_dict_into_workspace, total_decompressed_size, upper_bound,
+};
 use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
+use crate::workspace::DecompressWorkspace;
 use crate::write_buf::WriteBuf;
 use std::borrow::Cow;
 
@@ -13,6 +16,8 @@ pub struct Decompressor<'a> {
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
+    workspace: DecompressWorkspace,
+    scratch: Vec<u8>,
 }
 
 impl<'a> Decompressor<'a> {
@@ -27,6 +32,8 @@ impl<'a> Decompressor<'a> {
             dictionary: Some(DictState::Raw(Cow::Borrowed(dictionary))),
             window_log_max: None,
             magicbytes: None,
+            workspace: DecompressWorkspace::new(),
+            scratch: Vec::new(),
         })
     }
 }
@@ -43,6 +50,8 @@ impl Decompressor<'static> {
             dictionary: Some(DictState::Raw(Cow::Owned(dictionary))),
             window_log_max: None,
             magicbytes: None,
+            workspace: DecompressWorkspace::new(),
+            scratch: Vec::new(),
         })
     }
 }
@@ -58,6 +67,8 @@ impl<'a> Decompressor<'a> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
             magicbytes: None,
+            workspace: DecompressWorkspace::new(),
+            scratch: Vec::new(),
         }
     }
 
@@ -78,6 +89,58 @@ impl<'a> Decompressor<'a> {
         'b: 'a,
     {
         self.dictionary = Some(DictState::DecoderPrepared(dictionary));
+    }
+
+    /// Decompresses `source` into the caller-owned `dst`, reusing `dst.capacity()`
+    /// and `self.workspace`.
+    ///
+    /// `dst` is cleared first; on success its length is the number of
+    /// decompressed bytes. The same `dst` buffer may be reused across calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the data is invalid.
+    pub fn decompress_into_vec(
+        &mut self,
+        source: &[u8],
+        dst: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
+        dst.clear();
+        decompress_all_with_dict_into_workspace(
+            source,
+            false,
+            self.dictionary.as_ref(),
+            self.window_log_max,
+            self.magicbytes,
+            NeverCancelled,
+            &mut self.workspace,
+            dst,
+        )?;
+        Ok(dst.len())
+    }
+
+    /// Decompresses `source` into the provided slice.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::DestinationTooSmall` if `dst` is too small, or an error
+    /// if the data is invalid.
+    pub fn decompress_to_slice(&mut self, source: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+        decompress_all_with_dict_into_workspace(
+            source,
+            false,
+            self.dictionary.as_ref(),
+            self.window_log_max,
+            self.magicbytes,
+            NeverCancelled,
+            &mut self.workspace,
+            &mut self.scratch,
+        )?;
+        if dst.len() < self.scratch.len() {
+            return Err(Error::DestinationTooSmall);
+        }
+        dst[..self.scratch.len()].copy_from_slice(&self.scratch);
+        Ok(self.scratch.len())
     }
 
     /// Decompresses a single block of data to the given destination buffer.
@@ -104,16 +167,18 @@ impl<'a> Decompressor<'a> {
         {
             return Err(Error::DestinationTooSmall);
         }
-        let out = decompress_all_with_dict(
+        decompress_all_with_dict_into_workspace(
             source,
             false,
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
             NeverCancelled,
+            &mut self.workspace,
+            &mut self.scratch,
         )?;
-        destination.write_bytes(0, &out)?;
-        Ok(out.len())
+        destination.write_bytes(0, &self.scratch)?;
+        Ok(self.scratch.len())
     }
 
     /// Decompresses a block of data and returns the decompressed result.
@@ -138,18 +203,21 @@ impl<'a> Decompressor<'a> {
         out_vec
             .try_reserve_exact(needed)
             .map_err(Error::OutOfMemory)?;
-        let out = decompress_all_with_dict(
+        decompress_all_with_dict_into_workspace(
             data,
             false,
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
             NeverCancelled,
+            &mut self.workspace,
+            &mut self.scratch,
         )?;
-        if out.len() > capacity {
+        if self.scratch.len() > capacity {
             return Err(Error::DestinationTooSmall);
         }
-        Ok(out)
+        out_vec.extend_from_slice(&self.scratch);
+        Ok(out_vec)
     }
 
     /// Sets a decompression parameter for this decompressor.
@@ -480,6 +548,83 @@ mod tests {
         let mut d = Decompressor::default();
         let out = d.decompress(&frame, 5).unwrap();
         assert_eq!(out, b"hello");
+    }
+
+    fn text_data(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| b"the quick brown fox jumps over the lazy dog. "[i % 45])
+            .collect()
+    }
+
+    #[test]
+    fn decompress_into_vec_roundtrips_single_and_multi_block() {
+        let data_64k = text_data(64 * 1024);
+        let data_300k = text_data(300 * 1024);
+        let mut c = crate::bulk::Compressor::new(3).unwrap();
+        let frame_small = c.compress_into_vec(&data_64k, &mut Vec::new()).unwrap();
+        let mut frame = Vec::new();
+        c.compress_into_vec(&data_64k, &mut frame).unwrap();
+        assert!(frame_small > 0);
+        let mut out = Vec::new();
+        let mut d = Decompressor::default();
+        let n = d.decompress_into_vec(&frame, &mut out).unwrap();
+        assert_eq!(n, data_64k.len());
+        assert_eq!(out, data_64k);
+
+        c.compress_into_vec(&data_300k, &mut frame).unwrap();
+        let mut out2 = Vec::new();
+        d.decompress_into_vec(&frame, &mut out2).unwrap();
+        assert_eq!(out2, data_300k);
+    }
+
+    #[test]
+    fn decompress_into_vec_retains_dst_capacity_across_calls() {
+        let data = text_data(64 * 1024);
+        let mut c = crate::bulk::Compressor::new(3).unwrap();
+        let mut frame = Vec::new();
+        c.compress_into_vec(&data, &mut frame).unwrap();
+        let mut out = Vec::new();
+        let mut d = Decompressor::default();
+        d.decompress_into_vec(&frame, &mut out).unwrap();
+        let cap = out.capacity();
+        assert!(cap > 0);
+        d.decompress_into_vec(&frame, &mut out).unwrap();
+        assert!(out.capacity() >= cap);
+    }
+
+    #[test]
+    fn decompress_to_slice_exact_fit_and_undersized() {
+        let data = text_data(64 * 1024);
+        let mut c = crate::bulk::Compressor::new(3).unwrap();
+        let mut frame = Vec::new();
+        c.compress_into_vec(&data, &mut frame).unwrap();
+        let mut d = Decompressor::default();
+
+        let mut dst = vec![0u8; data.len()];
+        let written = d.decompress_to_slice(&frame, &mut dst).unwrap();
+        assert_eq!(written, data.len());
+        assert_eq!(dst, data);
+
+        let mut small = vec![0u8; data.len() - 1];
+        let err = d.decompress_to_slice(&frame, &mut small).unwrap_err();
+        assert_eq!(err.to_string(), "destination buffer is too small");
+
+        let mut tiny = [0u8; 1];
+        let err = d.decompress_to_slice(&frame, &mut tiny).unwrap_err();
+        assert_eq!(err.to_string(), "destination buffer is too small");
+    }
+
+    #[test]
+    fn decompress_into_vec_clears_dst_before_decode() {
+        let data = text_data(4096);
+        let mut c = crate::bulk::Compressor::new(3).unwrap();
+        let mut frame = Vec::new();
+        c.compress_into_vec(&data, &mut frame).unwrap();
+        let mut out = vec![0xffu8; 100];
+        Decompressor::default()
+            .decompress_into_vec(&frame, &mut out)
+            .unwrap();
+        assert_eq!(out, data);
     }
 
     fn compressed_frame_with_sequences(

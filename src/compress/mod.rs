@@ -26,6 +26,6 @@ pub use frame::encode_frame;
 
 pub(crate) use block::DEFAULT_MAX_BLOCK_SIZE;
 pub(crate) use frame::FrameSettings;
-pub(crate) use frame::encode_frame_into_buf;
+#[cfg(test)]
 pub(crate) use frame::encode_frame_with_settings;
 pub(crate) use frame::{FrameCoreInput, encode_frame_into_out};

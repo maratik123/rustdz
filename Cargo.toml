@@ -103,3 +103,7 @@ ignored = ["atomic-waker", "futures-io", "pin-project-lite", "rayon"]
 [[bench]]
 name = "histogram"
 harness = false
+
+[[bench]]
+name = "workspace_reuse"
+harness = false

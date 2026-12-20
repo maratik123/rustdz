@@ -1,4 +1,6 @@
 use super::*;
+use crate::compress::strategy::btopt_price::Match;
+use crate::consts::WINDOW_START_INDEX;
 
 fn test_params(rate: u32) -> LdmParams {
     LdmParams {
@@ -555,6 +557,7 @@ mod ldm_c_behavior_tests {
     //! These tests are meant to fail against the current port; they pin the
     //! divergence found during the investigation.
     use super::super::*;
+    use xxhash_rust::xxh64::xxh64;
 
     fn params_for(rate: u32) -> LdmParams {
         LdmParams {

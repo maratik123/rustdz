@@ -398,7 +398,7 @@ impl LdState {
                 };
                 1usize << params.hash_log
             ],
-            bucket_offsets: vec![0u8; 1usize << (params.hash_log - params.bucket_size_log)],
+            bucket_offsets: vec![0; 1usize << (params.hash_log - params.bucket_size_log)],
         }
     }
 }

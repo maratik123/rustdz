@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_util::text_data;
-use crate::workspace::{EntropyScratch, SequenceScratch};
+use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
 
 #[test]
 fn raw_block_roundtrip() {
@@ -56,9 +56,9 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
 #[test]
 fn build_sequences_finds_known_match() {
     let data = b"ABCDEFGHABCDEFGHABCDEFGH";
-    let mut entropy = EntropyScratch::default();
-    let mut seq_scratch = SequenceScratch::default();
-    let (literals, seq) = build_sequences(
+    let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
+    build_sequences(
         data,
         0,
         data.len(),
@@ -71,12 +71,13 @@ fn build_sequences_finds_known_match() {
             target_length: 0,
             strategy: Strategy::BtUltra2,
         },
-        &mut FrameShared::default(),
+        &mut shared,
+        &mut workspace,
         131_072usize,
-        &mut entropy,
-        &mut seq_scratch,
     )
     .unwrap();
+    let literals = shared.matcher.literals_buf.as_slice();
+    let seq = shared.matcher.seqs.as_slice();
     assert_eq!(literals, b"ABCDEFGH");
     assert_eq!(seq.len(), 1);
     assert_eq!(seq[0].literals_length, 8);
@@ -92,8 +93,7 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
     let data = text_data(2 * 5000);
     let params = crate::compress::params::params_for_level_with_window(3, data.len(), 13).unwrap();
     let mut shared = FrameShared::default();
-    let mut entropy = EntropyScratch::default();
-    let mut seq_scratch = SequenceScratch::default();
+    let mut workspace = CompressWorkspace::default();
     let block0 = encode_block(
         &data,
         0..5000,
@@ -101,9 +101,8 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         true,
         params,
         &mut shared,
+        &mut workspace,
         131_072usize,
-        &mut entropy,
-        &mut seq_scratch,
     )
     .unwrap();
     let block1 = encode_block(
@@ -113,9 +112,8 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         false,
         params,
         &mut shared,
+        &mut workspace,
         131_072usize,
-        &mut entropy,
-        &mut seq_scratch,
     )
     .unwrap();
     // Block header: 3 bytes; then literals header (2 bits hType + size bits).
@@ -186,11 +184,10 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
     let data = repeated_data(5000, 3);
     let params = crate::compress::params::params_for_level_with_window(17, data.len(), 27).unwrap();
     let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
     let mut blocks = Vec::new();
     for i in 0..3 {
         let start = i * 5000;
-        let mut entropy = EntropyScratch::default();
-        let mut seq_scratch = SequenceScratch::default();
         let block = encode_block(
             &data,
             start..start + 5000,
@@ -198,9 +195,8 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
             i == 0,
             params,
             &mut shared,
+            &mut workspace,
             131_072usize,
-            &mut entropy,
-            &mut seq_scratch,
         )
         .unwrap();
         blocks.push(block);
@@ -238,8 +234,18 @@ fn scan_block_sequences_finds_known_match_and_literals() {
         target_length: 0,
         strategy: Strategy::BtUltra2,
     };
-    let (literals, sequences) =
-        scan_block_sequences(data, 0, data.len(), &mut table, &params).unwrap();
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    scan_block_sequences(
+        data,
+        0,
+        data.len(),
+        &mut table,
+        &params,
+        &mut literals,
+        &mut sequences,
+    )
+    .unwrap();
     assert_eq!(literals, b"ABCDEFGH");
     assert_eq!(sequences.len(), 1);
     assert_eq!(sequences[0].literals_length, 8);
@@ -259,7 +265,18 @@ fn scan_block_sequences_empty_range_yields_no_matches() {
         target_length: 0,
         strategy: Strategy::BtUltra2,
     };
-    let (literals, sequences) = scan_block_sequences(data, 4, 4, &mut table, &params).unwrap();
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    scan_block_sequences(
+        data,
+        4,
+        4,
+        &mut table,
+        &params,
+        &mut literals,
+        &mut sequences,
+    )
+    .unwrap();
     assert_eq!(literals, Vec::<u8>::new());
     assert_eq!(sequences, Vec::<CompressSeq>::new());
 }
@@ -281,10 +298,9 @@ fn dict_window_sequences_seeds_prefix_positions_and_scans() {
         target_length: 0,
         strategy: Strategy::Greedy,
     };
-    let (literals, sequences) =
-        dict_window_sequences(data, 7, data.len(), params, &mut shared).unwrap();
+    dict_window_sequences(data, 7, data.len(), params, &mut shared).unwrap();
     assert!(shared.fallback_table.is_some());
-    assert!(!literals.is_empty() || !sequences.is_empty());
+    assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());
 }
 
 #[test]
@@ -304,20 +320,18 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
         target_length: 0,
         strategy: Strategy::Greedy,
     };
-    let mut entropy = EntropyScratch::default();
-    let mut seq_scratch = SequenceScratch::default();
-    let (literals, sequences) = build_sequences(
+    let mut workspace = CompressWorkspace::default();
+    build_sequences(
         data,
         10,
         data.len(),
         params,
         &mut shared,
+        &mut workspace,
         131_072usize,
-        &mut entropy,
-        &mut seq_scratch,
     )
     .unwrap();
-    assert!(!literals.is_empty() || !sequences.is_empty());
+    assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());
 }
 
 fn small_params(strategy: Strategy) -> CParams {
@@ -654,8 +668,18 @@ fn scan_block_sequences_no_match_produces_literals_only() {
     let data: Vec<u8> = (0..64u8).collect();
     let mut table = HashTable::new(8);
     let params = small_params(Strategy::Greedy);
-    let (literals, sequences) =
-        scan_block_sequences(&data, 0, data.len(), &mut table, &params).unwrap();
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    scan_block_sequences(
+        &data,
+        0,
+        data.len(),
+        &mut table,
+        &params,
+        &mut literals,
+        &mut sequences,
+    )
+    .unwrap();
     assert_eq!(sequences, []);
     assert_eq!(literals, data);
 }
@@ -666,8 +690,18 @@ fn scan_block_sequences_matches_and_tail_literals() {
     let data = b"zzABCDEFGHABCDEFGH";
     let mut table = HashTable::new(8);
     let params = small_params(Strategy::Greedy);
-    let (literals, sequences) =
-        scan_block_sequences(data, 0, data.len(), &mut table, &params).unwrap();
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    scan_block_sequences(
+        data,
+        0,
+        data.len(),
+        &mut table,
+        &params,
+        &mut literals,
+        &mut sequences,
+    )
+    .unwrap();
     assert_ne!(sequences, []);
     assert_eq!(&literals[..2], b"zz");
 }

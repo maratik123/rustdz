@@ -25,14 +25,11 @@ use crate::compress::strategy::lazy::lazy_sequences;
 use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
-use crate::workspace::{EntropyScratch, SequenceScratch};
+use crate::workspace::{CompressWorkspace, EntropyScratch, MatchFinderScratch, SequenceScratch};
 
 /// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
 /// caller does not provide a `maxBlockSize` config value.
 pub(crate) const DEFAULT_MAX_BLOCK_SIZE: usize = 131_072usize;
-
-/// Lit bytes + encoded sequences produced by a matcher.
-pub(crate) type SeqOutput = (Vec<u8>, Vec<CompressSeq>);
 
 /// Shared match-scan for dict-window / fallback scaffold matchers: iterates
 /// `frame[block_start..block_end]`, inserting hashes into the (pre-built)
@@ -45,10 +42,10 @@ fn scan_block_sequences(
     block_end: usize,
     table: &mut HashTable,
     params: &CParams,
-) -> Result<SeqOutput, Error> {
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
     let window_size = 1usize << params.window_log;
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
     let mut pending_start = block_start;
     let mut pos = block_start;
     while pos < block_end {
@@ -81,7 +78,7 @@ fn scan_block_sequences(
     if pending_start < block_end {
         literals.extend_from_slice(&frame[pending_start..block_end]);
     }
-    Ok((literals, sequences))
+    Ok(())
 }
 
 /// Maximum regenerated size of a single block (C reference:
@@ -142,10 +139,9 @@ pub(crate) const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
 /// Raw literals section (C `ZSTD_noCompressLiterals`): kind=0, `size_format`
 /// encodes the field width (1 byte: kind 2 bits + size 5 bits; 2 bytes: 12-bit;
 /// 4 bytes: 20-bit), then the literals are stored verbatim.
-fn raw_literals_bytes(literals: &[u8]) -> Result<Vec<u8>, Error> {
+fn write_raw_literals(out: &mut Vec<u8>, literals: &[u8]) -> Result<(), Error> {
     let src = literals.len();
     let fl_size = 1 + u8::from(src > 31) + u8::from(src > 4095);
-    let mut out = Vec::new();
     match fl_size {
         1 => out.push(u8::try_from(src << 3).map_err(|_| Error::InvalidBlock)?),
         2 => {
@@ -161,7 +157,7 @@ fn raw_literals_bytes(literals: &[u8]) -> Result<Vec<u8>, Error> {
         }
     }
     out.extend_from_slice(literals);
-    Ok(out)
+    Ok(())
 }
 fn literals_header_bytes(
     regenerated: u32,
@@ -231,9 +227,9 @@ pub(crate) struct EncodedLiteralSection {
 /// previous block within the window.
 #[derive(Default)]
 pub(crate) struct FrameShared {
-    dfast: Option<DoubleFastShared>,
-    fast: Option<FastState>,
-    fallback_table: Option<HashTable>,
+    /// Matchfinder-owned tables, literals, sequences and scratch buffers.
+    pub(crate) matcher: MatchFinderScratch,
+    pub(crate) fallback_table: Option<HashTable>,
     pub(crate) prev_huf: Option<PrevHufTable>,
     /// Previous-block FSE entropy state (mirrors C `nextCBlock`/`prevCBlock`).
     pub(crate) fse: FseEntropy,
@@ -241,6 +237,9 @@ pub(crate) struct FrameShared {
     btopt: Option<BtOptShared>,
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
+    /// Flags-only fast/dfast state (tables live in `matcher`).
+    fast: FastState,
+    dfast: DoubleFastShared,
 }
 
 /// Window-aware scaffold match-finder used when a dictionary prefix is present
@@ -252,7 +251,7 @@ fn dict_window_sequences(
     block_end: usize,
     params: CParams,
     shared: &mut FrameShared,
-) -> Result<SeqOutput, Error> {
+) -> Result<(), Error> {
     let window_size = 1usize << params.window_log;
     let table = shared.fallback_table.get_or_insert_with(|| {
         let mut t = HashTable::new(params.hash_log);
@@ -267,134 +266,180 @@ fn dict_window_sequences(
         }
         t
     });
-    scan_block_sequences(frame, block_start, block_end, table, &params)
+    scan_block_sequences(
+        frame,
+        block_start,
+        block_end,
+        table,
+        &params,
+        &mut shared.matcher.literals_buf,
+        &mut shared.matcher.seqs,
+    )
 }
 
 /// BtOpt/BtUltra/BtUltra2 dispatch (frame-persistent finder state).
+/// Returns `true` when the block was handled (outputs live in `matcher`).
 fn btopt_branch(
     params: &CParams,
     shared: &mut FrameShared,
     frame: &[u8],
     block_start: usize,
     block_end: usize,
-) -> Result<Option<SeqOutput>, Error> {
-    if shared.prefix_len > 0 {
+) -> Result<bool, Error> {
+    let prefix_len = shared.prefix_len;
+    let strategy = params.strategy;
+    if prefix_len > 0 {
         let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
         if !shared_btopt.seeded {
-            shared_btopt.seed_prefix(frame, shared.prefix_len, params);
+            shared_btopt.seed_prefix(frame, prefix_len, params);
         }
     }
-    if params.strategy == Strategy::BtOpt
-        || params.strategy == Strategy::BtUltra
-        || params.strategy == Strategy::BtUltra2
+    if strategy == Strategy::BtOpt
+        || strategy == Strategy::BtUltra
+        || strategy == Strategy::BtUltra2
     {
         let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
         shared_btopt.enforce_window_low_limit(params, block_start);
     }
-    if params.strategy == Strategy::BtOpt || params.strategy == Strategy::BtUltra {
-        let opt_level = if params.strategy == Strategy::BtUltra {
-            2
-        } else {
-            0
-        };
+    if strategy == Strategy::BtOpt || strategy == Strategy::BtUltra {
+        let opt_level = if strategy == Strategy::BtUltra { 2 } else { 0 };
+        let enable_ldm = shared.enable_ldm;
         let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
-        return btopt_sequences_frame(
+        btopt_sequences_frame(
             frame,
             block_start,
             block_end,
             params,
             opt_level,
             shared_btopt,
-            shared.enable_ldm,
-        )
-        .map(Some);
+            &mut shared.matcher,
+            enable_ldm,
+        )?;
+        return Ok(true);
     }
-    if params.strategy == Strategy::BtUltra2 {
+    if strategy == Strategy::BtUltra2 {
+        let enable_ldm = shared.enable_ldm;
         let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
-        return btultra2_sequences_frame(
+        btultra2_sequences_frame(
             frame,
             block_start,
             block_end,
             params,
             shared_btopt,
-            shared.enable_ldm,
-        )
-        .map(Some);
+            &mut shared.matcher,
+            enable_ldm,
+        )?;
+        return Ok(true);
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Builds the matching-finding sequences and literals for the block
 /// `frame[block_start..block_end]`. Matches may point back into earlier blocks
 /// of the same frame (absolute positions).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.3: threads entropy/sequence scratch through block building"
-)]
 pub(crate) fn build_sequences(
     frame: &[u8],
     block_start: usize,
     block_end: usize,
     params: CParams,
     shared: &mut FrameShared,
+    workspace: &mut CompressWorkspace,
     max_block_size: usize,
-    entropy: &mut EntropyScratch,
-    seq_scratch: &mut SequenceScratch,
-) -> Result<SeqOutput, Error> {
+) -> Result<(), Error> {
+    shared.matcher.clear_outputs();
+    let prefix_len = shared.prefix_len;
     match params.strategy {
         Strategy::Fast => {
             // Fast path seeds its own history table for the prefix (C
             // ZSTD_fillHashTableForCCtx) when `prefix_len > 0`; other strategies
             // fall back to the scaffold matcher.
-            let shared_fast = shared
-                .fast
-                .get_or_insert_with(|| FastState::new(params.hash_log));
             fast_sequences(
                 frame,
                 block_start,
                 block_end,
-                shared.prefix_len,
+                prefix_len,
                 &params,
-                shared_fast,
+                &mut shared.matcher.hash_fast,
+                &mut shared.fast,
+                &mut shared.matcher.literals_buf,
+                &mut shared.matcher.seqs,
             )
         }
         Strategy::DFast => {
             // DFast seeds its own history tables for the prefix (C
             // ZSTD_fillDoubleHashTableForCCtx) when `prefix_len > 0`.
-            let shared_dfast = shared
-                .dfast
-                .get_or_insert_with(|| DoubleFastShared::new(params.hash_log, params.chain_log));
             double_fast_sequences(
                 frame,
                 block_start,
                 block_end,
                 &params,
-                shared_dfast,
+                &mut shared.matcher.hash_long,
+                &mut shared.matcher.hash_small,
+                &mut shared.dfast,
                 max_block_size,
-                shared.prefix_len,
-                entropy,
-                seq_scratch,
+                prefix_len,
+                &mut workspace.entropy,
+                &mut workspace.sequences,
+                &mut workspace.block.probe_body,
+                &mut shared.matcher.literals_buf,
+                &mut shared.matcher.seqs,
             )
         }
         _ => {
-            if let Some(result) = btopt_branch(&params, shared, frame, block_start, block_end)? {
-                Ok(result)
-            } else if shared.prefix_len > 0 {
+            if btopt_branch(&params, shared, frame, block_start, block_end)? {
+                Ok(())
+            } else if prefix_len > 0 {
                 // With a dictionary prefix, the scaffold matcher seeds prefix positions into
                 // its shared table (C fill loop).
                 dict_window_sequences(frame, block_start, block_end, params, shared)
             } else {
                 let block = &frame[block_start..block_end];
                 match params.strategy {
-                    Strategy::Greedy => greedy_sequences(block, &params),
-                    Strategy::Lazy => lazy_sequences(block, &params),
-                    Strategy::Lazy2 => lazy2_sequences(block, &params),
-                    Strategy::BtLazy2 => btlazy2_sequences(block, &params),
+                    Strategy::Greedy => greedy_sequences(
+                        block,
+                        &params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.chain_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    ),
+                    Strategy::Lazy => lazy_sequences(
+                        block,
+                        &params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.chain_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    ),
+                    Strategy::Lazy2 => lazy2_sequences(
+                        block,
+                        &params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.chain_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    ),
+                    Strategy::BtLazy2 => btlazy2_sequences(
+                        block,
+                        &params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.chain_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    ),
                     _ => {
                         let table = shared
                             .fallback_table
                             .get_or_insert_with(|| HashTable::new(params.hash_log));
-                        scan_block_sequences(frame, block_start, block_end, table, &params)
+                        scan_block_sequences(
+                            frame,
+                            block_start,
+                            block_end,
+                            table,
+                            &params,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        )
                     }
                 }
             }
@@ -445,7 +490,7 @@ fn raw_literals_section(
     seq_scratch: &mut SequenceScratch,
 ) -> Result<EncodedLiteralSection, Error> {
     let start = out.len();
-    out.extend_from_slice(&raw_literals_bytes(literals)?);
+    write_raw_literals(out, literals)?;
     let next_fse = encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
@@ -469,21 +514,18 @@ fn encode_rle_literals_section(
     seq_scratch: &mut SequenceScratch,
 ) -> Result<EncodedLiteralSection, Error> {
     let fl_size = 1 + u8::from(src_size_u32 > 31) + u8::from(src_size_u32 > 4095);
-    let mut lit_header = Vec::new();
+    let start = out.len();
     match fl_size {
         1 => {
-            lit_header
-                .push(1u8 + (u8::try_from(src_size_u32).map_err(|_| Error::InvalidBlock)? << 3));
+            out.push(1u8 + (u8::try_from(src_size_u32).map_err(|_| Error::InvalidBlock)? << 3));
         }
         fl_size => {
             let shift = if fl_size == 2 { 1 } else { 3 };
             let v = 1u32 + (shift << 2) + (src_size_u32 << 4);
-            lit_header.extend_from_slice(&v.to_le_bytes()[..fl_size.min(3) as usize]);
+            out.extend_from_slice(&v.to_le_bytes()[..fl_size.min(3) as usize]);
         }
     }
-    lit_header.push(literals[0]);
-    let start = out.len();
-    out.extend_from_slice(&lit_header);
+    out.push(literals[0]);
     let next_fse = encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
@@ -918,9 +960,8 @@ pub(crate) fn encode_block(
     first_block: bool,
     params: CParams,
     shared: &mut FrameShared,
+    workspace: &mut CompressWorkspace,
     max_block_size: usize,
-    entropy: &mut EntropyScratch,
-    seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
     let data = &frame[range.clone()];
     if data.is_empty() {
@@ -930,18 +971,18 @@ pub(crate) fn encode_block(
     if data.len() < MIN_PRESKIP_SIZE {
         return Ok(encode_raw_block(data, last_block));
     }
-    let (literals, sequences) = build_sequences(
+    workspace.block.block_body.clear();
+    build_sequences(
         frame,
         range.start,
         range.end,
         params,
         shared,
+        workspace,
         max_block_size,
-        entropy,
-        seq_scratch,
     )?;
 
-    if super::split::splitter_enabled(&params) && sequences.len() > 4 {
+    if super::split::splitter_enabled(&params) && shared.matcher.seqs.len() > 4 {
         let input = super::split::SplitBlockInput {
             frame,
             block_start: range.start,
@@ -949,27 +990,31 @@ pub(crate) fn encode_block(
             last_block,
             first_block,
             params,
-            literals: &literals,
-            sequences: &sequences,
         };
         return super::split::encode_split_block(
             &input,
             shared,
+            &mut workspace.block,
             max_block_size,
-            entropy,
-            seq_scratch,
+            &mut workspace.entropy,
+            &mut workspace.sequences,
         );
     }
-    let mut body = Vec::new();
     let mut ctx = EncodeBodyCtx {
         params,
         prev_huf: shared.prev_huf.as_ref(),
         prev_fse: &shared.fse,
         max_block_size,
-        entropy,
-        sequences: seq_scratch,
+        entropy: &mut workspace.entropy,
+        sequences: &mut workspace.sequences,
     };
-    let section = encode_compressed_body(data, &literals, &sequences, &mut body, &mut ctx)?;
+    let section = encode_compressed_body(
+        data,
+        &shared.matcher.literals_buf,
+        &shared.matcher.seqs,
+        &mut workspace.block.block_body,
+        &mut ctx,
+    )?;
     // Fresh table produced by this block is retained for the next block
     // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
     if let Some(table) = section.fresh_table {
@@ -994,7 +1039,7 @@ pub(crate) fn encode_block(
     if c_size >= max_c_size {
         return Ok(encode_raw_block(data, last_block));
     }
-    if body.len() < data.len() {
+    if workspace.block.block_body.len() < data.len() {
         // C reference: the compressed block header stores the compressed
         // body size, not the regenerated size.
         // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
@@ -1003,7 +1048,7 @@ pub(crate) fn encode_block(
             shared.fse = next;
         }
         let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
-        out.extend_from_slice(&body);
+        out.extend_from_slice(&workspace.block.block_body);
         Ok(out)
     } else {
         Ok(encode_raw_block(data, last_block))

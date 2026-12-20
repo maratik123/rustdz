@@ -4,6 +4,7 @@ use crate::parameters::Strategy;
 use crate::test_util::{
     assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
 };
+use crate::workspace::MatchFinderScratch;
 
 fn w17_params() -> CParams {
     CParams {
@@ -30,9 +31,13 @@ fn btopt_sequences_match_c_reference_fixture() {
 
     let parsed = parse_fixture(SEQ_FIXTURE);
 
-    let (literals, sequences) = btopt_sequences(&data, &params, 0).expect("btopt should succeed");
+    let mut shared = BtOptShared::new(&params);
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences(&data, &params, 0, &mut shared, &mut scratch).expect("btopt should succeed");
+    let literals = scratch.literals_buf.as_slice();
+    let sequences = scratch.seqs.as_slice();
 
-    assert_seqs_match(&sequences, &parsed.expected_seqs);
+    assert_seqs_match(sequences, &parsed.expected_seqs);
     if let Some(n) = parsed.nb_seq {
         assert_eq!(
             sequences.len(),
@@ -41,8 +46,8 @@ fn btopt_sequences_match_c_reference_fixture() {
         );
     }
 
-    assert_expected_literals(&literals, &parsed.litbytes, &parsed.lastlitbytes);
-    assert_stored_literals(&sequences, &parsed.litbytes);
+    assert_expected_literals(literals, &parsed.litbytes, &parsed.lastlitbytes);
+    assert_stored_literals(sequences, &parsed.litbytes);
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
@@ -59,8 +64,12 @@ fn btopt_sequences_with_ldm_enabled_smoke() {
     )]
     let data: Vec<u8> = (0..131_072usize).map(|i| (i / 64) as u8).collect();
 
-    let (literals, sequences) =
-        btopt_sequences(&data, &params, 0).expect("btopt with LDM should succeed");
+    let mut shared = BtOptShared::new(&params);
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences(&data, &params, 0, &mut shared, &mut scratch)
+        .expect("btopt with LDM should succeed");
+    let literals = scratch.literals_buf.as_slice();
+    let sequences = scratch.seqs.as_slice();
     // literals + matches must cover the whole block
     let lit_sum: usize = sequences.iter().map(|s| s.literals_length as usize).sum();
     let match_sum: usize = sequences.iter().map(|s| s.match_length as usize).sum();
@@ -89,12 +98,16 @@ fn btultra_sequences_match_c_reference_fixture() {
 
     let parsed = parse_fixture(fixture);
 
-    let (literals, sequences) = btopt_sequences(&data, &params, 2).expect("btultra should succeed");
+    let mut shared = BtOptShared::new(&params);
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences(&data, &params, 2, &mut shared, &mut scratch).expect("btultra should succeed");
+    let literals = scratch.literals_buf.as_slice();
+    let sequences = scratch.seqs.as_slice();
 
-    assert_seqs_match(&sequences, &parsed.expected_seqs);
+    assert_seqs_match(sequences, &parsed.expected_seqs);
 
-    assert_expected_literals(&literals, &parsed.litbytes, &parsed.lastlitbytes);
-    assert_stored_literals(&sequences, &parsed.litbytes);
+    assert_expected_literals(literals, &parsed.litbytes, &parsed.lastlitbytes);
+    assert_stored_literals(sequences, &parsed.litbytes);
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
@@ -113,13 +126,16 @@ fn btultra2_sequences_match_c_reference_fixture() {
 
     let parsed = parse_fixture(fixture);
 
-    let (literals, sequences) =
-        btultra2_sequences(&data, &params).expect("btultra2 should succeed");
+    let mut shared = BtOptShared::new(&params);
+    let mut scratch = MatchFinderScratch::default();
+    btultra2_sequences(&data, &params, &mut shared, &mut scratch).expect("btultra2 should succeed");
+    let literals = scratch.literals_buf.as_slice();
+    let sequences = scratch.seqs.as_slice();
 
-    assert_seqs_match(&sequences, &parsed.expected_seqs);
+    assert_seqs_match(sequences, &parsed.expected_seqs);
 
-    assert_expected_literals(&literals, &parsed.litbytes, &parsed.lastlitbytes);
-    assert_stored_literals(&sequences, &parsed.litbytes);
+    assert_expected_literals(literals, &parsed.litbytes, &parsed.lastlitbytes);
+    assert_stored_literals(sequences, &parsed.litbytes);
 }
 
 fn w27_two_block_data() -> Vec<u8> {
@@ -151,11 +167,21 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
     let params = two_block_params(Strategy::BtOpt);
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
-    let _ = btopt_sequences_frame(&data, 0, 1024, &params, 0, &mut shared, None)
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences_frame(&data, 0, 1024, &params, 0, &mut shared, &mut scratch, None)
         .expect("block 0 should succeed");
-    let (_literals, sequences) =
-        btopt_sequences_frame(&data, 1024, 2048, &params, 0, &mut shared, None)
-            .expect("block 1 should succeed");
+    btopt_sequences_frame(
+        &data,
+        1024,
+        2048,
+        &params,
+        0,
+        &mut shared,
+        &mut scratch,
+        None,
+    )
+    .expect("block 1 should succeed");
+    let sequences = scratch.seqs.as_slice();
     assert!(
         !sequences.is_empty(),
         "block 1 should emit at least one sequence"
@@ -172,11 +198,21 @@ fn btultra_block1_first_sequence_has_zero_litlen() {
     let params = two_block_params(Strategy::BtUltra);
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
-    let _ = btopt_sequences_frame(&data, 0, 1024, &params, 2, &mut shared, None)
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences_frame(&data, 0, 1024, &params, 2, &mut shared, &mut scratch, None)
         .expect("block 0 should succeed");
-    let (_literals, sequences) =
-        btopt_sequences_frame(&data, 1024, 2048, &params, 2, &mut shared, None)
-            .expect("block 1 should succeed");
+    btopt_sequences_frame(
+        &data,
+        1024,
+        2048,
+        &params,
+        2,
+        &mut shared,
+        &mut scratch,
+        None,
+    )
+    .expect("block 1 should succeed");
+    let sequences = scratch.seqs.as_slice();
     assert!(
         !sequences.is_empty(),
         "block 1 should emit at least one sequence"
@@ -193,11 +229,12 @@ fn btultra2_block1_first_sequence_has_zero_litlen() {
     let params = two_block_params(Strategy::BtUltra2);
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
-    let _ = btultra2_sequences_frame(&data, 0, 1024, &params, &mut shared, None)
+    let mut scratch = MatchFinderScratch::default();
+    btultra2_sequences_frame(&data, 0, 1024, &params, &mut shared, &mut scratch, None)
         .expect("block 0 should succeed");
-    let (_literals, sequences) =
-        btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared, None)
-            .expect("block 1 should succeed");
+    btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared, &mut scratch, None)
+        .expect("block 1 should succeed");
+    let sequences = scratch.seqs.as_slice();
     assert!(
         !sequences.is_empty(),
         "block 1 should emit at least one sequence"
@@ -232,16 +269,28 @@ fn ldm_block256_final_stretch_matches_golden_split() {
     let start = 256 * block_size;
     let end = (start + block_size).min(data.len());
     let mut shared = BtOptShared::new(&params);
+    let mut scratch = MatchFinderScratch::default();
     // replay blocks 0..255 (frame-persistent state), then run block 256
     for b in 0..256 {
         let s = b * block_size;
         let e = (s + block_size).min(data.len());
-        btopt_sequences_frame(&data, s, e, &params, 0, &mut shared, None).expect("replay block");
+        btopt_sequences_frame(&data, s, e, &params, 0, &mut shared, &mut scratch, None)
+            .expect("replay block");
     }
-    let (literals, sequences) =
-        btopt_sequences_frame(&data, start, end, &params, 0, &mut shared, None).expect("block 256");
+    btopt_sequences_frame(
+        &data,
+        start,
+        end,
+        &params,
+        0,
+        &mut shared,
+        &mut scratch,
+        None,
+    )
+    .expect("block 256");
+    let sequences = scratch.seqs.as_slice();
     let stored: u32 = sequences.iter().map(|s| s.literals_length).sum();
-    let trailing = literals.len() - stored as usize;
+    let trailing = scratch.literals_buf.len() - stored as usize;
     assert_eq!(sequences.len(), 32, "32 sequences");
     assert_eq!(
         stored, 32,
@@ -267,26 +316,29 @@ fn ldm_override_controls_store() {
     )]
     let data: Vec<u8> = (0..4096usize).map(|i| (i / 37) as u8).collect();
     let mut shared = BtOptShared::new(&params);
+    let mut scratch = MatchFinderScratch::default();
     let store = ldm_store_for(
         &data,
         0,
         data.len(),
         &params,
         &mut shared.ldm_state,
+        &mut scratch.raw_seq_store,
         Some(true),
     )
     .expect("ldm_store_for");
-    assert!(store.is_some(), "explicit enable must build an LDM store");
+    assert!(store, "explicit enable must build an LDM store");
     let store = ldm_store_for(
         &data,
         0,
         data.len(),
         &params,
         &mut shared.ldm_state,
+        &mut scratch.raw_seq_store,
         Some(false),
     )
     .expect("ldm_store_for");
-    assert!(store.is_none(), "explicit disable must skip the LDM store");
+    assert!(!store, "explicit disable must skip the LDM store");
 
     // Default on (BtUltra2, window 31): explicit false disables LDM.
     let params_on = CParams {
@@ -295,27 +347,27 @@ fn ldm_override_controls_store() {
         ..w17_params()
     };
     let mut shared = BtOptShared::new(&params_on);
+    let mut scratch = MatchFinderScratch::default();
     let store = ldm_store_for(
         &data,
         0,
         data.len(),
         &params_on,
         &mut shared.ldm_state,
+        &mut scratch.raw_seq_store,
         Some(false),
     )
     .expect("ldm_store_for");
-    assert!(
-        store.is_none(),
-        "explicit disable must skip a default-enabled LDM"
-    );
+    assert!(!store, "explicit disable must skip a default-enabled LDM");
     let store = ldm_store_for(
         &data,
         0,
         data.len(),
         &params_on,
         &mut shared.ldm_state,
+        &mut scratch.raw_seq_store,
         None,
     )
     .expect("ldm_store_for");
-    assert!(store.is_some(), "internal default must build an LDM store");
+    assert!(store, "internal default must build an LDM store");
 }

@@ -52,8 +52,8 @@ struct BTState<'a> {
     chain_log: u32,
     window_log: u32,
     search_log: u32,
-    hash_table: Vec<u32>,
-    chain_table: Vec<u32>, // 2*(1<<(chainLog-1)) entries
+    hash_table: &'a mut Vec<u32>,
+    chain_table: &'a mut Vec<u32>, // 2*(1<<(chainLog-1)) entries
     next_to_update: usize,
 }
 
@@ -394,8 +394,8 @@ struct Lazy2Work<'a> {
     ip: usize,
     offset: [u32; 2],
     state: BTState<'a>,
-    literals: Vec<u8>,
-    sequences: Vec<CompressSeq>,
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
 }
 
 impl Lazy2Work<'_> {
@@ -500,8 +500,8 @@ impl Lazy2Work<'_> {
         }
 
         let new_anchor = emit_sequence(
-            &mut self.literals,
-            &mut self.sequences,
+            self.literals,
+            self.sequences,
             self.data,
             self.anchor,
             start,
@@ -517,7 +517,7 @@ impl Lazy2Work<'_> {
             self.iend,
             self.ip,
             &mut self.offset,
-            &mut self.sequences,
+            self.sequences,
         )?;
         self.anchor = self.ip;
         Ok(())
@@ -543,7 +543,11 @@ impl Lazy2Work<'_> {
 pub(crate) fn btlazy2_sequences(
     data: &[u8],
     params: &CParams,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    hash_table: &mut Vec<u32>,
+    chain_table: &mut Vec<u32>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
     let total = data.len();
     let mls = params.min_match.clamp(4, 6);
     let window_size = 1usize << params.window_log;
@@ -554,14 +558,19 @@ pub(crate) fn btlazy2_sequences(
     let ip = 1usize; // dictAndPrefixLength == 0
     let offset = initial_repcode_fixup(window_size, ip);
 
+    hash_table.clear();
+    hash_table.resize(1usize << params.hash_log, 0);
+    chain_table.clear();
+    chain_table.resize(1usize << params.chain_log, 0);
+
     let state = BTState {
         data,
         hash_log: params.hash_log,
         chain_log: params.chain_log,
         window_log: params.window_log,
         search_log: params.search_log,
-        hash_table: vec![0u32; 1usize << params.hash_log],
-        chain_table: vec![0u32; 1usize << params.chain_log],
+        hash_table,
+        chain_table,
         next_to_update: 0,
     };
 
@@ -574,11 +583,11 @@ pub(crate) fn btlazy2_sequences(
         ip,
         offset,
         state,
-        literals: Vec::new(),
-        sequences: Vec::new(),
+        literals,
+        sequences,
     };
     work.run()?;
-    Ok((work.literals, work.sequences))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -606,8 +615,19 @@ mod tests {
 
         let parsed = parse_fixture(FIXTURE);
 
-        let (literals, sequences) =
-            btlazy2_sequences(&data, &params).expect("btlazy2 should succeed");
+        let mut hash_table = Vec::new();
+        let mut chain_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        btlazy2_sequences(
+            &data,
+            &params,
+            &mut hash_table,
+            &mut chain_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("btlazy2 should succeed");
 
         assert_seqs_match(&sequences, &parsed.expected_seqs);
 
@@ -627,8 +647,19 @@ mod tests {
             strategy: crate::parameters::Strategy::BtLazy2,
         };
         let data = b"abcdefghij";
-        let (literals, sequences) =
-            btlazy2_sequences(data, &params).expect("btlazy2 should succeed");
+        let mut hash_table = Vec::new();
+        let mut chain_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        btlazy2_sequences(
+            data,
+            &params,
+            &mut hash_table,
+            &mut chain_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("btlazy2 should succeed");
         assert_eq!(literals, data, "tiny block → all literals");
         assert_eq!(sequences, []);
     }

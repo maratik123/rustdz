@@ -128,14 +128,12 @@ fn skip_raw_seq_store_bytes_advances_pos_and_pos_in_sequence() {
 
 #[test]
 fn opt_get_next_match_sets_range_and_offset() {
-    let mut opt_ldm = OptLdm {
-        seq_store: make_store(vec![RawSeq {
-            offset: 5,
-            lit_length: 2,
-            match_length: 3,
-        }]),
-        ..OptLdm::default()
-    };
+    let mut store = make_store(vec![RawSeq {
+        offset: 5,
+        lit_length: 2,
+        match_length: 3,
+    }]);
+    let mut opt_ldm = OptLdm::new(&mut store);
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 100);
     assert_eq!(opt_ldm.start_pos_in_block, 12); // 10 + 2 literals
     assert_eq!(opt_ldm.end_pos_in_block, 15); // + 3 match
@@ -147,14 +145,12 @@ fn opt_get_next_match_sets_range_and_offset() {
 
 #[test]
 fn opt_get_next_match_clamps_end_at_block_end() {
-    let mut opt_ldm = OptLdm {
-        seq_store: make_store(vec![RawSeq {
-            offset: 5,
-            lit_length: 2,
-            match_length: 3,
-        }]),
-        ..OptLdm::default()
-    };
+    let mut store = make_store(vec![RawSeq {
+        offset: 5,
+        lit_length: 2,
+        match_length: 3,
+    }]);
+    let mut opt_ldm = OptLdm::new(&mut store);
     // block ends at 13; literals 2 -> start 12, match 3 -> end 15, clamped to 13
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 3);
     assert_eq!(opt_ldm.start_pos_in_block, 12);
@@ -164,14 +160,12 @@ fn opt_get_next_match_clamps_end_at_block_end() {
 
 #[test]
 fn opt_get_next_match_returns_max_when_literals_exceed_remaining() {
-    let mut opt_ldm = OptLdm {
-        seq_store: make_store(vec![RawSeq {
-            offset: 5,
-            lit_length: 2,
-            match_length: 3,
-        }]),
-        ..OptLdm::default()
-    };
+    let mut store = make_store(vec![RawSeq {
+        offset: 5,
+        lit_length: 2,
+        match_length: 3,
+    }]);
+    let mut opt_ldm = OptLdm::new(&mut store);
     // only 1 byte remaining; literals needed = 2 -> no ldm
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 1);
     assert_eq!(opt_ldm.start_pos_in_block, u32::MAX);
@@ -180,7 +174,8 @@ fn opt_get_next_match_returns_max_when_literals_exceed_remaining() {
 
 #[test]
 fn opt_get_next_match_empty_store_sets_max() {
-    let mut opt_ldm = OptLdm::default();
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 10, 100);
     assert_eq!(opt_ldm.start_pos_in_block, u32::MAX);
     assert_eq!(opt_ldm.end_pos_in_block, u32::MAX);
@@ -188,12 +183,11 @@ fn opt_get_next_match_empty_store_sets_max() {
 
 #[test]
 fn maybe_add_match_adds_valid_candidate() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 20,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 20;
+    opt_ldm.offset = 7;
     let mut matches = Vec::new();
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
     assert_eq!(matches.len(), 1);
@@ -203,12 +197,11 @@ fn maybe_add_match_adds_valid_candidate() {
 
 #[test]
 fn maybe_add_match_rejects_too_short_candidate() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 14,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 14;
+    opt_ldm.offset = 7;
     let mut matches = Vec::new();
     // currPosInBlock = 10, posDiff = 0, candidate = 4 < minMatch 5 -> reject
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 10, 5);
@@ -217,7 +210,8 @@ fn maybe_add_match_rejects_too_short_candidate() {
 
 #[test]
 fn process_match_candidate_no_op_on_empty_store() {
-    let mut opt_ldm = OptLdm::default();
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
     let mut matches = Vec::new();
     opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 10, 100, 4);
     assert_eq!(matches.len(), 0);
@@ -225,16 +219,15 @@ fn process_match_candidate_no_op_on_empty_store() {
 
 #[test]
 fn process_match_candidate_adds_match_from_store() {
-    let mut opt_ldm = OptLdm {
-        seq_store: make_store(vec![RawSeq {
-            offset: 5,
-            lit_length: 0,
-            match_length: 10,
-        }]),
-        start_pos_in_block: 10,
-        end_pos_in_block: 20,
+    let mut store = make_store(vec![RawSeq {
         offset: 5,
-    };
+        lit_length: 0,
+        match_length: 10,
+    }]);
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 20;
+    opt_ldm.offset = 5;
     let mut matches = Vec::new();
     opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 10, 100, 4);
     assert_eq!(matches.len(), 1);
@@ -246,19 +239,18 @@ fn process_match_candidate_adds_match_from_store() {
 fn process_match_candidate_skips_overshoot_and_adds_next() {
     // Store (from a prior getNext): match at block pos 12..20, offBase offset 5.
     // currPosInBlock = 14 < endPosInBlock -> direct maybeAdd.
-    let mut opt_ldm = OptLdm {
-        seq_store: RawSeqStore {
-            pos_in_sequence: 2, // pretend 2 bytes consumed
-            ..make_store(vec![RawSeq {
-                offset: 5,
-                lit_length: 0,
-                match_length: 10,
-            }])
-        },
-        start_pos_in_block: 12,
-        end_pos_in_block: 20,
-        offset: 5,
+    let mut store = RawSeqStore {
+        pos_in_sequence: 2, // pretend 2 bytes consumed
+        ..make_store(vec![RawSeq {
+            offset: 5,
+            lit_length: 0,
+            match_length: 10,
+        }])
     };
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 12;
+    opt_ldm.end_pos_in_block = 20;
+    opt_ldm.offset = 5;
     let mut matches = Vec::new();
     opt_ldm_process_match_candidate(&mut opt_ldm, &mut matches, 14, 100, 4);
     assert_eq!(matches.len(), 1);
@@ -364,12 +356,11 @@ fn generate_sequences_applies_window_overflow_correction() {
 
 #[test]
 fn maybe_add_match_rejects_position_before_start() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 20,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 20;
+    opt_ldm.offset = 7;
     let mut matches = Vec::new();
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 5, 4);
     assert_eq!(matches.len(), 0);
@@ -377,12 +368,11 @@ fn maybe_add_match_rejects_position_before_start() {
 
 #[test]
 fn maybe_add_match_rejects_position_at_or_past_end() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 20,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 20;
+    opt_ldm.offset = 7;
     let mut matches = Vec::new();
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 20, 4);
     assert_eq!(matches.len(), 0);
@@ -390,12 +380,11 @@ fn maybe_add_match_rejects_position_at_or_past_end() {
 
 #[test]
 fn maybe_add_match_does_not_push_when_not_longer_than_last_and_under_limit() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 20,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 20;
+    opt_ldm.offset = 7;
     let mut matches = vec![Match { off: 10, len: 10 }];
     // candidate = 20 - 10 - (11 - 10) = 9 < last len 10 -> no push
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
@@ -404,12 +393,11 @@ fn maybe_add_match_does_not_push_when_not_longer_than_last_and_under_limit() {
 
 #[test]
 fn maybe_add_match_does_not_push_when_opt_num_reached() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 30,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 30;
+    opt_ldm.offset = 7;
     let mut matches = vec![Match { off: 10, len: 1 }; 1 << 12];
     // candidate = 30 - 10 - 1 = 19 > 1, but already at ZSTD_OPT_NUM -> no push
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
@@ -418,12 +406,11 @@ fn maybe_add_match_does_not_push_when_opt_num_reached() {
 
 #[test]
 fn maybe_add_match_push_when_longer_and_under_limit() {
-    let opt_ldm = OptLdm {
-        start_pos_in_block: 10,
-        end_pos_in_block: 30,
-        offset: 7,
-        ..OptLdm::default()
-    };
+    let mut store = RawSeqStore::default();
+    let mut opt_ldm = OptLdm::new(&mut store);
+    opt_ldm.start_pos_in_block = 10;
+    opt_ldm.end_pos_in_block = 30;
+    opt_ldm.offset = 7;
     let mut matches = vec![Match { off: 10, len: 1 }];
     opt_ldm_maybe_add_match(&mut matches, &opt_ldm, 11, 4);
     assert_eq!(matches.len(), 2);

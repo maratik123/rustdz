@@ -25,28 +25,13 @@ fn match_found(data: &[u8], current: usize, match_idx: usize, prefix_start: usiz
 }
 
 /// Frame-persistent state for the Fast matcher (mirrors C `matchState`). The
-/// hash table is created per job and kept across blocks so matches may point
-/// back into the prefix or into previous blocks of the job.
+/// hash table is owned by the frame-level scratch and kept across blocks so
+/// matches may point back into the prefix or into previous blocks of the job.
+#[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct FastState {
-    table: Vec<u32>,
     rep_offset: [u32; 2],
     initialized: bool,
     seeded: bool,
-}
-
-impl FastState {
-    pub(crate) fn new(hash_log: u32) -> Self {
-        Self {
-            table: vec![0u32; 1usize << hash_log],
-            rep_offset: [0, 0],
-            initialized: false,
-            seeded: false,
-        }
-    }
-
-    fn table_set(&mut self, hash: u32, pos: u32) {
-        self.table[hash as usize] = pos;
-    }
 }
 
 /// Runs the fast matchfinder over `frame[block_start..block_end]` (absolute
@@ -61,8 +46,9 @@ impl FastState {
 struct FastBlock<'a> {
     data: &'a [u8],
     state: &'a mut FastState,
-    literals: Vec<u8>,
-    sequences: Vec<CompressSeq>,
+    table: &'a mut Vec<u32>,
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
     anchor: usize,
     rep_offset: [u32; 2],
     prefix_start: usize,
@@ -85,8 +71,7 @@ impl FastBlock<'_> {
         current0: usize,
     ) -> Result<(), Error> {
         if write_hash1 {
-            self.state
-                .table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
+            self.table[hash1 as usize] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
         }
         let raw_offset =
             u32::try_from(ip0.saturating_sub(match_idx)).map_err(|_| Error::InvalidBlock)?;
@@ -116,7 +101,7 @@ impl FastBlock<'_> {
         self.anchor = ip0_e + total;
         if self.anchor <= self.ilimit {
             fill_positions(
-                self.state,
+                self.table,
                 self.data,
                 self.hlog,
                 self.mls,
@@ -155,13 +140,12 @@ impl FastBlock<'_> {
             off_base: 1, // REPCODE1_TO_OFFBASE
             match_length: total_u32,
         });
-        self.state
-            .table_set(hash1, u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?);
+        self.table[hash1 as usize] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
         self.anchor =
             ip0_start + 4 + count_match(self.data, ip0_start + 4, match0_start + 4, self.iend);
         if self.anchor <= self.ilimit {
             fill_positions(
-                self.state,
+                self.table,
                 self.data,
                 self.hlog,
                 self.mls,
@@ -189,7 +173,7 @@ impl FastBlock<'_> {
             let mut hash0 = hash_at(self.data, *ip0, self.hlog, self.mls);
             let mut hash1 = hash_at(self.data, ip1, self.hlog, self.mls);
 
-            let mut match_idx = self.state.table[hash0 as usize] as usize;
+            let mut match_idx = self.table[hash0 as usize] as usize;
 
             // `current0` tracks the ip0 of the current do-while iteration;
             // the C `_match` arm uses it to fill the current+2 position.
@@ -206,8 +190,8 @@ impl FastBlock<'_> {
                 };
 
                 // Write back hash table entry.
-                self.state
-                    .table_set(hash0, u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?);
+                self.table[hash0 as usize] =
+                    u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?;
 
                 // Check repcode at ip2.
                 if self.rep_offset[0] > 0
@@ -228,7 +212,7 @@ impl FastBlock<'_> {
                 }
 
                 // Lookup ip1: hash ip2, advance positions, write back entry.
-                match_idx = self.state.table[hash1 as usize] as usize;
+                match_idx = self.table[hash1 as usize] as usize;
 
                 hash0 = hash1;
                 hash1 = hash_at(self.data, ip2, self.hlog, self.mls);
@@ -239,8 +223,8 @@ impl FastBlock<'_> {
 
                 // Write back hash table entry.
                 current0 = *ip0;
-                self.state
-                    .table_set(hash0, u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?);
+                self.table[hash0 as usize] =
+                    u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?;
 
                 // Second matchFound branch: check ip0 with the post-advance matchIdx.
                 if match_found(self.data, *ip0, match_idx, self.prefix_start) {
@@ -250,7 +234,7 @@ impl FastBlock<'_> {
                 }
 
                 // Lookup ip1 again.
-                match_idx = self.state.table[hash1 as usize] as usize;
+                match_idx = self.table[hash1 as usize] as usize;
 
                 hash0 = hash1;
                 hash1 = hash_at(self.data, ip2, self.hlog, self.mls);
@@ -293,10 +277,8 @@ impl FastBlock<'_> {
                 self.iend,
             ) + 4;
             self.rep_offset.swap(1, 0);
-            self.state.table_set(
-                hash_at(self.data, ip0, self.hlog, self.mls),
-                u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?,
-            );
+            self.table[hash_at(self.data, ip0, self.hlog, self.mls) as usize] =
+                u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?;
             ip0 += r_length;
             self.sequences.push(CompressSeq {
                 literals_length: 0,
@@ -317,11 +299,15 @@ impl FastBlock<'_> {
 /// no-prefix case seeds repcode starts (repStartValue).
 fn init_job_state(
     state: &mut FastState,
+    table: &mut Vec<u32>,
     data: &[u8],
     hlog: u32,
     mls: u32,
     prefix_len: usize,
 ) -> Result<(), Error> {
+    if table.is_empty() {
+        table.resize(1usize << hlog, 0);
+    }
     if state.initialized {
         return Ok(());
     }
@@ -335,7 +321,7 @@ fn init_job_state(
         let mut ip = 0usize;
         while ip + 3 < fi_end + 2 {
             let h = hash_at(data, ip, hlog, mls);
-            state.table_set(h, u32::try_from(ip).map_err(|_| Error::InvalidBlock)?);
+            table[h as usize] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             ip += 3;
         }
         state.seeded = true;
@@ -369,21 +355,28 @@ const fn cleanup_job_state(offset_saved: [u32; 2], rep_offset: [u32; 2]) -> [u32
 /// invalidated (`rep=[0,0]`). Literal content is returned as the byte slice
 /// `frame[anchor..block_end]` (relative content; absolute positions are used
 /// internally for offsets).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.4: threads shared state and tables"
+)]
 pub(crate) fn fast_sequences(
     frame: &[u8],
     block_start: usize,
     block_end: usize,
     prefix_len: usize,
     params: &CParams,
+    table: &mut Vec<u32>,
     state: &mut FastState,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
     let data = frame;
 
     let hlog = params.hash_log;
     let mls = params.min_match;
     let window_size = 1usize << params.window_log;
 
-    init_job_state(state, data, hlog, mls, prefix_len)?;
+    init_job_state(state, table, data, hlog, mls, prefix_len)?;
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
@@ -402,8 +395,9 @@ pub(crate) fn fast_sequences(
     let mut block = FastBlock {
         data,
         state,
-        literals: Vec::new(),
-        sequences: Vec::new(),
+        table,
+        literals,
+        sequences,
         anchor: block_start,
         rep_offset,
         prefix_start,
@@ -421,13 +415,13 @@ pub(crate) fn fast_sequences(
     let rep = cleanup_job_state(offset_saved, block.rep_offset);
     block.state.rep_offset = rep;
 
-    Ok((block.literals, block.sequences))
+    Ok(())
 }
 
 /// Fills the table at `current0 + 2` and at `ip0 - 2` (faithful to the C
 /// `_match` arm).
 fn fill_positions(
-    state: &mut FastState,
+    table: &mut [u32],
     data: &[u8],
     hlog: u32,
     mls: u32,
@@ -435,15 +429,11 @@ fn fill_positions(
     ip0: usize,
 ) -> Result<(), Error> {
     let fill_pos = current0 + 2;
-    state.table_set(
-        hash_at(data, fill_pos, hlog, mls),
-        u32::try_from(fill_pos).map_err(|_| Error::InvalidBlock)?,
-    );
+    table[hash_at(data, fill_pos, hlog, mls) as usize] =
+        u32::try_from(fill_pos).map_err(|_| Error::InvalidBlock)?;
     if ip0 >= 2 {
-        state.table_set(
-            hash_at(data, ip0 - 2, hlog, mls),
-            u32::try_from(ip0 - 2).map_err(|_| Error::InvalidBlock)?,
-        );
+        table[hash_at(data, ip0 - 2, hlog, mls) as usize] =
+            u32::try_from(ip0 - 2).map_err(|_| Error::InvalidBlock)?;
     }
     Ok(())
 }

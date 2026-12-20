@@ -34,8 +34,7 @@ use crate::decompress::sequences::{
 };
 use crate::error::Error;
 use crate::parameters::Strategy;
-use crate::workspace::{EntropyScratch, SequenceScratch};
-use tinyvec::ArrayVec;
+use crate::workspace::{BlockScratch, EntropyScratch, SequenceScratch};
 
 pub(crate) fn splitter_enabled(params: &CParams) -> bool {
     params.strategy >= Strategy::BtOpt && params.window_log >= 17
@@ -317,24 +316,23 @@ fn estimate_chunk(
 }
 
 /// Cumulative literal offsets: `prefix[i]` is the number of literal bytes
-/// covered by sequences `[0, i)`.
-fn literal_offsets(sequences: &[CompressSeq]) -> Vec<usize> {
-    let mut prefix = Vec::with_capacity(sequences.len() + 1);
-    prefix.push(0usize);
+/// covered by sequences `[0, i)`. Writes into `out` (capacity reused).
+fn literal_offsets(sequences: &[CompressSeq], out: &mut Vec<usize>) {
+    out.clear();
+    out.push(0usize);
     for seq in sequences {
-        prefix.push(prefix.last().copied().unwrap_or(0) + seq.literals_length as usize);
+        out.push(out.last().copied().unwrap_or(0) + seq.literals_length as usize);
     }
-    prefix
 }
 
 /// Literal bytes covered by sequences `[start_idx, end_idx)` (cumulative literals
-/// before the chunk, relative to the chunk start).
-fn literals_slice(
-    literals: &[u8],
+/// before the chunk, relative to the chunk start) — a slice into the source.
+fn literals_slice<'a>(
+    literals: &'a [u8],
     prefix: &[usize],
     start_idx: usize,
     end_idx: usize,
-) -> Result<Vec<u8>, Error> {
+) -> Result<&'a [u8], Error> {
     if start_idx > end_idx || end_idx >= prefix.len() {
         return Err(Error::InvalidArgument("literals_slice range out of bounds"));
     }
@@ -345,7 +343,7 @@ fn literals_slice(
             "literals_slice offsets out of bounds",
         ));
     }
-    Ok(literals[lit_start..lit_end].to_vec())
+    Ok(&literals[lit_start..lit_end])
 }
 
 struct BlockSplitCtx<'a> {
@@ -357,7 +355,7 @@ struct BlockSplitCtx<'a> {
 }
 
 fn derive_block_splits_helper(
-    out: &mut ArrayVec<[usize; MAX_NB_BLOCK_SPLITS + 1]>,
+    out: &mut Vec<usize>,
     start_idx: usize,
     end_idx: usize,
     ctx: &BlockSplitCtx<'_>,
@@ -371,21 +369,21 @@ fn derive_block_splits_helper(
     let first_literals = literals_slice(ctx.literals, ctx.lit_prefix, start_idx, mid_idx)?;
     let second_literals = literals_slice(ctx.literals, ctx.lit_prefix, mid_idx, end_idx)?;
     let estimated_original = estimate_chunk(
-        &full_literals,
+        full_literals,
         &ctx.sequences[start_idx..end_idx],
         ctx.params,
         ctx.prev_huf,
         entropy,
     );
     let estimated_first = estimate_chunk(
-        &first_literals,
+        first_literals,
         &ctx.sequences[start_idx..mid_idx],
         ctx.params,
         ctx.prev_huf,
         entropy,
     );
     let estimated_second = estimate_chunk(
-        &second_literals,
+        second_literals,
         &ctx.sequences[mid_idx..end_idx],
         ctx.params,
         ctx.prev_huf,
@@ -411,22 +409,26 @@ fn derive_block_splits(
     params: &CParams,
     prev_huf: Option<&PrevHufTable>,
     entropy: &mut EntropyScratch,
-) -> Result<Vec<usize>, Error> {
+    splits_out: &mut Vec<usize>,
+    lit_prefix_out: &mut Vec<usize>,
+) -> Result<(), Error> {
     let nb_seq = sequences.len();
+    splits_out.clear();
+    lit_prefix_out.clear();
     if nb_seq <= 4 {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut splits = ArrayVec::<[usize; MAX_NB_BLOCK_SPLITS + 1]>::new();
-    let lit_prefix = literal_offsets(sequences);
+    literal_offsets(sequences, lit_prefix_out);
     let ctx = BlockSplitCtx {
         sequences,
         literals,
-        lit_prefix: &lit_prefix,
+        lit_prefix: lit_prefix_out.as_slice(),
         params,
         prev_huf,
     };
-    derive_block_splits_helper(&mut splits, 0, nb_seq, &ctx, entropy)?;
-    Ok(splits.to_vec())
+    derive_block_splits_helper(splits_out, 0, nb_seq, &ctx, entropy)?;
+    splits_out.truncate(MAX_NB_BLOCK_SPLITS);
+    Ok(())
 }
 
 pub(crate) struct SplitBlockInput<'a> {
@@ -436,8 +438,6 @@ pub(crate) struct SplitBlockInput<'a> {
     pub(crate) last_block: bool,
     pub(crate) first_block: bool,
     pub(crate) params: CParams,
-    pub(crate) literals: &'a [u8],
-    pub(crate) sequences: &'a [CompressSeq],
 }
 
 fn make_partition_block(
@@ -481,13 +481,15 @@ fn carry_forward_fse(
 fn encode_single_block(
     input: &SplitBlockInput,
     shared: &mut FrameShared,
+    block: &mut BlockScratch,
     max_block_size: usize,
-    repaired: &[CompressSeq],
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
     let data = &input.frame[input.block_start..input.block_end];
-    let mut body = Vec::new();
+    block.block_body.clear();
+    let literals = shared.matcher.literals_buf.as_slice();
+    let sequences = shared.matcher.seqs.as_slice();
     let mut ctx = EncodeBodyCtx {
         params: input.params,
         prev_huf: shared.prev_huf.as_ref(),
@@ -496,15 +498,22 @@ fn encode_single_block(
         entropy,
         sequences: seq_scratch,
     };
-    let section = encode_compressed_body(data, input.literals, repaired, &mut body, &mut ctx)?;
+    let section =
+        encode_compressed_body(data, literals, sequences, &mut block.block_body, &mut ctx)?;
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
             table,
             repeat_mode: RepeatMode::Check,
         });
     }
-    carry_forward_fse(&section, body.len(), data.len(), &input.params, shared);
-    make_partition_block(data, &section, &body, input.last_block)
+    carry_forward_fse(
+        &section,
+        block.block_body.len(),
+        data.len(),
+        &input.params,
+        shared,
+    );
+    make_partition_block(data, &section, &block.block_body, input.last_block)
 }
 
 struct PartitionState<'a> {
@@ -547,15 +556,22 @@ fn encode_partition(
     boundary: usize,
     last_partition: bool,
     shared: &mut FrameShared,
+    block: &mut BlockScratch,
     max_block_size: usize,
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
 ) -> Result<(), Error> {
     let partition_start = state.partition_start;
-    let partition_seqs = &input.sequences[partition_start..boundary];
-    let lit_prefix = literal_offsets(input.sequences);
-    let partition_literals =
-        literals_slice(input.literals, &lit_prefix, partition_start, boundary)?;
+    let sequences = shared.matcher.seqs.as_slice();
+    let partition_seqs = &sequences[partition_start..boundary];
+    literal_offsets(sequences, &mut shared.matcher.literal_offsets);
+    let lit_prefix = shared.matcher.literal_offsets.as_slice();
+    let partition_literals = literals_slice(
+        shared.matcher.literals_buf.as_slice(),
+        lit_prefix,
+        partition_start,
+        boundary,
+    )?;
     let lit_bytes = count_seq_store_literals_bytes(partition_seqs);
     let match_bytes = count_seq_store_match_bytes(partition_seqs);
     let src_bytes_partition = lit_bytes + match_bytes;
@@ -572,11 +588,12 @@ fn encode_partition(
     let data = &input.frame[partition_start_src..partition_end_src];
 
     let d_rep_original = state.d_rep;
-    let mut repaired = partition_seqs.to_vec();
-    resolve_partition_repcodes(&mut repaired, &mut state.d_rep, &mut state.c_rep);
+    block.repaired_seqs.clear();
+    block.repaired_seqs.extend_from_slice(partition_seqs);
+    resolve_partition_repcodes(&mut block.repaired_seqs, &mut state.d_rep, &mut state.c_rep);
 
     let last_block_flag = last_partition && input.last_block;
-    let mut body = Vec::new();
+    block.block_body.clear();
     let mut ctx = EncodeBodyCtx {
         params: input.params,
         prev_huf: shared.prev_huf.as_ref(),
@@ -585,7 +602,13 @@ fn encode_partition(
         entropy,
         sequences: seq_scratch,
     };
-    let section = encode_compressed_body(data, &partition_literals, &repaired, &mut body, &mut ctx);
+    let section = encode_compressed_body(
+        data,
+        partition_literals,
+        block.repaired_seqs.as_slice(),
+        &mut block.block_body,
+        &mut ctx,
+    );
     match section {
         Ok(section) => {
             let all_identical = data.iter().all(|&b| b == data[0]);
@@ -602,8 +625,15 @@ fn encode_partition(
                         repeat_mode: RepeatMode::Check,
                     });
                 }
-                carry_forward_fse(&section, body.len(), data.len(), &input.params, shared);
-                let block = make_partition_block(data, &section, &body, last_block_flag)?;
+                carry_forward_fse(
+                    &section,
+                    block.block_body.len(),
+                    data.len(),
+                    &input.params,
+                    shared,
+                );
+                let block =
+                    make_partition_block(data, &section, &block.block_body, last_block_flag)?;
                 state.out.extend_from_slice(&block);
             }
         }
@@ -623,32 +653,27 @@ fn encode_partition(
 pub(crate) fn encode_split_block(
     input: &SplitBlockInput,
     shared: &mut FrameShared,
+    block: &mut BlockScratch,
     max_block_size: usize,
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
-    let nb_seq = input.sequences.len();
-    let splits = derive_block_splits(
-        input.sequences,
-        input.literals,
+    let nb_seq = shared.matcher.seqs.len();
+    derive_block_splits(
+        &shared.matcher.seqs,
+        &shared.matcher.literals_buf,
         &input.params,
         shared.prev_huf.as_ref(),
         entropy,
+        &mut shared.matcher.splits,
+        &mut shared.matcher.literal_offsets,
     )?;
-    if splits.is_empty() {
-        return encode_single_block(
-            input,
-            shared,
-            max_block_size,
-            input.sequences,
-            entropy,
-            seq_scratch,
-        );
+    let splits_len = shared.matcher.splits.len();
+    if splits_len == 0 {
+        return encode_single_block(input, shared, block, max_block_size, entropy, seq_scratch);
     }
 
     let mut out = Vec::new();
-    let mut boundaries = splits;
-    boundaries.push(nb_seq);
     let mut state = PartitionState {
         out: &mut out,
         src_bytes_total: 0,
@@ -656,19 +681,31 @@ pub(crate) fn encode_split_block(
         d_rep: [0, 0, 0],
         c_rep: [0, 0, 0],
     };
-    for (i, &boundary) in boundaries.iter().enumerate() {
-        let last_partition = i == boundaries.len() - 1;
+    for i in 0..splits_len {
+        let boundary = shared.matcher.splits[i];
         encode_partition(
             input,
             &mut state,
             boundary,
-            last_partition,
+            false,
             shared,
+            block,
             max_block_size,
             entropy,
             seq_scratch,
         )?;
     }
+    encode_partition(
+        input,
+        &mut state,
+        nb_seq,
+        true,
+        shared,
+        block,
+        max_block_size,
+        entropy,
+        seq_scratch,
+    )?;
     Ok(out)
 }
 
@@ -696,18 +733,29 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::assert_is_empty,
+        reason = "assert_eq!(splits.len(), 0) would trigger the E0282 empty-literal pitfall; is_empty is clearest here"
+    )]
     fn derive_block_splits_refuses_few_sequences() {
         let seqs: Vec<CompressSeq> = (0..4)
             .map(|_| CompressSeq::plain(2, 4, 8).unwrap())
             .collect();
         let literals = vec![0u8; 8];
         let p = params_for_level_with_window(22, 1_048_576, 17).unwrap();
-        assert_eq!(
-            derive_block_splits(&seqs, &literals, &p, None, &mut EntropyScratch::default())
-                .unwrap()
-                .len(),
-            0
-        );
+        let mut splits = Vec::new();
+        let mut lit_prefix = Vec::new();
+        derive_block_splits(
+            &seqs,
+            &literals,
+            &p,
+            None,
+            &mut EntropyScratch::default(),
+            &mut splits,
+            &mut lit_prefix,
+        )
+        .unwrap();
+        assert!(splits.is_empty());
     }
 
     #[test]
@@ -725,7 +773,18 @@ mod tests {
         let literals = vec![0u8; 2000 * 40];
         let p = params_for_level_with_window(22, 1_048_576, 17).unwrap();
         let mut entropy = EntropyScratch::default();
-        let splits = derive_block_splits(&seqs, &literals, &p, None, &mut entropy).unwrap();
+        let mut splits = Vec::new();
+        let mut lit_prefix = Vec::new();
+        derive_block_splits(
+            &seqs,
+            &literals,
+            &p,
+            None,
+            &mut entropy,
+            &mut splits,
+            &mut lit_prefix,
+        )
+        .unwrap();
         assert!(splits.len() <= MAX_NB_BLOCK_SPLITS);
     }
 
@@ -856,8 +915,9 @@ mod tests {
                 .sum::<usize>()
         ];
         let params = params_for_level_with_window(22, 1_048_576, 17).unwrap();
-        let mut out = ArrayVec::<[usize; MAX_NB_BLOCK_SPLITS + 1]>::new();
-        let lit_prefix = literal_offsets(&seqs);
+        let mut out = Vec::new();
+        let mut lit_prefix = Vec::new();
+        literal_offsets(&seqs, &mut lit_prefix);
         let ctx = BlockSplitCtx {
             sequences: &seqs,
             literals: &literals,
@@ -938,18 +998,20 @@ mod tests {
             last_block: true,
             first_block: true,
             params,
-            literals: &literals,
-            sequences: &sequences,
         };
         let mut shared = FrameShared::default();
+        shared.matcher.literals_buf = literals;
+        shared.matcher.seqs = sequences;
+        let mut block = BlockScratch::default();
         let mut entropy = EntropyScratch::default();
-        let mut sequences = SequenceScratch::default();
+        let mut seq_scratch = SequenceScratch::default();
         let out = encode_split_block(
             &input,
             &mut shared,
+            &mut block,
             128 * 1024,
             &mut entropy,
-            &mut sequences,
+            &mut seq_scratch,
         )
         .unwrap();
         assert_ne!(out, Vec::<u8>::new());
@@ -1061,10 +1123,11 @@ mod tests {
             last_block: true,
             first_block: false,
             params: params_for_level_with_window(22, 1_048_576, 17).unwrap(),
-            literals: &literals,
-            sequences: &seqs,
         };
         let mut shared = FrameShared::default();
+        shared.matcher.literals_buf = literals;
+        shared.matcher.seqs = seqs;
+        let mut block = BlockScratch::default();
         let mut out = Vec::new();
         let mut state = PartitionState {
             out: &mut out,
@@ -1079,6 +1142,7 @@ mod tests {
             1,
             true,
             &mut shared,
+            &mut block,
             128 * 1024,
             &mut EntropyScratch::default(),
             &mut SequenceScratch::default(),
@@ -1104,10 +1168,11 @@ mod tests {
             last_block: true,
             first_block: true,
             params: params_for_level_with_window(22, 1_048_576, 17).unwrap(),
-            literals: &literals,
-            sequences: &seqs,
         };
         let mut shared = FrameShared::default();
+        shared.matcher.literals_buf = literals;
+        shared.matcher.seqs = seqs;
+        let mut block = BlockScratch::default();
         let mut out = Vec::new();
         let mut state = PartitionState {
             out: &mut out,
@@ -1122,6 +1187,7 @@ mod tests {
             1,
             true,
             &mut shared,
+            &mut block,
             128 * 1024,
             &mut EntropyScratch::default(),
             &mut SequenceScratch::default(),

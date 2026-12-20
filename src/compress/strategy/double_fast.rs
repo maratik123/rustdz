@@ -31,12 +31,21 @@ fn hash_small(data: &[u8], index: usize, hlog: u32, mls: u32) -> usize {
 /// Shared, frame-level double-fast state. The C reference keeps the hash
 /// tables and repcodes in the match state across blocks within a frame, so a
 /// match may point back into a previous block of the same frame.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct DoubleFastShared {
-    hash_long: Vec<u32>,
-    hash_small: Vec<u32>,
     offset: RepStartType,
     offset_saved: [u32; 2],
     initialized: bool,
+}
+
+impl Default for DoubleFastShared {
+    fn default() -> Self {
+        Self {
+            offset: REP_START,
+            offset_saved: [0, 0],
+            initialized: false,
+        }
+    }
 }
 
 impl DoubleFastShared {
@@ -44,18 +53,6 @@ impl DoubleFastShared {
     #[cfg(test)]
     pub(crate) const fn rep_history(&self) -> [u32; 2] {
         [self.offset[0], self.offset[1]]
-    }
-}
-
-impl DoubleFastShared {
-    pub(crate) fn new(hlog_long: u32, hlog_small: u32) -> Self {
-        Self {
-            hash_long: vec![0u32; 1usize << hlog_long],
-            hash_small: vec![0u32; 1usize << hlog_small],
-            offset: REP_START,
-            offset_saved: [0, 0],
-            initialized: false,
-        }
     }
 }
 
@@ -295,14 +292,26 @@ impl DoubleFastState<'_> {
 /// forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
 /// deterministicRefPrefix=0 (prefix treated as raw content). Only the
 /// no-prefix case keeps the repStartValue seeding from `new`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.4: lazy-init threads shared state and tables"
+)]
 fn init_job_state(
     shared: &mut DoubleFastShared,
+    long_table: &mut Vec<u32>,
+    small_table: &mut Vec<u32>,
     data: &[u8],
     hlog_long: u32,
     hlog_small: u32,
     mls: u32,
     prefix_len: usize,
 ) -> Result<(), Error> {
+    if long_table.is_empty() {
+        long_table.resize(1usize << hlog_long, 0);
+    }
+    if small_table.is_empty() {
+        small_table.resize(1usize << hlog_small, 0);
+    }
     if shared.initialized {
         return Ok(());
     }
@@ -316,8 +325,8 @@ fn init_job_state(
         while ip + 2 <= fi_end {
             let lg = hash_long(data, ip, hlog_long);
             let ls = hash_small(data, ip, hlog_small, mls);
-            shared.hash_long[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-            shared.hash_small[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+            long_table[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+            small_table[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             ip += 3;
         }
     }
@@ -352,6 +361,7 @@ struct BlockEncodingCtx<'a> {
     max_block_size: usize,
     literals: &'a mut Vec<u8>,
     sequences: &'a mut [CompressSeq],
+    probe_body: &'a mut Vec<u8>,
 }
 
 /// Finalizes the block: appends trailing literals, runs the decode-simulation
@@ -363,6 +373,7 @@ fn finish_block(
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
 ) {
+    ctx.probe_body.clear();
     if state.anchor < ctx.iend {
         ctx.literals
             .extend_from_slice(&ctx.data[state.anchor..ctx.iend]);
@@ -377,7 +388,6 @@ fn finish_block(
     // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
     // emission). The matcher doesn't know whether the caller will compress this
     // block, so it replays the exact same decision deterministically.
-    let mut probe_body = Vec::new();
     let mut body_ctx = EncodeBodyCtx {
         params: ctx.params,
         prev_huf: None,
@@ -390,7 +400,7 @@ fn finish_block(
         &ctx.data[ctx.block_start..ctx.block_end],
         ctx.literals,
         ctx.sequences,
-        &mut probe_body,
+        ctx.probe_body,
         &mut body_ctx,
     )
     .is_ok();
@@ -528,14 +538,19 @@ pub(crate) fn double_fast_sequences(
     block_start: usize,
     block_end: usize,
     params: &CParams,
+    long_table: &mut Vec<u32>,
+    small_table: &mut Vec<u32>,
     shared: &mut DoubleFastShared,
     max_block_size: usize,
     prefix_len: usize,
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    probe_body: &mut Vec<u8>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
     if block_end <= block_start {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(());
     }
 
     let hlog_long = params.hash_log;
@@ -543,7 +558,16 @@ pub(crate) fn double_fast_sequences(
     let mls = params.min_match;
     let window_size = 1usize << params.window_log;
 
-    init_job_state(shared, data, hlog_long, hlog_small, mls, prefix_len)?;
+    init_job_state(
+        shared,
+        long_table,
+        small_table,
+        data,
+        hlog_long,
+        hlog_small,
+        mls,
+        prefix_len,
+    )?;
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
@@ -551,8 +575,8 @@ pub(crate) fn double_fast_sequences(
 
     let mut state = DoubleFastState {
         data,
-        hash_long: &mut shared.hash_long,
-        hash_small: &mut shared.hash_small,
+        hash_long: long_table,
+        hash_small: small_table,
         anchor: block_start,
         offset: [shared.offset[0], shared.offset[1]],
         offset_saved: [0, 0],
@@ -565,14 +589,14 @@ pub(crate) fn double_fast_sequences(
     let mut ip = block_start + usize::from(block_start == prefix_start);
     clamp_rep_offsets(&mut state.offset, &mut state.offset_saved, ip, window_size)?;
 
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
+    literals.clear();
+    sequences.clear();
 
     run_outer(
         &mut state,
         &mut ip,
-        &mut literals,
-        &mut sequences,
+        literals,
+        sequences,
         data,
         hlog_long,
         prefix_start,
@@ -592,14 +616,15 @@ pub(crate) fn double_fast_sequences(
             params: *params,
             iend,
             max_block_size,
-            literals: &mut literals,
-            sequences: &mut sequences,
+            literals,
+            sequences,
+            probe_body,
         },
         entropy,
         seq_scratch,
     );
 
-    Ok((literals, sequences))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -625,11 +650,8 @@ mod tests {
 
     /// Init state with offsets far beyond the window, forcing the init clamp.
     /// Block: single block starting at 0.
-    fn clamped_shared(
-        params: &crate::compress::params::CParams,
-        offset: [u32; 2],
-    ) -> super::DoubleFastShared {
-        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+    fn clamped_shared(offset: [u32; 2]) -> super::DoubleFastShared {
+        let mut shared = super::DoubleFastShared::default();
         shared.offset[0] = offset[0];
         shared.offset[1] = offset[1];
         shared
@@ -642,19 +664,29 @@ mod tests {
         let n = 8192usize;
         let data = repeat_data(n);
         let params = params_for_level_with_window(3, n, 13).unwrap();
-        let mut shared = clamped_shared(&params, [5000, 3000]);
+        let mut shared = clamped_shared([5000, 3000]);
         let mut entropy = crate::workspace::EntropyScratch::default();
         let mut sequences = crate::workspace::SequenceScratch::default();
-        let _ = super::double_fast_sequences(
+        let mut long_table = Vec::new();
+        let mut small_table = Vec::new();
+        let mut probe_body = Vec::new();
+        let mut out_literals = Vec::new();
+        let mut out_sequences = Vec::new();
+        super::double_fast_sequences(
             &data,
             0,
             data.len(),
             &params,
+            &mut long_table,
+            &mut small_table,
             &mut shared,
             131_072usize,
             0usize,
             &mut entropy,
             &mut sequences,
+            &mut probe_body,
+            &mut out_literals,
+            &mut out_sequences,
         )
         .unwrap();
         // After _cleanup rotation: saved1 (5000) must have been rotated into
@@ -675,21 +707,31 @@ mod tests {
         let params = params_for_level_with_window(3, n, 13).unwrap();
         // Block 1: clamped offset_1, no sequences emitted (no matches at pos 0
         // because the block starts at 0 and max_rep is 1).
-        let mut shared = clamped_shared(&params, [5000, 3000]);
+        let mut shared = clamped_shared([5000, 3000]);
         // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
         // finds a match (this block is raw-fallback-safe: we don't care about compression).
         let mut entropy = crate::workspace::EntropyScratch::default();
         let mut sequences = crate::workspace::SequenceScratch::default();
-        let _ = super::double_fast_sequences(
+        let mut long_table = Vec::new();
+        let mut small_table = Vec::new();
+        let mut probe_body = Vec::new();
+        let mut out_literals = Vec::new();
+        let mut out_sequences = Vec::new();
+        super::double_fast_sequences(
             &data,
             0,
             4096,
             &params,
+            &mut long_table,
+            &mut small_table,
             &mut shared,
             131_072usize,
             0usize,
             &mut entropy,
             &mut sequences,
+            &mut probe_body,
+            &mut out_literals,
+            &mut out_sequences,
         )
         .unwrap();
         assert!(
@@ -701,16 +743,26 @@ mod tests {
         shared.offset[0] = 0;
         shared.offset[1] = 0;
         let mut block2_shared = shared;
-        let _ = super::double_fast_sequences(
+        let mut long_table = Vec::new();
+        let mut small_table = Vec::new();
+        let mut probe_body = Vec::new();
+        let mut out_literals = Vec::new();
+        let mut out_sequences = Vec::new();
+        super::double_fast_sequences(
             &data,
             4096,
             8192,
             &params,
+            &mut long_table,
+            &mut small_table,
             &mut block2_shared,
             131_072usize,
             0usize,
             &mut entropy,
             &mut sequences,
+            &mut probe_body,
+            &mut out_literals,
+            &mut out_sequences,
         )
         .unwrap();
         assert_eq!(
@@ -792,7 +844,7 @@ mod tests {
         let params = params_for_level_with_window(3, n, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
-        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut shared = super::DoubleFastShared::default();
         let mut rep_dec = REP_START;
         let mut savings = 0isize;
         let mut block_index = 0usize;
@@ -804,16 +856,26 @@ mod tests {
             let block_end = base + block_size;
             let mut entropy = crate::workspace::EntropyScratch::default();
             let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-            let (literals, sequences) = super::double_fast_sequences(
+            let mut long_table = Vec::new();
+            let mut small_table = Vec::new();
+            let mut probe_body = Vec::new();
+            let mut literals = Vec::new();
+            let mut sequences = Vec::new();
+            super::double_fast_sequences(
                 &data,
                 base,
                 block_end,
                 &params,
+                &mut long_table,
+                &mut small_table,
                 &mut shared,
                 block_size_max,
                 0usize,
                 &mut entropy,
                 &mut sequences_scratch,
+                &mut probe_body,
+                &mut literals,
+                &mut sequences,
             )
             .unwrap();
             let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
@@ -881,7 +943,7 @@ mod tests {
         let params = params_for_level_with_window(3, n, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
-        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut shared = super::DoubleFastShared::default();
         let mut rep_dec = REP_START;
         let mut savings = 0isize;
         let mut mismatches = Vec::new();
@@ -895,16 +957,26 @@ mod tests {
             let block_end = base + block_size;
             let mut entropy = crate::workspace::EntropyScratch::default();
             let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-            let (literals, sequences) = super::double_fast_sequences(
+            let mut long_table = Vec::new();
+            let mut small_table = Vec::new();
+            let mut probe_body = Vec::new();
+            let mut literals = Vec::new();
+            let mut sequences = Vec::new();
+            super::double_fast_sequences(
                 &data,
                 base,
                 block_end,
                 &params,
+                &mut long_table,
+                &mut small_table,
                 &mut shared,
                 block_size_max,
                 0usize,
                 &mut entropy,
                 &mut sequences_scratch,
+                &mut probe_body,
+                &mut literals,
+                &mut sequences,
             )
             .unwrap();
             let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
@@ -972,7 +1044,7 @@ mod tests {
         let params = params_for_level_with_window(3, n, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
-        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut shared = super::DoubleFastShared::default();
         let mut savings = 0isize;
         let mut block_index = 0usize;
         let mut base = 0usize;
@@ -983,16 +1055,26 @@ mod tests {
             let block_end = base + block_size;
             let mut entropy = crate::workspace::EntropyScratch::default();
             let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-            let (literals, sequences) = super::double_fast_sequences(
+            let mut long_table = Vec::new();
+            let mut small_table = Vec::new();
+            let mut probe_body = Vec::new();
+            let mut literals = Vec::new();
+            let mut sequences = Vec::new();
+            super::double_fast_sequences(
                 &data,
                 base,
                 block_end,
                 &params,
+                &mut long_table,
+                &mut small_table,
                 &mut shared,
                 block_size_max,
                 0usize,
                 &mut entropy,
                 &mut sequences_scratch,
+                &mut probe_body,
+                &mut literals,
+                &mut sequences,
             )
             .unwrap();
             let mut body = Vec::new();
@@ -1041,19 +1123,29 @@ mod tests_orig {
         let n = 131_072usize;
         let buf = crate::compress::parity_fixtures::fill_deterministic(n);
         let params = params_for_level_with_window(3, n, 17).unwrap();
-        let mut shared = super::DoubleFastShared::new(params.hash_log, params.chain_log);
+        let mut shared = super::DoubleFastShared::default();
         let mut entropy3 = crate::workspace::EntropyScratch::default();
         let mut sequences_scratch3 = crate::workspace::SequenceScratch::default();
-        let (lit, seq) = super::double_fast_sequences(
+        let mut long_table = Vec::new();
+        let mut small_table = Vec::new();
+        let mut probe_body = Vec::new();
+        let mut lit = Vec::new();
+        let mut seq = Vec::new();
+        super::double_fast_sequences(
             &buf,
             0,
             buf.len(),
             &params,
+            &mut long_table,
+            &mut small_table,
             &mut shared,
             131_072usize,
             0usize,
             &mut entropy3,
             &mut sequences_scratch3,
+            &mut probe_body,
+            &mut lit,
+            &mut seq,
         )
         .unwrap();
         assert_eq!(params.strategy, Strategy::DFast);

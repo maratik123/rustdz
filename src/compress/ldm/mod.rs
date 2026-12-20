@@ -9,19 +9,20 @@ mod hash;
 mod search;
 
 pub(crate) use generate::{
-    OptLdm, RawSeq, RawSeqStore, generate_sequences, opt_get_next_match_and_update_seq_store,
+    OptLdm, RawSeqStore, generate_sequences, opt_get_next_match_and_update_seq_store,
     opt_ldm_process_match_candidate,
 };
-pub(crate) use hash::{LdEntry, LdState, LdmParams};
+pub(crate) use hash::{LdState, LdmParams};
 
 #[cfg(test)]
 pub(crate) use generate::{
-    ldm_reduce_table, opt_ldm_maybe_add_match, opt_ldm_skip_raw_seq_store_bytes,
+    RawSeq, ldm_reduce_table, opt_ldm_maybe_add_match, opt_ldm_skip_raw_seq_store_bytes,
     window_correct_overflow,
 };
 #[cfg(test)]
 pub(crate) use hash::{
-    GEAR_TAB, LDM_BATCH_SIZE, RollingHashState, gear_feed, gear_init, gear_reset, insert_entry,
+    GEAR_TAB, LDM_BATCH_SIZE, LdEntry, RollingHashState, gear_feed, gear_init, gear_reset,
+    insert_entry,
 };
 
 /// mirrors C `ZSTD_resolveEnableLdm` (`zstd_compress.c`).

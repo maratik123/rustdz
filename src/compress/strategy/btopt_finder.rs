@@ -18,6 +18,7 @@
 use crate::common::{REP_START_LEN, RepStartType, count_match, offset_to_offbase, read_ne32};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::CParams;
+use crate::compress::strategy::btopt_price::Match;
 
 /// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
 const WINDOW_START_INDEX: usize = 2;
@@ -47,17 +48,10 @@ const fn get_lowest_match_index(curr_c: usize, low_limit: usize, window_log: u32
     }
 }
 
-/// A match found by the finder: `off` is an offBase (`OFFSET_TO_OFFBASE` /
-/// `REPCODE_TO_OFFBASE`) and `len` is the match length in bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FoundMatch {
-    pub off: u32,
-    pub len: u32,
-}
-
-/// State shared between tree insertion and search (noDict). Owned tables;
-/// the data slice is passed per call so the finder can persist across blocks
-/// of a frame (frame-relative positions).
+/// State shared between tree insertion and search (noDict). Tables are
+/// owned by the frame-persistent shared state and reused across blocks; the
+/// data slice is passed per call so the finder can persist across blocks of a
+/// frame (frame-relative positions).
 pub(crate) struct BtOptFinder {
     hash_log: u32,
     chain_log: u32,
@@ -184,11 +178,15 @@ pub(crate) struct MatchSearchCtx<'a> {
     smaller_dummy: bool,
     larger_dummy: bool,
     best_length: usize,
-    matches: Vec<FoundMatch>,
+    matches: &'a mut Vec<Match>,
     mnum: usize,
 }
 
 impl<'a> MatchSearchCtx<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the C match-search context"
+    )]
     pub(crate) const fn new(
         data: &'a [u8],
         ip_idx: usize,
@@ -197,6 +195,7 @@ impl<'a> MatchSearchCtx<'a> {
         ll0: u32,
         length_to_beat: u32,
         mls: u32,
+        matches: &'a mut Vec<Match>,
     ) -> Self {
         Self {
             data,
@@ -223,7 +222,7 @@ impl<'a> MatchSearchCtx<'a> {
             smaller_dummy: false,
             larger_dummy: false,
             best_length: 0,
-            matches: Vec::new(),
+            matches,
             mnum: 0,
         }
     }
@@ -279,18 +278,11 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
 
 impl BtOptFinder {
     pub(crate) fn new(params: &CParams) -> Self {
-        let hash_table = vec![0u32; 1usize << params.hash_log];
-        let chain_table = vec![0u32; 1usize << params.chain_log];
         // C reference: hashLog3 = min(17, windowLog) when minMatch == 3 (CCtx path)
         let hash_log3 = if params.min_match == 3 {
             params.window_log.min(17)
         } else {
             0
-        };
-        let hash_table3 = if hash_log3 > 0 {
-            vec![0u32; 1usize << hash_log3]
-        } else {
-            Vec::new()
         };
         Self {
             hash_log: params.hash_log,
@@ -298,10 +290,14 @@ impl BtOptFinder {
             window_log: params.window_log,
             search_log: params.search_log,
             target_length: params.target_length,
-            hash_table,
-            chain_table,
+            hash_table: vec![0; 1usize << params.hash_log],
+            chain_table: vec![0; 1usize << params.chain_log],
             hash_log3,
-            hash_table3,
+            hash_table3: if hash_log3 > 0 {
+                vec![0; 1usize << hash_log3]
+            } else {
+                Vec::new()
+            },
             next_to_update: WINDOW_START_INDEX,
             next_to_update3: WINDOW_START_INDEX,
             window_low_limit: WINDOW_START_INDEX,
@@ -533,7 +529,7 @@ impl BtOptFinder {
                     clippy::cast_possible_truncation,
                     reason = "block positions and lens are < 2^24 (128 KiB blocks)"
                 )]
-                ctx.matches.push(FoundMatch {
+                ctx.matches.push(Match {
                     off: (rep_code - ctx.ll0 as usize + 1) as u32,
                     len: rep_len as u32,
                 });
@@ -587,7 +583,7 @@ impl BtOptFinder {
                     clippy::cast_possible_truncation,
                     reason = "block positions and lens are < 2^24 (128 KiB blocks)"
                 )]
-                ctx.matches.push(FoundMatch {
+                ctx.matches.push(Match {
                     off: offset_to_offbase((ctx.curr - match_index3) as u32),
                     len: mlen as u32,
                 });
@@ -632,7 +628,7 @@ impl BtOptFinder {
                     clippy::cast_possible_truncation,
                     reason = "block positions and lens are < 2^24 (128 KiB blocks)"
                 )]
-                ctx.matches.push(FoundMatch {
+                ctx.matches.push(Match {
                     off: offset_to_offbase((ctx.curr - ctx.match_index) as u32),
                     len: match_length as u32,
                 });
@@ -672,10 +668,7 @@ impl BtOptFinder {
     /// is the data index being searched; `i_limit` is the data-relative buffer
     /// end. Returns the found matches (off = offBase, len in bytes); may early
     /// return without updating `next_to_update`.
-    fn insert_bt_and_get_all_matches(
-        &mut self,
-        ctx: &mut MatchSearchCtx<'_>,
-    ) -> (Vec<FoundMatch>, usize) {
+    fn insert_bt_and_get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) {
         ctx.bt_mask = self.bt_mask();
         ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
         ctx.min_match = if ctx.mls == 3 { 3 } else { 4 };
@@ -699,16 +692,16 @@ impl BtOptFinder {
         ctx.common_smaller = 0;
         ctx.common_larger = 0;
         ctx.best_length = ctx.length_to_beat.saturating_sub(1) as usize;
-        ctx.matches = Vec::new();
+        ctx.matches.clear();
         ctx.smaller_dummy = false;
         ctx.larger_dummy = false;
 
         if self.repcode_check(ctx) {
-            return (std::mem::take(&mut ctx.matches), ctx.mnum);
+            return;
         }
 
         if self.hc3_match(ctx) {
-            return (std::mem::take(&mut ctx.matches), ctx.mnum);
+            return;
         }
 
         // hashTable[h] = curr (Update Hash Table)
@@ -732,20 +725,19 @@ impl BtOptFinder {
         self.next_to_update = (ctx.match_end_idx as usize)
             .saturating_sub(8)
             .max(WINDOW_START_INDEX);
-        (std::mem::take(&mut ctx.matches), ctx.mnum)
     }
 
     /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
     /// data-relative buffer end (`iend` in C); `data` is the window slice
     /// (frame-relative positions).
-    pub(crate) fn get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) -> Vec<FoundMatch> {
+    pub(crate) fn get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) {
         ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
         if ctx.curr < self.next_to_update {
-            return Vec::new(); // skipped area
+            ctx.matches.clear(); // skipped area
+            return;
         }
         self.update_tree(ctx.data, ctx.ip_idx, ctx.i_limit, ctx.mls);
-        let (matches, _mnum) = self.insert_bt_and_get_all_matches(ctx);
-        matches
+        self.insert_bt_and_get_all_matches(ctx);
     }
 }
 
@@ -855,6 +847,7 @@ mod tests {
         let mls = 5u32;
 
         for (i, blk) in expected.iter().enumerate() {
+            let mut matches = Vec::new();
             let mut ctx = MatchSearchCtx::new(
                 &data,
                 blk.pos,
@@ -863,8 +856,9 @@ mod tests {
                 blk.ll0,
                 blk.length_to_beat,
                 mls,
+                &mut matches,
             );
-            let matches = finder.get_all_matches(&mut ctx);
+            finder.get_all_matches(&mut ctx);
             assert_eq!(
                 matches.len(),
                 blk.matches.len(),

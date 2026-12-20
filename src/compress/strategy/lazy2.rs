@@ -132,7 +132,11 @@ fn lazy_search(
 pub(crate) fn lazy2_sequences(
     data: &[u8],
     params: &CParams,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    hash_table: &mut Vec<u32>,
+    chain_table: &mut Vec<u32>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
     let total = data.len();
     let mls = params.min_match.clamp(4, 6);
     let window_size = 1usize << params.window_log;
@@ -145,9 +149,7 @@ pub(crate) fn lazy2_sequences(
     let mut ip = 1usize;
     let mut offset = initial_repcode_fixup(window_size, ip);
 
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
-    let mut state = ColumnState::new(data, params);
+    let mut state = ColumnState::new(data, params, hash_table, chain_table);
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
@@ -197,8 +199,8 @@ pub(crate) fn lazy2_sequences(
 
         // store sequence
         anchor = emit_sequence(
-            &mut literals,
-            &mut sequences,
+            literals,
+            sequences,
             data,
             anchor,
             start,
@@ -211,12 +213,12 @@ pub(crate) fn lazy2_sequences(
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, &mut sequences)?;
+        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
         anchor = ip;
     }
 
     literals.extend_from_slice(&data[anchor..iend]);
-    Ok((literals, sequences))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,7 +250,19 @@ mod tests {
 
         let parsed = parse_fixture(FIXTURE);
 
-        let (literals, sequences) = lazy2_sequences(&data, &params).expect("lazy2 should succeed");
+        let mut hash_table = Vec::new();
+        let mut chain_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        lazy2_sequences(
+            &data,
+            &params,
+            &mut hash_table,
+            &mut chain_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("lazy2 should succeed");
 
         assert_seqs_match(&sequences, &parsed.expected_seqs);
 
@@ -268,7 +282,19 @@ mod tests {
             strategy: crate::parameters::Strategy::Lazy2,
         };
         let data = b"abcdefghij";
-        let (literals, sequences) = lazy2_sequences(data, &params).expect("lazy2 should succeed");
+        let mut hash_table = Vec::new();
+        let mut chain_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        lazy2_sequences(
+            data,
+            &params,
+            &mut hash_table,
+            &mut chain_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("lazy2 should succeed");
         assert_eq!(literals, data, "tiny block → all literals");
         assert_eq!(sequences, []);
     }

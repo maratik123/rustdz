@@ -368,30 +368,30 @@ pub(crate) struct Stretch {
 }
 
 /// Mirrors `optStatePtr->priceTable` (`ZSTD_OPT_SIZE` entries; index = position
-/// within the segment).
-#[derive(Debug, Clone)]
-pub(crate) struct PriceTable {
-    stretches: Vec<Stretch>,
+/// within the segment). Backed by a caller-supplied scratch buffer (reused
+/// across blocks) rather than an owned `Vec`.
+#[derive(Debug)]
+pub(crate) struct PriceTable<'a> {
+    stretches: &'a mut Vec<Stretch>,
 }
 
-impl Default for PriceTable {
-    fn default() -> Self {
-        Self {
-            stretches: vec![
-                Stretch {
-                    price: 0,
-                    off: 0,
-                    mlen: 0,
-                    litlen: 0,
-                    rep: REP_START,
-                };
-                OPT_SIZE
-            ],
-        }
+impl<'a> PriceTable<'a> {
+    /// Reinitializes the buffer to `OPT_SIZE` stretches (capacity retained).
+    pub(crate) fn new(stretches: &'a mut Vec<Stretch>) -> Self {
+        stretches.clear();
+        stretches.resize(
+            OPT_SIZE,
+            Stretch {
+                price: 0,
+                off: 0,
+                mlen: 0,
+                litlen: 0,
+                rep: REP_START,
+            },
+        );
+        Self { stretches }
     }
-}
 
-impl PriceTable {
     pub(crate) fn stretch(&self, pos: usize) -> &Stretch {
         &self.stretches[pos]
     }
@@ -734,7 +734,8 @@ mod tests {
         let src = [0x61u8; 12];
         let s = dynamic_state(&src, 0);
         let min_match = 5u32;
-        let mut table = PriceTable::default();
+        let mut stretches = Vec::new();
+        let mut table = PriceTable::new(&mut stretches);
         table.init_first_stretch(0, &s, 0, min_match, REP_START);
         let matches = [Match { off: 10, len: 5 }, Match { off: 12, len: 6 }];
         let last_pos = table.set_initial_match_prices(&matches, min_match, &s, 0);
@@ -761,7 +762,8 @@ mod tests {
     fn set_match_prices_hand_computed() {
         let src = [0x61u8; 12];
         let s = dynamic_state(&src, 0); // optLevel = 0
-        let mut table = PriceTable::default();
+        let mut stretches = Vec::new();
+        let mut table = PriceTable::new(&mut stretches);
         table.stretch_mut(0).price = 3000;
         table.stretch_mut(0).mlen = 0;
         table.stretch_mut(0).litlen = 0;
@@ -784,7 +786,8 @@ mod tests {
     fn literal_step_improves_price() {
         let src = [0x61u8; 12];
         let s = dynamic_state(&src, 0);
-        let mut table = PriceTable::default();
+        let mut stretches = Vec::new();
+        let mut table = PriceTable::new(&mut stretches);
         table.init_first_stretch(0, &s, 0, 5, REP_START);
         table.stretch_mut(3).price = 4000;
         table.stretch_mut(3).litlen = 0;

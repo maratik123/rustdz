@@ -28,6 +28,7 @@ use crate::compress::strategy::btopt_price::{
     Match, OptPriceState, PriceTable, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
 };
 use crate::error::Error;
+use crate::workspace::MatchFinderScratch;
 
 const BITCOST_MULTIPLIER: i32 = 1 << 8;
 
@@ -116,14 +117,17 @@ pub(crate) fn btopt_sequences(
     data: &[u8],
     params: &CParams,
     opt_level: i32,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    shared: &mut BtOptShared,
+    scratch: &mut MatchFinderScratch,
+) -> Result<(), Error> {
     btopt_sequences_frame(
         data,
         0,
         data.len(),
         params,
         opt_level,
-        &mut BtOptShared::new(params),
+        shared,
+        scratch,
         None,
     )
 }
@@ -132,6 +136,10 @@ pub(crate) fn btopt_sequences(
 /// nextToUpdate), entropy stats and rep history persist across blocks of a
 /// frame; only the per-block LDM store and price table are rebuilt. `data`
 /// is the full window slice; `block_start`/`block_end` are window-relative.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: frame-persistent variant threads scratch and shared through one call"
+)]
 pub(crate) fn btopt_sequences_frame(
     data: &[u8],
     block_start: usize,
@@ -139,15 +147,20 @@ pub(crate) fn btopt_sequences_frame(
     params: &CParams,
     opt_level: i32,
     shared: &mut BtOptShared,
+    scratch: &mut MatchFinderScratch,
     enable_ldm: Option<bool>,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    let mut opt = PriceTable::default();
-    let ldm_store = ldm_store_for(
+) -> Result<(), Error> {
+    scratch.literals_buf.clear();
+    scratch.seqs.clear();
+    scratch.matches.clear();
+    let mut opt = PriceTable::new(&mut scratch.stretches);
+    ldm_store_for(
         data,
         block_start,
         block_end,
         params,
         &mut shared.ldm_state,
+        &mut scratch.raw_seq_store,
         enable_ldm,
     )?;
     let mut run = RunOptCtx {
@@ -160,7 +173,10 @@ pub(crate) fn btopt_sequences_frame(
         state: &mut shared.state,
         finder: &mut shared.finder,
         rep: &mut shared.rep,
-        ldm_store,
+        ldm_store: &mut scratch.raw_seq_store,
+        matches: &mut scratch.matches,
+        literals: &mut scratch.literals_buf,
+        sequences: &mut scratch.seqs,
     };
     run_opt(&mut run)
 }
@@ -176,15 +192,10 @@ pub(crate) fn btopt_sequences_frame(
 pub(crate) fn btultra2_sequences(
     data: &[u8],
     params: &CParams,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
-    btultra2_sequences_frame(
-        data,
-        0,
-        data.len(),
-        params,
-        &mut BtOptShared::new(params),
-        None,
-    )
+    shared: &mut BtOptShared,
+    scratch: &mut MatchFinderScratch,
+) -> Result<(), Error> {
+    btultra2_sequences_frame(data, 0, data.len(), params, shared, scratch, None)
 }
 
 /// Frame-persistent `BtUltra2` variant. The stats-seeding pass runs only when
@@ -196,8 +207,9 @@ pub(crate) fn btultra2_sequences_frame(
     block_end: usize,
     params: &CParams,
     shared: &mut BtOptShared,
+    scratch: &mut MatchFinderScratch,
     enable_ldm: Option<bool>,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+) -> Result<(), Error> {
     const PREDEF_THRESHOLD: usize = 8;
     let curr = block_start + 2 + shared.finder.base_shift();
     let next = shared.finder.next_to_update();
@@ -205,13 +217,13 @@ pub(crate) fn btultra2_sequences_frame(
         let skip = curr.saturating_sub(next + 384).min(192);
         shared.finder.set_next_to_update_c_referential(curr - skip);
     }
-    let mut opt = PriceTable::default();
-    let ldm_store = ldm_store_for(
+    let ldm_enabled = ldm_store_for(
         data,
         block_start,
         block_end,
         params,
         &mut shared.ldm_state,
+        &mut scratch.raw_seq_store,
         enable_ldm,
     )?;
     // Mirror C ZSTD_compressBlock_btultra2: first block, no ldm, no dictionary,
@@ -219,7 +231,7 @@ pub(crate) fn btultra2_sequences_frame(
     // employ default stats. `curr == dictLimit` ⟺ block_start == 0 && base_shift == 0;
     // dictLimit == lowLimit ⟺ window_low_limit == 2 (no prefix/load yet).
     let frame_fresh = shared.state.is_fresh()
-        && ldm_store.is_none()
+        && !ldm_enabled
         && block_start == 0
         && shared.finder.base_shift() == 0
         && shared.window_low_limit == 2;
@@ -227,28 +239,38 @@ pub(crate) fn btultra2_sequences_frame(
         // mirror ZSTD_initStats_ultra: seed the entropy stats with a throwaway
         // pass, keeping the state and the finder, then apply the four window
         // mutations (base -= srcSize; dictLimit += srcSize; lowLimit =
-        // dictLimit; nextToUpdate = dictLimit). The seed pass's own sequence
-        // store is discarded (run_opt returns it, and it is dropped here).
+        // dictLimit; nextToUpdate = dictLimit). The seed pass's own outputs are
+        // discarded below (the buffers are cleared before the real pass runs).
         let mut tmp_rep = shared.rep;
-        let seed_store = ldm_store.clone();
         let src_size = block_end - block_start;
+        let mut seed_opt = PriceTable::new(&mut scratch.stretches);
+        scratch.literals_buf.clear();
+        scratch.seqs.clear();
         let mut run = RunOptCtx {
             data,
             block_start,
             block_end,
             params,
             opt_level: 2,
-            opt: &mut opt,
+            opt: &mut seed_opt,
             state: &mut shared.state,
             finder: &mut shared.finder,
             rep: &mut tmp_rep,
-            ldm_store: seed_store,
+            ldm_store: &mut scratch.raw_seq_store,
+            matches: &mut scratch.matches,
+            literals: &mut scratch.literals_buf,
+            sequences: &mut scratch.seqs,
         };
-        let _ = run_opt(&mut run)?;
+        run_opt(&mut run)?;
         shared.finder.apply_init_stats_mutations(src_size);
         // window.lowLimit = window.dictLimit (C referential).
         shared.window_low_limit = shared.finder.base_shift() + 2;
+        scratch.matches.clear();
     }
+    scratch.literals_buf.clear();
+    scratch.seqs.clear();
+    scratch.matches.clear();
+    let mut opt = PriceTable::new(&mut scratch.stretches);
     let mut run = RunOptCtx {
         data,
         block_start,
@@ -259,65 +281,58 @@ pub(crate) fn btultra2_sequences_frame(
         state: &mut shared.state,
         finder: &mut shared.finder,
         rep: &mut shared.rep,
-        ldm_store,
+        ldm_store: &mut scratch.raw_seq_store,
+        matches: &mut scratch.matches,
+        literals: &mut scratch.literals_buf,
+        sequences: &mut scratch.seqs,
     };
     run_opt(&mut run)
 }
 
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
-/// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise None.
-/// The `LdState` hash table persists across blocks (window-relative entries);
-/// only the store is rebuilt per block.
+/// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise the
+/// store is left empty (LDM no-ops). The `LdState` hash table persists across
+/// blocks (window-relative entries); the store is cleared and re-filled in-place
+/// per block.
 fn ldm_store_for(
     data: &[u8],
     block_start: usize,
     block_end: usize,
     params: &CParams,
     ldm_state: &mut LdState,
+    store: &mut RawSeqStore,
     enable_ldm: Option<bool>,
-) -> Result<Option<RawSeqStore>, Error> {
+) -> Result<bool, Error> {
     let enabled =
         enable_ldm.unwrap_or_else(|| resolve_enable_ldm(params.strategy, params.window_log));
+    store.clear_keep_capacity();
     if !enabled {
-        return Ok(None);
+        return Ok(false);
     }
     let ldm_params = LdmParams::new(params);
     let src_size = block_end - block_start;
     // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
-    let capacity = src_size / ldm_params.min_match_length as usize;
-    let mut store = RawSeqStore::new(capacity);
-    generate_sequences(
-        ldm_state,
-        &mut store,
-        &ldm_params,
-        data,
-        block_start,
-        block_end,
-    )?;
-    Ok(Some(store))
-}
-
-/// Context for the `fix current position with one literal` block.
-struct LiteralFixCtx<'a> {
-    opt: &'a mut PriceTable,
-    data: &'a [u8],
-    state: &'a OptPriceState,
-    opt_level: i32,
-    cur: usize,
-    inr: usize,
-    iend: usize,
+    store.capacity = src_size / ldm_params.min_match_length as usize;
+    generate_sequences(ldm_state, store, &ldm_params, data, block_start, block_end)?;
+    Ok(true)
 }
 
 /// Mirrors the `fix current position with one literal` improvement block.
 /// Returns the possibly-extended `last_pos`.
-fn fix_with_one_literal(ctx: &mut LiteralFixCtx<'_>, last_pos: u32) -> u32 {
-    let opt = &mut *ctx.opt;
-    let state = ctx.state;
-    let opt_level = ctx.opt_level;
-    let cur = ctx.cur;
-    let inr = ctx.inr;
-    let iend = ctx.iend;
-    let data = ctx.data;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the C fix-one-literal step"
+)]
+fn fix_with_one_literal(
+    opt: &mut PriceTable<'_>,
+    data: &[u8],
+    state: &OptPriceState,
+    opt_level: i32,
+    cur: usize,
+    inr: usize,
+    iend: usize,
+    last_pos: u32,
+) -> u32 {
     let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
     if opt_level < 1 {
         return last_pos;
@@ -383,69 +398,39 @@ struct ForwardOutcome {
     cur: usize,
 }
 
-/// Context for the forward-pass loop of the noDict opt block.
-struct ForwardCtx<'a> {
-    opt: &'a mut PriceTable,
-    state: &'a OptPriceState,
-    data: &'a [u8],
-    finder: &'a mut BtOptFinder,
-    opt_ldm: &'a mut OptLdm,
-    block_start: usize,
-    ip: usize,
-    iend: usize,
-    ilimit: usize,
-    sufficient_len: u32,
-    min_match: u32,
-    mls: u32,
-    opt_level: i32,
-    last_pos: u32,
-}
-
-struct ForwardMatchSearchCtx<'a> {
-    opt: &'a mut PriceTable,
-    finder: &'a mut BtOptFinder,
-    opt_ldm: &'a mut OptLdm,
-    data: &'a [u8],
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.3: threads finder/opt/ldm/matches out to the match search"
+)]
+fn search_matches(
+    opt: &mut PriceTable,
+    finder: &mut BtOptFinder,
+    opt_ldm: &mut OptLdm,
+    matches: &mut Vec<Match>,
+    data: &[u8],
     inr: usize,
     iend: usize,
     block_start: usize,
     min_match: u32,
     mls: u32,
-}
-
-fn search_matches(ctx: &mut ForwardMatchSearchCtx<'_>, cur: usize) -> Vec<Match> {
-    let opt = &mut *ctx.opt;
-    let finder = &mut *ctx.finder;
-    let opt_ldm = &mut *ctx.opt_ldm;
+    cur: usize,
+) {
     let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
-    let matches_cur = finder.get_all_matches(&mut MatchSearchCtx::new(
-        ctx.data,
-        ctx.inr,
-        ctx.iend,
-        opt.stretch(cur).rep,
-        ll0_cur,
-        ctx.min_match,
-        ctx.mls,
+    let cur_rep = opt.stretch(cur).rep;
+    finder.get_all_matches(&mut MatchSearchCtx::new(
+        data, inr, iend, cur_rep, ll0_cur, min_match, mls, matches,
     ));
-    let mut matches_cur: Vec<Match> = matches_cur
-        .into_iter()
-        .map(|m| Match {
-            off: m.off,
-            len: m.len,
-        })
-        .collect();
     #[expect(
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
     )]
     opt_ldm_process_match_candidate(
         opt_ldm,
-        &mut matches_cur,
-        (ctx.inr - ctx.block_start) as u32,
-        (ctx.iend - ctx.inr) as u32,
-        ctx.min_match,
+        matches,
+        (inr - block_start) as u32,
+        (iend - inr) as u32,
+        min_match,
     );
-    matches_cur
 }
 
 const fn maybe_goto_last(
@@ -479,21 +464,25 @@ const fn maybe_goto_last(
 
 /// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
 /// updating prices and rep history for each current position.
-fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
-    let opt = &mut *ctx.opt;
-    let state = ctx.state;
-    let data = ctx.data;
-    let finder = &mut *ctx.finder;
-    let opt_ldm = &mut *ctx.opt_ldm;
-    let block_start = ctx.block_start;
-    let ip = ctx.ip;
-    let iend = ctx.iend;
-    let ilimit = ctx.ilimit;
-    let sufficient_len = ctx.sufficient_len;
-    let min_match = ctx.min_match;
-    let mls = ctx.mls;
-    let opt_level = ctx.opt_level;
-    let mut last_pos = ctx.last_pos;
+#[expect(clippy::too_many_arguments, reason = "8.3.3: forward-pass step")]
+fn forward_pass(
+    opt: &mut PriceTable<'_>,
+    state: &OptPriceState,
+    data: &[u8],
+    finder: &mut BtOptFinder,
+    opt_ldm: &mut OptLdm<'_>,
+    matches: &mut Vec<Match>,
+    block_start: usize,
+    ip: usize,
+    iend: usize,
+    ilimit: usize,
+    sufficient_len: u32,
+    min_match: u32,
+    mls: u32,
+    opt_level: i32,
+    last_pos: u32,
+) -> ForwardOutcome {
+    let mut last_pos = last_pos;
     let mut cur = 1usize;
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
@@ -501,18 +490,7 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
     while cur <= last_pos as usize {
         let inr = ip + cur;
 
-        last_pos = fix_with_one_literal(
-            &mut LiteralFixCtx {
-                opt,
-                data,
-                state,
-                opt_level,
-                cur,
-                inr,
-                iend,
-            },
-            last_pos,
-        );
+        last_pos = fix_with_one_literal(opt, data, state, opt_level, cur, inr, iend, last_pos);
         update_rep_for_confirmed_stretch(opt, cur);
 
         // last match must start at a minimum distance of 8 from the end
@@ -531,27 +509,26 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
             continue;
         }
 
-        let matches_cur = search_matches(
-            &mut ForwardMatchSearchCtx {
-                opt,
-                finder,
-                opt_ldm,
-                data,
-                inr,
-                iend,
-                block_start,
-                min_match,
-                mls,
-            },
+        search_matches(
+            opt,
+            finder,
+            opt_ldm,
+            matches,
+            data,
+            inr,
+            iend,
+            block_start,
+            min_match,
+            mls,
             cur,
         );
-        if matches_cur.is_empty() {
+        if matches.is_empty() {
             cur += 1;
             continue;
         }
 
         if let Some((stretch, goto_pos)) =
-            maybe_goto_last(&matches_cur, cur, ip, iend, sufficient_len)
+            maybe_goto_last(matches.as_slice(), cur, ip, iend, sufficient_len)
         {
             goto_last_stretch = Some(stretch);
             goto_last_pos = goto_pos;
@@ -559,7 +536,14 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
             break;
         }
 
-        last_pos = opt.set_match_prices(cur, &matches_cur, min_match, state, opt_level, last_pos);
+        last_pos = opt.set_match_prices(
+            cur,
+            matches.as_slice(),
+            min_match,
+            state,
+            opt_level,
+            last_pos,
+        );
         cur += 1;
     }
 
@@ -573,16 +557,17 @@ fn forward_pass(ctx: &mut ForwardCtx<'_>) -> ForwardOutcome {
 }
 
 /// `opt` table context for the forward-pass loop of the noDict opt block.
-struct OptCtx<'a> {
+struct OptCtx<'a, 'b> {
     data: &'a [u8],
     block_start: usize,
-    opt: &'a mut PriceTable,
+    opt: &'a mut PriceTable<'b>,
     state: &'a mut OptPriceState,
     finder: &'a mut BtOptFinder,
     rep: &'a mut RepStartType,
-    opt_ldm: OptLdm,
-    sequences: Vec<CompressSeq>,
-    literals: Vec<u8>,
+    opt_ldm: OptLdm<'a>,
+    matches: &'a mut Vec<Match>,
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
     anchor: usize,
     ip: usize,
     iend: usize,
@@ -593,45 +578,41 @@ struct OptCtx<'a> {
     opt_level: i32,
 }
 
-impl OptCtx<'_> {
+impl OptCtx<'_, '_> {
     /// Finds the first match for the current position and initializes opt[0].
     /// Returns `Some((litlen, matches))` or `None` when ip advanced past the
     /// unmatchable region (no match found) — the caller must `continue`.
-    fn find_first_match(&mut self) -> Option<(u32, Vec<Match>)> {
+    fn find_first_match(&mut self) -> Option<u32> {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
         )]
         let litlen = (self.ip - self.anchor) as u32;
         let ll0 = u32::from(litlen == 0);
-        let matches_found = self.finder.get_all_matches(&mut MatchSearchCtx::new(
+        let rep_cur = *self.rep;
+        self.matches.clear();
+        self.finder.get_all_matches(&mut MatchSearchCtx::new(
             self.data,
             self.ip,
             self.iend,
-            *self.rep,
+            rep_cur,
             ll0,
             self.min_match,
             self.mls,
+            self.matches,
         ));
-        let mut matches: Vec<Match> = matches_found
-            .into_iter()
-            .map(|m| Match {
-                off: m.off,
-                len: m.len,
-            })
-            .collect();
         #[expect(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
         )]
         opt_ldm_process_match_candidate(
             &mut self.opt_ldm,
-            &mut matches,
+            self.matches,
             (self.ip - self.block_start) as u32,
             (self.iend - self.ip) as u32,
             self.min_match,
         );
-        if matches.is_empty() {
+        if self.matches.is_empty() {
             self.ip += 1;
             return None;
         }
@@ -641,8 +622,8 @@ impl OptCtx<'_> {
             .state
             .lit_length_price(litlen, self.opt_level)
             .cast_signed();
-        self.opt.stretch_mut(0).rep = *self.rep;
-        Some((litlen, matches))
+        self.opt.stretch_mut(0).rep = rep_cur;
+        Some(litlen)
     }
 
     fn emit_current_sequences(
@@ -655,8 +636,8 @@ impl OptCtx<'_> {
             &mut EmitSeqCtx {
                 opt: &mut *self.opt,
                 state: &mut *self.state,
-                sequences: &mut self.sequences,
-                literals: &mut self.literals,
+                sequences: &mut *self.sequences,
+                literals: &mut *self.literals,
                 data: self.data,
                 anchor: &mut self.anchor,
                 ip: &mut self.ip,
@@ -670,9 +651,12 @@ impl OptCtx<'_> {
 
     /// Large-match fast path: immediate encoding without a forward pass.
     /// Returns `true` when the stretch was already emitted.
-    fn handle_large_match(&mut self, matches: &[Match]) -> Result<bool, Error> {
-        let max_ml = matches[matches.len() - 1].len;
-        let max_off_base = matches[matches.len() - 1].off;
+    fn handle_large_match(&mut self) -> Result<bool, Error> {
+        let Some(last) = self.matches.last() else {
+            return Ok(false);
+        };
+        let max_ml = last.len;
+        let max_off_base = last.off;
         if max_ml <= self.sufficient_len {
             return Ok(false);
         }
@@ -695,7 +679,7 @@ impl OptCtx<'_> {
     }
 
     /// Normal path: initialize opt[0], run the forward pass, then emit.
-    fn normal_path(&mut self, litlen: u32, matches: &[Match]) -> Result<(), Error> {
+    fn normal_path(&mut self, litlen: u32) -> Result<(), Error> {
         self.opt.init_first_stretch(
             litlen,
             self.state,
@@ -703,26 +687,30 @@ impl OptCtx<'_> {
             self.min_match,
             *self.rep,
         );
-        let last_pos =
-            self.opt
-                .set_initial_match_prices(matches, self.min_match, self.state, self.opt_level);
+        let last_pos = self.opt.set_initial_match_prices(
+            self.matches.as_slice(),
+            self.min_match,
+            self.state,
+            self.opt_level,
+        );
 
-        let outcome = forward_pass(&mut ForwardCtx {
-            opt: &mut *self.opt,
-            state: &*self.state,
-            data: self.data,
-            finder: &mut *self.finder,
-            opt_ldm: &mut self.opt_ldm,
-            block_start: self.block_start,
-            ip: self.ip,
-            iend: self.iend,
-            ilimit: self.ilimit,
-            sufficient_len: self.sufficient_len,
-            min_match: self.min_match,
-            mls: self.mls,
-            opt_level: self.opt_level,
+        let outcome = forward_pass(
+            &mut *self.opt,
+            &*self.state,
+            self.data,
+            &mut *self.finder,
+            &mut self.opt_ldm,
+            &mut *self.matches,
+            self.block_start,
+            self.ip,
+            self.iend,
+            self.ilimit,
+            self.sufficient_len,
+            self.min_match,
+            self.mls,
+            self.opt_level,
             last_pos,
-        });
+        );
 
         if outcome.goto_shortest_path {
             let last_stretch = outcome.goto_last_stretch.unwrap_or(Stretch {
@@ -774,13 +762,13 @@ impl OptCtx<'_> {
     /// The `while ip < ilimit` loop.
     fn run(&mut self) -> Result<(), Error> {
         while self.ip < self.ilimit {
-            let Some((litlen, matches)) = self.find_first_match() else {
+            let Some(litlen) = self.find_first_match() else {
                 continue;
             };
-            if self.handle_large_match(&matches)? {
+            if self.handle_large_match()? {
                 continue;
             }
-            self.normal_path(litlen, &matches)?;
+            self.normal_path(litlen)?;
         }
         self.literals
             .extend_from_slice(&self.data[self.anchor..self.iend]);
@@ -789,21 +777,24 @@ impl OptCtx<'_> {
 }
 
 /// Bundled inputs for C `ZSTD_compressBlock_opt_generic`.
-struct RunOptCtx<'a> {
+struct RunOptCtx<'a, 'b> {
     data: &'a [u8],
     block_start: usize,
     block_end: usize,
     params: &'a CParams,
     opt_level: i32,
-    opt: &'a mut PriceTable,
+    opt: &'a mut PriceTable<'b>,
     state: &'a mut OptPriceState,
     finder: &'a mut BtOptFinder,
     rep: &'a mut RepStartType,
-    ldm_store: Option<RawSeqStore>,
+    ldm_store: &'a mut RawSeqStore,
+    matches: &'a mut Vec<Match>,
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
 }
 
 /// Mirrors C `ZSTD_compressBlock_opt_generic`.
-fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     let data = ctx.data;
     let block_start = ctx.block_start;
     let block_end = ctx.block_end;
@@ -813,7 +804,7 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
     let state = &mut *ctx.state;
     let finder = &mut *ctx.finder;
     let rep = &mut *ctx.rep;
-    let ldm_store = ctx.ldm_store.take();
+    let ldm_store = &mut *ctx.ldm_store;
     let iend = block_end;
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(3, 6);
@@ -827,10 +818,7 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
     state.rescale_freqs(&data[block_start..block_end], opt_level);
     state.set_base_prices(opt_level);
 
-    let mut opt_ldm = OptLdm::default();
-    if let Some(store) = ldm_store {
-        opt_ldm.seq_store = store;
-    }
+    let mut opt_ldm = OptLdm::new(ldm_store);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -843,7 +831,7 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
         block_start
     };
 
-    let mut ctx = OptCtx {
+    let mut ctx2 = OptCtx {
         data,
         block_start,
         opt,
@@ -851,8 +839,9 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
         finder,
         rep,
         opt_ldm,
-        sequences: Vec::new(),
-        literals: Vec::new(),
+        matches: ctx.matches,
+        literals: ctx.literals,
+        sequences: ctx.sequences,
         anchor: block_start,
         ip,
         iend,
@@ -862,14 +851,14 @@ fn run_opt(ctx: &mut RunOptCtx<'_>) -> Result<(Vec<u8>, Vec<CompressSeq>), Error
         mls,
         opt_level,
     };
-    ctx.run()?;
-    Ok((ctx.literals, ctx.sequences))
+    ctx2.run()?;
+    Ok(())
 }
 
 /// Context for the `_shortestPath` save phase: the stores, the anchor/ip
 /// cursors and the entropy stats that the save loop updates.
-struct EmitSeqCtx<'a> {
-    opt: &'a mut PriceTable,
+struct EmitSeqCtx<'a, 'b> {
+    opt: &'a mut PriceTable<'b>,
     state: &'a mut OptPriceState,
     sequences: &'a mut Vec<CompressSeq>,
     literals: &'a mut Vec<u8>,
@@ -882,7 +871,7 @@ struct EmitSeqCtx<'a> {
 /// `_shortestPath` save phase: rewrites the price table into sequences
 /// (storeStart..=storeEnd), emitting stored sequences and the final literals run.
 fn emit_sequences(
-    ctx: &mut EmitSeqCtx<'_>,
+    ctx: &mut EmitSeqCtx<'_, '_>,
     last_stretch: Stretch,
     cur: usize,
     _last_pos: u32,

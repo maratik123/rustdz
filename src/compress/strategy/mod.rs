@@ -1,7 +1,6 @@
 pub(crate) mod btlazy2;
 mod btopt_finder;
 pub(crate) mod btopt_price;
-pub(crate) use btopt_finder::FoundMatch;
 pub(crate) mod btopt_sequences;
 pub(crate) mod double_fast;
 pub(crate) mod fast;

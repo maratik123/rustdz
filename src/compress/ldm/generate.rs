@@ -19,23 +19,23 @@ pub(crate) struct RawSeq {
     pub(crate) lit_length: u32,
     pub(crate) match_length: u32,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct RawSeqStore {
     pub(crate) seq: Vec<RawSeq>,
     pub(crate) pos: usize,
     pub(crate) pos_in_sequence: usize,
     pub(crate) capacity: usize,
 }
-pub(crate) struct OptLdm {
-    pub(crate) seq_store: RawSeqStore,
+pub(crate) struct OptLdm<'a> {
+    pub(crate) seq_store: &'a mut RawSeqStore,
     pub(crate) start_pos_in_block: u32,
     pub(crate) end_pos_in_block: u32,
     pub(crate) offset: u32,
 }
-impl Default for OptLdm {
-    fn default() -> Self {
+impl<'a> OptLdm<'a> {
+    pub(crate) const fn new(seq_store: &'a mut RawSeqStore) -> Self {
         Self {
-            seq_store: RawSeqStore::default(),
+            seq_store,
             start_pos_in_block: u32::MAX,
             end_pos_in_block: u32::MAX,
             offset: 0,
@@ -98,7 +98,7 @@ pub(crate) fn opt_get_next_match_and_update_seq_store(
     if literals_bytes_remaining >= block_bytes_remaining {
         opt_ldm.start_pos_in_block = u32::MAX;
         opt_ldm.end_pos_in_block = u32::MAX;
-        opt_ldm_skip_raw_seq_store_bytes(&mut opt_ldm.seq_store, block_bytes_remaining as usize);
+        opt_ldm_skip_raw_seq_store_bytes(&mut *opt_ldm.seq_store, block_bytes_remaining as usize);
         return;
     }
 
@@ -109,12 +109,12 @@ pub(crate) fn opt_get_next_match_and_update_seq_store(
     if opt_ldm.end_pos_in_block > curr_block_end_pos {
         opt_ldm.end_pos_in_block = curr_block_end_pos;
         opt_ldm_skip_raw_seq_store_bytes(
-            &mut opt_ldm.seq_store,
+            &mut *opt_ldm.seq_store,
             (curr_block_end_pos - curr_pos_in_block) as usize,
         );
     } else {
         opt_ldm_skip_raw_seq_store_bytes(
-            &mut opt_ldm.seq_store,
+            &mut *opt_ldm.seq_store,
             (literals_bytes_remaining + match_bytes_remaining) as usize,
         );
     }
@@ -166,7 +166,7 @@ pub(crate) fn opt_ldm_process_match_candidate(
     if curr_pos_in_block >= opt_ldm.end_pos_in_block {
         if curr_pos_in_block > opt_ldm.end_pos_in_block {
             let pos_overshoot = curr_pos_in_block - opt_ldm.end_pos_in_block;
-            opt_ldm_skip_raw_seq_store_bytes(&mut opt_ldm.seq_store, pos_overshoot as usize);
+            opt_ldm_skip_raw_seq_store_bytes(&mut *opt_ldm.seq_store, pos_overshoot as usize);
         }
         opt_get_next_match_and_update_seq_store(opt_ldm, curr_pos_in_block, remaining_bytes);
     }
@@ -210,7 +210,11 @@ pub(crate) fn generate_sequences(
                 reason = "seq store positions and lengths are window-relative and fit in u32"
             )]
             let correction = window_correct_overflow(state, chunk_start_raw, max_dist as u32);
-            ldm_reduce_table(&mut state.hash_table, 1usize << params.hash_log, correction);
+            ldm_reduce_table(
+                state.hash_table.as_mut_slice(),
+                1usize << params.hash_log,
+                correction,
+            );
             state.loaded_dict_end = 0;
         }
         // 2. Enforce the maximum allowed distance.
@@ -566,6 +570,7 @@ fn generate_sequences_internal(
     Ok(iend - anchor)
 }
 impl RawSeqStore {
+    #[cfg(test)]
     pub(crate) const fn new(capacity: usize) -> Self {
         Self {
             seq: Vec::new(),
@@ -573,5 +578,12 @@ impl RawSeqStore {
             pos_in_sequence: 0,
             capacity,
         }
+    }
+
+    /// Clears the store's contents while retaining capacity.
+    pub(crate) fn clear_keep_capacity(&mut self) {
+        self.seq.clear();
+        self.pos = 0;
+        self.pos_in_sequence = 0;
     }
 }

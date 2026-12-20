@@ -135,8 +135,8 @@ pub(crate) struct ColumnState<'a> {
     pub data: &'a [u8],
     pub hash_log: u32,
     pub chain_log: u32,
-    pub hash_table: Vec<usize>,
-    pub chain_table: Vec<usize>,
+    pub hash_table: &'a mut Vec<u32>,
+    pub chain_table: &'a mut Vec<u32>,
     pub next_to_update: usize,
     pub lazy_skipping: bool,
     pub window_log: u32,
@@ -146,15 +146,24 @@ pub(crate) struct ColumnState<'a> {
 impl<'a> ColumnState<'a> {
     /// Builds a fresh column state: search tables sized off the params and
     /// zeroed counters, mirroring the C reference's state reset per block.
-    pub(crate) fn new(data: &'a [u8], params: &CParams) -> Self {
+    pub(crate) fn new(
+        data: &'a [u8],
+        params: &CParams,
+        hash_table: &'a mut Vec<u32>,
+        chain_table: &'a mut Vec<u32>,
+    ) -> Self {
+        hash_table.clear();
+        hash_table.resize(1usize << params.hash_log, 0);
+        chain_table.clear();
+        chain_table.resize(1usize << params.chain_log, 0);
         Self {
             data,
             hash_log: params.hash_log,
             chain_log: params.chain_log,
             window_log: params.window_log,
             search_log: params.search_log,
-            hash_table: vec![0usize; 1usize << params.hash_log],
-            chain_table: vec![0usize; 1usize << params.chain_log],
+            hash_table,
+            chain_table,
             next_to_update: 0,
             lazy_skipping: false,
         }
@@ -179,7 +188,7 @@ impl<'a> ColumnState<'a> {
         while idx < target {
             let h = hash_ptr(&self.data[idx..], self.hash_log, mls);
             self.chain_table[idx & mask] = self.hash_table[h as usize];
-            self.hash_table[h as usize] = idx;
+            self.hash_table[h as usize] = u32::try_from(idx).unwrap_or(u32::MAX);
             idx += 1;
             if self.lazy_skipping {
                 break;
@@ -187,7 +196,7 @@ impl<'a> ColumnState<'a> {
         }
         self.next_to_update = target;
         let h = hash_ptr(&self.data[ip..], self.hash_log, mls);
-        self.hash_table[h as usize]
+        self.hash_table[h as usize] as usize
     }
 
     /// Mirrors C `ZSTD_HcFindBestMatch` (column path). Returns the match length
@@ -235,7 +244,7 @@ impl<'a> ColumnState<'a> {
             if match_index <= min_chain {
                 break;
             }
-            match_index = self.chain_table[match_index & self.chain_mask()];
+            match_index = self.chain_table[match_index & self.chain_mask()] as usize;
             nb_attempts -= 1;
         }
         (ml, offbase_found)
@@ -248,7 +257,11 @@ impl<'a> ColumnState<'a> {
 pub(crate) fn greedy_sequences(
     data: &[u8],
     params: &CParams,
-) -> Result<(Vec<u8>, Vec<CompressSeq>), Error> {
+    hash_table: &mut Vec<u32>,
+    chain_table: &mut Vec<u32>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
     let total = data.len();
     let mls = params.min_match.clamp(4, 6);
     let window_size = 1usize << params.window_log;
@@ -261,9 +274,7 @@ pub(crate) fn greedy_sequences(
     let mut ip = 1usize; // ip += (dictAndPrefixLength == 0)
     let mut offset = initial_repcode_fixup(window_size, ip);
 
-    let mut literals = Vec::new();
-    let mut sequences = Vec::new();
-    let mut state = ColumnState::new(data, params);
+    let mut state = ColumnState::new(data, params, hash_table, chain_table);
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
@@ -273,21 +284,13 @@ pub(crate) fn greedy_sequences(
         let mut match_length = repcode_first_match(data, ip, offset[0], iend);
         if match_length > 0 {
             // depth == 0: store immediately
-            anchor = emit_sequence(
-                &mut literals,
-                &mut sequences,
-                data,
-                anchor,
-                start,
-                1,
-                match_length,
-            )?;
+            anchor = emit_sequence(literals, sequences, data, anchor, start, 1, match_length)?;
             ip = anchor;
             if state.lazy_skipping {
                 state.lazy_skipping = false;
             }
             // immediate repcode drain (noDict)
-            ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, &mut sequences)?;
+            ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
             anchor = ip;
             continue;
         }
@@ -308,8 +311,8 @@ pub(crate) fn greedy_sequences(
         }
 
         anchor = catch_up_and_store(&mut StoreCtx {
-            literals: &mut literals,
-            sequences: &mut sequences,
+            literals,
+            sequences,
             data,
             anchor,
             start: &mut start,
@@ -323,13 +326,13 @@ pub(crate) fn greedy_sequences(
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, &mut sequences)?;
+        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
         anchor = ip;
     }
 
     // Return the last literals size (pending run) — not stored in seqs.
     literals.extend_from_slice(&data[anchor..iend]);
-    Ok((literals, sequences))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -362,8 +365,19 @@ mod tests {
 
         let parsed = parse_fixture(FIXTURE);
 
-        let (literals, sequences) =
-            greedy_sequences(&data, &params).expect("greedy should succeed");
+        let mut hash_table = Vec::new();
+        let mut chain_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        greedy_sequences(
+            &data,
+            &params,
+            &mut hash_table,
+            &mut chain_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("greedy should succeed");
 
         assert_seqs_match(&sequences, &parsed.expected_seqs);
 
@@ -385,7 +399,19 @@ mod tests {
             strategy: crate::parameters::Strategy::Greedy,
         };
         let data = b"abcdefghij";
-        let (literals, sequences) = greedy_sequences(data, &params).expect("greedy should succeed");
+        let mut hash_table = Vec::new();
+        let mut chain_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        greedy_sequences(
+            data,
+            &params,
+            &mut hash_table,
+            &mut chain_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("greedy should succeed");
         assert_eq!(literals, data, "tiny block → all literals");
         assert_eq!(sequences, []);
     }

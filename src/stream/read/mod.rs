@@ -4,13 +4,14 @@ use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read};
 
 use crate::cancel::NeverCancelled;
-use crate::compress::encode_frame_with_settings;
-use crate::decompress::frame::decompress_all_with_dict;
+use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::decompress::frame::decompress_all_with_dict_into_workspace;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::{DParameter, validate_level};
 use crate::stream::{check_pledged_size, make_frame_settings};
+use crate::workspace::{CompressWorkspace, DecompressWorkspace};
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
@@ -24,7 +25,9 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
     Decoder {
         reader,
         single_frame: false,
-        output: None,
+        output: Vec::new(),
+        workspace: DecompressWorkspace::new(),
+        decoded: false,
         pos: 0,
         frame_complete: false,
         dictionary,
@@ -44,7 +47,9 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
 pub struct Decoder<'a, R> {
     reader: R,
     single_frame: bool,
-    output: Option<Vec<u8>>,
+    output: Vec<u8>,
+    workspace: DecompressWorkspace,
+    decoded: bool,
     pos: usize,
     frame_complete: bool,
     dictionary: Option<DictState<'a>>,
@@ -209,7 +214,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     ///
     /// Returns an error if the remaining input cannot be consumed.
     pub const fn finish_frame(&mut self) -> Result<(), Error> {
-        if self.output.is_none() {
+        if !self.decoded {
             // No frame has been started yet (no reads have happened): nothing
             // to consume, matching the reference's no-op case.
             return Ok(());
@@ -234,24 +239,29 @@ impl<R: BufRead> Read for Decoder<'_, R> {
     // Eager read-all: buffers and decompresses the whole input on first call;
     // streaming lands in Phase 5.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.output.is_none() {
+        if !self.decoded {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
-            let out = decompress_all_with_dict(
+            let workspace = &mut self.workspace;
+            let output = &mut self.output;
+            let result = decompress_all_with_dict_into_workspace(
                 &input,
                 self.single_frame,
                 self.dictionary.as_ref(),
                 self.window_log_max,
                 self.magicbytes,
                 NeverCancelled,
-            )
-            .map_err(io::Error::from)?;
-            self.output = Some(out);
+                workspace,
+                output,
+            );
+            if let Err(e) = result {
+                self.output.clear();
+                return Err(io::Error::from(e));
+            }
+            self.decoded = true;
             self.pos = 0;
         }
-        let Some(out) = self.output.as_ref() else {
-            return Ok(0);
-        };
+        let out = &self.output;
         if self.pos >= out.len() {
             self.frame_complete = true;
             return Ok(0);
@@ -297,6 +307,8 @@ fn encoder_base<R: BufRead>(
         target_cblock_size: None,
         strategy: None,
         pledged_src_size: None,
+        workspace: CompressWorkspace::new(),
+        blocks: Vec::new(),
         pending: Vec::new(),
         pending_offset: 0,
         encoded: false,
@@ -318,6 +330,8 @@ pub struct Encoder<'a, R> {
     target_cblock_size: Option<u32>,
     strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
+    workspace: CompressWorkspace,
+    blocks: Vec<u8>,
     pending: Vec<u8>,
     pending_offset: usize,
     encoded: bool,
@@ -472,22 +486,40 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
             check_pledged_size(self.pledged_src_size, input.len())?;
-            self.pending = encode_frame_with_settings(
-                &input,
-                self.toggles.checksum,
-                self.level,
-                self.window_log,
-                &make_frame_settings(
-                    self.toggles,
-                    self.pledged_src_size,
-                    input.len(),
-                    self.dictionary.clone(),
-                    self.enable_ldm,
-                    self.target_cblock_size,
-                    self.strategy,
-                ),
-                NeverCancelled,
-            )?;
+            let settings = make_frame_settings(
+                self.toggles,
+                self.pledged_src_size,
+                input.len(),
+                self.dictionary.as_ref().map(|state| match state {
+                    DictState::Raw(Cow::Owned(b)) => DictState::Raw(Cow::Borrowed(b)),
+                    DictState::Raw(Cow::Borrowed(b)) => DictState::Raw(Cow::Borrowed(b)),
+                    DictState::Prepared(pp) => DictState::Prepared(pp),
+                    DictState::DecoderPrepared(pp) => DictState::DecoderPrepared(pp),
+                }),
+                self.enable_ldm,
+                self.target_cblock_size,
+                self.strategy,
+            );
+            let result = encode_frame_into_out(
+                FrameCoreInput {
+                    data: &input,
+                    with_checksum: self.toggles.checksum,
+                    level: self.level,
+                    window_log: self.window_log,
+                    settings: &settings,
+                    cancel: NeverCancelled,
+                    sub_chunk_size: None,
+                    job_last: true,
+                    job_first: true,
+                },
+                &mut self.workspace,
+                &mut self.blocks,
+                &mut self.pending,
+            );
+            if let Err(e) = result {
+                self.pending.clear();
+                return Err(e);
+            }
             self.pending_offset = 0;
             self.encoded = true;
         }

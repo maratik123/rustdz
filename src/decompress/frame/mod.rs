@@ -399,14 +399,45 @@ pub(crate) fn decompress_all_with_dict(
     magicbytes: Option<bool>,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let mut workspace = DecompressWorkspace::new();
+    decompress_all_with_dict_into_workspace(
+        data,
+        single_frame,
+        dict,
+        window_log_max,
+        magicbytes,
+        cancel,
+        &mut workspace,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+/// Same as [`decompress_all_with_dict`], but the caller owns the workspace and
+/// output buffer (reused across frames/calls) and they are cleared here.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "8.3.7: decoder pipeline threading"
+)]
+pub(crate) fn decompress_all_with_dict_into_workspace(
+    data: &[u8],
+    single_frame: bool,
+    dict: Option<&DictState<'_>>,
+    window_log_max: Option<u32>,
+    magicbytes: Option<bool>,
+    cancel: impl CancelCheck + Copy,
+    workspace: &mut DecompressWorkspace,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
     if data.is_empty() {
         return Err(Error::InvalidHeader);
     }
-    let mut out = Vec::new();
-    let mut workspace = DecompressWorkspace::new();
+    workspace.clear();
+    out.clear();
     let mut rest = data;
     while !rest.is_empty() {
         if let Some(r) = skip_skippable(rest)? {
@@ -417,13 +448,13 @@ pub(crate) fn decompress_all_with_dict(
         let frame_len = match dict {
             None => decompress_frame_with_dict(
                 rest,
-                &mut out,
+                out,
                 None,
                 None,
                 window_log_max,
                 magicbytes,
                 cancel,
-                &mut workspace,
+                workspace,
             )?,
             Some(d) => {
                 let expected_dict_id = match d {
@@ -433,13 +464,13 @@ pub(crate) fn decompress_all_with_dict(
                 };
                 decompress_frame_with_dict(
                     rest,
-                    &mut out,
+                    out,
                     expected_dict_id,
                     Some(d),
                     window_log_max,
                     magicbytes,
                     cancel,
-                    &mut workspace,
+                    workspace,
                 )?
             }
         };
@@ -451,7 +482,7 @@ pub(crate) fn decompress_all_with_dict(
             break;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Exact total decompressed size if every frame in `data` records its content

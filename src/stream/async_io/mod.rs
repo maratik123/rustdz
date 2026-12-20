@@ -44,15 +44,18 @@ use crate::parallel::queue::RingBuffer;
 
 use crate::cancel::{CancelFlag, NeverCancelled};
 #[cfg(not(feature = "parallel"))]
-use crate::compress::encode_frame_with_settings;
+use crate::compress::{FrameCoreInput, encode_frame_into_out};
 #[cfg(feature = "parallel")]
 use crate::compress::{FrameCoreInput, encode_frame_into_out};
-use crate::decompress::frame::decompress_all_with_dict;
+use crate::decompress::frame::decompress_all_with_dict_into_workspace;
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::Strategy;
 use crate::stream::make_frame_settings;
+#[cfg(not(feature = "parallel"))]
+use crate::workspace::CompressWorkspace;
+use crate::workspace::DecompressWorkspace;
 
 /// Suggested chunk size for dispatching jobs.
 const JOB_SIZE: usize = 128 * 1024;
@@ -91,7 +94,6 @@ impl<W: AsyncWrite> Future for AsyncFinish<W> {
     }
 }
 
-#[derive(Default)]
 struct EncoderState {
     level: i32,
     toggles: FrameToggles,
@@ -111,14 +113,35 @@ struct EncoderState {
     output_pending: Vec<u8>,
     /// Slot index whose data `output_pending` came from (released once drained).
     out_slot: Option<usize>,
+    /// Reused workspace for the single-thread path.
+    #[cfg(not(feature = "parallel"))]
+    workspace: CompressWorkspace,
+    /// Scratch blocks buffer for the single-thread path (capacity retained).
+    #[cfg(not(feature = "parallel"))]
+    blocks: Vec<u8>,
 }
 
 impl EncoderState {
     fn new(level: i32, dictionary: Option<Vec<u8>>) -> Self {
         Self {
             level,
+            toggles: FrameToggles::default(),
+            window_log: 0,
+            pledged_src_size: None,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
             dictionary: dictionary.map(Arc::from),
-            ..Default::default()
+            finished: false,
+            buffered: Vec::new(),
+            #[cfg(feature = "parallel")]
+            dispatched: VecDeque::new(),
+            output_pending: Vec::new(),
+            out_slot: None,
+            #[cfg(not(feature = "parallel"))]
+            workspace: CompressWorkspace::new(),
+            #[cfg(not(feature = "parallel"))]
+            blocks: Vec::new(),
         }
     }
 }
@@ -489,23 +512,28 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
         state.target_cblock_size,
         state.strategy,
     );
-    match encode_frame_with_settings(
-        &chunk,
-        state.toggles.checksum,
-        state.level,
-        state.window_log,
-        &settings,
-        cancel,
-    ) {
-        Ok(bytes) => {
-            state.output_pending = bytes;
-            Ok(())
-        }
-        Err(e) => {
-            state.buffered = chunk;
-            Err(e)
-        }
+    let result = encode_frame_into_out(
+        FrameCoreInput {
+            data: &chunk,
+            with_checksum: state.toggles.checksum,
+            level: state.level,
+            window_log: state.window_log,
+            settings: &settings,
+            cancel,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        },
+        &mut state.workspace,
+        &mut state.blocks,
+        &mut state.output_pending,
+    );
+    if let Err(e) = result {
+        state.output_pending.clear();
+        state.buffered = chunk;
+        return Err(e);
     }
+    Ok(())
 }
 
 /// Fallback drain before absorbing any chunk bytes: write earlier bytes into
@@ -738,7 +766,9 @@ struct DecoderState {
     dictionary: Option<DictState<'static>>,
     single_frame: bool,
     input: Vec<u8>,
-    decoded: Option<Vec<u8>>,
+    workspace: DecompressWorkspace,
+    decoded: Vec<u8>,
+    decoded_ready: bool,
     pos: usize,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
@@ -819,7 +849,9 @@ impl DecoderState {
             dictionary: dictionary.map(|d| DictState::Raw(std::borrow::Cow::Owned(d))),
             single_frame: false,
             input: Vec::new(),
-            decoded: None,
+            workspace: DecompressWorkspace::new(),
+            decoded: Vec::new(),
+            decoded_ready: false,
             pos: 0,
             window_log_max: None,
             magicbytes: None,
@@ -835,7 +867,7 @@ impl<R: AsyncRead> AsyncRead for AsyncDecoder<R> {
     ) -> Poll<io::Result<usize>> {
         let mut p = self.project();
         let state = &mut *p.state;
-        if state.decoded.is_none() {
+        if !state.decoded_ready {
             loop {
                 let inner = p.inner.as_mut();
                 let mut tmp = [0u8; READ_CHUNK];
@@ -846,27 +878,27 @@ impl<R: AsyncRead> AsyncRead for AsyncDecoder<R> {
                     Poll::Ready(Ok(n)) => state.input.extend_from_slice(&tmp[..n]),
                 }
             }
-            let out = decompress_all_with_dict(
+            let workspace = &mut state.workspace;
+            let decoded = &mut state.decoded;
+            let result = decompress_all_with_dict_into_workspace(
                 &state.input,
                 state.single_frame,
                 state.dictionary.as_ref(),
                 state.window_log_max,
                 state.magicbytes,
                 NeverCancelled,
-            )
-            .map_err(io::Error::from);
-            match out {
-                Ok(out) => {
-                    state.decoded = Some(out);
-                    state.input.clear();
-                }
-                Err(e) => return Poll::Ready(Err(e)),
+                workspace,
+                decoded,
+            );
+            if let Err(e) = result {
+                state.decoded.clear();
+                return Poll::Ready(Err(io::Error::from(e)));
             }
+            state.decoded_ready = true;
+            state.input.clear();
             state.pos = 0;
         }
-        let Some(out) = state.decoded.as_ref() else {
-            return Poll::Ready(Ok(0));
-        };
+        let out = &state.decoded;
         let out_len = out.len();
         if state.pos >= out_len {
             return Poll::Ready(Ok(0));

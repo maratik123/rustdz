@@ -1228,3 +1228,53 @@ fn flush_parallel_mid_frame_write_error_keeps_chunk_unrestored() {
     let pending = state.pending_frame.as_ref().expect("pending frame");
     assert_eq!(pending.1, 1);
 }
+
+#[test]
+#[cfg(not(feature = "parallel"))]
+fn encoder_retains_buffers_across_flushes() {
+    let data = vec![7u8; 100_000];
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        let cap1 = enc.pending.capacity();
+        let blocks_cap = enc.blocks.capacity();
+        assert!(cap1 > 0);
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+        assert!(enc.pending.capacity() >= cap1);
+        assert!(enc.blocks.capacity() >= blocks_cap);
+    }
+    let mut out = Vec::new();
+    {
+        let mut dec = Decoder::new(&mut out);
+        dec.write_all(&buf).unwrap();
+        dec.flush().unwrap();
+    }
+    assert_eq!(
+        out,
+        data.clone()
+            .into_iter()
+            .chain(data.clone())
+            .collect::<Vec<u8>>()
+    );
+}
+
+#[test]
+fn decoder_retains_out_buffer_across_flushes() {
+    let frame1 = encode_frame(b"first frame payload");
+    let frame2 = encode_frame(b"second frame payload");
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut dec = Decoder::new(&mut buf);
+        dec.write_all(&frame1).unwrap();
+        dec.flush().unwrap();
+        let cap1 = dec.out.capacity();
+        dec.write_all(&frame2).unwrap();
+        dec.flush().unwrap();
+        assert!(cap1 > 0);
+        assert!(dec.out.capacity() >= cap1);
+    }
+    assert_eq!(buf, b"first frame payloadsecond frame payload");
+}

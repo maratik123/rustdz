@@ -656,3 +656,30 @@ fn read_encoder_include_checksum_default_omits_checksum() {
     d.read_to_end(&mut got).unwrap();
     assert_eq!(got, data);
 }
+
+#[test]
+fn decoder_retains_output_buffer_across_reads() {
+    let frame = raw_frame(b"payload", false);
+    let mut d = Decoder::new(io::Cursor::new(frame));
+    let mut first = vec![0u8; 3];
+    let n = d.read(&mut first).unwrap();
+    assert!(n > 0);
+    let cap = d.output.capacity();
+    assert!(cap > 0);
+    let mut rest = Vec::new();
+    d.read_to_end(&mut rest).unwrap();
+    assert_eq!(first[..n].to_vec(), b"pay");
+    assert_eq!(rest, b"load");
+    assert!(d.output.capacity() >= cap);
+}
+
+#[test]
+fn read_encoder_retains_workspace_after_flush() {
+    let data = b"retain me".to_vec();
+    let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
+    let mut out = vec![0u8; 32 * 1024];
+    let n = enc.flush(&mut out).unwrap();
+    assert!(n > 0);
+    assert!(enc.blocks.capacity() > 0);
+    assert!(enc.pending.capacity() >= n);
+}

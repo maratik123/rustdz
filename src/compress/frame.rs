@@ -484,7 +484,6 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
 
 /// Encodes the blocks/frame of `data` into `out` (cleared by the caller).
 /// Returns the header. Both the single-threaded and MT paths share this code.
-#[cfg(feature = "parallel")]
 pub(crate) fn encode_frame_into_out<C: CancelCheck>(
     input: FrameCoreInput<'_, C>,
     workspace: &mut CompressWorkspace,
@@ -492,6 +491,7 @@ pub(crate) fn encode_frame_into_out<C: CancelCheck>(
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
     workspace.clear();
+    blocks_scratch.clear();
     let settings = input.settings;
     let data = input.data;
     let header = encode_frame_core(input, workspace, blocks_scratch)?;

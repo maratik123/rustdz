@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use crate::cancel::CancelFlag;
 use crate::cancel::NeverCancelled;
 #[cfg(not(feature = "parallel"))]
-use crate::compress::encode_frame_with_settings;
+use crate::compress::{FrameCoreInput, encode_frame_into_out};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
@@ -22,6 +22,9 @@ use crate::stream::check_pledged_size;
 use crate::stream::sync_parallel::{self, JOB_SIZE, ParallelState};
 #[cfg(not(feature = "parallel"))]
 use crate::stream::{check_pledged_size, make_frame_settings};
+#[cfg(not(feature = "parallel"))]
+use crate::workspace::CompressWorkspace;
+use crate::workspace::DecompressWorkspace;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
@@ -71,6 +74,10 @@ pub struct Encoder<'a, W> {
     strategy: Option<crate::parameters::Strategy>,
     finished: bool,
     #[cfg(not(feature = "parallel"))]
+    workspace: CompressWorkspace,
+    #[cfg(not(feature = "parallel"))]
+    blocks: Vec<u8>,
+    #[cfg(not(feature = "parallel"))]
     pending: Vec<u8>,
     #[cfg(not(feature = "parallel"))]
     pending_offset: usize,
@@ -102,6 +109,10 @@ fn encoder_base<W: Write>(
         strategy: None,
         finished: false,
         #[cfg(not(feature = "parallel"))]
+        workspace: CompressWorkspace::new(),
+        #[cfg(not(feature = "parallel"))]
+        blocks: Vec::new(),
+        #[cfg(not(feature = "parallel"))]
         pending: Vec::new(),
         #[cfg(not(feature = "parallel"))]
         pending_offset: 0,
@@ -129,6 +140,8 @@ const fn decoder_base<W: Write>(writer: W, dictionary: Option<DictState<'_>>) ->
         writer,
         dictionary,
         input: Vec::new(),
+        workspace: DecompressWorkspace::new(),
+        out: Vec::new(),
         finished: false,
         window_log_max: None,
         magicbytes: None,
@@ -145,6 +158,8 @@ pub struct Decoder<'a, W> {
     writer: W,
     dictionary: Option<DictState<'a>>,
     input: Vec<u8>,
+    workspace: DecompressWorkspace,
+    out: Vec<u8>,
     finished: bool,
     window_log_max: Option<u32>,
     magicbytes: Option<bool>,
@@ -792,31 +807,46 @@ impl<W: Write> Encoder<'_, W> {
     }
 
     #[cfg(not(feature = "parallel"))]
-    fn encode_final_chunk(&self, data: &[u8]) -> Result<Vec<u8>, Error> {
+    fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
-            crate::compress::mt::mt_encode(
+            self.pending = crate::compress::mt::mt_encode(
                 data,
                 self.window_log.cast_signed(),
                 self.level,
                 n_workers,
                 NeverCancelled,
-            )
+            )?;
+            Ok(())
         } else {
-            encode_frame_with_settings(
-                data,
-                self.toggles.checksum,
-                self.level,
-                self.window_log,
-                &make_frame_settings(
-                    self.toggles,
-                    self.pledged_src_size,
-                    data.len(),
-                    self.dictionary.clone(),
-                    self.enable_ldm,
-                    self.target_cblock_size,
-                    self.strategy,
-                ),
-                NeverCancelled,
+            let settings = make_frame_settings(
+                self.toggles,
+                self.pledged_src_size,
+                data.len(),
+                self.dictionary.as_ref().map(|state| match state {
+                    DictState::Raw(Cow::Owned(b)) => DictState::Raw(Cow::Borrowed(b)),
+                    DictState::Raw(Cow::Borrowed(b)) => DictState::Raw(Cow::Borrowed(b)),
+                    DictState::Prepared(pp) => DictState::Prepared(pp),
+                    DictState::DecoderPrepared(pp) => DictState::DecoderPrepared(pp),
+                }),
+                self.enable_ldm,
+                self.target_cblock_size,
+                self.strategy,
+            );
+            encode_frame_into_out(
+                FrameCoreInput {
+                    data,
+                    with_checksum: self.toggles.checksum,
+                    level: self.level,
+                    window_log: self.window_log,
+                    settings: &settings,
+                    cancel: NeverCancelled,
+                    sub_chunk_size: None,
+                    job_last: true,
+                    job_first: true,
+                },
+                &mut self.workspace,
+                &mut self.blocks,
+                &mut self.pending,
             )
         }
     }
@@ -826,13 +856,11 @@ impl<W: Write> Encoder<'_, W> {
         if self.pending.is_empty() {
             let data = std::mem::take(&mut self.buffer);
             check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
-            self.pending = match self.encode_final_chunk(&data) {
-                Ok(frame) => frame,
-                Err(e) => {
-                    self.buffer = data;
-                    return Err(io::Error::from(e));
-                }
-            };
+            if let Err(e) = self.encode_final_chunk(&data) {
+                self.pending.clear();
+                self.buffer = data;
+                return Err(io::Error::from(e));
+            }
             self.pending_offset = 0;
         }
         while self.pending_offset < self.pending.len() {
@@ -1089,23 +1117,27 @@ impl<W: Write> Write for Decoder<'_, W> {
         if self.input.is_empty() {
             return Ok(());
         }
-        let out = crate::decompress::frame::decompress_all_with_dict(
+        self.workspace.clear();
+        self.out.clear();
+        crate::decompress::frame::decompress_all_with_dict_into_workspace(
             &self.input,
             false,
             self.dictionary.as_ref(),
             self.window_log_max,
             self.magicbytes,
             NeverCancelled,
+            &mut self.workspace,
+            &mut self.out,
         )
         .map_err(io::Error::from)?;
         if let Some(pledged) = self.pledged_src_size
-            && pledged != out.len() as u64
+            && pledged != self.out.len() as u64
         {
             return Err(
                 Error::InvalidArgument("pledged size does not match decompressed size").into(),
             );
         }
-        self.writer.write_all(&out)?;
+        self.writer.write_all(&self.out)?;
         self.writer.flush()?;
         self.input.clear();
         Ok(())

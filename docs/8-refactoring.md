@@ -38,7 +38,7 @@
 - [x] 8.4 — CPU Hot-Path Optimization (docs/8.4-cpu-hotpath-optimization.md; 8.4.1–8.4.5)
 - [x] 8.5 — Перевод slice-методов с runtime-размером на const-generic аналоги (docs/8.5-const-generic-slices.md)
 - [ ] 8.6 — Алгоритмическая оптимизация горячих путей сжатия и распаковки (docs/8.6-algorithmic-hotpath-optimization.md; 8.6.1–8.6.3)
-  - [ ] 8.6.1 — Ускорение декодирования Хаффмана (fast-path StreamBitReader + таблица 4X2)
+  - [ ] 8.6.1 — Ускорение декодирования Хаффмана (fast-path StreamBitReader + таблица 4X2) — deferred (measured regression)
   - [ ] 8.6.2 — Ускорение сжатия L3 (`double_fast.rs`: 8-байтовый backward_extension, устранение `.get()` в check_*, аудит lazy2 на L3)
   - [ ] 8.6.3 — Оптимизация копирования перекрывающихся матчей (`execute_with_prev`, doubling-step)
 - [x] 8.3 — Zero-Allocation / Workspace архитектура (docs/8.3-zero-allocation.md; 8.3.1–8.3.8)

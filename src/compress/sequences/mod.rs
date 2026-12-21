@@ -334,23 +334,18 @@ pub(crate) fn count_codes(
     if max_symbol_value >= count.len() {
         return Err(Error::InvalidBlock);
     }
-    for entry in count.iter_mut() {
-        *entry = 0u32;
-    }
+    count.fill(0);
     if codes.is_empty() {
         return Ok((0, 0));
     }
+    let hist = crate::compress::histogram::histogram(codes);
+    let limit = max_symbol_value.min(255);
+    count[..=limit].copy_from_slice(&hist[..=limit]);
     let mut max = max_symbol_value;
-    for &c in codes {
-        let c = usize::from(c);
-        if c <= max_symbol_value {
-            count[c] += 1;
-        }
-    }
     while max > 0 && count[max] == 0 {
         max -= 1;
     }
-    let most_frequent = count.iter().copied().max().unwrap_or(0) as usize;
+    let most_frequent = count[..=max].iter().copied().max().unwrap_or(0) as usize;
     Ok((max, most_frequent))
 }
 

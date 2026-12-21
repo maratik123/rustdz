@@ -15,10 +15,17 @@ pub trait BitReader {
     fn skip_bits(&mut self, n: u8) -> Option<()>;
 }
 
+/// Flat 2-byte decode entry: `nb_bits == 0` marks an invalid (empty) code.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct DecodeEntry {
+    sym: u8,
+    nb_bits: u8,
+}
+
 /// Canonical Huffman decoder built from per-symbol weights.
 #[derive(Debug)]
 pub struct HuffmanDecoder {
-    table: Vec<Option<(u8, u8)>>,
+    table: Vec<DecodeEntry>,
     max_bits: u8,
     mask: usize,
 }
@@ -71,7 +78,7 @@ impl HuffmanDecoder {
         }
         let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
         order.sort_by_key(|&i| weights[i]);
-        let mut table = vec![None; 1 << max_bits];
+        let mut table = vec![DecodeEntry { sym: 0, nb_bits: 0 }; 1 << max_bits];
         let mask = (1usize << max_bits) - 1;
         let mut u_start = 0usize;
         for &i in &order {
@@ -80,7 +87,10 @@ impl HuffmanDecoder {
             let length = 1usize << (w - 1);
             let symbol = u8::try_from(i).map_err(|_| Error::InvalidHuffmanTable)?;
             for item in table.iter_mut().skip(u_start).take(length) {
-                *item = Some((symbol, nb_bits));
+                *item = DecodeEntry {
+                    sym: symbol,
+                    nb_bits,
+                };
             }
             u_start += length;
         }
@@ -100,10 +110,14 @@ impl HuffmanDecoder {
             .peek_bits(self.max_bits)
             .ok_or(Error::UnexpectedEof)?;
         let table = self.table.as_slice();
-        let (symbol, nb_bits) =
-            table[(bits as usize) & self.mask].ok_or(Error::InvalidHuffmanCode)?;
-        reader.skip_bits(nb_bits).ok_or(Error::UnexpectedEof)?;
-        Ok(symbol)
+        let entry = table[(bits as usize) & self.mask];
+        if entry.nb_bits == 0 {
+            return Err(Error::InvalidHuffmanCode);
+        }
+        reader
+            .skip_bits(entry.nb_bits)
+            .ok_or(Error::UnexpectedEof)?;
+        Ok(entry.sym)
     }
 }
 
@@ -372,16 +386,42 @@ fn decode_segment(
     out.resize(start + seg_len, 0);
     let dst = &mut out[start..start + seg_len];
     let max_bits = u32::from(decoder.max_bits);
+    let table = decoder.table.as_slice();
+    let mask = decoder.mask;
     let (chunks, remainder) = dst.as_chunks_mut::<4>();
+    let mut container = reader.container;
+    let mut consumed = reader.bits_consumed;
     for chunk in chunks {
-        if reader.bits_consumed + max_bits * 4 > 64 {
+        reader.container = container;
+        reader.bits_consumed = consumed;
+        if consumed + max_bits * 4 > 64 {
             let _ = reader.is_unfinished();
+            container = reader.container;
+            consumed = reader.bits_consumed;
         }
-        chunk[0] = decoder.decode(reader)?;
-        chunk[1] = decoder.decode(reader)?;
-        chunk[2] = decoder.decode(reader)?;
-        chunk[3] = decoder.decode(reader)?;
+        let mut entries = [DecodeEntry { sym: 0, nb_bits: 0 }; 4];
+        for entry in &mut entries {
+            let bits = if consumed > 64 {
+                0
+            } else {
+                let v = (container << (consumed & 63)) >> ((64 - max_bits) & 63);
+                u32::try_from(v).unwrap_or(0) & ((1u32 << max_bits) - 1)
+            };
+            let e = table[(bits as usize) & mask];
+            *entry = e;
+            consumed += u32::from(e.nb_bits);
+        }
+        if entries.iter().any(|e| e.nb_bits == 0) {
+            out.truncate(start);
+            return Err(Error::InvalidHuffmanCode);
+        }
+        chunk[0] = entries[0].sym;
+        chunk[1] = entries[1].sym;
+        chunk[2] = entries[2].sym;
+        chunk[3] = entries[3].sym;
     }
+    reader.container = container;
+    reader.bits_consumed = consumed;
     for byte in remainder {
         if reader.bits_consumed + max_bits > 64 {
             let _ = reader.is_unfinished();

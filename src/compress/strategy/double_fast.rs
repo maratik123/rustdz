@@ -28,6 +28,31 @@ fn hash_small(data: &[u8], index: usize, hlog: u32, mls: u32) -> usize {
     usize::try_from(hash_ptr(&data[index..], hlog, mls)).unwrap_or(0)
 }
 
+/// LE-u64 view for `mls = 8`: identical to `hash_ptr(&data[index..], hlog, 8)`
+/// when the 8 bytes at `index` are first loaded into `cur_bytes`.
+#[expect(clippy::cast_possible_truncation, reason = "result is < 2^bits ≤ 2^32")]
+fn hash_long_from_le(u64_le: u64, hlog: u32) -> usize {
+    let bits = hlog.min(32);
+    let value = u64_le.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits);
+    value as u32 as usize
+}
+
+/// LE-views for `mls ∈ {3,4}` (low 4 bytes) and `mls ∈ {5,6,7,8}` (low 8 bytes):
+/// identical to `hash_ptr(&data[index..], hlog, mls)` given the same first 8 bytes.
+#[expect(clippy::cast_possible_truncation, reason = "result is < 2^bits ≤ 2^32")]
+fn hash_small_from_le(u64_le: u64, u32_le: u32, mls: u32, hlog: u32) -> usize {
+    let bits = hlog.min(32);
+    let value: u64 = match mls {
+        3 => u64::from(u32_le.wrapping_shl(32 - 24).wrapping_mul(506_832_829) >> (32 - bits)),
+        5 => (u64_le << (64 - 40)).wrapping_mul(889_523_592_379) >> (64 - bits),
+        6 => (u64_le << (64 - 48)).wrapping_mul(227_718_039_650_203) >> (64 - bits),
+        7 => (u64_le << (64 - 56)).wrapping_mul(58_295_818_150_454_627) >> (64 - bits),
+        8 => u64_le.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits),
+        _ => u64::from(u32_le.wrapping_mul(2_654_435_761) >> (32 - bits)),
+    };
+    value as u32 as usize
+}
+
 /// Shared, frame-level double-fast state. The C reference keeps the hash
 /// tables and repcodes in the match state across blocks within a frame, so a
 /// match may point back into a previous block of the same frame.
@@ -67,6 +92,10 @@ struct MatchSearchCtx<'a> {
     prefix_start: usize,
     step: usize,
     curr: usize,
+    /// Native-endian read of the current position — reused for both checks
+    /// instead of re-reading 4/8 bytes twice per iteration.
+    cur64: u64,
+    cur32: u32,
 }
 
 struct DoubleFastState<'a> {
@@ -192,7 +221,7 @@ impl DoubleFastState<'_> {
         long_idx0: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if long_idx0 > ctx.prefix_start && read_ne64(data, long_idx0) == read_ne64(data, *ctx.ip) {
+        if long_idx0 > ctx.prefix_start && read_ne64(data, long_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let mut match_pos = long_idx0;
@@ -236,8 +265,7 @@ impl DoubleFastState<'_> {
         idx_l1: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if small_idx0 > ctx.prefix_start && read_ne32(data, small_idx0) == read_ne32(data, *ctx.ip)
-        {
+        if small_idx0 > ctx.prefix_start && read_ne32(data, small_idx0) == ctx.cur32 {
             let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
             let mut offset =
                 u32::try_from(*ctx.ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
@@ -460,23 +488,39 @@ fn run_outer(
             break 'outer;
         }
 
-        let mut hl0 = hash_long(data, *ip, hlog_long);
-        let mut long_idx0 = state.hash_long[hl0] as usize;
+        let long_mask = state.hash_long.len().saturating_sub(1);
+        let small_mask = state.hash_small.len().saturating_sub(1);
 
         loop {
-            let hs0 = hash_small(data, *ip, state.hlog_small, state.mls);
-            let small_idx0 = state.hash_small[hs0] as usize;
+            // One 8-byte load for the current position — reused for the long hash,
+            // the small hash (LE views) and the native-endian comparisons.
+            let Some(&cur_bytes) = data.get(*ip..).and_then(|s| s.first_chunk::<8>()) else {
+                break 'outer;
+            };
+            let cur64 = u64::from_ne_bytes(cur_bytes);
+            let cur32 = u32::from_ne_bytes(cur_bytes[..4].try_into().unwrap_or([0; 4]));
+            let cur_le = u64::from_le_bytes(cur_bytes);
+            let u32_le = u32::from_le_bytes(cur_bytes[..4].try_into().unwrap_or([0; 4]));
+
+            let hl0 = hash_long_from_le(cur_le, hlog_long);
+            let long_idx0 = state.hash_long[hl0 & long_mask] as usize;
+
+            let hs0 = hash_small_from_le(cur_le, u32_le, state.mls, state.hlog_small);
+            let small_idx0 = state.hash_small[hs0 & small_mask] as usize;
             let curr = *ip;
 
             let curr_u32 = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
-            state.hash_long[hl0] = curr_u32;
-            state.hash_small[hs0] = curr_u32;
+            state.hash_long[hl0 & long_mask] = curr_u32;
+            state.hash_small[hs0 & small_mask] = curr_u32;
 
             if state.check_repcode(sequences, literals, data, ip, curr)? {
                 continue 'outer;
             }
 
-            let hl1 = hash_long(data, ip1, hlog_long);
+            let Some(&ip1_bytes) = data.get(ip1..).and_then(|s| s.first_chunk::<8>()) else {
+                break;
+            };
+            let hl1 = hash_long_from_le(u64::from_le_bytes(ip1_bytes), hlog_long);
 
             let mut match_ctx = MatchSearchCtx {
                 sequences,
@@ -487,13 +531,15 @@ fn run_outer(
                 prefix_start,
                 step,
                 curr,
+                cur64,
+                cur32,
             };
 
             if state.check_long_match(&mut match_ctx, long_idx0)? {
                 continue 'outer;
             }
 
-            let idx_l1 = state.hash_long[hl1] as usize;
+            let idx_l1 = state.hash_long[hl1 & long_mask] as usize;
 
             let mut match_ctx = MatchSearchCtx {
                 sequences,
@@ -504,6 +550,8 @@ fn run_outer(
                 prefix_start,
                 step,
                 curr,
+                cur64,
+                cur32,
             };
 
             if state.check_short_match(&mut match_ctx, small_idx0, idx_l1)? {
@@ -516,8 +564,6 @@ fn run_outer(
             }
             *ip = ip1;
             ip1 += step;
-            hl0 = hl1;
-            long_idx0 = idx_l1;
 
             if ip1 > state.ilimit {
                 break;

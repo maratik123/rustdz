@@ -29,11 +29,16 @@ pub(crate) const JOB_SIZE: usize = 128 * 1024;
 /// Dictionary snapshot taken at construction time: a shared `Arc<[u8]>` so
 /// job closures borrow the bytes instead of cloning them. Returns the
 /// `(bytes, dict_id)` pair the frame should emit.
-pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Arc<[u8]>, Option<core::num::NonZeroU32>)> {
+pub(crate) fn dict_bytes_and_id(
+    dict: Option<DictState<'_>>,
+) -> Option<(Arc<[u8]>, Option<core::num::NonZeroU32>)> {
     let d = dict?;
     Some(match d {
         DictState::Raw(s) => (Arc::from(&*s), None),
-        DictState::Prepared(p) => (Arc::from(p.bytes()), core::num::NonZeroU32::new(p.dict_id())),
+        DictState::Prepared(p) => (
+            Arc::from(p.bytes()),
+            core::num::NonZeroU32::new(p.dict_id()),
+        ),
         DictState::DecoderPrepared(_) => {
             unreachable!("sync Encoder cannot hold a DecoderPrepared dictionary")
         }
@@ -48,12 +53,12 @@ pub(crate) struct DispatchInput {
     pub toggles: crate::frame_toggles::FrameToggles,
     pub pledged: Option<u64>,
     pub enable_ldm: Option<bool>,
-    pub target_cblock_size: Option<u32>,
+    pub target_cblock_size: Option<core::num::NonZeroU32>,
     pub strategy: Option<crate::parameters::Strategy>,
-    pub dictionary: Option<(Arc<[u8]>, Option<u32>)>,
+    pub dictionary: Option<(Arc<[u8]>, Option<core::num::NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
-    pub window_log: u32,
+    pub window_log: Option<core::num::NonZeroU8>,
 }
 
 /// Shared state for the parallel path: the ring queue plus the bookkeeping
@@ -61,7 +66,7 @@ pub(crate) struct DispatchInput {
 pub(crate) struct ParallelState {
     pub(crate) queue: RingBuffer,
     pub(crate) cancel: Arc<CancelFlag>,
-    pub(crate) dictionary_bytes: Option<(Arc<[u8]>, Option<u32>)>,
+    pub(crate) dictionary_bytes: Option<(Arc<[u8]>, Option<core::num::NonZeroU32>)>,
     pub(crate) dispatched: VecDeque<usize>,
     pub(crate) buffered: Vec<u8>,
     /// Frame bytes + write offset when a writing failed mid-frame. A retry must
@@ -74,7 +79,7 @@ impl ParallelState {
     pub(crate) fn new(
         executor: Arc<dyn crate::parallel::BlockExecutor>,
         cancel: Arc<CancelFlag>,
-        dictionary_bytes: Option<(Arc<[u8]>, Option<u32>)>,
+        dictionary_bytes: Option<(Arc<[u8]>, Option<core::num::NonZeroU32>)>,
     ) -> Self {
         Self {
             queue: RingBuffer::with_cancel_flag(executor, Arc::clone(&cancel)),
@@ -94,7 +99,7 @@ fn settings_for(
     pledged: Option<u64>,
     strategy: Option<crate::parameters::Strategy>,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<core::num::NonZeroU32>,
     dictionary: Option<&(Arc<[u8]>, Option<core::num::NonZeroU32>)>,
     chunk_len: usize,
 ) -> FrameSettings<'_> {
@@ -359,7 +364,7 @@ mod tests {
             dictionary: None,
             checksum: false,
             level: 1,
-            window_log: 16,
+            window_log: Some(core::num::NonZeroU8::new(16).unwrap()),
         };
         let mut dispatched: VecDeque<usize> = VecDeque::new();
         let mut pending = None;

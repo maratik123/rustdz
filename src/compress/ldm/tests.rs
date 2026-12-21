@@ -419,11 +419,11 @@ fn maybe_add_match_push_when_longer_and_under_limit() {
 }
 #[cfg(test)]
 mod enablement_tests {
-    use core::num::NonZeroU8;
     use super::super::super::params::CParams;
     use super::super::*;
     use crate::parameters::Strategy;
-    
+    use core::num::NonZeroU8;
+
     fn params_for(strategy: Strategy, window_log: u8) -> CParams {
         CParams {
             window_log: NonZeroU8::new(window_log).unwrap(),

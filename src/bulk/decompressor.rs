@@ -7,8 +7,8 @@ use crate::decompress::frame::{
 use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
 use crate::workspace::DecompressWorkspace;
-use core::num::NonZeroU8;
 use crate::write_buf::WriteBuf;
+use core::num::NonZeroU8;
 use std::borrow::Cow;
 
 /// A bulk decompressor.
@@ -239,7 +239,18 @@ impl<'a> Decompressor<'a> {
                 return Err(Error::InvalidArgument("invalid window log max"));
             }
             crate::parameters::DParameter::WindowLogMax(log) => {
-                self.window_log_max = if log == 0 { None } else { NonZeroU8::new(log as u8) };
+                // log <= 31 is validated above; the cast cannot truncate.
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "log is validated <= 31 by the caller; never truncates"
+                )]
+                {
+                    self.window_log_max = if log == 0 {
+                        None
+                    } else {
+                        NonZeroU8::new(log as u8)
+                    };
+                }
             }
             crate::parameters::DParameter::Format(format) => {
                 self.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));

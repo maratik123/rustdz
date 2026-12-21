@@ -10,8 +10,6 @@
 
 use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::dict::DictState;
-use core::num::NonZeroU32;
-use core::num::NonZeroU8;
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
@@ -19,6 +17,9 @@ use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
 use crate::parameters::Strategy;
 use crate::write_buf::WriteBuf;
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
+use core::num::NonZeroUsize;
 use std::borrow::Cow;
 
 use super::block::{
@@ -102,7 +103,7 @@ fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
 
 /// dictId for the frame header: only full dictionaries (magic-carrying) emit
 /// one. Raw dictionaries carry no dictId (C raw-dictionary framing).
-fn dict_id_for(settings: &FrameSettings<'_>) -> Option<NonZeroU32> {
+const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<NonZeroU32> {
     if !settings.include_dictid {
         return None;
     }
@@ -158,7 +159,7 @@ struct BlockWork<'a, C: CancelCheck> {
     prefix_len: usize,
     block_size_max: usize,
     target: Option<usize>,
-    sub_chunk_size: Option<usize>,
+    sub_chunk_size: Option<NonZeroUsize>,
     job_last: bool,
     job_first: bool,
     fh_size: usize,
@@ -185,7 +186,7 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
     let out = &mut *work.out;
     let cancel = &work.cancel;
     let total = data.len();
-    let sub_size = sub_chunk_size.unwrap_or(usize::MAX);
+    let sub_size = sub_chunk_size.map_or(usize::MAX, NonZeroUsize::get);
     let mut base = 0usize;
     let mut first_block = true;
     let mut produced = 0isize;
@@ -251,7 +252,7 @@ pub(crate) struct FrameCoreInput<'a, C: CancelCheck> {
     pub window_log: Option<NonZeroU8>,
     pub settings: &'a FrameSettings<'a>,
     pub cancel: C,
-    pub sub_chunk_size: Option<usize>,
+    pub sub_chunk_size: Option<NonZeroUsize>,
     pub job_last: bool,
     pub job_first: bool,
 }
@@ -323,9 +324,7 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
     } else {
         0
     };
-    let target = settings
-        .target_cblock_size
-        .map(|t| t.get() as usize);
+    let target = settings.target_cblock_size.map(|t| t.get() as usize);
     Ok(ResolvedFrame {
         header,
         fh_size,
@@ -477,7 +476,7 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub prefix: &'a [u8],
     pub level: i32,
     pub window_log: Option<NonZeroU8>,
-    pub sub_chunk_size: Option<usize>,
+    pub sub_chunk_size: Option<NonZeroUsize>,
     pub job_last: bool,
     pub job_first: bool,
     pub cancel: C,
@@ -592,7 +591,8 @@ mod tests {
             ..settings.clone()
         };
         let magic_frame =
-            encode_frame_with_settings(data, false, 3, None, &magic_settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &magic_settings, NeverCancelled)
+                .unwrap();
         assert_eq!(frame.len() + MAGIC.len(), magic_frame.len());
         assert!(magic_frame.starts_with(&MAGIC));
         // Round-trip is not supported here: the decompress core requires magic
@@ -746,9 +746,15 @@ mod tests {
         assert!(header.dict_id.is_none());
         // The data is identical to the dictionary prefix, so the frame should be
         // much smaller than the raw block encoding (3-byte header + data).
-        let no_dict =
-            encode_frame_with_settings(data, false, 3, None, &no_dict_settings(data), NeverCancelled)
-                .unwrap();
+        let no_dict = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            None,
+            &no_dict_settings(data),
+            NeverCancelled,
+        )
+        .unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -768,9 +774,15 @@ mod tests {
         assert_eq!(header.dict_id, NonZeroU32::new(0x7777_7777));
         // Compress-side only (4.2.8b decompress core pending): the frame parses
         // and is smaller than a no-dictionary frame (dict content matched).
-        let no_dict =
-            encode_frame_with_settings(data, false, 3, None, &no_dict_settings(data), NeverCancelled)
-                .unwrap();
+        let no_dict = encode_frame_with_settings(
+            data,
+            false,
+            3,
+            None,
+            &no_dict_settings(data),
+            NeverCancelled,
+        )
+        .unwrap();
         assert!(frame.len() < no_dict.len());
     }
 
@@ -993,8 +1005,15 @@ mod tests {
             dict_id: None,
             strategy: None,
         };
-        let frame =
-            encode_frame_with_settings(&data, false, 3, Some(NonZeroU8::MIN), &settings, NeverCancelled).unwrap();
+        let frame = encode_frame_with_settings(
+            &data,
+            false,
+            3,
+            Some(NonZeroU8::MIN),
+            &settings,
+            NeverCancelled,
+        )
+        .unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, None);
@@ -1014,8 +1033,15 @@ mod tests {
             dict_id: None,
             strategy: None,
         };
-        let frame =
-            encode_frame_with_settings(&data, false, 3, Some(NonZeroU8::MIN), &settings, NeverCancelled).unwrap();
+        let frame = encode_frame_with_settings(
+            &data,
+            false,
+            3,
+            Some(NonZeroU8::MIN),
+            &settings,
+            NeverCancelled,
+        )
+        .unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(parsed.single_segment);
         assert_eq!(parsed.content_size, Some(100));
@@ -1035,8 +1061,15 @@ mod tests {
             dict_id: None,
             strategy: None,
         };
-        let frame =
-            encode_frame_with_settings(&data, false, 3, Some(NonZeroU8::MIN), &settings, NeverCancelled).unwrap();
+        let frame = encode_frame_with_settings(
+            &data,
+            false,
+            3,
+            Some(NonZeroU8::MIN),
+            &settings,
+            NeverCancelled,
+        )
+        .unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, Some(3000));

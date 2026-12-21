@@ -1,6 +1,6 @@
-use std::assert_matches;
 use core::num::NonZeroU8;
 use core::num::NonZeroU32;
+use std::assert_matches;
 
 use super::*;
 use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};

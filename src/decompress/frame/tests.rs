@@ -140,7 +140,11 @@ fn frame_with_dict_id_matches_and_mismatches() {
     );
     let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
     let data = b"hello world";
-    let frame = encode_frame_with_settings(data, false, 3, None,
+    let frame = encode_frame_with_settings(
+        data,
+        false,
+        3,
+        None,
         &prepared_dict_settings(&dict, data),
         NeverCancelled,
     )
@@ -183,7 +187,11 @@ fn frame_with_dict_id_matches_and_mismatches() {
 fn raw_dict_frame_has_no_dict_id_check() {
     use crate::compress::encode_frame_with_settings;
     let data = b"hello world";
-    let frame = encode_frame_with_settings(data, false, 3, None,
+    let frame = encode_frame_with_settings(
+        data,
+        false,
+        3,
+        None,
         &raw_dict_settings(b"raw", data),
         NeverCancelled,
     )
@@ -214,7 +222,8 @@ fn raw_dict_roundtrip_through_decompress_all() {
     let dict = b"some dictionary context that appears in the data too";
     let data = b"some dictionary context that appears in the data too";
     let settings = raw_dict_settings(dict, data);
-    let frame = encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
+    let frame =
+        encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
     let r = &frame[4..];
     let (header, _) = parse_header(r).unwrap();
     assert!(header.dict_id.is_none());
@@ -242,7 +251,8 @@ fn prepared_dict_roundtrip_through_decompress_all() {
     let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
     let data = b"some full-dictionary content shared by the data";
     let settings = prepared_dict_settings(&dict, data);
-    let frame = encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
+    let frame =
+        encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
     let r = &frame[4..];
     let (header, _) = parse_header(r).unwrap();
     assert_eq!(header.dict_id, NonZeroU32::new(0xCAFE_BABE));
@@ -273,7 +283,8 @@ fn prepared_dict_with_wrong_dict_id_errors() {
     let wrong = EncoderDictionary::try_copy(&wrong_bytes, 3).unwrap();
     let data = b"some full-dictionary content shared by the data";
     let settings = prepared_dict_settings(&dict, data);
-    let frame = encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
+    let frame =
+        encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
     let out = decompress_all_with_dict(
         &frame,
         false,

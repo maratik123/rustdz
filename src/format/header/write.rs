@@ -2,7 +2,6 @@
 
 use crate::error::Error;
 
-
 use super::super::content_size::content_size_fcs;
 use super::super::content_size::write::write_content_size;
 use super::FrameHeader;
@@ -69,7 +68,9 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
 
     match header.dict_id {
         None => {}
-        Some(id) if id.get() < 256 => out.push(u8::try_from(id.get()).map_err(Error::InvalidHeaderConversion)?),
+        Some(id) if id.get() < 256 => {
+            out.push(u8::try_from(id.get()).map_err(Error::InvalidHeaderConversion)?);
+        }
         Some(id) if id.get() < 65536 => {
             out.extend_from_slice(
                 &u16::try_from(id.get())
@@ -206,7 +207,8 @@ mod tests {
 
     #[test]
     fn write_single_segment_dict_id_zero_and_none() {
-        for dict_id in [None] {
+        {
+            let dict_id = None;
             let h = FrameHeader {
                 window_size: 42,
                 single_segment: true,

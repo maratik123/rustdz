@@ -382,7 +382,9 @@ fn read_decoder_set_parameter_window_log_max_ok_and_enforced() {
 #[test]
 fn read_decoder_window_log_max_rejects_too_large() {
     let mut d = Decoder::new(io::Cursor::new(Vec::new()));
-    let err = d.window_log_max(Some(NonZeroU8::new(32).unwrap())).unwrap_err();
+    let err = d
+        .window_log_max(Some(NonZeroU8::new(32).unwrap()))
+        .unwrap_err();
     assert_eq!(err.to_string(), "invalid argument: invalid window log max");
 }
 

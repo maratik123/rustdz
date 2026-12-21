@@ -23,8 +23,6 @@
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
-use core::num::NonZeroU32;
-use core::num::NonZeroU8;
 use crate::cancel::CancelCheck;
 #[cfg(feature = "parallel")]
 use crate::cancel::CancelFlag;
@@ -41,6 +39,9 @@ use crate::parallel::SequentialExecutor;
 #[cfg(feature = "parallel")]
 use crate::parallel::queue::RingBuffer;
 use crate::parameters::Strategy;
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
+use core::num::NonZeroUsize;
 
 use super::frame::{JobBlocksInput, encode_frame_with_window, encode_job_blocks_into_out};
 use super::params::params_for_level_with_window;
@@ -100,15 +101,13 @@ pub(crate) const fn mt_overlap_size(window_log: i32, strategy: Strategy) -> usiz
 
 /// C reference worker frame chunk size (4 * `ZSTD_BLOCKSIZE_MAX`): sub-chunk
 /// granularity for a job's block writes.
-const SUB_CHUNK_SIZE: usize = 4 * 131_072;
+const SUB_CHUNK_SIZE: NonZeroUsize = NonZeroUsize::new(4 * 131_072).unwrap();
 
 /// Encodes `chunk` as a single-frame MT job.
 ///
 /// Resolves the `-T0` default (`available_parallelism`) to a non-zero worker count.
 pub(crate) fn resolve_worker_count() -> NonZeroU32 {
-    let n = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(1);
+    let n = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     NonZeroU32::new(u32::try_from(n).unwrap_or(1)).unwrap_or(NonZeroU32::MIN)
 }
 
@@ -393,7 +392,9 @@ mod tests {
     #[test]
     fn empty_frame_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&[], Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled).unwrap();
+        let ours =
+            compress_mt_single_job(&[], Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+                .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -404,7 +405,9 @@ mod tests {
         // in a fresh 0x5EED PRNG.
         let data = fill_deterministic(100 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled).unwrap();
+        let ours =
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+                .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -418,7 +421,9 @@ mod tests {
         let _small = fill_deterministic_with(&mut rng, 100 * 1024);
         let data = fill_deterministic_with(&mut rng, 512 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-single-job-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled).unwrap();
+        let ours =
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+                .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -432,7 +437,9 @@ mod tests {
         let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled).unwrap();
+        let ours =
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+                .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -445,7 +452,9 @@ mod tests {
         let _l3 = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l1-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 1, NeverCancelled).unwrap();
+        let ours =
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 1, NeverCancelled)
+                .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -459,7 +468,9 @@ mod tests {
         let _l1 = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l19-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 19, NeverCancelled).unwrap();
+        let ours =
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 19, NeverCancelled)
+                .unwrap();
         assert_eq!(ours, golden);
     }
 

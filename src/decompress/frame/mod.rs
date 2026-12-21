@@ -1,7 +1,5 @@
 //! Shared frame-walk helpers used by bulk and stream decompression.
 
-use core::num::NonZeroU32;
-use core::num::NonZeroU8;
 use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::compressed::{
@@ -15,6 +13,8 @@ use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;
 use crate::workspace::DecompressWorkspace;
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
 
 /// Parses the literals block header (C `ZSTD_decodeLiteralsBlock`,
 /// `istart[0]` encoding). Returns `(kind, lit_size, lit_csize, rest)` where

@@ -12,8 +12,8 @@ use crate::frame_toggles::FrameToggles;
 use crate::parameters::{DParameter, validate_level};
 use crate::stream::{check_pledged_size, make_frame_settings};
 use crate::workspace::{CompressWorkspace, DecompressWorkspace};
-use core::num::NonZeroU32;
 use core::num::NonZeroU8;
+use core::num::NonZeroU32;
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;

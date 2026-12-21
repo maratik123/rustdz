@@ -1,7 +1,18 @@
 //! Compress and decompress Zstd streams.
 
-use core::num::NonZeroU32;
 use core::num::NonZeroU8;
+use core::num::NonZeroU32;
+
+/// Wraps a u32 <= 31 (validated by callers) in `NonZeroU8`.
+const fn const_nz_u8(log: u32) -> Option<NonZeroU8> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "log is validated <= 31 by the caller; never truncates"
+    )]
+    {
+        NonZeroU8::new(log as u8)
+    }
+}
 
 /// Mutable view over the parameter-bearing fields of a stream encoder.
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
@@ -27,7 +38,11 @@ pub(crate) fn apply_cparam(
             if log > 31 {
                 return Err(crate::error::Error::InvalidArgument("invalid window log"));
             }
-            *params.window_log = if log == 0 { None } else { NonZeroU8::new(log as u8) };
+            *params.window_log = if log == 0 {
+                None
+            } else {
+                u8::try_from(log).ok().and_then(NonZeroU8::new)
+            };
         }
         crate::parameters::CParameter::ChecksumFlag(enabled) => params.toggles.checksum = enabled,
         crate::parameters::CParameter::ContentSizeFlag(enabled) => {
@@ -114,7 +129,7 @@ pub(crate) const fn apply_dparam(
                     "invalid window log max",
                 ));
             }
-            *params.window_log_max = if log == 0 { None } else { NonZeroU8::new(log as u8) };
+            *params.window_log_max = if log == 0 { None } else { const_nz_u8(log) };
         }
         crate::parameters::DParameter::Format(format) => {
             *params.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));

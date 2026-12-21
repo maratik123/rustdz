@@ -97,10 +97,10 @@ impl<W: AsyncWrite> Future for AsyncFinish<W> {
 struct EncoderState {
     level: i32,
     toggles: FrameToggles,
-    window_log: u32,
+    window_log: Option<core::num::NonZeroU8>,
     pledged_src_size: Option<u64>,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<core::num::NonZeroU32>,
     strategy: Option<Strategy>,
     dictionary: Option<Arc<[u8]>>,
     finished: bool,
@@ -126,7 +126,7 @@ impl EncoderState {
         Self {
             level,
             toggles: FrameToggles::default(),
-            window_log: 0,
+            window_log: None,
             pledged_src_size: None,
             enable_ldm: None,
             target_cblock_size: None,

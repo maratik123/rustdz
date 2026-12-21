@@ -1,9 +1,9 @@
 //! Write-based `Write` interfaces for compressing and decompressing.
 
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
 use std::borrow::Cow;
 use std::io::{self, Write};
-use core::num::NonZeroU32;
-use core::num::NonZeroU8;
 
 #[cfg(feature = "parallel")]
 use crate::cancel::CancelFlag;
@@ -501,7 +501,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     fn build_parallel(
         writer: W,
         level: i32,
-        dictionary: Option<(Arc<[u8]>, Option<u32>)>,
+        dictionary: Option<(Arc<[u8]>, Option<NonZeroU32>)>,
         executor: Option<Arc<dyn BlockExecutor>>,
         cancel: &Arc<CancelFlag>,
     ) -> Self {
@@ -644,7 +644,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                     &chunk,
                     self.window_log,
                     self.level,
-                    n_workers,
+                    n_workers.get(),
                     self.custom_executor.as_ref(),
                     &state.cancel,
                 ) {
@@ -785,7 +785,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Sets the target size for compressed blocks.
     ///
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
         self.target_cblock_size = target_size;
     }
 

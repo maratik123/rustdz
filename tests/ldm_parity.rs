@@ -49,7 +49,9 @@ fn ldm_enabled_frame_byte_exact() {
     let input = fill_deterministic(INPUT_SIZE);
     let golden = std::fs::read(fixture_path()).unwrap();
     let mut compressor = rustdz::bulk::Compressor::new(17).unwrap();
-    compressor.window_log(Some(NonZeroU8::new(27).unwrap())).unwrap();
+    compressor
+        .window_log(Some(NonZeroU8::new(27).unwrap()))
+        .unwrap();
     let bytes = compressor.compress(&input).unwrap();
     assert_eq!(
         bytes,

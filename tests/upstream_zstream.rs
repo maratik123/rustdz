@@ -227,7 +227,8 @@ fn window_log_32bit_limit_errors_not_panics() {
     let data = datagen::noise_data(0.0, 8 * 1024);
     for &log in &[29u32, 31u32] {
         let mut c = Compressor::new(3).unwrap();
-        c.window_log(NonZeroU8::new(log.try_into().unwrap())).unwrap();
+        c.window_log(NonZeroU8::new(log.try_into().unwrap()))
+            .unwrap();
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
         let out = d.decompress(&frame, data.len()).unwrap();

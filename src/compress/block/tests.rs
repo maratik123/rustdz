@@ -1,7 +1,7 @@
-use core::num::NonZeroU8;
 use super::*;
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
+use core::num::NonZeroU8;
 
 #[test]
 fn raw_block_roundtrip() {
@@ -92,7 +92,12 @@ fn build_sequences_finds_known_match() {
 #[test]
 fn second_block_emits_set_repeat_with_valid_previous_table() {
     let data = text_data(2 * 5000);
-    let params = crate::compress::params::params_for_level_with_window(3, data.len(), Some(NonZeroU8::new(13).unwrap())).unwrap();
+    let params = crate::compress::params::params_for_level_with_window(
+        3,
+        data.len(),
+        Some(NonZeroU8::new(13).unwrap()),
+    )
+    .unwrap();
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
     let block0 = encode_block(
@@ -183,7 +188,12 @@ fn seq_head_modes(block: &[u8]) -> Option<u8> {
 #[test]
 fn later_block_repeats_ll_fse_table_across_blocks() {
     let data = repeated_data(5000, 3);
-    let params = crate::compress::params::params_for_level_with_window(17, data.len(), Some(NonZeroU8::new(27).unwrap())).unwrap();
+    let params = crate::compress::params::params_for_level_with_window(
+        17,
+        data.len(),
+        Some(NonZeroU8::new(27).unwrap()),
+    )
+    .unwrap();
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
     let mut blocks = Vec::new();

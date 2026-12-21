@@ -303,8 +303,8 @@ fn ldm_store_for(
     store: &mut RawSeqStore,
     enable_ldm: Option<bool>,
 ) -> Result<bool, Error> {
-    let enabled =
-        enable_ldm.unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
+    let enabled = enable_ldm
+        .unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
     store.clear_keep_capacity();
     if !enabled {
         return Ok(false);

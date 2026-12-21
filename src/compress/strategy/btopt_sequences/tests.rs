@@ -1,4 +1,3 @@
-use core::num::NonZeroU8;
 use super::*;
 use crate::compress::parity_fixtures::fill_deterministic;
 use crate::parameters::Strategy;
@@ -6,6 +5,7 @@ use crate::test_util::{
     assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
 };
 use crate::workspace::MatchFinderScratch;
+use core::num::NonZeroU8;
 
 fn w17_params() -> CParams {
     CParams {

@@ -24,7 +24,7 @@ pub struct FrameHeader {
 mod tests {
     use core::num::NonZeroU32;
 
-use super::parse::parse_header;
+    use super::parse::parse_header;
     use super::write::write_header;
     use super::*;
 

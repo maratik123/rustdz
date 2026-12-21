@@ -6,17 +6,17 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::cancel::NeverCancelled;
-use crate::compress::mt::resolve_worker_count;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
+use crate::compress::mt::resolve_worker_count;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameCoreInput, FrameSettings, encode_frame_into_out};
 use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::validate_level;
-use core::num::NonZeroU32;
-use core::num::NonZeroU8;
 use crate::workspace::CompressWorkspace;
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
 
 /// A bulk compressor.
 pub struct Compressor<'a> {
@@ -460,7 +460,7 @@ impl<'a> Compressor<'a> {
                 if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&log) {
                     return Err(Error::InvalidArgument("invalid window log"));
                 }
-                self.window_log = NonZeroU8::new(log as u8);
+                self.window_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
             }
             crate::parameters::CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
             crate::parameters::CParameter::ContentSizeFlag(enabled) => {
@@ -557,7 +557,7 @@ impl<'a> Compressor<'a> {
     /// A lower block size may result in slightly lower speed (~2%) and compression ratio
     /// (~0.1%), but may decrease end-to-end latency in low-bandwidth environments.
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
         self.target_cblock_size = target_size;
     }
 

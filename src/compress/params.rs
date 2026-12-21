@@ -3,11 +3,11 @@
 //! `ZSTD_adjustCParams_internal` + `ZSTD_clampCParams`).
 
 use crate::DEFAULT_COMPRESSION_LEVEL;
-use core::num::NonZeroU8;
 use crate::common::highbit32;
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::parameters::validate_level;
+use core::num::NonZeroU8;
 
 /// Wraps a u8 that is guaranteed nonzero; falls back to 1 only for the
 /// value-1 case that cannot occur in valid C parameters.
@@ -17,6 +17,19 @@ const fn nz(v: u8) -> NonZeroU8 {
     match NonZeroU8::new(v) {
         Some(x) => x,
         None => NonZeroU8::MIN,
+    }
+}
+
+/// Converts a u32 that is known to fit in u8 (bounds are clamped before
+/// use) to `NonZeroU8`; falls back to 1 for the impossible out-of-range case
+/// so non-const clamp paths stay total.
+fn nz_u32(v: u32) -> NonZeroU8 {
+    match u8::try_from(v) {
+        Ok(v) => match NonZeroU8::new(v) {
+            Some(x) => x,
+            None => NonZeroU8::MIN,
+        },
+        Err(_) => NonZeroU8::MIN,
     }
 }
 
@@ -181,11 +194,15 @@ const TARGETLENGTH_MAX: u32 = 131_072;
 const ZSTD_CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
 
 fn clamp_params(mut c_params: CParams) -> CParams {
-    c_params.window_log = nz(u32::from(c_params.window_log.get()).clamp(WINDOWLOG_MIN, WINDOWLOG_MAX) as u8);
-    c_params.chain_log = nz(u32::from(c_params.chain_log.get()).clamp(CHAINLOG_MIN, CHAINLOG_MAX) as u8);
-    c_params.hash_log = nz(u32::from(c_params.hash_log.get()).clamp(HASHLOG_MIN, HASHLOG_MAX) as u8);
-    c_params.search_log = nz(u32::from(c_params.search_log.get()).clamp(SEARCHLOG_MIN, SEARCHLOG_MAX) as u8);
-    c_params.min_match = nz(u32::from(c_params.min_match.get()).clamp(MINMATCH_MIN, MINMATCH_MAX) as u8);
+    c_params.window_log =
+        nz_u32(u32::from(c_params.window_log.get()).clamp(WINDOWLOG_MIN, WINDOWLOG_MAX));
+    c_params.chain_log =
+        nz_u32(u32::from(c_params.chain_log.get()).clamp(CHAINLOG_MIN, CHAINLOG_MAX));
+    c_params.hash_log = nz_u32(u32::from(c_params.hash_log.get()).clamp(HASHLOG_MIN, HASHLOG_MAX));
+    c_params.search_log =
+        nz_u32(u32::from(c_params.search_log.get()).clamp(SEARCHLOG_MIN, SEARCHLOG_MAX));
+    c_params.min_match =
+        nz_u32(u32::from(c_params.min_match.get()).clamp(MINMATCH_MIN, MINMATCH_MAX));
     c_params.target_length = c_params
         .target_length
         .clamp(TARGETLENGTH_MIN, TARGETLENGTH_MAX);
@@ -242,21 +259,25 @@ fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
             highbit32(u32::try_from(t_size).unwrap_or(u32::MAX) - 1) + 1
         };
         if u32::from(c_params.window_log.get()) > src_log {
-            c_params.window_log = nz(src_log as u8);
+            c_params.window_log = nz_u32(src_log);
         }
     }
     if src_size != ZSTD_CONTENTSIZE_UNKNOWN {
-        let dict_and_window_log = dict_and_window_log(u32::from(c_params.window_log.get()), src_size, 0);
+        let dict_and_window_log =
+            dict_and_window_log(u32::from(c_params.window_log.get()), src_size, 0);
         let cycle_log = cycle_log(c_params.chain_log.get(), c_params.strategy);
         if u32::from(c_params.hash_log.get()) > dict_and_window_log + 1 {
-            c_params.hash_log = nz((dict_and_window_log + 1) as u8);
+            c_params.hash_log = nz_u32(dict_and_window_log + 1);
         }
         if cycle_log > dict_and_window_log {
-            c_params.chain_log = nz(c_params.chain_log.get().saturating_sub((cycle_log - dict_and_window_log) as u8));
+            c_params.chain_log =
+                nz_u32(u32::from(c_params.chain_log.get().saturating_sub(
+                    u8::try_from(cycle_log - dict_and_window_log).unwrap_or(u8::MAX),
+                )));
         }
     }
     if u32::from(c_params.window_log.get()) < WINDOWLOG_ABSOLUTE_MIN {
-        c_params.window_log = nz(WINDOWLOG_ABSOLUTE_MIN as u8);
+        c_params.window_log = nz_u32(WINDOWLOG_ABSOLUTE_MIN);
     }
 
     // Conservatively assume row match finder is enabled (it only disables for
@@ -266,7 +287,7 @@ fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
         let max_row_hash_log = 32 - 8; // ZSTD_ROW_HASH_TAG_BITS = 8
         let max_hash_log = max_row_hash_log + row_log;
         if u32::from(c_params.hash_log.get()) > max_hash_log {
-            c_params.hash_log = nz(max_hash_log as u8);
+            c_params.hash_log = nz_u32(max_hash_log);
         }
     }
 

@@ -12,6 +12,7 @@ mod datagen;
 
 mod common;
 
+use core::num::NonZeroU8;
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::compress::encode_frame;
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
@@ -57,7 +58,7 @@ fn compressed_mini_frame() -> MiniFrame {
 fn multiblock_mini_frame() -> MiniFrame {
     let data = datagen::mixed_data(0.5, if cfg!(miri) { 4096 } else { 16 * 1024 });
     let mut c = Compressor::new(22).unwrap();
-    c.window_log(13).unwrap();
+    c.window_log(Some(NonZeroU8::new(13).unwrap())).unwrap();
     let bytes = c.compress(&data).unwrap();
     MiniFrame {
         name: "compressed-4-stream-multblock-w13",

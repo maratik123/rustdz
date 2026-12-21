@@ -4,6 +4,7 @@
 //! `src/compress/parity_fixtures.rs`) and checks that `rustdz::bulk::compress`
 //! and `rustdz::bulk::decompress` match the golden fixtures byte-for-byte.
 
+use core::num::NonZeroU8;
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 use std::path::Path;
@@ -164,7 +165,7 @@ fn bulk_compress_matches_golden_fixtures() {
         // Golden fixtures were produced with an explicit windowLog; reproduce them
         // via the public override.
         let mut compressor = rustdz::bulk::Compressor::new(f.level).unwrap();
-        compressor.window_log(f.window_log).unwrap();
+        compressor.window_log(NonZeroU8::new(f.window_log.try_into().unwrap())).unwrap();
         let bytes = compressor.compress(&input).unwrap();
         if bytes != golden {
             failures.push(format!(

@@ -363,10 +363,10 @@ impl LdmParams {
     pub(crate) fn new(c_params: &CParams) -> Self {
         // C derives hashRateLog from strategy when unset: [fast..rate7]..[btultra2..rate4]
         let hash_rate_log = 7 - (c_params.strategy as u32 + 1) / 3;
-        let hash_log = if c_params.window_log <= hash_rate_log {
+        let hash_log = if u32::from(c_params.window_log.get()) <= hash_rate_log {
             6 // ZSTD_HASHLOG_MIN
         } else {
-            (c_params.window_log - hash_rate_log).clamp(6, 30)
+            (u32::from(c_params.window_log.get()) - hash_rate_log).clamp(6, 30)
         };
         let mut min_match_length = 64; // LDM_MIN_MATCH_LENGTH
         if c_params.strategy >= Strategy::BtUltra {
@@ -379,7 +379,7 @@ impl LdmParams {
             bucket_size_log,
             min_match_length,
             hash_rate_log,
-            window_log: c_params.window_log,
+            window_log: u32::from(c_params.window_log.get()),
         }
     }
 }

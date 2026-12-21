@@ -1,6 +1,7 @@
 //! Byte-exact golden test: stream encoder on an empty input must emit the
 //! same frame bytes as the C reference implementation.
 
+use core::num::NonZeroU8;
 use std::io::Read;
 
 use rustdz::stream::write::Encoder;
@@ -36,7 +37,7 @@ fn golden_empty_stream_frame_byte_exact() {
     );
 
     let mut encoder = Encoder::new(Vec::new(), 3).unwrap();
-    encoder.window_log(17);
+    encoder.window_log(Some(NonZeroU8::new(17).unwrap()));
     let out = encoder.finish().unwrap();
     assert_eq!(
         out, bytes,

@@ -1,4 +1,5 @@
 //! Format-layer integration tests.
+use core::num::NonZeroU32;
 use rustdz::format::checksum::{checksum, parse_checksum, verify_checksum, write_checksum};
 use rustdz::format::content_size::content_size_fcs;
 use rustdz::format::content_size::parse::parse_content_size;
@@ -65,7 +66,7 @@ fn header_roundtrip_single_segment_and_dict_id() {
         single_segment: true,
         checksum: true,
         content_size: Some(42),
-        dict_id: Some(7),
+        dict_id: NonZeroU32::new(7),
     };
     let mut out = Vec::new();
     write_magic(&mut out);
@@ -82,7 +83,7 @@ fn header_roundtrip_large_content_size_and_checksum() {
         single_segment: false,
         checksum: true,
         content_size: Some(0xFFFF_FFFF),
-        dict_id: Some(0xFFFF_FFFF),
+        dict_id: NonZeroU32::new(0xFFFF_FFFF),
     };
     let mut out = Vec::new();
     write_magic(&mut out);

@@ -171,7 +171,7 @@ fn sync_multithread_drop_cancel_race() {
 
             let mut buf = Vec::new();
             let mut enc = Encoder::new(&mut buf, 3).expect("encoder");
-            enc.multithread(0);
+            enc.multithread(Some(0));
 
             let chunk = 128 * 1024usize;
             let mut off = 0usize;
@@ -248,7 +248,7 @@ fn custom_block_executor_pool_multithread() {
     let mut buf = Vec::new();
     {
         let mut enc = rustdz::Encoder::with_executor(&mut buf, executor.clone());
-        enc.multithread(0);
+        enc.multithread(Some(0));
         enc.write_all(&data).expect("write failed");
         enc.flush().expect("flush failed");
     }

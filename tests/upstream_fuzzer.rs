@@ -162,7 +162,7 @@ fn mtu_and_mdict_smoke_roundtrip() {
     let data = datagen::mixed_data(0.5, 256 * 1024);
 
     let mut c = Compressor::new(3).unwrap();
-    c.multithread(2);
+    c.multithread(Some(2));
     let mt_frame = c.compress(&data).unwrap();
     let mut d = Decompressor::default();
     let out = d.decompress(&mt_frame, data.len()).unwrap();

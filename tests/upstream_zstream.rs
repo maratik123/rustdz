@@ -9,6 +9,7 @@
 #[path = "common/datagen.rs"]
 mod datagen;
 
+use core::num::NonZeroU8;
 use std::io::{Read, Write};
 
 use rustdz::bulk::{Compressor, Decompressor};
@@ -96,8 +97,8 @@ fn mt_job_size_smoke_roundtrip() {
     let data = datagen::noise_data(0.0, 512 * 1024 + 777); // >=512 KiB: mixed_data hits InvalidHuffmanTable
 
     let mut c = Compressor::new(3).unwrap();
-    c.window_log(19).unwrap(); // 512 KiB window
-    c.multithread(2);
+    c.window_log(Some(NonZeroU8::new(19).unwrap())).unwrap(); // 512 KiB window
+    c.multithread(Some(2));
     let frame = c.compress(&data).unwrap();
     assert!(decompressed_size(&frame).is_some());
     let mut d = Decompressor::default();
@@ -105,7 +106,7 @@ fn mt_job_size_smoke_roundtrip() {
     assert_eq!(out, data);
 
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.multithread(2);
+    enc.multithread(Some(2));
     enc.write_all(&data).unwrap();
     let compressed = enc.finish().unwrap();
     assert_eq!(decode_all(&compressed), data);
@@ -220,13 +221,13 @@ fn dict_paths_raw_and_prepared_roundtrip() {
 fn window_log_32bit_limit_errors_not_panics() {
     // window_log out of [10, 31] is a clean error (not panic/overflow).
     let mut c = Compressor::new(3).unwrap();
-    assert!(c.window_log(32).is_err());
-    assert!(c.window_log(9).is_err());
+    assert!(c.window_log(Some(NonZeroU8::new(32).unwrap())).is_err());
+    assert!(c.window_log(Some(NonZeroU8::new(9).unwrap())).is_err());
     // In-range values are accepted and compress cleanly (on i686 too).
     let data = datagen::noise_data(0.0, 8 * 1024);
     for &log in &[29u32, 31u32] {
         let mut c = Compressor::new(3).unwrap();
-        c.window_log(log).unwrap();
+        c.window_log(NonZeroU8::new(log.try_into().unwrap())).unwrap();
         let frame = c.compress(&data).unwrap();
         let mut d = Decompressor::default();
         let out = d.decompress(&frame, data.len()).unwrap();
@@ -234,7 +235,7 @@ fn window_log_32bit_limit_errors_not_panics() {
     }
     // Decompressor path: window_log_max out of range errors cleanly.
     let mut d = Decompressor::default();
-    assert!(d.window_log_max(32).is_err());
+    assert!(d.window_log_max(Some(NonZeroU8::new(32).unwrap())).is_err());
 }
 
 #[test]

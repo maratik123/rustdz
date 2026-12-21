@@ -133,14 +133,14 @@ pub(crate) fn catch_up_and_store(ctx: &mut StoreCtx<'_>) -> Result<usize, Error>
 /// fields used by `search_hashChain`.
 pub(crate) struct ColumnState<'a> {
     pub data: &'a [u8],
-    pub hash_log: u32,
-    pub chain_log: u32,
+    pub hash_log: u8,
+    pub chain_log: u8,
     pub hash_table: &'a mut Vec<u32>,
     pub chain_table: &'a mut Vec<u32>,
     pub next_to_update: usize,
     pub lazy_skipping: bool,
-    pub window_log: u32,
-    pub search_log: u32,
+    pub window_log: u8,
+    pub search_log: u8,
 }
 
 impl<'a> ColumnState<'a> {
@@ -153,15 +153,15 @@ impl<'a> ColumnState<'a> {
         chain_table: &'a mut Vec<u32>,
     ) -> Self {
         hash_table.clear();
-        hash_table.resize(1usize << params.hash_log, 0);
+        hash_table.resize(1usize << params.hash_log.get(), 0);
         chain_table.clear();
-        chain_table.resize(1usize << params.chain_log, 0);
+        chain_table.resize(1usize << params.chain_log.get(), 0);
         Self {
             data,
-            hash_log: params.hash_log,
-            chain_log: params.chain_log,
-            window_log: params.window_log,
-            search_log: params.search_log,
+            hash_log: params.hash_log.get(),
+            chain_log: params.chain_log.get(),
+            window_log: params.window_log.get(),
+            search_log: params.search_log.get(),
             hash_table,
             chain_table,
             next_to_update: 0,
@@ -181,7 +181,7 @@ impl<'a> ColumnState<'a> {
     /// `next_to_update..target-1` into the hash table, then return the hash
     /// table entry for `ip` (the position is never inserted itself). The
     /// lazy-skipping mode inserts at most one position.
-    pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: u32) -> usize {
+    pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: u8) -> usize {
         let target = ip; // base is istart; positions are relative
         let mask = self.chain_mask();
         let mut idx = self.next_to_update;
@@ -206,7 +206,7 @@ impl<'a> ColumnState<'a> {
         ip: usize,
         i_limit: usize,
         ml_init: usize,
-        mls: u32,
+        mls: u8,
     ) -> (usize, u32) {
         let base = 0usize;
         let curr = ip - base;
@@ -281,8 +281,8 @@ pub(crate) fn greedy_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     let total = data.len();
-    let mls = params.min_match.clamp(4, 6);
-    let window_size = 1usize << params.window_log;
+    let mls = params.min_match.get().clamp(4, 6);
+    let window_size = 1usize << params.window_log.get();
     let iend = total;
     let ilimit = iend.saturating_sub(8);
     let anchor_start = 0usize;
@@ -355,6 +355,8 @@ pub(crate) fn greedy_sequences(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU8;
+
     use super::*;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
@@ -371,11 +373,11 @@ mod tests {
     #[test]
     fn greedy_matches_c_reference_fixture() {
         let params = CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::Greedy,
         };
@@ -408,11 +410,11 @@ mod tests {
         // A block smaller than the 8-byte ilimit window yields all literals
         // (mirrors the C reference's raw-fallback path).
         let params = CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::Greedy,
         };

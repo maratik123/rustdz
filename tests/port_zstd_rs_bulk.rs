@@ -3,6 +3,7 @@
 //! `tests/bulk_compress.rs`, `tests/bulk_writebuf.rs`, `tests/decompress.rs`,
 //! `tests/bulk_roundtrip.rs` etc. are not duplicated.
 
+use core::num::NonZeroU8;
 use std::assert_matches;
 
 #[path = "common/datagen.rs"]
@@ -164,7 +165,7 @@ fn include_dictid_controls_dict_id_flag() {
 fn window_log_is_recorded_and_roundtrips() {
     let data = datagen::mixed_data(0.5, 200_000);
     let mut c = Compressor::new(3).unwrap();
-    c.window_log(17).unwrap();
+    c.window_log(Some(NonZeroU8::new(17).unwrap())).unwrap();
     let frame = c.compress(&data).unwrap();
     let (header, _) = parse_header(&frame[4..frame.len()]).unwrap();
     assert_eq!(header.window_size, 1 << 17);
@@ -239,11 +240,11 @@ fn multithreaded_compressor_is_reusable_after_a_failed_job() {
 
     for _ in 0..2 {
         let mut c = Compressor::with_dictionary(1, &dictionary).unwrap();
-        c.multithread(2);
+        c.multithread(Some(2));
         let mut small = [0u8; 1];
         c.compress_to_buffer(&input, &mut small).unwrap_err();
         c.set_dictionary(1, &another).unwrap();
-        c.multithread(1);
+        c.multithread(Some(1));
 
         let compressed = c.compress(&input).unwrap();
         let mut d = Decompressor::with_dictionary(&another).unwrap();
@@ -313,7 +314,7 @@ fn owned_prefix_one_shot_keeps_workers() {
         .collect();
     let mt = {
         let mut c = Compressor::new(1).unwrap();
-        c.multithread(2);
+        c.multithread(Some(2));
         c.compress_with_prefix(&new, &base).unwrap()
     };
     let single = Compressor::new(1)

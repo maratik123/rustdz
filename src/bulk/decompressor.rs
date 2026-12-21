@@ -7,6 +7,7 @@ use crate::decompress::frame::{
 use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
 use crate::workspace::DecompressWorkspace;
+use core::num::NonZeroU8;
 use crate::write_buf::WriteBuf;
 use std::borrow::Cow;
 
@@ -14,7 +15,7 @@ use std::borrow::Cow;
 #[derive(Default)]
 pub struct Decompressor<'a> {
     dictionary: Option<DictState<'a>>,
-    window_log_max: Option<u32>,
+    window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
     workspace: DecompressWorkspace,
     scratch: Vec<u8>,
@@ -238,7 +239,7 @@ impl<'a> Decompressor<'a> {
                 return Err(Error::InvalidArgument("invalid window log max"));
             }
             crate::parameters::DParameter::WindowLogMax(log) => {
-                self.window_log_max = Some(log);
+                self.window_log_max = if log == 0 { None } else { NonZeroU8::new(log as u8) };
             }
             crate::parameters::DParameter::Format(format) => {
                 self.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
@@ -266,8 +267,14 @@ impl<'a> Decompressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the log distance is out of range.
-    pub const fn window_log_max(&mut self, log_distance: u32) -> Result<(), Error> {
-        self.set_parameter(crate::parameters::DParameter::WindowLogMax(log_distance))
+    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
+        if let Some(log) = log_distance
+            && log.get() > 31
+        {
+            return Err(Error::InvalidArgument("invalid window log max"));
+        }
+        self.window_log_max = log_distance;
+        Ok(())
     }
 
     /// Enables or disables expecting the 4-byte magic header.
@@ -515,12 +522,12 @@ mod tests {
         frame.extend_from_slice(b"hello world");
         let mut d = Decompressor::default();
         // bound 10: 1<<10 = 1024, frame window 1024 fits
-        d.window_log_max(10).unwrap();
+        d.window_log_max(Some(NonZeroU8::new(10).unwrap())).unwrap();
         let out = d.decompress(&frame, 11).unwrap();
         assert_eq!(out, b"hello world");
         // bound 9: window 1024 exceeds 512 -> error
         let mut d2 = Decompressor::default();
-        d2.window_log_max(9).unwrap();
+        d2.window_log_max(Some(NonZeroU8::new(9).unwrap())).unwrap();
         let err = d2.decompress(&frame, 11).unwrap_err();
         assert_eq!(err.to_string(), "invalid frame header");
     }

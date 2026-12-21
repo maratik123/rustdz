@@ -4,6 +4,7 @@
 //! `tests/bulk_dict_roundtrip.rs` and `tests/stream_dict_roundtrip.rs` are
 //! not duplicated.
 
+use core::num::NonZeroU32;
 use std::cell::Cell;
 use std::io::{BufRead, Cursor, Read, Write};
 use std::rc::Rc;
@@ -151,7 +152,7 @@ fn issue_382_invalid_compressed_input_fails_on_read_and_keeps_the_reader() {
 
 // ---- raw vs formatted dictionaries with dict_id ----
 
-fn parse_frame_dict_id(frame: &[u8]) -> Option<u32> {
+fn parse_frame_dict_id(frame: &[u8]) -> Option<NonZeroU32> {
     let (header, _) = parse_header(&frame[4..frame.len()]).unwrap();
     header.dict_id
 }
@@ -181,7 +182,7 @@ fn formatted_dictionary_roundtrips_and_records_dict_id() {
     let data = b"formatted-dictionary payload that shares training text";
     let mut c = Compressor::with_prepared_dictionary(&encoder_dict).unwrap();
     let frame = c.compress(data).unwrap();
-    assert_eq!(parse_frame_dict_id(&frame), Some(frame_dict_id));
+    assert_eq!(parse_frame_dict_id(&frame), NonZeroU32::new(frame_dict_id));
 
     let mut d = Decompressor::with_prepared_dictionary(&decoder_dict);
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
@@ -243,7 +244,7 @@ fn multithread_one_with_raw_dictionary_diverges_documented() {
     let dict = b"raw content dictionary, no magic bytes";
     let data = b"payload for the multithread(1)-with-dict divergence check";
     let mut c = Compressor::with_dictionary(3, dict).unwrap();
-    c.multithread(1);
+    c.multithread(Some(1));
     let frame = c.compress(data).unwrap();
     assert_eq!(parse_frame_dict_id(&frame), None);
     assert_eq!(decompress(&frame, data.len()).unwrap(), data);
@@ -259,7 +260,7 @@ fn multithread_zero_with_prepared_dictionary_diverges_documented() {
     let encoder = EncoderDictionary::try_copy(&trained, 3).unwrap();
     let data = b"payload for the multithread(0)-with-dict divergence check";
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
-    c.multithread(0);
+    c.multithread(Some(0));
     let frame = c.compress(data).unwrap();
     assert_eq!(parse_frame_dict_id(&frame), None);
     assert_eq!(decompress(&frame, data.len()).unwrap(), data);

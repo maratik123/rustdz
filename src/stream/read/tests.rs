@@ -382,7 +382,7 @@ fn read_decoder_set_parameter_window_log_max_ok_and_enforced() {
 #[test]
 fn read_decoder_window_log_max_rejects_too_large() {
     let mut d = Decoder::new(io::Cursor::new(Vec::new()));
-    let err = d.window_log_max(32).unwrap_err();
+    let err = d.window_log_max(Some(NonZeroU8::new(32).unwrap())).unwrap_err();
     assert_eq!(err.to_string(), "invalid argument: invalid window log max");
 }
 
@@ -562,7 +562,7 @@ fn read_encoder_set_pledged_src_size_validated_at_flush() {
 fn read_encoder_set_target_cblock_size_roundtrip() {
     let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-    enc.set_target_cblock_size(Some(1024));
+    enc.set_target_cblock_size(NonZeroU32::new(1024));
     let out = flush_all(&mut enc);
     let mut dec = Decoder::new(io::Cursor::new(out));
     let mut got = Vec::new();
@@ -600,7 +600,7 @@ fn read_encoder_include_checksum_roundtrip() {
 fn read_encoder_include_contentsize_false_omits_header_size() {
     let data: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
     let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-    enc.window_log(11);
+    enc.window_log(Some(NonZeroU8::new(11).unwrap()));
     enc.include_contentsize(false);
     let mut out = vec![0u8; 128 * 1024];
     let n = enc.flush(&mut out).unwrap();
@@ -638,7 +638,7 @@ fn read_encoder_include_dictid_false_omits_header_dict_id() {
 fn read_encoder_window_log_caps_window() {
     let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
-    enc.window_log(12);
+    enc.window_log(Some(NonZeroU8::new(12).unwrap()));
     let mut out = vec![0u8; 128 * 1024];
     let n = enc.flush(&mut out).unwrap();
     assert!(n > 0);

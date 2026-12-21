@@ -29,11 +29,11 @@ pub(crate) const JOB_SIZE: usize = 128 * 1024;
 /// Dictionary snapshot taken at construction time: a shared `Arc<[u8]>` so
 /// job closures borrow the bytes instead of cloning them. Returns the
 /// `(bytes, dict_id)` pair the frame should emit.
-pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Arc<[u8]>, Option<u32>)> {
+pub(crate) fn dict_bytes_and_id(dict: Option<DictState<'_>>) -> Option<(Arc<[u8]>, Option<core::num::NonZeroU32>)> {
     let d = dict?;
     Some(match d {
         DictState::Raw(s) => (Arc::from(&*s), None),
-        DictState::Prepared(p) => (Arc::from(p.bytes()), Some(p.dict_id())),
+        DictState::Prepared(p) => (Arc::from(p.bytes()), core::num::NonZeroU32::new(p.dict_id())),
         DictState::DecoderPrepared(_) => {
             unreachable!("sync Encoder cannot hold a DecoderPrepared dictionary")
         }
@@ -95,7 +95,7 @@ fn settings_for(
     strategy: Option<crate::parameters::Strategy>,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<u32>,
-    dictionary: Option<&(Arc<[u8]>, Option<u32>)>,
+    dictionary: Option<&(Arc<[u8]>, Option<core::num::NonZeroU32>)>,
     chunk_len: usize,
 ) -> FrameSettings<'_> {
     let (dict_id, dictionary_state) = match dictionary {

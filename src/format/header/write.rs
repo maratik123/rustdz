@@ -2,6 +2,7 @@
 
 use crate::error::Error;
 
+
 use super::super::content_size::content_size_fcs;
 use super::super::content_size::write::write_content_size;
 use super::FrameHeader;
@@ -41,9 +42,9 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
 
     let fcs_code = content_size_fcs(header.content_size, header.single_segment);
     let dict_code = match header.dict_id {
-        None | Some(0) => 0,
-        Some(id) if id < 256 => 1,
-        Some(id) if id < 65536 => 2,
+        None => 0,
+        Some(id) if id.get() < 256 => 1,
+        Some(id) if id.get() < 65536 => 2,
         Some(_) => 3,
     };
 
@@ -67,16 +68,16 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
     }
 
     match header.dict_id {
-        None | Some(0) => {}
-        Some(id) if id < 256 => out.push(u8::try_from(id).map_err(Error::InvalidHeaderConversion)?),
-        Some(id) if id < 65536 => {
+        None => {}
+        Some(id) if id.get() < 256 => out.push(u8::try_from(id.get()).map_err(Error::InvalidHeaderConversion)?),
+        Some(id) if id.get() < 65536 => {
             out.extend_from_slice(
-                &u16::try_from(id)
+                &u16::try_from(id.get())
                     .map_err(Error::InvalidHeaderConversion)?
                     .to_le_bytes(),
             );
         }
-        Some(id) => out.extend_from_slice(&id.to_le_bytes()),
+        Some(id) => out.extend_from_slice(&id.get().to_le_bytes()),
     }
 
     write_content_size(header.content_size, header.single_segment, out)?;
@@ -85,12 +86,14 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
     use super::*;
 
     fn header_non_single(
         window_size: u64,
         content_size: Option<u64>,
-        dict_id: Option<u32>,
+        dict_id: Option<NonZeroU32>,
         checksum: bool,
     ) -> FrameHeader {
         FrameHeader {
@@ -169,7 +172,7 @@ mod tests {
             single_segment: true,
             checksum: true,
             content_size: Some(42),
-            dict_id: Some(1),
+            dict_id: NonZeroU32::new(1),
         };
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
@@ -178,31 +181,32 @@ mod tests {
         assert!(parsed.single_segment);
         assert!(parsed.checksum);
         assert_eq!(parsed.content_size, Some(42));
-        assert_eq!(parsed.dict_id, Some(1));
+        assert_eq!(parsed.dict_id, NonZeroU32::new(1));
     }
 
     #[test]
     fn write_single_segment_dict_id_two_byte_and_eight_byte() {
         for (dict_id, len) in [(200u32, 1usize), (300u32, 2usize), (70000u32, 4usize)] {
+            let nz = NonZeroU32::new(dict_id).unwrap();
             let h = FrameHeader {
                 window_size: 42,
                 single_segment: true,
                 checksum: false,
                 content_size: Some(42),
-                dict_id: Some(dict_id),
+                dict_id: Some(nz),
             };
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
             let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
             assert_eq!(rest, []);
-            assert_eq!(parsed.dict_id, Some(dict_id));
+            assert_eq!(parsed.dict_id, Some(nz));
             assert_eq!(out.len(), 1 + len + 1);
         }
     }
 
     #[test]
     fn write_single_segment_dict_id_zero_and_none() {
-        for dict_id in [None, Some(0)] {
+        for dict_id in [None] {
             let h = FrameHeader {
                 window_size: 42,
                 single_segment: true,
@@ -214,7 +218,7 @@ mod tests {
             write_header(&h, &mut out).unwrap();
             let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
             assert_eq!(rest, []);
-            assert!(parsed.dict_id.is_none() || parsed.dict_id == Some(0));
+            assert!(parsed.dict_id.is_none());
         }
     }
 
@@ -262,19 +266,19 @@ mod tests {
 
     #[test]
     fn write_non_single_segment_dict_id_two_byte_and_eight_byte() {
-        let h = header_non_single(1024, None, Some(300), false);
+        let h = header_non_single(1024, None, NonZeroU32::new(300), false);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
         assert_eq!(rest, []);
-        assert_eq!(parsed.dict_id, Some(300));
+        assert_eq!(parsed.dict_id, NonZeroU32::new(300));
 
-        let h = header_non_single(1024, None, Some(70000), false);
+        let h = header_non_single(1024, None, NonZeroU32::new(70000), false);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
         assert_eq!(rest, []);
-        assert_eq!(parsed.dict_id, Some(70000));
+        assert_eq!(parsed.dict_id, NonZeroU32::new(70000));
     }
 
     #[test]

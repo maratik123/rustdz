@@ -1,13 +1,16 @@
 //! Compress and decompress Zstd streams.
 
+use core::num::NonZeroU32;
+use core::num::NonZeroU8;
+
 /// Mutable view over the parameter-bearing fields of a stream encoder.
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
 pub(crate) struct EncoderParams<'a> {
     pub level: &'a mut i32,
     pub toggles: &'a mut crate::frame_toggles::FrameToggles,
-    pub window_log: &'a mut u32,
+    pub window_log: &'a mut Option<NonZeroU8>,
     pub enable_ldm: &'a mut Option<bool>,
-    pub target_cblock_size: &'a mut Option<u32>,
+    pub target_cblock_size: &'a mut Option<NonZeroU32>,
     pub strategy: &'a mut Option<crate::parameters::Strategy>,
 }
 
@@ -24,7 +27,7 @@ pub(crate) fn apply_cparam(
             if log > 31 {
                 return Err(crate::error::Error::InvalidArgument("invalid window log"));
             }
-            *params.window_log = log;
+            *params.window_log = if log == 0 { None } else { NonZeroU8::new(log as u8) };
         }
         crate::parameters::CParameter::ChecksumFlag(enabled) => params.toggles.checksum = enabled,
         crate::parameters::CParameter::ContentSizeFlag(enabled) => {
@@ -40,7 +43,7 @@ pub(crate) fn apply_cparam(
             *params.enable_ldm = Some(enabled);
         }
         crate::parameters::CParameter::TargetCBlockSize(size) => {
-            *params.target_cblock_size = if size == 0 { None } else { Some(size) };
+            *params.target_cblock_size = NonZeroU32::new(size);
         }
         crate::parameters::CParameter::Strategy(strategy) => *params.strategy = Some(strategy),
         _ => {
@@ -58,9 +61,9 @@ pub(crate) fn apply_cparam(
 pub(crate) fn apply_cparam_to(
     level: &mut i32,
     toggles: &mut crate::frame_toggles::FrameToggles,
-    window_log: &mut u32,
+    window_log: &mut Option<NonZeroU8>,
     enable_ldm: &mut Option<bool>,
-    target_cblock_size: &mut Option<u32>,
+    target_cblock_size: &mut Option<NonZeroU32>,
     strategy: &mut Option<crate::parameters::Strategy>,
     parameter: crate::parameters::CParameter,
 ) -> Result<(), crate::error::Error> {
@@ -81,7 +84,7 @@ pub(crate) fn apply_cparam_to(
 ///
 /// Keeps the shared `DecoderParams` view construction in one place.
 pub(crate) const fn apply_dparam_to(
-    window_log_max: &mut Option<u32>,
+    window_log_max: &mut Option<NonZeroU8>,
     magicbytes: &mut Option<bool>,
     parameter: crate::parameters::DParameter,
 ) -> Result<(), crate::error::Error> {
@@ -96,7 +99,7 @@ pub(crate) const fn apply_dparam_to(
 
 /// Mutable view over the parameter-bearing fields of a stream decoder.
 pub(crate) struct DecoderParams<'a> {
-    pub window_log_max: &'a mut Option<u32>,
+    pub window_log_max: &'a mut Option<NonZeroU8>,
     pub magicbytes: &'a mut Option<bool>,
 }
 
@@ -111,7 +114,7 @@ pub(crate) const fn apply_dparam(
                     "invalid window log max",
                 ));
             }
-            *params.window_log_max = Some(log);
+            *params.window_log_max = if log == 0 { None } else { NonZeroU8::new(log as u8) };
         }
         crate::parameters::DParameter::Format(format) => {
             *params.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
@@ -157,7 +160,7 @@ pub(crate) const fn make_frame_settings(
     len: usize,
     dictionary: Option<crate::dict::DictState<'_>>,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
 ) -> crate::compress::FrameSettings<'_> {
     frame_settings(
@@ -177,7 +180,7 @@ pub(crate) const fn frame_settings(
     dictionary: Option<crate::dict::DictState<'_>>,
     include_dictid: bool,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
 ) -> crate::compress::FrameSettings<'_> {
     crate::compress::FrameSettings {

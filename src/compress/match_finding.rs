@@ -19,8 +19,8 @@ pub(crate) fn longest_match(
     pos: usize,
     window_size: usize,
     min_len: usize,
-    h_bits: u32,
-    mls: u32,
+    h_bits: u8,
+    mls: u8,
 ) -> Option<Match> {
     if pos >= data.len() {
         return None;
@@ -48,7 +48,7 @@ pub(crate) fn longest_match(
 mod tests {
     use super::*;
 
-    fn table_before(data: &[u8], pos: usize, h_bits: u32) -> HashTable {
+    fn table_before(data: &[u8], pos: usize, h_bits: u8) -> HashTable {
         let mut table = HashTable::new(h_bits);
         for p in 0..pos {
             let h = hash_ptr(&data[p..], h_bits, 4);

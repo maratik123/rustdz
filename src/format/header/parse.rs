@@ -1,5 +1,6 @@
 //! Frame header parsing.
 
+use core::num::NonZeroU32;
 use crate::error::Error;
 
 use super::super::checksum::checksum_flag;
@@ -42,15 +43,15 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
         0 => (None, bytes),
         1 => {
             let (v, rest) = read_fixed_le8(bytes).ok_or(Error::InvalidHeader)?;
-            (Some(u32::from(v)), rest)
+            (NonZeroU32::new(u32::from(v)), rest)
         }
         2 => {
             let (v, rest) = read_fixed_le16(bytes).ok_or(Error::InvalidHeader)?;
-            (Some(u32::from(v)), rest)
+            (NonZeroU32::new(u32::from(v)), rest)
         }
         3 => {
             let (v, rest) = read_fixed_le32(bytes).ok_or(Error::InvalidHeader)?;
-            (Some(v), rest)
+            (NonZeroU32::new(v), rest)
         }
         _ => return Err(Error::InvalidHeader),
     };

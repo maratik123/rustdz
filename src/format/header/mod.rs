@@ -1,5 +1,7 @@
 //! Frame header parsing and serialization.
 
+use core::num::NonZeroU32;
+
 pub mod parse;
 pub mod write;
 
@@ -15,19 +17,21 @@ pub struct FrameHeader {
     /// Original uncompressed size, if known.
     pub content_size: Option<u64>,
     /// Dictionary ID, if present.
-    pub dict_id: Option<u32>,
+    pub dict_id: Option<NonZeroU32>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse::parse_header;
+    use core::num::NonZeroU32;
+
+use super::parse::parse_header;
     use super::write::write_header;
     use super::*;
 
     fn header_non_single(
         window_size: u64,
         content_size: Option<u64>,
-        dict_id: Option<u32>,
+        dict_id: Option<NonZeroU32>,
         checksum: bool,
     ) -> FrameHeader {
         FrameHeader {
@@ -62,7 +66,8 @@ mod tests {
     #[test]
     fn roundtrip_with_dict_id() {
         for id in [1u32, 255, 256, 65535, 65536, 0xFFFF_FFFF] {
-            let h = header_non_single(1 << 20, None, Some(id), false);
+            let nz = core::num::NonZeroU32::new(id).unwrap();
+            let h = header_non_single(1 << 20, None, Some(nz), false);
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
             let (parsed, rest) = parse_header(&out).unwrap();
@@ -105,7 +110,7 @@ mod tests {
 
     #[test]
     fn parse_consumes_only_header_bytes() {
-        let h = header_non_single(1 << 20, Some(1 << 20), Some(7), true);
+        let h = header_non_single(1 << 20, Some(1 << 20), core::num::NonZeroU32::new(7), true);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let mut full = out.clone();

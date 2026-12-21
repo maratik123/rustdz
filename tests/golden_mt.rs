@@ -5,12 +5,13 @@
 //! explicit for all fixtures except the text fixture, generated with the
 //! C default (-1).
 
+use core::num::NonZeroU8;
 use std::io::Write as _;
 
 use rustdz::bulk::{Compressor, Decompressor, decompress};
 use rustdz::stream::Encoder;
 
-const FIXTURES: &[(&str, i32, Option<u32>)] = &[
+const FIXTURES: &[(&str, i32, Option<u8>)] = &[
     ("mt-empty-l3-w17-t1.zst", 3, Some(17)),
     ("mt-small-l3-w17-t1.zst", 3, Some(17)),
     ("mt-single-job-l3-w17-t1.zst", 3, Some(17)),
@@ -67,23 +68,23 @@ fn decompress_fixture(name: &str) -> Vec<u8> {
     decompress(&golden, capacity).unwrap()
 }
 
-fn bulk_encode_mt(data: &[u8], level: i32, window_log: Option<u32>, workers: u32) -> Vec<u8> {
+fn bulk_encode_mt(data: &[u8], level: i32, window_log: Option<u8>, workers: u32) -> Vec<u8> {
     let mut c = Compressor::new(level).unwrap();
     if let Some(wl) = window_log {
-        c.window_log(wl).unwrap();
+        c.window_log(NonZeroU8::new(wl)).unwrap();
     }
-    c.multithread(workers);
+    c.multithread(Some(workers));
     c.compress(data).unwrap()
 }
 
-fn stream_encode_mt(data: &[u8], level: i32, window_log: Option<u32>, workers: u32) -> Vec<u8> {
+fn stream_encode_mt(data: &[u8], level: i32, window_log: Option<u8>, workers: u32) -> Vec<u8> {
     let mut buf = Vec::new();
     {
         let mut enc = Encoder::new(&mut buf, level).unwrap();
         if let Some(wl) = window_log {
-            enc.window_log(wl);
+            enc.window_log(NonZeroU8::new(wl));
         }
-        enc.multithread(workers);
+        enc.multithread(Some(workers));
         enc.write_all(data).unwrap();
         enc.flush().unwrap();
     }

@@ -20,11 +20,11 @@ use crate::workspace::{EntropyScratch, SequenceScratch};
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
 
-fn hash_long(data: &[u8], index: usize, hlog: u32) -> usize {
+fn hash_long(data: &[u8], index: usize, hlog: u8) -> usize {
     usize::try_from(hash_ptr(&data[index..], hlog, 8)).unwrap_or(0)
 }
 
-fn hash_small(data: &[u8], index: usize, hlog: u32, mls: u32) -> usize {
+fn hash_small(data: &[u8], index: usize, hlog: u8, mls: u8) -> usize {
     usize::try_from(hash_ptr(&data[index..], hlog, mls)).unwrap_or(0)
 }
 
@@ -47,7 +47,7 @@ fn ne64(data: &[u8], index: usize) -> u64 {
 /// LE-u64 view for `mls = 8`: identical to `hash_ptr(&data[index..], hlog, 8)`
 /// when the 8 bytes at `index` are first loaded into `cur_bytes`.
 #[expect(clippy::cast_possible_truncation, reason = "result is < 2^bits ≤ 2^32")]
-fn hash_long_from_le(u64_le: u64, hlog: u32) -> usize {
+fn hash_long_from_le(u64_le: u64, hlog: u8) -> usize {
     let bits = hlog.min(32);
     let value = u64_le.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits);
     value as u32 as usize
@@ -56,7 +56,7 @@ fn hash_long_from_le(u64_le: u64, hlog: u32) -> usize {
 /// LE-views for `mls ∈ {3,4}` (low 4 bytes) and `mls ∈ {5,6,7,8}` (low 8 bytes):
 /// identical to `hash_ptr(&data[index..], hlog, mls)` given the same first 8 bytes.
 #[expect(clippy::cast_possible_truncation, reason = "result is < 2^bits ≤ 2^32")]
-fn hash_small_from_le(u64_le: u64, u32_le: u32, mls: u32, hlog: u32) -> usize {
+fn hash_small_from_le(u64_le: u64, u32_le: u32, mls: u8, hlog: u8) -> usize {
     let bits = hlog.min(32);
     let value: u64 = match mls {
         3 => u64::from(u32_le.wrapping_shl(32 - 24).wrapping_mul(506_832_829) >> (32 - bits)),
@@ -124,9 +124,9 @@ struct DoubleFastState<'a> {
     anchor: usize,
     offset: [u32; 2],
     offset_saved: [u32; 2],
-    hlog_long: u32,
-    hlog_small: u32,
-    mls: u32,
+    hlog_long: u8,
+    hlog_small: u8,
+    mls: u8,
     iend: usize,
     ilimit: usize,
 }
@@ -409,9 +409,9 @@ fn init_job_state(
     long_table: &mut Vec<u32>,
     small_table: &mut Vec<u32>,
     data: &[u8],
-    hlog_long: u32,
-    hlog_small: u32,
-    mls: u32,
+    hlog_long: u8,
+    hlog_small: u8,
+    mls: u8,
     prefix_len: usize,
 ) -> Result<(), Error> {
     if long_table.is_empty() {
@@ -557,7 +557,7 @@ fn run_outer(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
     data: &[u8],
-    hlog_long: u32,
+    hlog_long: u8,
     prefix_start: usize,
 ) -> Result<(), Error> {
     // Hoist the u32 range check: any stored position is <= iend, so
@@ -677,10 +677,10 @@ pub(crate) fn double_fast_sequences(
         return Ok(());
     }
 
-    let hlog_long = params.hash_log;
-    let hlog_small = params.chain_log;
-    let mls = params.min_match;
-    let window_size = 1usize << params.window_log;
+    let hlog_long = params.hash_log.get();
+    let hlog_small = params.chain_log.get();
+    let mls = params.min_match.get();
+    let window_size = 1usize << params.window_log.get();
 
     init_job_state(
         shared,
@@ -756,6 +756,7 @@ mod tests {
     use crate::common::{REP_START, RepStartType};
     use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
     use crate::compress::params::params_for_level_with_window;
+    use core::num::NonZeroU8;
     use crate::compress::sequences::{CompressSeq, FseEntropy};
     use crate::compress::split_plan::optimal_block_size;
     use crate::test_util::text_data;
@@ -787,7 +788,7 @@ mod tests {
     fn rotation_of_saved_offsets_after_clamped_init_match() {
         let n = 8192usize;
         let data = repeat_data(n);
-        let params = params_for_level_with_window(3, n, 13).unwrap();
+        let params = params_for_level_with_window(3, n, Some(NonZeroU8::new(13).unwrap())).unwrap();
         let mut shared = clamped_shared([5000, 3000]);
         let mut entropy = crate::workspace::EntropyScratch::default();
         let mut sequences = crate::workspace::SequenceScratch::default();
@@ -828,7 +829,7 @@ mod tests {
     fn saved_offsets_do_not_leak_across_blocks() {
         let n = 8192usize;
         let data = repeat_data(n);
-        let params = params_for_level_with_window(3, n, 13).unwrap();
+        let params = params_for_level_with_window(3, n, Some(NonZeroU8::new(13).unwrap())).unwrap();
         // Block 1: clamped offset_1, no sequences emitted (no matches at pos 0
         // because the block starts at 0 and max_rep is 1).
         let mut shared = clamped_shared([5000, 3000]);
@@ -965,7 +966,7 @@ mod tests {
     fn first_raw_fallback_block() -> Option<RawFallbackBlock> {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
-        let params = params_for_level_with_window(3, n, 0).unwrap();
+        let params = params_for_level_with_window(3, n, None).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::default();
@@ -1064,7 +1065,7 @@ mod tests {
     fn cross_block_rep_history_matches_decode_simulation() {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
-        let params = params_for_level_with_window(3, n, 0).unwrap();
+        let params = params_for_level_with_window(3, n, None).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::default();
@@ -1165,7 +1166,7 @@ mod tests {
     fn rep2_remains_inherited_across_blocks() {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
-        let params = params_for_level_with_window(3, n, 0).unwrap();
+        let params = params_for_level_with_window(3, n, None).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::default();
@@ -1240,13 +1241,14 @@ mod tests {
 #[cfg(test)]
 mod tests_orig {
     use crate::compress::params::params_for_level_with_window;
+    use core::num::NonZeroU8;
     use crate::parameters::Strategy;
 
     #[test]
     fn seq_count_fixture_like() {
         let n = 131_072usize;
         let buf = crate::compress::parity_fixtures::fill_deterministic(n);
-        let params = params_for_level_with_window(3, n, 17).unwrap();
+        let params = params_for_level_with_window(3, n, Some(NonZeroU8::new(17).unwrap())).unwrap();
         let mut shared = super::DoubleFastShared::default();
         let mut entropy3 = crate::workspace::EntropyScratch::default();
         let mut sequences_scratch3 = crate::workspace::SequenceScratch::default();

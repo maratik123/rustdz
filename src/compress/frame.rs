@@ -10,6 +10,8 @@
 
 use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::dict::DictState;
+use core::num::NonZeroU32;
+use core::num::NonZeroU8;
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
@@ -40,7 +42,7 @@ use crate::workspace::CompressWorkspace;
 /// Returns an error if the level is outside the accepted range, or if block
 /// building or header/checksum writing fails.
 pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<u8>, Error> {
-    encode_frame_with_window(data, with_checksum, level, 0, NeverCancelled)
+    encode_frame_with_window(data, with_checksum, level, None, NeverCancelled)
 }
 
 /// Additional frame-level options beyond level/checksum/window.
@@ -55,7 +57,7 @@ pub(crate) struct FrameSettings<'a> {
     pub dictionary: Option<DictState<'a>>,
     /// Explicit dictionary ID to emit in the header. Set when the caller
     /// carries the prepared-dictionary ID across a `'static` dispatch closure.
-    pub dict_id: Option<u32>,
+    pub dict_id: Option<NonZeroU32>,
     /// Raw `maxBlockSize` config value; 0 selects the C reference default
     /// (`ZSTD_resolveMaxBlockSize`).
     pub block_size_max: usize,
@@ -65,7 +67,7 @@ pub(crate) struct FrameSettings<'a> {
     pub enable_ldm: Option<bool>,
     /// Target raw size per cblock (`None`/`Some(0)` = no constraint; otherwise
     /// each block's raw size is capped at this budget).
-    pub target_cblock_size: Option<u32>,
+    pub target_cblock_size: Option<NonZeroU32>,
     /// Explicit strategy override (`None` = level heuristic).
     pub strategy: Option<Strategy>,
 }
@@ -100,7 +102,7 @@ fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
 
 /// dictId for the frame header: only full dictionaries (magic-carrying) emit
 /// one. Raw dictionaries carry no dictId (C raw-dictionary framing).
-const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<u32> {
+fn dict_id_for(settings: &FrameSettings<'_>) -> Option<NonZeroU32> {
     if !settings.include_dictid {
         return None;
     }
@@ -108,8 +110,8 @@ const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<u32> {
         return Some(id);
     }
     match &settings.dictionary {
-        Some(DictState::Prepared(d)) if d.full_magic() => Some(d.dict_id()),
-        Some(DictState::DecoderPrepared(d)) if d.full_magic() => Some(d.dict_id()),
+        Some(DictState::Prepared(d)) if d.full_magic() => NonZeroU32::new(d.dict_id()),
+        Some(DictState::DecoderPrepared(d)) if d.full_magic() => NonZeroU32::new(d.dict_id()),
         _ => None,
     }
 }
@@ -120,7 +122,7 @@ pub(crate) fn encode_frame_with_window(
     data: &[u8],
     with_checksum: bool,
     level: i32,
-    window_log: u32,
+    window_log: Option<NonZeroU8>,
     cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
     encode_frame_with_settings(
@@ -246,7 +248,7 @@ pub(crate) struct FrameCoreInput<'a, C: CancelCheck> {
     pub data: &'a [u8],
     pub with_checksum: bool,
     pub level: i32,
-    pub window_log: u32,
+    pub window_log: Option<NonZeroU8>,
     pub settings: &'a FrameSettings<'a>,
     pub cancel: C,
     pub sub_chunk_size: Option<usize>,
@@ -289,7 +291,7 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         settings.block_size_max
     };
     let block_size_max = max_block_size(&params, config_max);
-    let window_size = 1u64 << params.window_log;
+    let window_size = 1u64 << params.window_log.get();
 
     // C reference: single-segment frames always encode the content size; the
     // content size doubles as the window size.
@@ -323,8 +325,7 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
     };
     let target = settings
         .target_cblock_size
-        .filter(|&t| t > 0)
-        .map(|t| t as usize);
+        .map(|t| t.get() as usize);
     Ok(ResolvedFrame {
         header,
         fh_size,
@@ -440,7 +441,7 @@ pub(crate) fn encode_frame_with_settings(
     data: &[u8],
     with_checksum: bool,
     level: i32,
-    window_log: u32,
+    window_log: Option<NonZeroU8>,
     settings: &FrameSettings<'_>,
     cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
@@ -475,7 +476,7 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub data: &'a [u8],
     pub prefix: &'a [u8],
     pub level: i32,
-    pub window_log: u32,
+    pub window_log: Option<NonZeroU8>,
     pub sub_chunk_size: Option<usize>,
     pub job_last: bool,
     pub job_first: bool,
@@ -574,7 +575,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
         assert!(
             !frame.starts_with(&MAGIC),
             "magicless frame must not start with the 4-byte magic"
@@ -591,7 +592,7 @@ mod tests {
             ..settings.clone()
         };
         let magic_frame =
-            encode_frame_with_settings(data, false, 3, 0, &magic_settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &magic_settings, NeverCancelled).unwrap();
         assert_eq!(frame.len() + MAGIC.len(), magic_frame.len());
         assert!(magic_frame.starts_with(&MAGIC));
         // Round-trip is not supported here: the decompress core requires magic
@@ -675,15 +676,15 @@ mod tests {
         };
         let data = b"hello world";
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
-        assert_eq!(header.dict_id, Some(0x1234_5678));
+        assert_eq!(header.dict_id, NonZeroU32::new(0x1234_5678));
         let mut out = Vec::new();
         decompress_frame_with_dict(
             &frame,
             &mut out,
-            Some(0x1234_5678),
+            NonZeroU32::new(0x1234_5678),
             None,
             None,
             None,
@@ -698,7 +699,7 @@ mod tests {
             decompress_frame_with_dict(
                 &frame,
                 &mut out2,
-                Some(0x0000_0001),
+                NonZeroU32::new(0x0000_0001),
                 None,
                 None,
                 None,
@@ -724,7 +725,7 @@ mod tests {
 
         settings.dictionary = Some(DictState::Raw(Cow::Borrowed(b"raw")));
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
@@ -739,14 +740,14 @@ mod tests {
         let data = b"some dictionary context that appears in the data too";
         let settings = raw_dict_settings(dict, data);
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert!(header.dict_id.is_none());
         // The data is identical to the dictionary prefix, so the frame should be
         // much smaller than the raw block encoding (3-byte header + data).
         let no_dict =
-            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data), NeverCancelled)
+            encode_frame_with_settings(data, false, 3, None, &no_dict_settings(data), NeverCancelled)
                 .unwrap();
         assert!(frame.len() < no_dict.len());
     }
@@ -761,14 +762,14 @@ mod tests {
         let data = b"some full-dictionary content shared by the data";
         let settings = prepared_dict_settings(&dict, data);
         let frame =
-            encode_frame_with_settings(data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
-        assert_eq!(header.dict_id, Some(0x7777_7777));
+        assert_eq!(header.dict_id, NonZeroU32::new(0x7777_7777));
         // Compress-side only (4.2.8b decompress core pending): the frame parses
         // and is smaller than a no-dictionary frame (dict content matched).
         let no_dict =
-            encode_frame_with_settings(data, false, 3, 0, &no_dict_settings(data), NeverCancelled)
+            encode_frame_with_settings(data, false, 3, None, &no_dict_settings(data), NeverCancelled)
                 .unwrap();
         assert!(frame.len() < no_dict.len());
     }
@@ -853,7 +854,7 @@ mod tests {
         let flag = CancelFlag::default();
         flag.cancel();
         let settings = no_dict_settings(&data);
-        let result = encode_frame_with_settings(&data, false, 3, 0, &settings, flag);
+        let result = encode_frame_with_settings(&data, false, 3, None, &settings, flag);
         assert_matches!(result, Err(Error::Cancelled));
     }
 
@@ -863,7 +864,7 @@ mod tests {
         let data = multi_block_data();
         let settings = no_dict_settings(&data);
         let frame =
-            encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
         let mut out = Vec::new();
         decompress_frame_with_dict(
             &frame,
@@ -893,12 +894,12 @@ mod tests {
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
-            target_cblock_size: Some(1024),
+            target_cblock_size: NonZeroU32::new(1024),
             dict_id: None,
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
         let r = &frame[4..];
         let (header, mut rest) = parse_header(r).unwrap();
         assert!(header.single_segment);
@@ -960,7 +961,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 0, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
         let mut out = Vec::new();
         decompress_frame_with_dict(
             &frame,
@@ -993,7 +994,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 10, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(&data, false, 3, Some(NonZeroU8::MIN), &settings, NeverCancelled).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, None);
@@ -1014,7 +1015,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 10, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(&data, false, 3, Some(NonZeroU8::MIN), &settings, NeverCancelled).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(parsed.single_segment);
         assert_eq!(parsed.content_size, Some(100));
@@ -1035,7 +1036,7 @@ mod tests {
             strategy: None,
         };
         let frame =
-            encode_frame_with_settings(&data, false, 3, 10, &settings, NeverCancelled).unwrap();
+            encode_frame_with_settings(&data, false, 3, Some(NonZeroU8::MIN), &settings, NeverCancelled).unwrap();
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, Some(3000));

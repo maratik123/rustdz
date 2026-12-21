@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::io::{self, Write};
+use core::num::NonZeroU32;
+use core::num::NonZeroU8;
 
 #[cfg(feature = "parallel")]
 use crate::cancel::CancelFlag;
@@ -67,10 +69,10 @@ pub struct Encoder<'a, W> {
     buffer: Vec<u8>,
     dictionary: Option<DictState<'a>>,
     toggles: FrameToggles,
-    window_log: u32,
+    window_log: Option<NonZeroU8>,
     pledged_src_size: Option<u64>,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
     finished: bool,
     #[cfg(not(feature = "parallel"))]
@@ -85,7 +87,7 @@ pub struct Encoder<'a, W> {
     parallel: Option<ParallelState>,
     #[cfg(feature = "parallel")]
     custom_executor: Option<Arc<dyn BlockExecutor>>,
-    nb_workers: Option<u32>,
+    nb_workers: Option<NonZeroU32>,
 }
 
 /// Shared constructor state for `Encoder`: all fields that do not require
@@ -102,7 +104,7 @@ fn encoder_base<W: Write>(
         buffer: Vec::new(),
         dictionary,
         toggles: FrameToggles::default(),
-        window_log: 0,
+        window_log: None,
         pledged_src_size: None,
         enable_ldm: None,
         target_cblock_size: None,
@@ -161,7 +163,7 @@ pub struct Decoder<'a, W> {
     workspace: DecompressWorkspace,
     out: Vec<u8>,
     finished: bool,
-    window_log_max: Option<u32>,
+    window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
     pledged_src_size: Option<u64>,
 }
@@ -640,7 +642,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                 let chunk = std::mem::take(&mut state.buffered);
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
-                    self.window_log.cast_signed(),
+                    self.window_log,
                     self.level,
                     n_workers,
                     self.custom_executor.as_ref(),
@@ -751,8 +753,12 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// strategy override (cross-job checksum and windowed strategy are not yet
     /// implemented).
     ///
-    pub const fn multithread(&mut self, n_workers: u32) {
-        self.nb_workers = Some(n_workers);
+    pub fn multithread(&mut self, n_workers: Option<u32>) {
+        self.nb_workers = match n_workers {
+            None => None,
+            Some(0) => Some(crate::compress::mt::resolve_worker_count()),
+            Some(n) => NonZeroU32::new(n),
+        };
     }
 
     /// Enables or disables storing of the dict id.
@@ -779,7 +785,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Sets the target size for compressed blocks.
     ///
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) {
+    pub fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
         self.target_cblock_size = target_size;
     }
 
@@ -787,7 +793,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// The window size is capped at `1 << log_distance`; `0` selects the level's
     /// default.
-    pub const fn window_log(&mut self, log_distance: u32) {
+    pub const fn window_log(&mut self, log_distance: Option<NonZeroU8>) {
         self.window_log = log_distance;
     }
 
@@ -811,9 +817,9 @@ impl<W: Write> Encoder<'_, W> {
         if let Some(n_workers) = self.nb_workers {
             self.pending = crate::compress::mt::mt_encode(
                 data,
-                self.window_log.cast_signed(),
+                self.window_log,
                 self.level,
-                n_workers,
+                n_workers.get(),
                 NeverCancelled,
             )?;
             Ok(())
@@ -1006,8 +1012,14 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// # Errors
     ///
     /// Returns an error if the log distance is out of range.
-    pub const fn window_log_max(&mut self, log_distance: u32) -> Result<(), Error> {
-        self.set_parameter(DParameter::WindowLogMax(log_distance))
+    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
+        if let Some(log) = log_distance
+            && log.get() > 31
+        {
+            return Err(Error::InvalidArgument("invalid window log max"));
+        }
+        self.window_log_max = log_distance;
+        Ok(())
     }
 
     /// Enables or disables expecting the 4-byte magic header.

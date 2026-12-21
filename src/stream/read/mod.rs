@@ -12,6 +12,8 @@ use crate::frame_toggles::FrameToggles;
 use crate::parameters::{DParameter, validate_level};
 use crate::stream::{check_pledged_size, make_frame_settings};
 use crate::workspace::{CompressWorkspace, DecompressWorkspace};
+use core::num::NonZeroU32;
+use core::num::NonZeroU8;
 
 /// Input buffer size used by `Decoder::new`.
 const IN_BUFFER_SIZE: usize = 128 * 1024;
@@ -53,7 +55,7 @@ pub struct Decoder<'a, R> {
     pos: usize,
     frame_complete: bool,
     dictionary: Option<DictState<'a>>,
-    window_log_max: Option<u32>,
+    window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
 }
 
@@ -187,8 +189,14 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     /// # Errors
     ///
     /// Returns an error if the log distance is out of range.
-    pub const fn window_log_max(&mut self, log_distance: u32) -> Result<(), Error> {
-        self.set_parameter(DParameter::WindowLogMax(log_distance))
+    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
+        if let Some(log) = log_distance
+            && log.get() > 31
+        {
+            return Err(Error::InvalidArgument("invalid window log max"));
+        }
+        self.window_log_max = log_distance;
+        Ok(())
     }
 
     /// Enables or disables expecting the 4-byte magic header.
@@ -302,7 +310,7 @@ fn encoder_base<R: BufRead>(
         level,
         dictionary,
         toggles: FrameToggles::default(),
-        window_log: 0,
+        window_log: None,
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
@@ -325,9 +333,9 @@ pub struct Encoder<'a, R> {
     level: i32,
     dictionary: Option<DictState<'a>>,
     toggles: FrameToggles,
-    window_log: u32,
+    window_log: Option<NonZeroU8>,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
     workspace: CompressWorkspace,
@@ -459,7 +467,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     /// Sets the target size for compressed blocks.
     ///
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) {
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
         self.target_cblock_size = target_size;
     }
 
@@ -467,7 +475,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
     ///
     /// The window size is capped at `1 << log_distance`; `0` selects the level's
     /// default.
-    pub const fn window_log(&mut self, log_distance: u32) {
+    pub const fn window_log(&mut self, log_distance: Option<NonZeroU8>) {
         self.window_log = log_distance;
     }
 

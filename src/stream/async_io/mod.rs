@@ -770,7 +770,7 @@ struct DecoderState {
     decoded: Vec<u8>,
     decoded_ready: bool,
     pos: usize,
-    window_log_max: Option<u32>,
+    window_log_max: Option<core::num::NonZeroU8>,
     magicbytes: Option<bool>,
 }
 

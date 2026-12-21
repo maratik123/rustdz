@@ -1,3 +1,4 @@
+use core::num::NonZeroU8;
 use super::*;
 use crate::compress::parity_fixtures::fill_deterministic;
 use crate::parameters::Strategy;
@@ -8,11 +9,11 @@ use crate::workspace::MatchFinderScratch;
 
 fn w17_params() -> CParams {
     CParams {
-        window_log: 17,
-        chain_log: 15,
-        hash_log: 16,
-        search_log: 2,
-        min_match: 5,
+        window_log: NonZeroU8::new(17).unwrap(),
+        chain_log: NonZeroU8::new(15).unwrap(),
+        hash_log: NonZeroU8::new(16).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(5).unwrap(),
         target_length: 0,
         strategy: Strategy::BtOpt,
     }
@@ -55,7 +56,7 @@ fn btopt_sequences_match_c_reference_fixture() {
 fn btopt_sequences_with_ldm_enabled_smoke() {
     // window_log >= 27 with BtOpt enables LDM (ZSTD_resolveEnableLdm).
     let params = CParams {
-        window_log: 27,
+        window_log: NonZeroU8::new(27).unwrap(),
         ..w17_params()
     };
     #[expect(
@@ -149,7 +150,7 @@ fn w27_two_block_data() -> Vec<u8> {
 
 fn w27_btopt_params() -> CParams {
     CParams {
-        window_log: 27,
+        window_log: NonZeroU8::new(27).unwrap(),
         ..w17_params()
     }
 }
@@ -257,11 +258,11 @@ fn btultra2_block1_first_sequence_has_zero_litlen() {
 fn ldm_block256_final_stretch_matches_golden_split() {
     let data = fill_deterministic(68 * 1024 * 1024);
     let params = CParams {
-        window_log: 27,
-        chain_log: 15,
-        hash_log: 16,
-        search_log: 2,
-        min_match: 5,
+        window_log: NonZeroU8::new(27).unwrap(),
+        chain_log: NonZeroU8::new(15).unwrap(),
+        hash_log: NonZeroU8::new(16).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(5).unwrap(),
         target_length: 0,
         strategy: Strategy::BtOpt,
     };
@@ -307,7 +308,7 @@ fn ldm_block256_final_stretch_matches_golden_split() {
 fn ldm_override_controls_store() {
     // Default off (BtOpt, window 20): explicit true enables LDM.
     let params = CParams {
-        window_log: 20,
+        window_log: NonZeroU8::new(20).unwrap(),
         ..w17_params()
     };
     #[expect(
@@ -343,7 +344,7 @@ fn ldm_override_controls_store() {
     // Default on (BtUltra2, window 31): explicit false disables LDM.
     let params_on = CParams {
         strategy: Strategy::BtUltra2,
-        window_log: 31,
+        window_log: NonZeroU8::new(31).unwrap(),
         ..w17_params()
     };
     let mut shared = BtOptShared::new(&params_on);

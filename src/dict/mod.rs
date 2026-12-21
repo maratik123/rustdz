@@ -438,7 +438,7 @@ const MIN_SAMPLES_SIZE: usize = ZDICT_CONTENTSIZE_MIN * 4;
 // cover over the training samples rather than the full optimize-params sweep; this
 // is the chosen implementation for 4.1.3.3.
 const FASTCOVER_D: usize = 8;
-const FASTCOVER_F: u32 = 20;
+const FASTCOVER_F: u8 = 20;
 const FASTCOVER_K: usize = 2000;
 
 /// Slides a window over `[begin, end)` and returns the highest-scoring segment
@@ -761,7 +761,7 @@ const MAX_OFFCODE: usize = 30;
 const MAX_REPOFFSET: usize = 1024;
 const REP_NUM: u32 = 3;
 const MIN_MATCH: usize = 3;
-const TRAIN_WINDOW_LOG: u32 = 21;
+const TRAIN_WINDOW_LOG: u8 = 21;
 
 use crate::compress::hash_table::HashTable;
 use crate::compress::match_finding::longest_match;

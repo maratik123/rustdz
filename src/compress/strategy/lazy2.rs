@@ -36,7 +36,7 @@ struct LazySearchCtx<'a> {
     data: &'a [u8],
     ilimit: usize,
     iend: usize,
-    mls: u32,
+    mls: u8,
     offset_1: u32,
 }
 
@@ -138,8 +138,8 @@ pub(crate) fn lazy2_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     let total = data.len();
-    let mls = params.min_match.clamp(4, 6);
-    let window_size = 1usize << params.window_log;
+    let mls = params.min_match.get().clamp(4, 6);
+    let window_size = 1usize << params.window_log.get();
     let iend = total;
     let ilimit = iend.saturating_sub(8);
     let anchor_start = 0usize;
@@ -223,6 +223,8 @@ pub(crate) fn lazy2_sequences(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU8;
+
     use super::*;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
@@ -238,11 +240,11 @@ mod tests {
     #[test]
     fn lazy2_matches_c_reference_fixture() {
         let params = CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::Lazy2,
         };
@@ -273,11 +275,11 @@ mod tests {
     #[test]
     fn lazy2_tiny_block_returns_literals_only() {
         let params = CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::Lazy2,
         };

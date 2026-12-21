@@ -45,20 +45,20 @@ fn scan_block_sequences(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let window_size = 1usize << params.window_log;
+    let window_size = 1usize << params.window_log.get();
     let mut pending_start = block_start;
     let mut pos = block_start;
     while pos < block_end {
-        let hash = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
-        let min_match = usize::try_from(params.min_match).map_err(|_| Error::InvalidBlock)?;
+        let hash = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match.get());
+        let min_match = usize::try_from(params.min_match.get()).map_err(|_| Error::InvalidBlock)?;
         let match_found = longest_match(
             frame,
             table,
             pos,
             window_size,
             min_match,
-            params.hash_log,
-            params.min_match,
+            params.hash_log.get(),
+            params.min_match.get(),
         );
         table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
         if let Some(m) = match_found {
@@ -86,7 +86,7 @@ fn scan_block_sequences(
 /// `maxBlockSize` (C reference resolves 0 to the default of 128 KiB).
 pub(crate) const fn max_block_size(params: &CParams, config_max: usize) -> usize {
     let mut cap = config_max;
-    let window_cap = 1usize << params.window_log;
+    let window_cap = 1usize << params.window_log.get();
     if window_cap < cap {
         cap = window_cap;
     }
@@ -252,16 +252,16 @@ fn dict_window_sequences(
     params: CParams,
     shared: &mut FrameShared,
 ) -> Result<(), Error> {
-    let window_size = 1usize << params.window_log;
+    let window_size = 1usize << params.window_log.get();
     let table = shared.fallback_table.get_or_insert_with(|| {
-        let mut t = HashTable::new(params.hash_log);
+        let mut t = HashTable::new(params.hash_log.get());
         let begin = block_start.saturating_sub(window_size);
-        let min_match = usize::try_from(params.min_match).unwrap_or(4);
+        let min_match = usize::try_from(params.min_match.get()).unwrap_or(4);
         for pos in begin..block_start {
             if pos + min_match > frame.len() {
                 break;
             }
-            let h = hash_ptr(&frame[pos..], params.hash_log, params.min_match);
+            let h = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match.get());
             t.insert(h, u32::try_from(pos).unwrap_or(u32::MAX));
         }
         t
@@ -430,7 +430,7 @@ pub(crate) fn build_sequences(
                     _ => {
                         let table = shared
                             .fallback_table
-                            .get_or_insert_with(|| HashTable::new(params.hash_log));
+                            .get_or_insert_with(|| HashTable::new(params.hash_log.get()));
                         scan_block_sequences(
                             frame,
                             block_start,

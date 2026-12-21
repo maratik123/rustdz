@@ -74,7 +74,7 @@ impl BtOptShared {
     /// (`ZSTD_compress_frameChunk`).
     pub(crate) const fn enforce_window_low_limit(&mut self, params: &CParams, block_start: usize) {
         let block_start_c = block_start + 2;
-        let max_dist = 1usize << params.window_log;
+        let max_dist = 1usize << params.window_log.get();
         if block_start_c > max_dist {
             let new_low = block_start_c - max_dist;
             if self.window_low_limit < new_low {
@@ -101,7 +101,7 @@ impl BtOptShared {
             return;
         }
         let fill_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        let mls = params.min_match.clamp(3, 6);
+        let mls = params.min_match.get().clamp(3, 6);
         self.finder.update_tree(frame, fill_end, prefix_len, mls);
         // Dict-load path: after `ZSTD_updateTree`, nextToUpdate is reset to (iend - base).
         self.finder.set_next_to_update_c_referential(prefix_len + 2);
@@ -304,7 +304,7 @@ fn ldm_store_for(
     enable_ldm: Option<bool>,
 ) -> Result<bool, Error> {
     let enabled =
-        enable_ldm.unwrap_or_else(|| resolve_enable_ldm(params.strategy, params.window_log));
+        enable_ldm.unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
     store.clear_keep_capacity();
     if !enabled {
         return Ok(false);
@@ -412,7 +412,7 @@ fn search_matches(
     iend: usize,
     block_start: usize,
     min_match: u32,
-    mls: u32,
+    mls: u8,
     cur: usize,
 ) {
     let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
@@ -478,7 +478,7 @@ fn forward_pass(
     ilimit: usize,
     sufficient_len: u32,
     min_match: u32,
-    mls: u32,
+    mls: u8,
     opt_level: i32,
     last_pos: u32,
 ) -> ForwardOutcome {
@@ -574,7 +574,7 @@ struct OptCtx<'a, 'b> {
     ilimit: usize,
     sufficient_len: u32,
     min_match: u32,
-    mls: u32,
+    mls: u8,
     opt_level: i32,
 }
 
@@ -807,8 +807,8 @@ fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     let ldm_store = &mut *ctx.ldm_store;
     let iend = block_end;
     let ilimit = iend.saturating_sub(8);
-    let mls = params.min_match.clamp(3, 6);
-    let min_match = if params.min_match == 3 { 3 } else { 4 };
+    let mls = params.min_match.get().clamp(3, 6);
+    let min_match = if params.min_match.get() == 3 { 3 } else { 4 };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"

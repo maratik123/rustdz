@@ -3,39 +3,51 @@
 //! `ZSTD_adjustCParams_internal` + `ZSTD_clampCParams`).
 
 use crate::DEFAULT_COMPRESSION_LEVEL;
+use core::num::NonZeroU8;
 use crate::common::highbit32;
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::parameters::validate_level;
 
+/// Wraps a u8 that is guaranteed nonzero; falls back to 1 only for the
+/// value-1 case that cannot occur in valid C parameters.
+/// Note: this helper is used in const contexts where the argument is known
+/// non-zero by construction (`CLEVEL_TABLE` and callers after clamping).
+const fn nz(v: u8) -> NonZeroU8 {
+    match NonZeroU8::new(v) {
+        Some(x) => x,
+        None => NonZeroU8::MIN,
+    }
+}
+
 /// Mirrors the C reference `ZSTD_compressionParameters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CParams {
-    pub window_log: u32,
-    pub chain_log: u32,
-    pub hash_log: u32,
-    pub search_log: u32,
-    pub min_match: u32,
+    pub window_log: NonZeroU8,
+    pub chain_log: NonZeroU8,
+    pub hash_log: NonZeroU8,
+    pub search_log: NonZeroU8,
+    pub min_match: NonZeroU8,
     pub target_length: u32,
     pub strategy: Strategy,
 }
 
 impl CParams {
     const fn new(
-        window_log: u32,
-        chain_log: u32,
-        hash_log: u32,
-        search_log: u32,
-        min_match: u32,
+        window_log: u8,
+        chain_log: u8,
+        hash_log: u8,
+        search_log: u8,
+        min_match: u8,
         target_length: u32,
         strategy: Strategy,
     ) -> Self {
         Self {
-            window_log,
-            chain_log,
-            hash_log,
-            search_log,
-            min_match,
+            window_log: nz(window_log),
+            chain_log: nz(chain_log),
+            hash_log: nz(hash_log),
+            search_log: nz(search_log),
+            min_match: nz(min_match),
             target_length,
             strategy,
         }
@@ -169,20 +181,20 @@ const TARGETLENGTH_MAX: u32 = 131_072;
 const ZSTD_CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
 
 fn clamp_params(mut c_params: CParams) -> CParams {
-    c_params.window_log = c_params.window_log.clamp(WINDOWLOG_MIN, WINDOWLOG_MAX);
-    c_params.chain_log = c_params.chain_log.clamp(CHAINLOG_MIN, CHAINLOG_MAX);
-    c_params.hash_log = c_params.hash_log.clamp(HASHLOG_MIN, HASHLOG_MAX);
-    c_params.search_log = c_params.search_log.clamp(SEARCHLOG_MIN, SEARCHLOG_MAX);
-    c_params.min_match = c_params.min_match.clamp(MINMATCH_MIN, MINMATCH_MAX);
+    c_params.window_log = nz(u32::from(c_params.window_log.get()).clamp(WINDOWLOG_MIN, WINDOWLOG_MAX) as u8);
+    c_params.chain_log = nz(u32::from(c_params.chain_log.get()).clamp(CHAINLOG_MIN, CHAINLOG_MAX) as u8);
+    c_params.hash_log = nz(u32::from(c_params.hash_log.get()).clamp(HASHLOG_MIN, HASHLOG_MAX) as u8);
+    c_params.search_log = nz(u32::from(c_params.search_log.get()).clamp(SEARCHLOG_MIN, SEARCHLOG_MAX) as u8);
+    c_params.min_match = nz(u32::from(c_params.min_match.get()).clamp(MINMATCH_MIN, MINMATCH_MAX) as u8);
     c_params.target_length = c_params
         .target_length
         .clamp(TARGETLENGTH_MIN, TARGETLENGTH_MAX);
     c_params
 }
 
-fn cycle_log(hash_log: u32, strategy: Strategy) -> u32 {
+fn cycle_log(hash_log: u8, strategy: Strategy) -> u32 {
     let bt_scale = u32::from(strategy >= Strategy::BtLazy2);
-    hash_log - bt_scale
+    u32::from(hash_log) - bt_scale
 }
 
 const fn row_size_to_table_id(r_size: u64) -> usize {
@@ -229,34 +241,32 @@ fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
         } else {
             highbit32(u32::try_from(t_size).unwrap_or(u32::MAX) - 1) + 1
         };
-        if c_params.window_log > src_log {
-            c_params.window_log = src_log;
+        if u32::from(c_params.window_log.get()) > src_log {
+            c_params.window_log = nz(src_log as u8);
         }
     }
     if src_size != ZSTD_CONTENTSIZE_UNKNOWN {
-        let dict_and_window_log = dict_and_window_log(c_params.window_log, src_size, 0);
-        let cycle_log = cycle_log(c_params.chain_log, c_params.strategy);
-        if c_params.hash_log > dict_and_window_log + 1 {
-            c_params.hash_log = dict_and_window_log + 1;
+        let dict_and_window_log = dict_and_window_log(u32::from(c_params.window_log.get()), src_size, 0);
+        let cycle_log = cycle_log(c_params.chain_log.get(), c_params.strategy);
+        if u32::from(c_params.hash_log.get()) > dict_and_window_log + 1 {
+            c_params.hash_log = nz((dict_and_window_log + 1) as u8);
         }
         if cycle_log > dict_and_window_log {
-            c_params.chain_log = c_params
-                .chain_log
-                .saturating_sub(cycle_log - dict_and_window_log);
+            c_params.chain_log = nz(c_params.chain_log.get().saturating_sub((cycle_log - dict_and_window_log) as u8));
         }
     }
-    if c_params.window_log < WINDOWLOG_ABSOLUTE_MIN {
-        c_params.window_log = WINDOWLOG_ABSOLUTE_MIN;
+    if u32::from(c_params.window_log.get()) < WINDOWLOG_ABSOLUTE_MIN {
+        c_params.window_log = nz(WINDOWLOG_ABSOLUTE_MIN as u8);
     }
 
     // Conservatively assume row match finder is enabled (it only disables for
     // small sources; the clamp is the same).
     if row_match_finder_supported(c_params.strategy) {
-        let row_log = c_params.search_log.clamp(4, 6);
+        let row_log = u32::from(c_params.search_log.get()).clamp(4, 6);
         let max_row_hash_log = 32 - 8; // ZSTD_ROW_HASH_TAG_BITS = 8
         let max_hash_log = max_row_hash_log + row_log;
-        if c_params.hash_log > max_hash_log {
-            c_params.hash_log = max_hash_log;
+        if u32::from(c_params.hash_log.get()) > max_hash_log {
+            c_params.hash_log = nz(max_hash_log as u8);
         }
     }
 
@@ -281,7 +291,7 @@ fn row_match_finder_supported(strategy: Strategy) -> bool {
 fn params_for_level_and_size(
     level: i32,
     src_size: u64,
-    window_log_override: u32,
+    window_log_override: Option<NonZeroU8>,
 ) -> Result<CParams, Error> {
     validate_level(level)?;
 
@@ -311,8 +321,8 @@ fn params_for_level_and_size(
         c_params.target_length = (-clamped).cast_unsigned();
     }
 
-    if window_log_override != 0 {
-        c_params.window_log = window_log_override;
+    if let Some(log) = window_log_override {
+        c_params.window_log = log;
     }
 
     Ok(adjust_cparams(clamp_params(c_params), r_size))
@@ -323,7 +333,7 @@ fn params_for_level_and_size(
 pub(crate) fn params_for_level_with_window(
     level: i32,
     src_size: usize,
-    window_log: u32,
+    window_log: Option<NonZeroU8>,
 ) -> Result<CParams, Error> {
     params_for_level_and_size(level, src_size as u64, window_log)
 }
@@ -335,45 +345,45 @@ mod tests {
     #[test]
     fn cparams_new_sets_all_fields() {
         let p = CParams::new(19, 12, 13, 1, 6, 1, Strategy::Fast);
-        assert_eq!(p.window_log, 19);
-        assert_eq!(p.chain_log, 12);
-        assert_eq!(p.hash_log, 13);
-        assert_eq!(p.search_log, 1);
-        assert_eq!(p.min_match, 6);
+        assert_eq!(p.window_log, nz(19));
+        assert_eq!(p.chain_log, nz(12));
+        assert_eq!(p.hash_log, nz(13));
+        assert_eq!(p.search_log, nz(1));
+        assert_eq!(p.min_match, nz(6));
         assert_eq!(p.target_length, 1);
         assert_eq!(p.strategy, Strategy::Fast);
     }
 
     #[test]
     fn level_zero_uses_default() {
-        let a = params_for_level_with_window(0, 8192, 0).unwrap();
-        let b = params_for_level_with_window(DEFAULT_COMPRESSION_LEVEL, 8192, 0).unwrap();
+        let a = params_for_level_with_window(0, 8192, None).unwrap();
+        let b = params_for_level_with_window(DEFAULT_COMPRESSION_LEVEL, 8192, None).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn rejects_out_of_range() {
-        assert!(params_for_level_with_window(23, 1024, 0).is_err());
-        assert!(params_for_level_with_window(-131_073, 1024, 0).is_err());
+        assert!(params_for_level_with_window(23, 1024, None).is_err());
+        assert!(params_for_level_with_window(-131_073, 1024, None).is_err());
     }
 
     #[test]
     fn small_source_uses_small_table() {
         // 8192-byte source -> <= 16 KB table row 3.
-        let p = params_for_level_with_window(3, 8192, 0).unwrap();
-        assert_eq!(p.window_log, 13); // srcLog = 13 after windowLog resize
+        let p = params_for_level_with_window(3, 8192, None).unwrap();
+        assert_eq!(p.window_log, nz(13)); // srcLog = 13 after windowLog resize
         assert_eq!(p.strategy, Strategy::DFast);
     }
 
     #[test]
     fn window_log_override_respected_and_resized() {
-        let p = params_for_level_with_window(3, 8192, 17).unwrap();
-        assert_eq!(p.window_log, 13); // srcLog = 13 resizes windowLog 17 -> 13
+        let p = params_for_level_with_window(3, 8192, Some(nz(17))).unwrap();
+        assert_eq!(p.window_log, nz(13)); // srcLog = 13 resizes windowLog 17 -> 13
     }
 
     #[test]
     fn negative_level_uses_target_length() {
-        let p = params_for_level_with_window(-1, 8192, 0).unwrap();
+        let p = params_for_level_with_window(-1, 8192, None).unwrap();
         assert_eq!(p.strategy, Strategy::Fast);
         assert_eq!(p.target_length, 1);
     }
@@ -381,12 +391,12 @@ mod tests {
     #[test]
     fn audit_l3_64kib_matches_c_libzstd() {
         // 64 KiB source, level 3 -> <= 128 KB row, adjust per ZSTD_adjustCParams.
-        let p = params_for_level_with_window(3, 65536, 0).unwrap();
-        assert_eq!(p.window_log, 16);
-        assert_eq!(p.chain_log, 15);
-        assert_eq!(p.hash_log, 16);
-        assert_eq!(p.search_log, 2);
-        assert_eq!(p.min_match, 5);
+        let p = params_for_level_with_window(3, 65536, None).unwrap();
+        assert_eq!(p.window_log, nz(16));
+        assert_eq!(p.chain_log, nz(15));
+        assert_eq!(p.hash_log, nz(16));
+        assert_eq!(p.search_log, nz(2));
+        assert_eq!(p.min_match, nz(5));
         assert_eq!(p.target_length, 0);
         assert_eq!(p.strategy, Strategy::DFast);
     }
@@ -394,12 +404,12 @@ mod tests {
     #[test]
     fn audit_l3_512kib_matches_c_libzstd() {
         // 512 KiB source, level 3 -> default row (> 256 KiB), adjust per C.
-        let p = params_for_level_with_window(3, 524_288, 0).unwrap();
-        assert_eq!(p.window_log, 19);
-        assert_eq!(p.chain_log, 16);
-        assert_eq!(p.hash_log, 17);
-        assert_eq!(p.search_log, 1);
-        assert_eq!(p.min_match, 5);
+        let p = params_for_level_with_window(3, 524_288, None).unwrap();
+        assert_eq!(p.window_log, nz(19));
+        assert_eq!(p.chain_log, nz(16));
+        assert_eq!(p.hash_log, nz(17));
+        assert_eq!(p.search_log, nz(1));
+        assert_eq!(p.min_match, nz(5));
         assert_eq!(p.target_length, 0);
         assert_eq!(p.strategy, Strategy::DFast);
     }
@@ -407,12 +417,12 @@ mod tests {
     #[test]
     fn audit_l9_64kib_matches_c_libzstd() {
         // 64 KiB source, level 9 -> <= 128 KB row, adjust per C.
-        let p = params_for_level_with_window(9, 65536, 0).unwrap();
-        assert_eq!(p.window_log, 16);
-        assert_eq!(p.chain_log, 16);
-        assert_eq!(p.hash_log, 17);
-        assert_eq!(p.search_log, 5);
-        assert_eq!(p.min_match, 4);
+        let p = params_for_level_with_window(9, 65536, None).unwrap();
+        assert_eq!(p.window_log, nz(16));
+        assert_eq!(p.chain_log, nz(16));
+        assert_eq!(p.hash_log, nz(17));
+        assert_eq!(p.search_log, nz(5));
+        assert_eq!(p.min_match, nz(4));
         assert_eq!(p.target_length, 8);
         assert_eq!(p.strategy, Strategy::Lazy2);
     }
@@ -420,21 +430,21 @@ mod tests {
     #[test]
     fn audit_l9_512kib_matches_c_libzstd() {
         // 512 KiB source, level 9 -> default row (> 256 KiB), adjust per C.
-        let p = params_for_level_with_window(9, 524_288, 0).unwrap();
-        assert_eq!(p.window_log, 19);
-        assert_eq!(p.chain_log, 19);
-        assert_eq!(p.hash_log, 20);
-        assert_eq!(p.search_log, 4);
-        assert_eq!(p.min_match, 5);
+        let p = params_for_level_with_window(9, 524_288, None).unwrap();
+        assert_eq!(p.window_log, nz(19));
+        assert_eq!(p.chain_log, nz(19));
+        assert_eq!(p.hash_log, nz(20));
+        assert_eq!(p.search_log, nz(4));
+        assert_eq!(p.min_match, nz(5));
         assert_eq!(p.target_length, 16);
         assert_eq!(p.strategy, Strategy::Lazy2);
     }
 
     #[test]
     fn levels_select_distinct_params() {
-        let fast = params_for_level_with_window(1, 8192, 0).unwrap();
-        let default = params_for_level_with_window(3, 8192, 0).unwrap();
-        let high = params_for_level_with_window(10, 8192, 0).unwrap();
+        let fast = params_for_level_with_window(1, 8192, None).unwrap();
+        let default = params_for_level_with_window(3, 8192, None).unwrap();
+        let high = params_for_level_with_window(10, 8192, None).unwrap();
         assert_ne!(fast, default);
         assert_ne!(default, high);
         assert_ne!(fast, high);

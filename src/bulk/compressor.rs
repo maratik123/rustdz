@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::cancel::NeverCancelled;
+use crate::compress::mt::resolve_worker_count;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameCoreInput, FrameSettings, encode_frame_into_out};
@@ -13,19 +14,21 @@ use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::validate_level;
+use core::num::NonZeroU32;
+use core::num::NonZeroU8;
 use crate::workspace::CompressWorkspace;
 
 /// A bulk compressor.
 pub struct Compressor<'a> {
     level: i32,
-    window_log: Option<u32>,
+    window_log: Option<NonZeroU8>,
     dictionary: Option<DictState<'a>>,
     toggles: FrameToggles,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<u32>,
+    target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
     pledged_src_size: Option<u64>,
-    nb_workers: Option<u32>,
+    nb_workers: Option<NonZeroU32>,
     workspace: CompressWorkspace,
     blocks: Vec<u8>,
     out: Vec<u8>,
@@ -146,11 +149,13 @@ impl<'a> Compressor<'a> {
     /// # Errors
     ///
     /// Returns an error if the window log is outside [10, 31] (`ZSTD_WINDOWLOG_MIN`/`MAX`).
-    pub fn window_log(&mut self, window_log: u32) -> Result<(), Error> {
-        if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&window_log) {
+    pub fn window_log(&mut self, window_log: Option<NonZeroU8>) -> Result<(), Error> {
+        if let Some(log) = window_log
+            && !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&u32::from(log.get()))
+        {
             return Err(Error::InvalidArgument("invalid window log"));
         }
-        self.window_log = Some(window_log);
+        self.window_log = window_log;
         Ok(())
     }
 
@@ -228,14 +233,14 @@ impl<'a> Compressor<'a> {
     pub fn compress(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
         self.check_pledged_size(data.len() as u64)?;
         if let Some(n_workers) = self.nb_workers {
-            return self.mt_compress(data, n_workers);
+            return self.mt_compress(data, n_workers.get());
         }
         let settings = self.settings_for_self(data.len() as u64);
         let input = FrameCoreInput {
             data,
             with_checksum: self.toggles.checksum,
             level: self.level,
-            window_log: self.window_log.unwrap_or(0),
+            window_log: self.window_log,
             settings: &settings,
             cancel: NeverCancelled,
             sub_chunk_size: None,
@@ -257,7 +262,7 @@ impl<'a> Compressor<'a> {
     pub fn compress_into_vec(&mut self, src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
         self.check_pledged_size(src.len() as u64)?;
         if let Some(n_workers) = self.nb_workers {
-            let frame = self.mt_compress(src, n_workers)?;
+            let frame = self.mt_compress(src, n_workers.get())?;
             dst.clear();
             dst.extend_from_slice(&frame);
             return Ok(dst.len());
@@ -268,7 +273,7 @@ impl<'a> Compressor<'a> {
             data: src,
             with_checksum: self.toggles.checksum,
             level: self.level,
-            window_log: self.window_log.unwrap_or(0),
+            window_log: self.window_log,
             settings: &settings,
             cancel: NeverCancelled,
             sub_chunk_size: None,
@@ -288,7 +293,7 @@ impl<'a> Compressor<'a> {
     pub fn compress_to_slice(&mut self, src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
         self.check_pledged_size(src.len() as u64)?;
         if let Some(n_workers) = self.nb_workers {
-            let frame = self.mt_compress(src, n_workers)?;
+            let frame = self.mt_compress(src, n_workers.get())?;
             if dst.len() < frame.len() {
                 return Err(Error::DestinationTooSmall);
             }
@@ -300,7 +305,7 @@ impl<'a> Compressor<'a> {
             data: src,
             with_checksum: self.toggles.checksum,
             level: self.level,
-            window_log: self.window_log.unwrap_or(0),
+            window_log: self.window_log,
             settings: &settings,
             cancel: NeverCancelled,
             sub_chunk_size: None,
@@ -316,7 +321,7 @@ impl<'a> Compressor<'a> {
     }
 
     fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
-        let window_log = self.window_log.unwrap_or(0).cast_signed();
+        let window_log = self.window_log;
         #[cfg(feature = "parallel")]
         let frame = {
             let cancel = Arc::default();
@@ -348,7 +353,7 @@ impl<'a> Compressor<'a> {
     ) -> Result<usize, Error> {
         self.check_pledged_size(source.len() as u64)?;
         if let Some(n_workers) = self.nb_workers {
-            let frame = self.mt_compress(source, n_workers)?;
+            let frame = self.mt_compress(source, n_workers.get())?;
             destination.write_bytes(0, &frame)?;
             return Ok(frame.len());
         }
@@ -357,7 +362,7 @@ impl<'a> Compressor<'a> {
             data: source,
             with_checksum: self.toggles.checksum,
             level: self.level,
-            window_log: self.window_log.unwrap_or(0),
+            window_log: self.window_log,
             settings: &settings,
             cancel: NeverCancelled,
             sub_chunk_size: None,
@@ -393,7 +398,7 @@ impl<'a> Compressor<'a> {
             data: source,
             with_checksum: self.toggles.checksum,
             level: self.level,
-            window_log: self.window_log.unwrap_or(0),
+            window_log: self.window_log,
             settings: &settings,
             cancel: NeverCancelled,
             sub_chunk_size: None,
@@ -425,7 +430,7 @@ impl<'a> Compressor<'a> {
             data,
             with_checksum: self.toggles.checksum,
             level: self.level,
-            window_log: self.window_log.unwrap_or(0),
+            window_log: self.window_log,
             settings: &settings,
             cancel: NeverCancelled,
             sub_chunk_size: None,
@@ -455,7 +460,7 @@ impl<'a> Compressor<'a> {
                 if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&log) {
                     return Err(Error::InvalidArgument("invalid window log"));
                 }
-                self.window_log = Some(log);
+                self.window_log = NonZeroU8::new(log as u8);
             }
             crate::parameters::CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
             crate::parameters::CParameter::ContentSizeFlag(enabled) => {
@@ -471,7 +476,7 @@ impl<'a> Compressor<'a> {
                 self.enable_ldm = Some(enabled);
             }
             crate::parameters::CParameter::TargetCBlockSize(size) => {
-                self.target_cblock_size = if size == 0 { None } else { Some(size) };
+                self.target_cblock_size = NonZeroU32::new(size);
             }
             crate::parameters::CParameter::Strategy(strategy) => self.strategy = Some(strategy),
             _ => {
@@ -521,8 +526,12 @@ impl<'a> Compressor<'a> {
     /// path ignores the checksum flag (cross-job checksum is not yet
     /// implemented) and is used for the plain `compress` / `compress_to_buffer`
     /// paths only; prefix variants keep the plain path.
-    pub const fn multithread(&mut self, n_workers: u32) {
-        self.nb_workers = Some(n_workers);
+    pub fn multithread(&mut self, n_workers: Option<u32>) {
+        self.nb_workers = match n_workers {
+            None => None,
+            Some(0) => Some(resolve_worker_count()),
+            Some(n) => NonZeroU32::new(n),
+        };
     }
 
     /// Enables or disables storing of the dict id.
@@ -548,7 +557,7 @@ impl<'a> Compressor<'a> {
     /// A lower block size may result in slightly lower speed (~2%) and compression ratio
     /// (~0.1%), but may decrease end-to-end latency in low-bandwidth environments.
     /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<u32>) {
+    pub fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
         self.target_cblock_size = target_size;
     }
 
@@ -587,7 +596,7 @@ mod tests {
         let frame = c.compress(data).unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
-        assert_eq!(header.dict_id, Some(0x1234_5678));
+        assert_eq!(header.dict_id, NonZeroU32::new(0x1234_5678));
     }
 
     #[test]
@@ -604,16 +613,16 @@ mod tests {
     #[test]
     fn window_log_validates_range() {
         let mut c = Compressor::new(3).unwrap();
-        assert!(c.window_log(9).is_err());
-        assert!(c.window_log(32).is_err());
-        assert!(c.window_log(10).is_ok());
-        assert!(c.window_log(31).is_ok());
+        assert!(c.window_log(Some(NonZeroU8::new(9).unwrap())).is_err());
+        assert!(c.window_log(Some(NonZeroU8::new(32).unwrap())).is_err());
+        assert!(c.window_log(Some(NonZeroU8::new(10).unwrap())).is_ok());
+        assert!(c.window_log(Some(NonZeroU8::new(31).unwrap())).is_ok());
     }
 
     #[test]
     fn window_log_feeds_compress() {
         let mut c = Compressor::new(3).unwrap();
-        c.window_log(14).unwrap();
+        c.window_log(Some(NonZeroU8::new(14).unwrap())).unwrap();
         let a = c.compress(&vec![0x42u8; 40_000]).unwrap();
         let mut c2 = Compressor::new(3).unwrap(); // default (no override)
         let b = c2.compress(&vec![0x42u8; 40_000]).unwrap();
@@ -769,7 +778,7 @@ mod tests {
         let frame2 = c.compress(b"hello world").unwrap();
         let r2 = &frame2[4..];
         let (header2, _) = parse_header(r2).unwrap();
-        assert_eq!(header2.dict_id, Some(0x1234_5678));
+        assert_eq!(header2.dict_id, NonZeroU32::new(0x1234_5678));
     }
 
     #[test]
@@ -833,7 +842,7 @@ mod tests {
     #[test]
     fn set_target_cblock_size_splits_into_blocks_roundtrip() {
         let mut c = Compressor::new(3).unwrap();
-        c.set_target_cblock_size(Some(1024));
+        c.set_target_cblock_size(NonZeroU32::new(1024));
         let mut data = Vec::new();
         for i in 0..150_000u32 {
             data.push(u8::try_from(i % 251).unwrap());
@@ -1022,7 +1031,7 @@ mod tests {
     fn multithread_sets_workers_and_encodes() {
         let data = b"multithread routing smoke data".to_vec();
         let mut c = Compressor::new(3).unwrap();
-        c.multithread(1);
+        c.multithread(Some(1));
         let frame = c.compress(&data).unwrap();
         let (header, _) = parse_header(&frame[4..]).unwrap();
         assert_eq!(header.content_size, Some(data.len() as u64));
@@ -1032,7 +1041,7 @@ mod tests {
     fn multithread_tier3_roundtrips() {
         let data = b"tier3 roundtrip fixture segment".repeat(3000);
         let mut m = Compressor::new(3).unwrap();
-        m.multithread(0);
+        m.multithread(Some(0));
         let frame = m.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
@@ -1053,7 +1062,7 @@ mod tests {
     fn multithread_tier1_roundtrips() {
         let data = b"hello world, this is a multithread roundtrip fixture data".repeat(200);
         let mut m = Compressor::new(3).unwrap();
-        m.multithread(1);
+        m.multithread(Some(1));
         let frame = m.compress(&data).unwrap();
         let mut out = Vec::new();
         crate::decompress::frame::decompress_frame_with_dict(
@@ -1110,7 +1119,7 @@ mod tests {
         let frame = c.compress(b"hello world").unwrap();
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
-        assert_eq!(header.dict_id, Some(0x1234_5678));
+        assert_eq!(header.dict_id, NonZeroU32::new(0x1234_5678));
     }
 }
 

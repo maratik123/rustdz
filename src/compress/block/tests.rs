@@ -1,3 +1,4 @@
+use core::num::NonZeroU8;
 use super::*;
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
@@ -26,11 +27,11 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
     let literals = vec![b'x'; 100];
     let sequences = Vec::new();
     let params = CParams {
-        window_log: 20,
-        chain_log: 16,
-        hash_log: 8,
-        search_log: 2,
-        min_match: 3,
+        window_log: NonZeroU8::new(20).unwrap(),
+        chain_log: NonZeroU8::new(16).unwrap(),
+        hash_log: NonZeroU8::new(8).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(3).unwrap(),
         target_length: 0,
         strategy: Strategy::DFast,
     };
@@ -63,11 +64,11 @@ fn build_sequences_finds_known_match() {
         0,
         data.len(),
         CParams {
-            window_log: 20,
-            chain_log: 16,
-            hash_log: 8,
-            search_log: 2,
-            min_match: 3,
+            window_log: NonZeroU8::new(20).unwrap(),
+            chain_log: NonZeroU8::new(16).unwrap(),
+            hash_log: NonZeroU8::new(8).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(3).unwrap(),
             target_length: 0,
             strategy: Strategy::BtUltra2,
         },
@@ -91,7 +92,7 @@ fn build_sequences_finds_known_match() {
 #[test]
 fn second_block_emits_set_repeat_with_valid_previous_table() {
     let data = text_data(2 * 5000);
-    let params = crate::compress::params::params_for_level_with_window(3, data.len(), 13).unwrap();
+    let params = crate::compress::params::params_for_level_with_window(3, data.len(), Some(NonZeroU8::new(13).unwrap())).unwrap();
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
     let block0 = encode_block(
@@ -182,7 +183,7 @@ fn seq_head_modes(block: &[u8]) -> Option<u8> {
 #[test]
 fn later_block_repeats_ll_fse_table_across_blocks() {
     let data = repeated_data(5000, 3);
-    let params = crate::compress::params::params_for_level_with_window(17, data.len(), 27).unwrap();
+    let params = crate::compress::params::params_for_level_with_window(17, data.len(), Some(NonZeroU8::new(27).unwrap())).unwrap();
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
     let mut blocks = Vec::new();
@@ -226,11 +227,11 @@ fn scan_block_sequences_finds_known_match_and_literals() {
     let data = b"ABCDEFGHABCDEFGHABCDEFGH";
     let mut table = HashTable::new(8);
     let params = CParams {
-        window_log: 20,
-        chain_log: 16,
-        hash_log: 8,
-        search_log: 2,
-        min_match: 3,
+        window_log: NonZeroU8::new(20).unwrap(),
+        chain_log: NonZeroU8::new(16).unwrap(),
+        hash_log: NonZeroU8::new(8).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(3).unwrap(),
         target_length: 0,
         strategy: Strategy::BtUltra2,
     };
@@ -257,11 +258,11 @@ fn scan_block_sequences_empty_range_yields_no_matches() {
     let data = b"abcdefghij";
     let mut table = HashTable::new(8);
     let params = CParams {
-        window_log: 20,
-        chain_log: 16,
-        hash_log: 8,
-        search_log: 2,
-        min_match: 3,
+        window_log: NonZeroU8::new(20).unwrap(),
+        chain_log: NonZeroU8::new(16).unwrap(),
+        hash_log: NonZeroU8::new(8).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(3).unwrap(),
         target_length: 0,
         strategy: Strategy::BtUltra2,
     };
@@ -290,11 +291,11 @@ fn dict_window_sequences_seeds_prefix_positions_and_scans() {
         ..Default::default()
     };
     let params = CParams {
-        window_log: 20,
-        chain_log: 16,
-        hash_log: 8,
-        search_log: 2,
-        min_match: 3,
+        window_log: NonZeroU8::new(20).unwrap(),
+        chain_log: NonZeroU8::new(16).unwrap(),
+        hash_log: NonZeroU8::new(8).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(3).unwrap(),
         target_length: 0,
         strategy: Strategy::Greedy,
     };
@@ -312,11 +313,11 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
         ..Default::default()
     };
     let params = CParams {
-        window_log: 20,
-        chain_log: 16,
-        hash_log: 8,
-        search_log: 2,
-        min_match: 4,
+        window_log: NonZeroU8::new(20).unwrap(),
+        chain_log: NonZeroU8::new(16).unwrap(),
+        hash_log: NonZeroU8::new(8).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(4).unwrap(),
         target_length: 0,
         strategy: Strategy::Greedy,
     };
@@ -336,11 +337,11 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
 
 fn small_params(strategy: Strategy) -> CParams {
     CParams {
-        window_log: 20,
-        chain_log: 16,
-        hash_log: 8,
-        search_log: 2,
-        min_match: 3,
+        window_log: NonZeroU8::new(20).unwrap(),
+        chain_log: NonZeroU8::new(16).unwrap(),
+        hash_log: NonZeroU8::new(8).unwrap(),
+        search_log: NonZeroU8::new(2).unwrap(),
+        min_match: NonZeroU8::new(3).unwrap(),
         target_length: 0,
         strategy,
     }

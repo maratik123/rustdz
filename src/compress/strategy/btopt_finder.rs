@@ -27,7 +27,7 @@ const WINDOW_START_INDEX: usize = 2;
 const ZSTD_OPT_NUM: usize = 1 << 12;
 
 /// Mirrors `ZSTD_readMINMATCH(memPtr, 4)` (minMatch == 4 for mls != 3).
-fn read_min_match(data: &[u8], index: usize, min_match: u32) -> u32 {
+fn read_min_match(data: &[u8], index: usize, min_match: u8) -> u32 {
     let t = read_ne32(data, index);
     match min_match {
         3 => cfg_select! {
@@ -39,7 +39,7 @@ fn read_min_match(data: &[u8], index: usize, min_match: u32) -> u32 {
 }
 
 /// Mirrors `ZSTD_getLowestMatchIndex` (noDict, loadedDictEnd == 0).
-const fn get_lowest_match_index(curr_c: usize, low_limit: usize, window_log: u32) -> usize {
+const fn get_lowest_match_index(curr_c: usize, low_limit: usize, window_log: u8) -> usize {
     let max_distance = 1usize << window_log;
     if curr_c - low_limit > max_distance {
         curr_c - max_distance
@@ -53,14 +53,14 @@ const fn get_lowest_match_index(curr_c: usize, low_limit: usize, window_log: u32
 /// data slice is passed per call so the finder can persist across blocks of a
 /// frame (frame-relative positions).
 pub(crate) struct BtOptFinder {
-    hash_log: u32,
-    chain_log: u32,
-    window_log: u32,
-    search_log: u32,
+    hash_log: u8,
+    chain_log: u8,
+    window_log: u8,
+    search_log: u8,
     target_length: u32,
     hash_table: Vec<u32>,
     chain_table: Vec<u32>,
-    hash_log3: u32,
+    hash_log3: u8,
     hash_table3: Vec<u32>,
     next_to_update: usize,  // C referential: data index + WINDOW_START_INDEX
     next_to_update3: usize, // C referential, HC3 table fill cursor
@@ -160,13 +160,13 @@ pub(crate) struct MatchSearchCtx<'a> {
     rep: [u32; REP_START_LEN as usize],
     ll0: u32,
     length_to_beat: u32,
-    mls: u32,
+    mls: u8,
     curr: usize,
     bt_mask: usize,
     bt_low: usize,
     window_low: usize,
     match_low: usize,
-    min_match: u32,
+    min_match: u8,
     sufficient_len: usize,
     nb_compares: usize,
     match_index: usize,
@@ -194,7 +194,7 @@ impl<'a> MatchSearchCtx<'a> {
         rep: RepStartType,
         ll0: u32,
         length_to_beat: u32,
-        mls: u32,
+        mls: u8,
         matches: &'a mut Vec<Match>,
     ) -> Self {
         Self {
@@ -279,19 +279,19 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
 impl BtOptFinder {
     pub(crate) fn new(params: &CParams) -> Self {
         // C reference: hashLog3 = min(17, windowLog) when minMatch == 3 (CCtx path)
-        let hash_log3 = if params.min_match == 3 {
-            params.window_log.min(17)
+        let hash_log3 = if params.min_match.get() == 3 {
+            params.window_log.get().min(17)
         } else {
             0
         };
         Self {
-            hash_log: params.hash_log,
-            chain_log: params.chain_log,
-            window_log: params.window_log,
-            search_log: params.search_log,
+            hash_log: params.hash_log.get(),
+            chain_log: params.chain_log.get(),
+            window_log: params.window_log.get(),
+            search_log: params.search_log.get(),
             target_length: params.target_length,
-            hash_table: vec![0; 1usize << params.hash_log],
-            chain_table: vec![0; 1usize << params.chain_log],
+            hash_table: vec![0; 1usize << params.hash_log.get()],
+            chain_table: vec![0; 1usize << params.chain_log.get()],
             hash_log3,
             hash_table3: if hash_log3 > 0 {
                 vec![0; 1usize << hash_log3]
@@ -374,7 +374,7 @@ impl BtOptFinder {
         pos_c: usize,
         target_c: usize,
         i_limit: usize,
-        mls: u32,
+        mls: u8,
     ) -> usize {
         let bt_mask = self.bt_mask();
         let bt_low = pos_c.saturating_sub(bt_mask);
@@ -479,7 +479,7 @@ impl BtOptFinder {
 
     /// Mirrors C `ZSTD_updateTree_internal` (noDict). Fills the tree up to
     /// (not including) `target` (data-relative).
-    pub(crate) fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u32) {
+    pub(crate) fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u8) {
         let target_c = target + WINDOW_START_INDEX + self.base_shift;
         let mut idx = self.next_to_update;
         while idx < target_c {
@@ -743,6 +743,8 @@ impl BtOptFinder {
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU8;
+
     use super::*;
     use crate::common::REP_START;
     use crate::compress::parity_fixtures::fill_deterministic;
@@ -767,11 +769,11 @@ mod tests {
 
     fn fixture_params() -> CParams {
         CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: Strategy::BtOpt,
         }
@@ -844,7 +846,7 @@ mod tests {
         let params = fixture_params();
         let mut finder = BtOptFinder::new(&params);
         // minMatch == 5 => mls = BOUNDED(3, 5, 6) = 5
-        let mls = 5u32;
+        let mls = 5u8;
 
         for (i, blk) in expected.iter().enumerate() {
             let mut matches = Vec::new();

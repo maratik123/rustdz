@@ -1,5 +1,7 @@
 //! Shared frame-walk helpers used by bulk and stream decompression.
 
+use core::num::NonZeroU32;
+use core::num::NonZeroU8;
 use crate::cancel::{CancelCheck, NeverCancelled};
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::compressed::{
@@ -190,10 +192,10 @@ fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
 /// Rejects the frame when its window size exceeds the expected bound.
 const fn check_window_log_max(
     header: &crate::format::header::FrameHeader,
-    max_log: Option<u32>,
+    max_log: Option<NonZeroU8>,
 ) -> Result<(), Error> {
     if let Some(log) = max_log
-        && header.window_size > (1u64 << log)
+        && header.window_size > (1u64 << log.get())
     {
         return Err(Error::InvalidHeader);
     }
@@ -317,9 +319,9 @@ fn decode_compressed_block<'a>(
 pub(crate) fn decompress_frame_with_dict(
     data: &[u8],
     out: &mut Vec<u8>,
-    expected_dict_id: Option<u32>,
+    expected_dict_id: Option<NonZeroU32>,
     dict: Option<&DictState<'_>>,
-    window_log_max: Option<u32>,
+    window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
     cancel: impl CancelCheck + Copy,
     workspace: &mut DecompressWorkspace,
@@ -395,7 +397,7 @@ pub(crate) fn decompress_all_with_dict(
     data: &[u8],
     single_frame: bool,
     dict: Option<&DictState<'_>>,
-    window_log_max: Option<u32>,
+    window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
@@ -424,7 +426,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace(
     data: &[u8],
     single_frame: bool,
     dict: Option<&DictState<'_>>,
-    window_log_max: Option<u32>,
+    window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
     cancel: impl CancelCheck + Copy,
     workspace: &mut DecompressWorkspace,
@@ -458,8 +460,8 @@ pub(crate) fn decompress_all_with_dict_into_workspace(
             )?,
             Some(d) => {
                 let expected_dict_id = match d {
-                    DictState::Prepared(p) if p.full_magic() => Some(p.dict_id()),
-                    DictState::DecoderPrepared(p) if p.full_magic() => Some(p.dict_id()),
+                    DictState::Prepared(p) if p.full_magic() => NonZeroU32::new(p.dict_id()),
+                    DictState::DecoderPrepared(p) if p.full_magic() => NonZeroU32::new(p.dict_id()),
                     _ => None,
                 };
                 decompress_frame_with_dict(

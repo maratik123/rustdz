@@ -1,4 +1,6 @@
 use std::assert_matches;
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
 
 use super::*;
 use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};
@@ -464,7 +466,7 @@ fn encoder_window_log_caps_window() {
     let mut buf = Vec::new();
     {
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
-        enc.window_log(12);
+        enc.window_log(Some(NonZeroU8::new(12).unwrap()));
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
     }
@@ -500,7 +502,7 @@ fn encoder_include_contentsize_false_omits_contentsize_field() {
     let mut buf = Vec::new();
     {
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
-        enc.window_log(11); // 2048-byte window, multi-segment
+        enc.window_log(Some(NonZeroU8::new(11).unwrap())); // 2048-byte window, multi-segment
         enc.include_contentsize(false);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
@@ -533,7 +535,7 @@ fn encoder_supported_setters_ok() {
     let mut enc = Encoder::new(&mut buf, 3).unwrap();
     enc.include_checksum(true);
     enc.include_contentsize(true);
-    enc.window_log(10);
+    enc.window_log(Some(NonZeroU8::new(10).unwrap()));
     enc.include_magicbytes(true);
     enc.set_pledged_src_size(Some(100));
     enc.set_pledged_src_size(None);
@@ -689,7 +691,7 @@ fn encoder_set_target_cblock_size_roundtrip() {
     let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     let buf = Vec::new();
     let mut enc = Encoder::new(buf, 3).unwrap();
-    enc.set_target_cblock_size(Some(1024));
+    enc.set_target_cblock_size(NonZeroU32::new(1024));
     enc.write_all(&data).unwrap();
     enc.flush().unwrap();
     let buf = enc.finish().unwrap();
@@ -865,7 +867,7 @@ fn decoder_with_dictionary_round_trip() {
         data,
         false,
         3,
-        0,
+        None,
         &FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: Some(true),
@@ -941,7 +943,7 @@ fn encoder_include_dictid_true_preserves_header_dict_id() {
         enc.flush().unwrap();
     }
     let (header, _rest) = crate::format::header::parse::parse_header(&buf[4..]).unwrap();
-    assert_eq!(header.dict_id, Some(0x1234_5678));
+    assert_eq!(header.dict_id, NonZeroU32::new(0x1234_5678));
 }
 
 #[test]
@@ -1065,7 +1067,7 @@ fn encoder_multithread_small_writes_produce_single_frame() {
     use crate::stream::read::Decoder as ReadDecoder;
     use std::io::{self, Read};
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.multithread(1);
+    enc.multithread(Some(1));
     let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 253) as u8).collect();
     for chunk in data.chunks(10 * 1024) {
         enc.write_all(chunk).unwrap();
@@ -1085,7 +1087,7 @@ fn encoder_multithread_empty_input_produces_empty_frame() {
     use crate::stream::read::Decoder as ReadDecoder;
     use std::io::{self, Read};
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.multithread(1);
+    enc.multithread(Some(1));
     let buf = enc.finish().unwrap();
     let mut dec = ReadDecoder::new(io::Cursor::new(buf));
     let mut out = Vec::new();
@@ -1100,7 +1102,7 @@ fn encoder_multithread_flush_emits_frame_per_flush() {
     let mut buf = Vec::new();
     {
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
-        enc.multithread(1);
+        enc.multithread(Some(1));
         enc.write_all(b"first").unwrap();
         enc.flush().unwrap();
         enc.write_all(b"second").unwrap();
@@ -1121,7 +1123,7 @@ fn encoder_multithread_tier3_roundtrips() {
     use crate::stream::read::Decoder as ReadDecoder;
     use std::io::{self, Read};
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    enc.multithread(0);
+    enc.multithread(Some(0));
     let data: Vec<u8> = (0..120_000u32).map(|i| (i % 249) as u8).collect();
     for chunk in data.chunks(8 * 1024) {
         enc.write_all(chunk).unwrap();

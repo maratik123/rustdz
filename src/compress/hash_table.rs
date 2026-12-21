@@ -2,8 +2,8 @@
 
 use crate::common::{read_le32, read_le64};
 
-pub(crate) fn hash_ptr(data: &[u8], h_bits: u32, mls: u32) -> u32 {
-    let bits = h_bits.min(32);
+pub(crate) fn hash_ptr(data: &[u8], h_bits: u8, mls: u8) -> u32 {
+    let bits = u32::from(h_bits).min(32);
     let value: u64 = match mls {
         3 => {
             // C reference: ZSTD_hash3Ptr -> ZSTD_hash3(u, h, 0) — U32 arithmetic
@@ -55,7 +55,7 @@ pub(crate) struct HashTable {
 impl HashTable {
     /// A table of `1 << log` slots. `log` above 31 degrades to an empty table
     /// (no panics in product code).
-    pub(crate) fn new(log: u32) -> Self {
+    pub(crate) fn new(log: u8) -> Self {
         let size = if log <= 31 { 1usize << log } else { 0 };
         Self {
             table: vec![0; size],

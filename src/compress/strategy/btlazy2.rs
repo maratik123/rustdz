@@ -48,10 +48,10 @@ const fn window_low_local(curr: usize, max_distance: usize, valid: usize) -> usi
 /// Binary-tree state shared between the DUBT insertion and the search.
 struct BTState<'a> {
     data: &'a [u8],
-    hash_log: u32,
-    chain_log: u32,
-    window_log: u32,
-    search_log: u32,
+    hash_log: u8,
+    chain_log: u8,
+    window_log: u8,
+    search_log: u8,
     hash_table: &'a mut Vec<u32>,
     chain_table: &'a mut Vec<u32>, // 2*(1<<(chainLog-1)) entries
     next_to_update: usize,
@@ -80,7 +80,7 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_updateDUBT`: insert all positions from `next_to_update`
     /// up to (but not including) `target`.
-    fn update_ds(&mut self, target: usize, mls: u32) {
+    fn update_ds(&mut self, target: usize, mls: u8) {
         let bt_mask = self.bt_mask();
         let mut idx = self.next_to_update;
         while idx < target {
@@ -159,7 +159,7 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_DUBT_findBestMatch` (noDict). Returns the match length
     /// and the updated offBase (only overwritten on improvement).
-    fn find_best_match(&mut self, ip: usize, iend: usize, mls: u32) -> (usize, u32) {
+    fn find_best_match(&mut self, ip: usize, iend: usize, mls: u8) -> (usize, u32) {
         let off_base_found = OFFSET_BASE_CANDIDATE;
         let h = hash_ptr(&self.data[ip..], self.hash_log, mls) as usize;
         let match_index0 = self.hash_table[h] as usize;
@@ -375,7 +375,7 @@ impl BTState<'_> {
     }
 
     /// Mirrors C `ZSTD_BtFindBestMatch`. If `ip` is in the skipped area, returns 0.
-    fn bt_find_best_match(&mut self, ip: usize, iend: usize, mls: u32) -> (usize, u32) {
+    fn bt_find_best_match(&mut self, ip: usize, iend: usize, mls: u8) -> (usize, u32) {
         if ip < self.next_to_update {
             return (0, OFFSET_BASE_CANDIDATE);
         }
@@ -389,7 +389,7 @@ struct Lazy2Work<'a> {
     data: &'a [u8],
     iend: usize,
     ilimit: usize,
-    mls: u32,
+    mls: u8,
     anchor: usize,
     ip: usize,
     offset: [u32; 2],
@@ -549,8 +549,8 @@ pub(crate) fn btlazy2_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     let total = data.len();
-    let mls = params.min_match.clamp(4, 6);
-    let window_size = 1usize << params.window_log;
+    let mls = params.min_match.get().clamp(4, 6);
+    let window_size = 1usize << params.window_log.get();
     let iend = total;
     let ilimit = iend.saturating_sub(8);
     let anchor_start = 0usize;
@@ -559,16 +559,16 @@ pub(crate) fn btlazy2_sequences(
     let offset = initial_repcode_fixup(window_size, ip);
 
     hash_table.clear();
-    hash_table.resize(1usize << params.hash_log, 0);
+    hash_table.resize(1usize << params.hash_log.get(), 0);
     chain_table.clear();
-    chain_table.resize(1usize << params.chain_log, 0);
+    chain_table.resize(1usize << params.chain_log.get(), 0);
 
     let state = BTState {
         data,
-        hash_log: params.hash_log,
-        chain_log: params.chain_log,
-        window_log: params.window_log,
-        search_log: params.search_log,
+        hash_log: params.hash_log.get(),
+        chain_log: params.chain_log.get(),
+        window_log: params.window_log.get(),
+        search_log: params.search_log.get(),
         hash_table,
         chain_table,
         next_to_update: 0,
@@ -592,6 +592,8 @@ pub(crate) fn btlazy2_sequences(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU8;
+
     use super::*;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
@@ -603,11 +605,11 @@ mod tests {
     #[test]
     fn btlazy2_matches_c_reference_fixture() {
         let params = CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::BtLazy2,
         };
@@ -638,11 +640,11 @@ mod tests {
     #[test]
     fn btlazy2_tiny_block_returns_literals_only() {
         let params = CParams {
-            window_log: 17,
-            chain_log: 15,
-            hash_log: 16,
-            search_log: 2,
-            min_match: 5,
+            window_log: NonZeroU8::new(17).unwrap(),
+            chain_log: NonZeroU8::new(15).unwrap(),
+            hash_log: NonZeroU8::new(16).unwrap(),
+            search_log: NonZeroU8::new(2).unwrap(),
+            min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::BtLazy2,
         };

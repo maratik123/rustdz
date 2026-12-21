@@ -94,11 +94,10 @@ fn validate_full_header(table: &[u8]) -> Result<(), Error> {
     }
     let content_size = rest.len() - 12;
     for k in 0..3 {
-        let rep = u32::from_le_bytes(
-            rest[4 * k..4 * k + 4]
-                .try_into()
-                .map_err(|_| invalid_dictionary())?,
-        );
+        let Some(arr4) = rest.get(4 * k..).and_then(|s| s.first_chunk::<4>()) else {
+            return Err(invalid_dictionary());
+        };
+        let rep = u32::from_le_bytes(*arr4);
         let rep_len = usize::try_from(rep).map_err(|_| invalid_dictionary())?;
         if rep == 0 || rep_len > content_size {
             return Err(invalid_dictionary());

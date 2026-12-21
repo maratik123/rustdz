@@ -498,9 +498,9 @@ fn run_outer(
                 break 'outer;
             };
             let cur64 = u64::from_ne_bytes(cur_bytes);
-            let cur32 = u32::from_ne_bytes(cur_bytes[..4].try_into().unwrap_or([0; 4]));
+            let cur32 = u32::from_ne_bytes(*cur_bytes.first_chunk::<4>().unwrap_or(&[0; 4]));
             let cur_le = u64::from_le_bytes(cur_bytes);
-            let u32_le = u32::from_le_bytes(cur_bytes[..4].try_into().unwrap_or([0; 4]));
+            let u32_le = u32::from_le_bytes(*cur_bytes.first_chunk::<4>().unwrap_or(&[0; 4]));
 
             let hl0 = hash_long_from_le(cur_le, hlog_long);
             let long_idx0 = state.hash_long[hl0 & long_mask] as usize;

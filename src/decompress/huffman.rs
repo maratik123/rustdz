@@ -139,11 +139,10 @@ impl<'a> StreamBitReader<'a> {
         let mut bits_consumed = 8 - highbit;
         let (ptr, container) = if src.len() >= 8 {
             let ptr = src.len() - 8;
-            let container = u64::from_le_bytes(
-                src[ptr..ptr + 8]
-                    .try_into()
-                    .map_err(|_| Error::UnexpectedEof)?,
-            );
+            let Some(arr8) = src.get(ptr..).and_then(|s| s.first_chunk::<8>()) else {
+                return Err(Error::UnexpectedEof);
+            };
+            let container = u64::from_le_bytes(*arr8);
             (ptr, container)
         } else {
             let mut container = 0u64;
@@ -221,12 +220,10 @@ impl<'a> StreamBitReader<'a> {
         if self.ptr >= self.limit_ptr {
             self.ptr -= (self.bits_consumed >> 3) as usize;
             self.bits_consumed &= 7;
-            let slice = self
-                .src
-                .get(self.ptr..self.ptr + 8)
-                .ok_or(Error::UnexpectedEof)?;
-            self.container =
-                u64::from_le_bytes(slice.try_into().map_err(|_| Error::UnexpectedEof)?);
+            let Some(arr8) = self.src.get(self.ptr..).and_then(|s| s.first_chunk::<8>()) else {
+                return Err(Error::UnexpectedEof);
+            };
+            self.container = u64::from_le_bytes(*arr8);
             return Ok(StreamStatus::Unfinished);
         }
         if self.ptr == self.start {
@@ -244,11 +241,10 @@ impl<'a> StreamBitReader<'a> {
         };
         self.ptr -= nb_bytes;
         self.bits_consumed -= u32::try_from(nb_bytes * 8).map_err(|_| Error::UnexpectedEof)?;
-        let slice = self
-            .src
-            .get(self.ptr..self.ptr + 8)
-            .ok_or(Error::UnexpectedEof)?;
-        self.container = u64::from_le_bytes(slice.try_into().map_err(|_| Error::UnexpectedEof)?);
+        let Some(arr8) = self.src.get(self.ptr..).and_then(|s| s.first_chunk::<8>()) else {
+            return Err(Error::UnexpectedEof);
+        };
+        self.container = u64::from_le_bytes(*arr8);
         Ok(result)
     }
 }
@@ -312,12 +308,13 @@ pub fn decode_stream_4(
     if src.len() < 10 {
         return Err(Error::InvalidHuffmanCode);
     }
-    let length1 =
-        u16::from_le_bytes(src[0..2].try_into().map_err(|_| Error::UnexpectedEof)?) as usize;
-    let length2 =
-        u16::from_le_bytes(src[2..4].try_into().map_err(|_| Error::UnexpectedEof)?) as usize;
-    let length3 =
-        u16::from_le_bytes(src[4..6].try_into().map_err(|_| Error::UnexpectedEof)?) as usize;
+    let Some(head) = src.first_chunk::<6>() else {
+        return Err(Error::UnexpectedEof);
+    };
+    let (chunks, _rem) = head.as_chunks::<2>();
+    let length1 = u16::from_le_bytes(chunks[0]) as usize;
+    let length2 = u16::from_le_bytes(chunks[1]) as usize;
+    let length3 = u16::from_le_bytes(chunks[2]) as usize;
     let length4 = src
         .len()
         .checked_sub(length1 + length2 + length3 + 6)

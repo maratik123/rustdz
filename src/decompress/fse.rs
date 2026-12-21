@@ -304,11 +304,10 @@ fn advance_stream(
             *ip = iend - 4;
         }
     }
-    let bit_stream = u32::from_le_bytes(
-        src[*ip..*ip + 4]
-            .try_into()
-            .map_err(|_| Error::UnexpectedEof)?,
-    ) >> *bit_count;
+    let Some(arr4) = src.get(*ip..).and_then(|s| s.first_chunk::<4>()) else {
+        return Err(Error::UnexpectedEof);
+    };
+    let bit_stream = u32::from_le_bytes(*arr4) >> *bit_count;
     Ok(bit_stream)
 }
 
@@ -340,11 +339,10 @@ fn handle_previous0(
                 *ip = iend - 4;
             }
         }
-        *bit_stream = u32::from_le_bytes(
-            src[*ip..*ip + 4]
-                .try_into()
-                .map_err(|_| Error::UnexpectedEof)?,
-        ) >> *bit_count;
+        let Some(arr4) = src.get(*ip..).and_then(|s| s.first_chunk::<4>()) else {
+            return Err(Error::UnexpectedEof);
+        };
+        *bit_stream = u32::from_le_bytes(*arr4) >> *bit_count;
         repeats = (!*bit_stream | 0x8000_0000).trailing_zeros() >> 1;
     }
     #[expect(
@@ -522,7 +520,10 @@ pub(crate) fn parse_ncount_body(
     };
     let istart = 0usize;
     let iend = src.len();
-    let bit_stream = u32::from_le_bytes(src[0..4].try_into().map_err(|_| Error::UnexpectedEof)?);
+    let Some(arr4) = src.first_chunk::<4>() else {
+        return Err(Error::UnexpectedEof);
+    };
+    let bit_stream = u32::from_le_bytes(*arr4);
     out.clear();
     out.try_reserve_exact(usize::from(max_symbol_value) + 1)
         .map_err(Error::OutOfMemory)?;

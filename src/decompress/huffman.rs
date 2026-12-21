@@ -25,7 +25,8 @@ struct DecodeEntry {
 /// Canonical Huffman decoder built from per-symbol weights.
 #[derive(Debug)]
 pub struct HuffmanDecoder {
-    table: Vec<DecodeEntry>,
+    /// 2-byte entries, max table log 11 -> 2048 entries (4096 bytes).
+    table: [DecodeEntry; 2048],
     max_bits: u8,
     mask: usize,
 }
@@ -78,7 +79,7 @@ impl HuffmanDecoder {
         }
         let mut order: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0).collect();
         order.sort_by_key(|&i| weights[i]);
-        let mut table = vec![DecodeEntry { sym: 0, nb_bits: 0 }; 1 << max_bits];
+        let mut table = [DecodeEntry { sym: 0, nb_bits: 0 }; 2048];
         let mask = (1usize << max_bits) - 1;
         let mut u_start = 0usize;
         for &i in &order {
@@ -86,7 +87,7 @@ impl HuffmanDecoder {
             let nb_bits = max_bits + 1 - w;
             let length = 1usize << (w - 1);
             let symbol = u8::try_from(i).map_err(|_| Error::InvalidHuffmanTable)?;
-            for item in table.iter_mut().skip(u_start).take(length) {
+            for item in &mut table[u_start..u_start + length] {
                 *item = DecodeEntry {
                     sym: symbol,
                     nb_bits,
@@ -109,8 +110,7 @@ impl HuffmanDecoder {
         let bits = reader
             .peek_bits(self.max_bits)
             .ok_or(Error::UnexpectedEof)?;
-        let table = self.table.as_slice();
-        let entry = table[(bits as usize) & self.mask];
+        let entry = self.table[(bits as usize) & self.mask & 0x7FF];
         if entry.nb_bits == 0 {
             return Err(Error::InvalidHuffmanCode);
         }
@@ -355,22 +355,135 @@ pub fn decode_stream_4(
     out.clear();
     out.try_reserve_exact(dst_size)
         .map_err(Error::OutOfMemory)?;
-    let mut offset = 0usize;
-    for (start, len) in [
-        (istart1, length1),
-        (istart2, length2),
-        (istart3, length3),
-        (istart4, length4),
-    ] {
-        let remaining = dst_size - offset;
-        let seg_len = remaining.min(segment_size);
-        let slice = &src[start..start + len];
-        let mut reader = StreamBitReader::new(slice)?;
-        decode_segment(decoder, &mut reader, seg_len, out)?;
-        offset += seg_len;
+    out.resize(dst_size, 0u8);
+    let s = &mut out[..];
+    let (dst0, r) = s.split_at_mut(segment_size);
+    let (dst1, r) = r.split_at_mut(segment_size);
+    let (dst2, r) = r.split_at_mut(segment_size);
+    let dst3 = r;
+    let mut readers = [
+        StreamBitReader::new(&src[istart1..istart1 + length1])?,
+        StreamBitReader::new(&src[istart2..istart2 + length2])?,
+        StreamBitReader::new(&src[istart3..istart3 + length3])?,
+        StreamBitReader::new(&src[istart4..istart4 + length4])?,
+    ];
+    let mut out_ranges: [&mut [u8]; 4] = [dst0, dst1, dst2, dst3];
+    let start = 0usize;
+    let common_n = out_ranges[3].len();
+    if let Err(err) = decode_common_prefix(decoder, &mut readers, &mut out_ranges) {
+        out.truncate(start);
+        return Err(err);
+    }
+    for i in 0..3 {
+        if let Err(err) = decode_tail(decoder, &mut readers[i], &mut out_ranges[i][common_n..]) {
+            out.truncate(start);
+            return Err(err);
+        }
+    }
+    // Final stream-end validation for all 4 readers, mirroring the original contract.
+    for reader in &mut readers {
+        let _ = reader.is_unfinished();
+        if !reader.is_end_of_stream() {
+            out.clear();
+            return Err(Error::InvalidHuffmanCode);
+        }
     }
     if out.len() != dst_size {
         return Err(Error::InvalidHuffmanCode);
+    }
+    Ok(())
+}
+
+/// Decodes the common prefix (length `min(seg lens)`) of the 4 streams, interleaved:
+/// one 4-symbol chunk per stream per loop iteration (16 symbols per iteration).
+///
+/// Returns `InvalidHuffmanCode` if any code is invalid or a stream ends early.
+fn decode_common_prefix(
+    decoder: &HuffmanDecoder,
+    readers: &mut [StreamBitReader<'_>; 4],
+    out_ranges: &mut [&mut [u8]; 4],
+) -> Result<(), Error> {
+    let n = out_ranges
+        .iter()
+        .map(|s| s.len())
+        .fold(usize::MAX, usize::min);
+    let max_bits = u32::from(decoder.max_bits);
+    let table = &decoder.table;
+    let mask = decoder.mask;
+    let chunks = n / 4;
+    for chunk_idx in 0..chunks {
+        let mut container = [0u64; 4];
+        let mut consumed = [0u32; 4];
+        for j in 0..4 {
+            let reader = &mut readers[j];
+            container[j] = reader.container;
+            consumed[j] = reader.bits_consumed;
+            reader.container = container[j];
+            reader.bits_consumed = consumed[j];
+            if consumed[j] + max_bits * 4 > 64 {
+                let _ = reader.is_unfinished();
+                container[j] = reader.container;
+                consumed[j] = reader.bits_consumed;
+            }
+        }
+        let mut entries = [DecodeEntry { sym: 0, nb_bits: 0 }; 16];
+        for k in 0..4 {
+            for j in 0..4 {
+                let bits = if consumed[j] > 64 {
+                    0
+                } else {
+                    let v = (container[j] << (consumed[j] & 63)) >> ((64 - max_bits) & 63);
+                    u32::try_from(v).unwrap_or(0) & ((1u32 << max_bits) - 1)
+                };
+                let e = table[(bits as usize) & mask & 0x7FF];
+                entries[j * 4 + k] = e;
+                consumed[j] += u32::from(e.nb_bits);
+            }
+        }
+        if entries.iter().any(|e| e.nb_bits == 0) {
+            return Err(Error::InvalidHuffmanCode);
+        }
+        for j in 0..4 {
+            let dst = &mut out_ranges[j][chunk_idx * 4..chunk_idx * 4 + 4];
+            dst[0] = entries[j * 4].sym;
+            dst[1] = entries[j * 4 + 1].sym;
+            dst[2] = entries[j * 4 + 2].sym;
+            dst[3] = entries[j * 4 + 3].sym;
+        }
+        for j in 0..4 {
+            let reader = &mut readers[j];
+            reader.container = container[j];
+            reader.bits_consumed = consumed[j];
+        }
+    }
+    // Common remainder (0..3 symbols per stream) with a single sequential pass.
+    let offset = chunks * 4;
+    for j in 0..4 {
+        let slice = &mut out_ranges[j];
+        for idx in offset..n {
+            let reader = &mut readers[j];
+            if reader.bits_consumed + max_bits > 64 {
+                let _ = reader.is_unfinished();
+            }
+            *slice.get_mut(idx).ok_or(Error::InvalidHuffmanCode)? = decoder.decode(reader)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decodes the tail of the first three streams (`seg_len - common` symbols,
+/// 0..=3) sequentially through the standard single-symbol decode path.
+fn decode_tail(
+    decoder: &HuffmanDecoder,
+    reader: &mut StreamBitReader<'_>,
+    dst: &mut [u8],
+) -> Result<(), Error> {
+    let max_bits = u32::from(decoder.max_bits);
+    for byte in dst {
+        if reader.bits_consumed + max_bits > 64 {
+            let _ = reader.is_unfinished();
+        }
+        *byte = decoder.decode(reader)?;
     }
     Ok(())
 }
@@ -386,7 +499,7 @@ fn decode_segment(
     out.resize(start + seg_len, 0);
     let dst = &mut out[start..start + seg_len];
     let max_bits = u32::from(decoder.max_bits);
-    let table = decoder.table.as_slice();
+    let table = &decoder.table;
     let mask = decoder.mask;
     let (chunks, remainder) = dst.as_chunks_mut::<4>();
     let mut container = reader.container;
@@ -407,7 +520,7 @@ fn decode_segment(
                 let v = (container << (consumed & 63)) >> ((64 - max_bits) & 63);
                 u32::try_from(v).unwrap_or(0) & ((1u32 << max_bits) - 1)
             };
-            let e = table[(bits as usize) & mask];
+            let e = table[(bits as usize) & mask & 0x7FF];
             *entry = e;
             consumed += u32::from(e.nb_bits);
         }

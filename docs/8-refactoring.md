@@ -41,6 +41,7 @@
   - [x] 8.6.1 — Ускорение декодирования Хаффмана (flat 2-byte entry table + branchless 4-symbol hot loop)
   - [x] 8.6.2 — Ускорение сжатия L3 (`double_fast.rs`: 8-байтовый backward_extension, устранение `.get()` в check_*, аудит lazy2 на L3)
   - [x] 8.6.3 — Оптимизация копирования перекрывающихся матчей (`execute_with_prev`, doubling-step)
+  - [x] 8.6.5 — Интерливированное 4-поточное декодирование Хаффмана (таблица `[DecodeEntry; 2048]`)
 - [x] 8.3 — Zero-Allocation / Workspace архитектура (docs/8.3-zero-allocation.md; 8.3.1–8.3.8)
 
 ## Цепочка запуска субагентов

@@ -111,6 +111,31 @@ pub const fn offset_value(code: u8, extra_bits: u32) -> Result<u32, Error> {
     Ok((1u32 << code) + extra_bits)
 }
 
+/// Copies `match_len` bytes from the window ending at `start` into
+/// `out[start..start + match_len]`. `offset` is the distance back into the
+/// output (>= 1). Overlapping matches (`offset < match_len`) are built by
+/// doubling the copied region, so the number of `copy_within` calls is
+/// `O(log2(match_len / offset))` instead of `O(match_len / offset)`. Byte-for-byte
+/// identical to the naive per-chunk loop.
+fn copy_match(out: &mut [u8], start: usize, offset: usize, match_len: usize) {
+    if offset >= match_len {
+        out.copy_within(start - offset..start - offset + match_len, start);
+        return;
+    }
+    if offset == 1 {
+        let byte = out[start - 1];
+        out[start..start + match_len].fill(byte);
+        return;
+    }
+    out.copy_within(start - offset..start, start);
+    let mut copied = offset;
+    while copied < match_len {
+        let step = copied.min(match_len - copied);
+        out.copy_within(start..start + step, start + copied);
+        copied += step;
+    }
+}
+
 /// Executes sequences against `literals`, writing the block output into `out`
 /// (which starts empty).
 ///
@@ -165,15 +190,7 @@ pub(crate) fn execute_with_prev(
         }
         let start = out.len();
         out.resize(start + match_len, 0);
-        let mut done = 0usize;
-        while done < match_len {
-            let chunk = (match_len - done).min(offset);
-            out.copy_within(
-                start + done - offset..start + done - offset + chunk,
-                start + done,
-            );
-            done += chunk;
-        }
+        copy_match(out.as_mut_slice(), start, offset, match_len);
     }
     let rest = literals.len() - lit_pos;
     if new_out(out.len()) + rest > limit as usize {
@@ -345,6 +362,100 @@ mod tests {
             execute_with_prev(&mut Vec::new(), &[0x41], &[seq], 8, 0),
             Err(Error::InvalidBlock)
         );
+    }
+
+    fn naive_copy_match(out: &mut [u8], start: usize, offset: usize, match_len: usize) {
+        let mut done = 0usize;
+        while done < match_len {
+            let chunk = (match_len - done).min(offset);
+            out.copy_within(
+                start + done - offset..start + done - offset + chunk,
+                start + done,
+            );
+            done += chunk;
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "i < start = 30, always < 256"
+    )]
+    fn copy_match_matches_naive_overlapping() {
+        for offset in [1usize, 2, 3, 5, 7, 13] {
+            for match_len in [
+                1usize, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 100, 127, 128, 129, 255,
+                256, 257, 500,
+            ] {
+                let start = 30usize;
+                let mut a = vec![0xABu8; start + match_len];
+                for (i, b) in a.iter_mut().enumerate().take(start) {
+                    *b = (i % 256) as u8;
+                }
+                let mut b = a.clone();
+                copy_match(&mut a, start, offset, match_len);
+                naive_copy_match(&mut b, start, offset, match_len);
+                assert_eq!(a, b, "offset={offset} match_len={match_len}");
+            }
+        }
+    }
+
+    #[test]
+    fn copy_match_offset_zero_error_reachable() {
+        // offset must be validated by the caller; copy_match itself requires offset >= 1.
+        // execute() guards the offset == 0 case.
+        let seq = Sequence {
+            literals_length: 1,
+            offset_value: 0,
+            match_length: 3,
+        };
+        assert_matches!(
+            execute(&[1, 2, 3], &[seq], &mut Vec::new()),
+            Err(Error::InvalidBlock)
+        );
+    }
+
+    #[test]
+    fn execute_offset_at_or_beyond_start_errors() {
+        // offset > current position (after the literals) is a corrupt sequence.
+        let seq = Sequence {
+            literals_length: 2,
+            offset_value: 3,
+            match_length: 3,
+        };
+        assert_matches!(
+            execute(&[1, 2, 3], &[seq], &mut Vec::new()),
+            Err(Error::InvalidBlock)
+        );
+        // offset == out.len() is legal and produces a valid output.
+        let seq = Sequence {
+            literals_length: 2,
+            offset_value: 2,
+            match_length: 3,
+        };
+        let mut out = Vec::new();
+        execute(&[1, 2, 3], &[seq], &mut out).unwrap();
+        assert_eq!(out, vec![1, 2, 1, 2, 1, 3]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "(i % 256) < 256 by construction"
+    )]
+    fn copy_match_non_overlapping_matches_naive() {
+        for match_len in [3usize, 8, 16, 100, 257] {
+            let offset = match_len + 2;
+            let start = offset;
+            let mut a = vec![0xABu8; start + match_len];
+            for (i, b) in a.iter_mut().enumerate().take(start) {
+                *b = (i % 256) as u8;
+            }
+            let mut b = a.clone();
+            copy_match(&mut a, start, offset, match_len);
+            naive_copy_match(&mut b, start, offset, match_len);
+            assert_eq!(a, b, "offset={offset} match_len={match_len}");
+        }
     }
 
     #[test]

@@ -329,24 +329,20 @@ fn n_count_cost(
 pub(crate) fn count_codes(
     codes: &[u8],
     max_symbol_value: usize,
-    count: &mut [u32; 258],
-) -> Result<(usize, usize), Error> {
-    if max_symbol_value >= count.len() {
+) -> Result<([u32; 256], usize, usize), Error> {
+    if max_symbol_value >= 258 {
         return Err(Error::InvalidBlock);
     }
-    count.fill(0);
     if codes.is_empty() {
-        return Ok((0, 0));
+        return Ok(([0u32; 256], 0, 0));
     }
     let hist = crate::compress::histogram::histogram(codes);
-    let limit = max_symbol_value.min(255);
-    count[..=limit].copy_from_slice(&hist[..=limit]);
-    let mut max = max_symbol_value;
-    while max > 0 && count[max] == 0 {
+    let mut max = max_symbol_value.min(255);
+    while max > 0 && hist[max] == 0 {
         max -= 1;
     }
-    let most_frequent = count[..=max].iter().copied().max().unwrap_or(0) as usize;
-    Ok((max, most_frequent))
+    let most_frequent = hist[..=max].iter().copied().max().unwrap_or(0) as usize;
+    Ok((hist, max, most_frequent))
 }
 
 /// Shared entropy-context args for the LL/OF/ML table construction
@@ -543,8 +539,7 @@ fn build_one_table(
     last_count_size: &mut usize,
     entropy: &mut EntropyScratch,
 ) -> Result<SymbolEncodingType, Error> {
-    let mut count = [0u32; 258];
-    let (max, most_frequent) = count_codes(job.codes, job.count_max, &mut count)?;
+    let (count, max, most_frequent) = count_codes(job.codes, job.count_max)?;
     let count_slice = &count[..=max];
     let default_allowed = job.default_allowed.unwrap_or(max <= DEFAULTMAXOF);
     let ctx = EntropyContext {

@@ -166,8 +166,7 @@ fn estimate_section(
     ctx: &mut EstimateSectionCtx<'_>,
     entropy: &mut EntropyScratch,
 ) -> Result<(), Error> {
-    let mut count = [0u32; 258];
-    let (max, most_frequent) = count_codes(ctx.codes, ctx.max_code, &mut count)?;
+    let (count, max, most_frequent) = count_codes(ctx.codes, ctx.max_code)?;
     let count_slice = &count[..=max];
     let default_allowed = ctx.default_allowed_limit.is_none_or(|limit| max <= limit);
     let mut repeat = RepeatMode::None;

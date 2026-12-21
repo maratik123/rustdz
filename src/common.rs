@@ -25,14 +25,6 @@ pub(crate) fn read_le64(data: &[u8], index: usize) -> u64 {
     }
 }
 
-pub(crate) fn read_ne64(data: &[u8], index: usize) -> u64 {
-    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk()) {
-        u64::from_ne_bytes(*bytes)
-    } else {
-        0
-    }
-}
-
 /// Mirrors C `ZSTD_count` (64-bit fast path then tail). `p_in_limit` is
 /// `iLimit` (or `iend` for the repcode paths).
 pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit: usize) -> usize {

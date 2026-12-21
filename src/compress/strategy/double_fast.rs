@@ -8,7 +8,7 @@
 //! chain table. It returns sequences carrying the raw C `offBase` values
 //! (1..3 for repcodes, `offset + 3` for plain offsets).
 
-use crate::common::{REP_START, REP_START_LEN, RepStartType, count_match, read_ne32, read_ne64};
+use crate::common::{REP_START, REP_START_LEN, RepStartType, count_match};
 use crate::error::Error;
 
 use crate::compress::block::{EncodeBodyCtx, encode_compressed_body};
@@ -26,6 +26,22 @@ fn hash_long(data: &[u8], index: usize, hlog: u32) -> usize {
 
 fn hash_small(data: &[u8], index: usize, hlog: u32, mls: u32) -> usize {
     usize::try_from(hash_ptr(&data[index..], hlog, mls)).unwrap_or(0)
+}
+
+/// Native-endian fixed-width reads: identical to `common::read_ne32` /
+/// `read_ne64` (0 on out-of-bounds), inlined. Hot-path positions are always
+/// within `data`, but keep the bounds check instead of direct indexing so a
+/// raw table with an out-of-range index can't panic.
+fn ne32(data: &[u8], index: usize) -> u32 {
+    data.get(index..)
+        .and_then(|s| s.first_chunk::<4>())
+        .map_or(0, |bytes: &[u8; 4]| u32::from_ne_bytes(*bytes))
+}
+
+fn ne64(data: &[u8], index: usize) -> u64 {
+    data.get(index..)
+        .and_then(|s| s.first_chunk::<8>())
+        .map_or(0, |bytes: &[u8; 8]| u64::from_ne_bytes(*bytes))
 }
 
 /// LE-u64 view for `mls = 8`: identical to `hash_ptr(&data[index..], hlog, 8)`
@@ -164,7 +180,7 @@ impl DoubleFastState<'_> {
         // Immediate repcode drain
         while ip <= self.ilimit
             && self.offset[1] > 0
-            && read_ne32(self.data, ip) == read_ne32(self.data, ip - self.offset[1] as usize)
+            && ne32(self.data, ip) == ne32(self.data, ip - self.offset[1] as usize)
         {
             let r_length = count_match(
                 self.data,
@@ -255,7 +271,7 @@ impl DoubleFastState<'_> {
         curr: usize,
     ) -> Result<bool, Error> {
         if self.offset[0] > 0
-            && read_ne32(data, *ip + 1 - self.offset[0] as usize) == read_ne32(data, *ip + 1)
+            && ne32(data, *ip + 1 - self.offset[0] as usize) == ne32(data, *ip + 1)
         {
             let m_length = count_match(
                 data,
@@ -281,7 +297,7 @@ impl DoubleFastState<'_> {
         long_idx0: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if long_idx0 > ctx.prefix_start && read_ne64(data, long_idx0) == ctx.cur64 {
+        if long_idx0 > ctx.prefix_start && ne64(data, long_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let match_pos = long_idx0;
@@ -327,7 +343,7 @@ impl DoubleFastState<'_> {
         idx_l1: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if small_idx0 > ctx.prefix_start && read_ne32(data, small_idx0) == ctx.cur32 {
+        if small_idx0 > ctx.prefix_start && ne32(data, small_idx0) == ctx.cur32 {
             let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
             let mut offset =
                 u32::try_from(*ctx.ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
@@ -335,7 +351,7 @@ impl DoubleFastState<'_> {
             let mut ip_e = *ctx.ip;
             let ip1 = ctx.ip1;
 
-            if idx_l1 > ctx.prefix_start && read_ne64(data, idx_l1) == ctx.ip1_native {
+            if idx_l1 > ctx.prefix_start && ne64(data, idx_l1) == ctx.ip1_native {
                 let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
                 if l1_len > m_length {
                     ip_e = ip1;
@@ -544,6 +560,10 @@ fn run_outer(
     hlog_long: u32,
     prefix_start: usize,
 ) -> Result<(), Error> {
+    // Hoist the u32 range check: any stored position is <= iend, so
+    // `curr as u32` below never truncates.
+    let _max_u32 = u32::try_from(state.iend).map_err(|_| Error::InvalidBlock)?;
+
     'outer: loop {
         let mut step = 1usize;
         let mut next_step = *ip + K_STEP_INCR;
@@ -573,7 +593,12 @@ fn run_outer(
             let small_idx0 = state.hash_small[hs0 & small_mask] as usize;
             let curr = *ip;
 
-            let curr_u32 = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
+            // curr <= ilimit <= iend < u32::MAX (checked above).
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "curr <= ilimit <= iend <= data.len() < u32::MAX"
+            )]
+            let curr_u32 = curr as u32;
             state.hash_long[hl0 & long_mask] = curr_u32;
             state.hash_small[hs0 & small_mask] = curr_u32;
 
@@ -606,20 +631,6 @@ fn run_outer(
             }
 
             let idx_l1 = state.hash_long[hl1 & long_mask] as usize;
-
-            let mut match_ctx = MatchSearchCtx {
-                sequences,
-                literals,
-                ip,
-                ip1,
-                hl1,
-                prefix_start,
-                step,
-                curr,
-                cur64,
-                cur32,
-                ip1_native,
-            };
 
             if state.check_short_match(&mut match_ctx, small_idx0, idx_l1)? {
                 continue 'outer;

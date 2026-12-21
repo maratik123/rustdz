@@ -379,6 +379,58 @@ mod tests {
     }
 
     #[test]
+    fn audit_l3_64kib_matches_c_libzstd() {
+        // 64 KiB source, level 3 -> <= 128 KB row, adjust per ZSTD_adjustCParams.
+        let p = params_for_level_with_window(3, 65536, 0).unwrap();
+        assert_eq!(p.window_log, 16);
+        assert_eq!(p.chain_log, 15);
+        assert_eq!(p.hash_log, 16);
+        assert_eq!(p.search_log, 2);
+        assert_eq!(p.min_match, 5);
+        assert_eq!(p.target_length, 0);
+        assert_eq!(p.strategy, Strategy::DFast);
+    }
+
+    #[test]
+    fn audit_l3_512kib_matches_c_libzstd() {
+        // 512 KiB source, level 3 -> default row (> 256 KiB), adjust per C.
+        let p = params_for_level_with_window(3, 524_288, 0).unwrap();
+        assert_eq!(p.window_log, 19);
+        assert_eq!(p.chain_log, 16);
+        assert_eq!(p.hash_log, 17);
+        assert_eq!(p.search_log, 1);
+        assert_eq!(p.min_match, 5);
+        assert_eq!(p.target_length, 0);
+        assert_eq!(p.strategy, Strategy::DFast);
+    }
+
+    #[test]
+    fn audit_l9_64kib_matches_c_libzstd() {
+        // 64 KiB source, level 9 -> <= 128 KB row, adjust per C.
+        let p = params_for_level_with_window(9, 65536, 0).unwrap();
+        assert_eq!(p.window_log, 16);
+        assert_eq!(p.chain_log, 16);
+        assert_eq!(p.hash_log, 17);
+        assert_eq!(p.search_log, 5);
+        assert_eq!(p.min_match, 4);
+        assert_eq!(p.target_length, 8);
+        assert_eq!(p.strategy, Strategy::Lazy2);
+    }
+
+    #[test]
+    fn audit_l9_512kib_matches_c_libzstd() {
+        // 512 KiB source, level 9 -> default row (> 256 KiB), adjust per C.
+        let p = params_for_level_with_window(9, 524_288, 0).unwrap();
+        assert_eq!(p.window_log, 19);
+        assert_eq!(p.chain_log, 19);
+        assert_eq!(p.hash_log, 20);
+        assert_eq!(p.search_log, 4);
+        assert_eq!(p.min_match, 5);
+        assert_eq!(p.target_length, 16);
+        assert_eq!(p.strategy, Strategy::Lazy2);
+    }
+
+    #[test]
     fn levels_select_distinct_params() {
         let fast = params_for_level_with_window(1, 8192, 0).unwrap();
         let default = params_for_level_with_window(3, 8192, 0).unwrap();

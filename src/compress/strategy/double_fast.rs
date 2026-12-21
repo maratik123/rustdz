@@ -96,6 +96,9 @@ struct MatchSearchCtx<'a> {
     /// instead of re-reading 4/8 bytes twice per iteration.
     cur64: u64,
     cur32: u32,
+    /// Native-endian read of ip1 — reused for the `idx_l1` comparison instead of
+    /// re-reading 8 bytes per iteration.
+    ip1_native: u64,
 }
 
 struct DoubleFastState<'a> {
@@ -185,6 +188,63 @@ impl DoubleFastState<'_> {
         Ok(())
     }
 
+    /// Back-extension of a match: compares 8 bytes at a time while at least 8
+    /// bytes are common, then finishes with a byte-wise tail. `anchor` and
+    /// `prefix_start` are the match bounds. Returns the shortened positions
+    /// and the extended length.
+    fn extend_backward(
+        data: &[u8],
+        mut ip_e: usize,
+        mut match_pos: usize,
+        mut m_length: usize,
+        anchor: usize,
+        prefix_start: usize,
+    ) -> (usize, usize) {
+        loop {
+            let d = ip_e
+                .saturating_sub(anchor)
+                .min(match_pos.saturating_sub(prefix_start));
+            if d < 8 {
+                break;
+            }
+            // d >= 8, so both slices always exist — still use .get() to stay
+            // panic-free (no .unwrap()).
+            let (Some(&a_bytes), Some(&b_bytes)) = (
+                data.get(ip_e - 8..ip_e).and_then(|s| s.first_chunk::<8>()),
+                data.get(match_pos - 8..match_pos)
+                    .and_then(|s| s.first_chunk::<8>()),
+            ) else {
+                break;
+            };
+            let diff = u64::from_ne_bytes(a_bytes) ^ u64::from_ne_bytes(b_bytes);
+            if diff == 0 {
+                ip_e -= 8;
+                match_pos -= 8;
+                m_length += 8;
+                continue;
+            }
+            // Matching suffix from the end: little-endian byte order puts the
+            // end bytes in the MSB side, big-endian in the LSB side.
+            let k = cfg_select! {
+                target_endian = "little" => diff.leading_zeros(),
+                target_endian = "big" => diff.trailing_zeros(),
+            } as usize
+                / 8;
+            ip_e -= k;
+            match_pos -= k;
+            m_length += k;
+            // The byte at the matched boundary is guaranteed to mismatch —
+            // no further backward scan is needed.
+            break;
+        }
+        while ip_e > anchor && match_pos > prefix_start && data[ip_e - 1] == data[match_pos - 1] {
+            ip_e -= 1;
+            match_pos -= 1;
+            m_length += 1;
+        }
+        (ip_e, m_length)
+    }
+
     /// Repcode check (`offset_1`): emit a `REPCODE1` match.
     fn check_repcode(
         &mut self,
@@ -224,16 +284,18 @@ impl DoubleFastState<'_> {
         if long_idx0 > ctx.prefix_start && read_ne64(data, long_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
-            let mut match_pos = long_idx0;
+            let match_pos = long_idx0;
             let mut ip_e = *ctx.ip;
-            while ip_e > self.anchor
-                && match_pos > ctx.prefix_start
-                && data[ip_e - 1] == data[match_pos - 1]
-            {
-                ip_e -= 1;
-                match_pos -= 1;
-                m_length += 1;
-            }
+            let (new_ip_e, new_m_length) = Self::extend_backward(
+                data,
+                ip_e,
+                match_pos,
+                m_length,
+                self.anchor,
+                ctx.prefix_start,
+            );
+            ip_e = new_ip_e;
+            m_length = new_m_length;
             *ctx.ip = ip_e;
             self.store_seq(
                 ctx.sequences,
@@ -273,7 +335,7 @@ impl DoubleFastState<'_> {
             let mut ip_e = *ctx.ip;
             let ip1 = ctx.ip1;
 
-            if idx_l1 > ctx.prefix_start && read_ne64(data, idx_l1) == read_ne64(data, ip1) {
+            if idx_l1 > ctx.prefix_start && read_ne64(data, idx_l1) == ctx.ip1_native {
                 let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
                 if l1_len > m_length {
                     ip_e = ip1;
@@ -283,14 +345,16 @@ impl DoubleFastState<'_> {
                 }
             }
 
-            while ip_e > self.anchor
-                && match_pos > ctx.prefix_start
-                && data[ip_e - 1] == data[match_pos - 1]
-            {
-                ip_e -= 1;
-                match_pos -= 1;
-                m_length += 1;
-            }
+            let (new_ip_e, new_m_length) = Self::extend_backward(
+                data,
+                ip_e,
+                match_pos,
+                m_length,
+                self.anchor,
+                ctx.prefix_start,
+            );
+            ip_e = new_ip_e;
+            m_length = new_m_length;
 
             *ctx.ip = ip_e;
             self.store_seq(
@@ -521,6 +585,7 @@ fn run_outer(
                 break;
             };
             let hl1 = hash_long_from_le(u64::from_le_bytes(ip1_bytes), hlog_long);
+            let ip1_native = u64::from_ne_bytes(ip1_bytes);
 
             let mut match_ctx = MatchSearchCtx {
                 sequences,
@@ -533,6 +598,7 @@ fn run_outer(
                 curr,
                 cur64,
                 cur32,
+                ip1_native,
             };
 
             if state.check_long_match(&mut match_ctx, long_idx0)? {
@@ -552,6 +618,7 @@ fn run_outer(
                 curr,
                 cur64,
                 cur32,
+                ip1_native,
             };
 
             if state.check_short_match(&mut match_ctx, small_idx0, idx_l1)? {

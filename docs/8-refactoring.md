@@ -35,7 +35,7 @@
   - [x] 8.1.21 — magic constants → consts.rs
   - [x] 8.1.22 — Возврат FrameToggles (откат регрессии 8.1.16) + blocking-comment на RayonExecutor
   - [x] 8.1.23 — Ревью-фиксации: submit → Result, literals_slice → Result, тесты dispatch_and_drain, comment drain_pending
-- [ ] 8.4 — CPU Hot-Path Optimization (docs/8.4-cpu-hotpath-optimization.md; 8.4.1–8.4.5)
+- [x] 8.4 — CPU Hot-Path Optimization (docs/8.4-cpu-hotpath-optimization.md; 8.4.1–8.4.5)
 - [x] 8.3 — Zero-Allocation / Workspace архитектура (docs/8.3-zero-allocation.md; 8.3.1–8.3.8)
 
 ## Цепочка запуска субагентов

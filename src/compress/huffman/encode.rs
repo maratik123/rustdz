@@ -254,52 +254,90 @@ pub(crate) fn optimal_huff_log(
     u8::try_from(opt_log).unwrap_or(u8::MAX)
 }
 
+/// Writes the committed byte/bit-container state to `out[*pos..]`, advancing
+/// `pos` by the number of bytes written.
+fn flush_into(container: &mut u64, bit_pos: &mut u32, out: &mut [u8], pos: &mut usize) {
+    let byte_count = usize::try_from(*bit_pos / 8).unwrap_or(0);
+    let bytes = container.to_le_bytes();
+    out[*pos..*pos + byte_count].copy_from_slice(&bytes[..byte_count]);
+    *pos += byte_count;
+    *bit_pos -= u32::try_from(byte_count).unwrap_or(0) * 8;
+    if byte_count >= 8 {
+        *container = 0;
+    } else {
+        *container >>= byte_count * 8;
+    }
+}
+
+/// Encodes the symbols (reversed order) into the pre-sized slice `out`,
+/// advancing `pos`. One 64-bit flush per 4-symbol chunk (max 48 bits per chunk
+/// with the 7 leftover bits already in container, or 49 bits + endMark = 50).
+fn encode_into(
+    table: &HuffmanTable,
+    symbols: &[u8],
+    out: &mut [u8],
+    pos: &mut usize,
+) -> Result<(), Error> {
+    let weights = &table.weights;
+    let codes = &table.codes;
+    let max_bits = u32::from(table.max_bits);
+    let mut container: u64 = 0;
+    let mut bit_pos: u32 = 0;
+
+    let (rem, chunks) = symbols.as_rchunks::<4>();
+    for chunk in chunks.iter().rev() {
+        for &sym in chunk.iter().rev() {
+            let weight = weights[usize::from(sym)];
+            if weight == 0 {
+                return Err(Error::InvalidHuffmanCode);
+            }
+            let nb_bits = max_bits + 1 - u32::from(weight);
+            container |= u64::from(codes[usize::from(sym)]) << bit_pos;
+            bit_pos += nb_bits;
+        }
+        flush_into(&mut container, &mut bit_pos, out, pos);
+    }
+    for &sym in rem.iter().rev() {
+        let weight = weights[usize::from(sym)];
+        if weight == 0 {
+            return Err(Error::InvalidHuffmanCode);
+        }
+        let nb_bits = max_bits + 1 - u32::from(weight);
+        container |= u64::from(codes[usize::from(sym)]) << bit_pos;
+        bit_pos += nb_bits;
+    }
+    container |= 1u64 << bit_pos;
+    bit_pos += 1;
+    flush_into(&mut container, &mut bit_pos, out, pos);
+    if !bit_pos.is_multiple_of(8) {
+        let byte = u8::try_from(container & 0xFF).map_err(|_| Error::UnexpectedEof)?;
+        out[*pos] = byte;
+        *pos += 1;
+    }
+    Ok(())
+}
+
+/// Encodes `symbols` into `bytes`.
+///
+/// Mirrors the order of the C implementation (the tail byte sequence is encoded
+/// with an endMark bit) and relies on the fixed-size `HuffmanTable` arrays so
+/// that the output buffer can be pre-sized once.
+///
+/// # Errors
+/// Returns `InvalidHuffmanCode` if a symbol is not present in the table, or
+/// `UnexpectedEof` on a truncated byte write.
 pub(crate) fn encode_stream(
     table: &HuffmanTable,
     symbols: &[u8],
     bytes: &mut Vec<u8>,
 ) -> Result<(), Error> {
     bytes.clear();
-    let mut container: u64 = 0;
-    let mut bit_pos: u32 = 0;
-    for &sym in symbols.iter().rev() {
-        let weight = table.weights[sym as usize];
-        if weight == 0 {
-            return Err(Error::InvalidHuffmanCode);
-        }
-        let nb_bits = u32::from(table.max_bits) + 1 - u32::from(weight);
-        if bit_pos + nb_bits > 63 {
-            flush(&mut container, &mut bit_pos, bytes)?;
-        }
-        let code = table.codes[sym as usize];
-        container |= u64::from(code) << bit_pos;
-        bit_pos += nb_bits;
-    }
-    container |= 1u64 << bit_pos;
-    bit_pos += 1;
-    flush(&mut container, &mut bit_pos, bytes)?;
-    if !bit_pos.is_multiple_of(8) {
-        let byte = u8::try_from((container >> (bit_pos / 8 * 8)) & 0xFF)
-            .map_err(|_| Error::UnexpectedEof)?;
-        bytes.push(byte);
-    }
-    Ok(())
-}
-
-fn flush(container: &mut u64, bit_pos: &mut u32, bytes: &mut Vec<u8>) -> Result<(), Error> {
-    let byte_count = *bit_pos / 8;
-    for i in 0..byte_count {
-        let byte =
-            u8::try_from((*container >> (i * 8)) & 0xFF).map_err(|_| Error::UnexpectedEof)?;
-        bytes.push(byte);
-    }
-    *bit_pos -= byte_count * 8;
-    if byte_count * 8 >= 64 {
-        *container = 0;
-    } else {
-        *container >>= byte_count * 8;
-    }
-    Ok(())
+    let bound = (symbols.len() * usize::from(table.max_bits)).div_ceil(8) + 8;
+    bytes.resize(bound, 0);
+    let mut pos = 0usize;
+    let result = encode_into(table, symbols, &mut bytes[..bound], &mut pos);
+    bytes.truncate(pos);
+    result
 }
 
 /// Encodes `symbols` into a 4-stream Huffman-coded block (jump table + 4 streams).
@@ -316,32 +354,33 @@ pub(crate) fn encode_stream_4(
         return Err(Error::InvalidHuffmanCode);
     }
     let segment_size = symbols.len().div_ceil(4);
-    // Placeholder for the 3 u16 lengths (patched after the streams are written).
-    scratch.huf_stream_buf.clear();
-    scratch.huf_stream_buf.resize(3 * 2, 0);
+    // One contiguous buffer: header placeholder (3 u16 lengths) + stream data.
+    let bound = (symbols.len() * usize::from(table.max_bits)).div_ceil(8) + 8;
+    let buf = &mut scratch.huf_stream_buf;
+    buf.clear();
+    buf.resize(3 * 2 + bound, 0);
+    let data_start = 3 * 2;
+    let mut pos = 0usize;
     let mut lengths = [0u16; 3];
     let mut offset = 0usize;
     for length in &mut lengths {
         let len = segment_size.min(symbols.len() - offset);
-        encode_stream(
+        let before = pos;
+        encode_into(
             table,
             &symbols[offset..offset + len],
-            &mut scratch.huf_stream_temp,
+            &mut buf[data_start..],
+            &mut pos,
         )?;
-        *length =
-            u16::try_from(scratch.huf_stream_temp.len()).map_err(|_| Error::InvalidHuffmanCode)?;
-        scratch
-            .huf_stream_buf
-            .extend_from_slice(&scratch.huf_stream_temp);
+        *length = u16::try_from(pos - before).map_err(|_| Error::InvalidHuffmanCode)?;
         offset += len;
     }
-    encode_stream(table, &symbols[offset..], &mut scratch.huf_stream_temp)?;
-    scratch
-        .huf_stream_buf
-        .extend_from_slice(&scratch.huf_stream_temp);
+    encode_into(table, &symbols[offset..], &mut buf[data_start..], &mut pos)?;
+
+    buf.truncate(data_start + pos);
 
     for (i, length) in lengths.iter().enumerate() {
-        scratch.huf_stream_buf[i * 2..i * 2 + 2].copy_from_slice(&length.to_le_bytes());
+        buf[i * 2..i * 2 + 2].copy_from_slice(&length.to_le_bytes());
     }
     Ok(())
 }

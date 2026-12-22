@@ -17,6 +17,13 @@ const fn fse_table_step(table_size: u32) -> u32 {
 }
 
 /// Mirrors C `FSE_minTableLog`.
+fn check_fse_table_log(table_log: u8) -> Result<(), Error> {
+    if !(FSE_MIN_TABLELOG..=FSE_MAX_TABLELOG).contains(&table_log) {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    Ok(())
+}
+
 fn min_table_log(src_size: usize, max_symbol_value: usize) -> u32 {
     #[expect(
         clippy::cast_possible_truncation,
@@ -93,9 +100,7 @@ pub(crate) fn normalize_count(
     const RTB_TABLE: [u32; 8] = [
         0, 473_195, 504_333, 520_860, 550_000, 700_000, 750_000, 830_000,
     ];
-    if !(FSE_MIN_TABLELOG..=FSE_MAX_TABLELOG).contains(&table_log) {
-        return Err(Error::InvalidHuffmanTable);
-    }
+    check_fse_table_log(table_log)?;
     if u32::from(table_log) < min_table_log(total as usize, max_symbol_value) {
         return Err(Error::InvalidHuffmanTable);
     }
@@ -410,9 +415,7 @@ pub(crate) fn write_ncount_body(
     max_symbol_value: usize,
     table_log: u8,
 ) -> Result<(), Error> {
-    if !(FSE_MIN_TABLELOG..=FSE_MAX_TABLELOG).contains(&table_log) {
-        return Err(Error::InvalidHuffmanTable);
-    }
+    check_fse_table_log(table_log)?;
     if normalized.len() != max_symbol_value + 1 {
         return Err(Error::InvalidHuffmanTable);
     }

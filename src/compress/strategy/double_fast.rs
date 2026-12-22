@@ -751,6 +751,45 @@ pub(crate) fn double_fast_sequences(
     Ok(())
 }
 
+/// Test helper: run `double_fast_sequences` with the standard test block
+/// bounds (full block, no prefix), collapsing the 13-argument call.
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper that mirrors the production call signature"
+)]
+fn double_fast_run(
+    data: &[u8],
+    base: usize,
+    block_end: usize,
+    params: &CParams,
+    shared: &mut DoubleFastShared,
+    entropy: &mut EntropyScratch,
+    seq_scratch: &mut SequenceScratch,
+    long_table: &mut Vec<u32>,
+    small_table: &mut Vec<u32>,
+    probe_body: &mut Vec<u8>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
+    double_fast_sequences(
+        data,
+        base,
+        block_end,
+        params,
+        long_table,
+        small_table,
+        shared,
+        131_072usize,
+        0usize,
+        entropy,
+        seq_scratch,
+        probe_body,
+        literals,
+        sequences,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::common::{REP_START, RepStartType};
@@ -797,18 +836,16 @@ mod tests {
         let mut probe_body = Vec::new();
         let mut out_literals = Vec::new();
         let mut out_sequences = Vec::new();
-        super::double_fast_sequences(
+        super::double_fast_run(
             &data,
             0,
             data.len(),
             &params,
-            &mut long_table,
-            &mut small_table,
             &mut shared,
-            131_072usize,
-            0usize,
             &mut entropy,
             &mut sequences,
+            &mut long_table,
+            &mut small_table,
             &mut probe_body,
             &mut out_literals,
             &mut out_sequences,
@@ -1257,18 +1294,16 @@ mod tests_orig {
         let mut probe_body = Vec::new();
         let mut lit = Vec::new();
         let mut seq = Vec::new();
-        super::double_fast_sequences(
+        super::double_fast_run(
             &buf,
             0,
             buf.len(),
             &params,
-            &mut long_table,
-            &mut small_table,
             &mut shared,
-            131_072usize,
-            0usize,
             &mut entropy3,
             &mut sequences_scratch3,
+            &mut long_table,
+            &mut small_table,
             &mut probe_body,
             &mut lit,
             &mut seq,

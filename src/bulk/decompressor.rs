@@ -279,13 +279,7 @@ impl<'a> Decompressor<'a> {
     ///
     /// Returns an error if the log distance is out of range.
     pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
-        if let Some(log) = log_distance
-            && log.get() > 31
-        {
-            return Err(Error::InvalidArgument("invalid window log max"));
-        }
-        self.window_log_max = log_distance;
-        Ok(())
+        crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
     }
 
     /// Enables or disables expecting the 4-byte magic header.

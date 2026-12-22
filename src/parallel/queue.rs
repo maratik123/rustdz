@@ -83,6 +83,43 @@ impl Deref for SlotOutput<'_> {
     }
 }
 
+/// Clear the slot's pooled buffers and run the job against them.
+fn clear_and_run(
+    buffers: &mut SlotBuffers,
+    job: impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    buffers.workspace.clear();
+    buffers.blocks.clear();
+    buffers.output.clear();
+    job(
+        &mut buffers.workspace,
+        &mut buffers.blocks,
+        &mut buffers.output,
+    )
+}
+
+/// Publish the job result and wake a parked waiter.
+fn finalize_slot(slot: &JobSlot, result: Result<(), Error>) {
+    *lock(&slot.data) = Some(result);
+    slot.state.store(SlotState::Ready.into(), Ordering::Release);
+    slot.ready_waker.wake();
+    let waiter = lock(&slot.sync_waiter).take();
+    if let Some(t) = waiter {
+        t.unpark();
+    }
+}
+
+/// Returns `Some(Ok(guard))` / `Some(Err(..))` when the slot is Ready, else `None`.
+fn ready_output(slot: &JobSlot) -> Option<Result<SlotOutput<'_>, Error>> {
+    let r = take_ready_err(slot)?;
+    Some(match r {
+        Err(e) => Err(e),
+        Ok(()) => Ok(SlotOutput {
+            guard: lock(&slot.buffers),
+        }),
+    })
+}
+
 /// Take the slot's job error if the slot is READY. Returns `None` when the
 /// slot is not ready yet.
 fn take_ready_err(slot: &JobSlot) -> Option<Result<(), Error>> {
@@ -213,23 +250,9 @@ impl RingBuffer {
                 Err(Error::Cancelled)
             } else {
                 let mut guard = lock(&slot.buffers);
-                let buffers = &mut *guard;
-                buffers.workspace.clear();
-                buffers.blocks.clear();
-                buffers.output.clear();
-                job(
-                    &mut buffers.workspace,
-                    &mut buffers.blocks,
-                    &mut buffers.output,
-                )
+                clear_and_run(&mut guard, job)
             };
-            *lock(&slot.data) = Some(result);
-            slot.state.store(SlotState::Ready.into(), Ordering::Release);
-            slot.ready_waker.wake();
-            let waiter = lock(&slot.sync_waiter).take();
-            if let Some(t) = waiter {
-                t.unpark();
-            }
+            finalize_slot(&slot, result);
         }));
     }
 
@@ -252,23 +275,9 @@ impl RingBuffer {
             Err(Error::Cancelled)
         } else {
             let mut guard = lock(&slot.buffers);
-            let buffers = &mut *guard;
-            buffers.workspace.clear();
-            buffers.blocks.clear();
-            buffers.output.clear();
-            job(
-                &mut buffers.workspace,
-                &mut buffers.blocks,
-                &mut buffers.output,
-            )
+            clear_and_run(&mut guard, job)
         };
-        *lock(&slot.data) = Some(inner_result);
-        slot.state.store(SlotState::Ready.into(), Ordering::Release);
-        slot.ready_waker.wake();
-        let waiter = lock(&slot.sync_waiter).take();
-        if let Some(t) = waiter {
-            t.unpark();
-        }
+        finalize_slot(slot, inner_result);
     }
 
     /// Wait (synchronously) for slot `idx` to become READY and return its
@@ -284,18 +293,12 @@ impl RingBuffer {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            if let Some(r) = take_ready_err(slot) {
-                r?;
-                return Ok(SlotOutput {
-                    guard: lock(&slot.buffers),
-                });
+            if let Some(r) = ready_output(slot) {
+                return r;
             }
             *lock(&slot.sync_waiter) = Some(std::thread::current());
-            if let Some(r) = take_ready_err(slot) {
-                r?;
-                return Ok(SlotOutput {
-                    guard: lock(&slot.buffers),
-                });
+            if let Some(r) = ready_output(slot) {
+                return r;
             }
             std::thread::park();
         }
@@ -384,22 +387,12 @@ impl RingBuffer {
             return std::task::Poll::Ready(Err(Error::Cancelled));
         }
         let slot = &self.slots[idx];
-        if let Some(r) = take_ready_err(slot) {
-            if let Err(e) = r {
-                return std::task::Poll::Ready(Err(e));
-            }
-            return std::task::Poll::Ready(Ok(SlotOutput {
-                guard: lock(&slot.buffers),
-            }));
+        if let Some(r) = ready_output(slot) {
+            return std::task::Poll::Ready(r);
         }
         slot.ready_waker.register(cx.waker());
-        if let Some(r) = take_ready_err(slot) {
-            if let Err(e) = r {
-                return std::task::Poll::Ready(Err(e));
-            }
-            return std::task::Poll::Ready(Ok(SlotOutput {
-                guard: lock(&slot.buffers),
-            }));
+        if let Some(r) = ready_output(slot) {
+            return std::task::Poll::Ready(r);
         }
         std::task::Poll::Pending
     }

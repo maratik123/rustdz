@@ -227,6 +227,16 @@ impl<'a> StreamBitReader<'a> {
         bits
     }
 
+    /// Loads the next container from `src` starting at `ptr` (mirrors the
+    /// shared `BIT_reloadDStream` tail-byte load).
+    fn load_container(&mut self) -> Result<(), Error> {
+        let Some(arr8) = self.src.get(self.ptr..).and_then(|s| s.first_chunk::<8>()) else {
+            return Err(Error::UnexpectedEof);
+        };
+        self.container = u64::from_le_bytes(*arr8);
+        Ok(())
+    }
+
     fn reload(&mut self) -> Result<StreamStatus, Error> {
         if self.bits_consumed > 64 {
             return Ok(StreamStatus::Overflow);
@@ -234,10 +244,7 @@ impl<'a> StreamBitReader<'a> {
         if self.ptr >= self.limit_ptr {
             self.ptr -= (self.bits_consumed >> 3) as usize;
             self.bits_consumed &= 7;
-            let Some(arr8) = self.src.get(self.ptr..).and_then(|s| s.first_chunk::<8>()) else {
-                return Err(Error::UnexpectedEof);
-            };
-            self.container = u64::from_le_bytes(*arr8);
+            self.load_container()?;
             return Ok(StreamStatus::Unfinished);
         }
         if self.ptr == self.start {
@@ -255,10 +262,7 @@ impl<'a> StreamBitReader<'a> {
         };
         self.ptr -= nb_bytes;
         self.bits_consumed -= u32::try_from(nb_bytes * 8).map_err(|_| Error::UnexpectedEof)?;
-        let Some(arr8) = self.src.get(self.ptr..).and_then(|s| s.first_chunk::<8>()) else {
-            return Err(Error::UnexpectedEof);
-        };
-        self.container = u64::from_le_bytes(*arr8);
+        self.load_container()?;
         Ok(result)
     }
 }

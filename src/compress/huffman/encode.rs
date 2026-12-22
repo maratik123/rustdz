@@ -284,27 +284,26 @@ fn encode_into(
     let mut container: u64 = 0;
     let mut bit_pos: u32 = 0;
 
-    let (rem, chunks) = symbols.as_rchunks::<4>();
-    for chunk in chunks.iter().rev() {
-        for &sym in chunk.iter().rev() {
-            let weight = weights[usize::from(sym)];
-            if weight == 0 {
-                return Err(Error::InvalidHuffmanCode);
-            }
-            let nb_bits = max_bits + 1 - u32::from(weight);
-            container |= u64::from(codes[usize::from(sym)]) << bit_pos;
-            bit_pos += nb_bits;
-        }
-        flush_into(&mut container, &mut bit_pos, out, pos);
-    }
-    for &sym in rem.iter().rev() {
+    let emit = |sym: u8, container: &mut u64, bit_pos: &mut u32| -> Result<(), Error> {
         let weight = weights[usize::from(sym)];
         if weight == 0 {
             return Err(Error::InvalidHuffmanCode);
         }
         let nb_bits = max_bits + 1 - u32::from(weight);
-        container |= u64::from(codes[usize::from(sym)]) << bit_pos;
-        bit_pos += nb_bits;
+        *container |= u64::from(codes[usize::from(sym)]) << *bit_pos;
+        *bit_pos += nb_bits;
+        Ok(())
+    };
+
+    let (rem, chunks) = symbols.as_rchunks::<4>();
+    for chunk in chunks.iter().rev() {
+        for &sym in chunk.iter().rev() {
+            emit(sym, &mut container, &mut bit_pos)?;
+        }
+        flush_into(&mut container, &mut bit_pos, out, pos);
+    }
+    for &sym in rem.iter().rev() {
+        emit(sym, &mut container, &mut bit_pos)?;
     }
     container |= 1u64 << bit_pos;
     bit_pos += 1;

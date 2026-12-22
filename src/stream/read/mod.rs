@@ -190,13 +190,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     ///
     /// Returns an error if the log distance is out of range.
     pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
-        if let Some(log) = log_distance
-            && log.get() > 31
-        {
-            return Err(Error::InvalidArgument("invalid window log max"));
-        }
-        self.window_log_max = log_distance;
-        Ok(())
+        crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
     }
 
     /// Enables or disables expecting the 4-byte magic header.
@@ -498,12 +492,9 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                 self.toggles,
                 self.pledged_src_size,
                 input.len(),
-                self.dictionary.as_ref().map(|state| match state {
-                    DictState::Raw(Cow::Owned(b)) => DictState::Raw(Cow::Borrowed(b)),
-                    DictState::Raw(Cow::Borrowed(b)) => DictState::Raw(Cow::Borrowed(b)),
-                    DictState::Prepared(pp) => DictState::Prepared(pp),
-                    DictState::DecoderPrepared(pp) => DictState::DecoderPrepared(pp),
-                }),
+                self.dictionary
+                    .as_ref()
+                    .map(crate::stream::logical_dictionary_state),
                 self.enable_ldm,
                 self.target_cblock_size,
                 self.strategy,

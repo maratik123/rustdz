@@ -30,6 +30,28 @@ use crate::workspace::DecompressWorkspace;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
+/// Shared MT-settings validation: rejects configurations the MT path cannot
+/// handle (`dictionary`/`checksum`/`magicbytes`/`enable_ldm`/`target_cblock_size`/`strategy`).
+const fn check_mt_settings(
+    has_dictionary: bool,
+    checksum: bool,
+    magicbytes: bool,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<NonZeroU32>,
+    strategy: Option<crate::parameters::Strategy>,
+    pledged_src_size: Option<u64>,
+) -> Result<(), Error> {
+    crate::compress::mt::check_mt_settings(
+        has_dictionary,
+        checksum,
+        magicbytes,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+        pledged_src_size,
+    )
+}
+
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 #[cfg(not(feature = "parallel"))]
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
@@ -639,7 +661,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             }
             check_pledged_size(self.pledged_src_size, state.buffered.len())?;
             if let Some(n_workers) = self.nb_workers {
-                crate::compress::mt::check_mt_settings(
+                check_mt_settings(
                     self.dictionary
                         .as_ref()
                         .is_some_and(DictState::is_non_empty),
@@ -826,7 +848,7 @@ impl<W: Write> Encoder<'_, W> {
     #[cfg(not(feature = "parallel"))]
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
-            crate::compress::mt::check_mt_settings(
+            check_mt_settings(
                 self.dictionary
                     .as_ref()
                     .is_some_and(DictState::is_non_empty),
@@ -850,12 +872,9 @@ impl<W: Write> Encoder<'_, W> {
                 self.toggles,
                 self.pledged_src_size,
                 data.len(),
-                self.dictionary.as_ref().map(|state| match state {
-                    DictState::Raw(Cow::Owned(b)) => DictState::Raw(Cow::Borrowed(b)),
-                    DictState::Raw(Cow::Borrowed(b)) => DictState::Raw(Cow::Borrowed(b)),
-                    DictState::Prepared(pp) => DictState::Prepared(pp),
-                    DictState::DecoderPrepared(pp) => DictState::DecoderPrepared(pp),
-                }),
+                self.dictionary
+                    .as_ref()
+                    .map(crate::stream::logical_dictionary_state),
                 self.enable_ldm,
                 self.target_cblock_size,
                 self.strategy,
@@ -1035,13 +1054,7 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the log distance is out of range.
     pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
-        if let Some(log) = log_distance
-            && log.get() > 31
-        {
-            return Err(Error::InvalidArgument("invalid window log max"));
-        }
-        self.window_log_max = log_distance;
-        Ok(())
+        crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
     }
 
     /// Enables or disables expecting the 4-byte magic header.

@@ -601,10 +601,9 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../../../tests/data/btlazy2/btlazy2-w17.txt");
 
-    #[cfg_attr(miri, ignore = "slow under miri")]
-    #[test]
-    fn btlazy2_matches_c_reference_fixture() {
-        let params = CParams {
+    /// Standard `BtLazy2` test params (w17/c15/h16/s2/min-match 5).
+    fn test_params() -> CParams {
+        CParams {
             window_log: NonZeroU8::new(17).unwrap(),
             chain_log: NonZeroU8::new(15).unwrap(),
             hash_log: NonZeroU8::new(16).unwrap(),
@@ -612,7 +611,13 @@ mod tests {
             min_match: NonZeroU8::new(5).unwrap(),
             target_length: 0,
             strategy: crate::parameters::Strategy::BtLazy2,
-        };
+        }
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn btlazy2_matches_c_reference_fixture() {
+        let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
         let parsed = parse_fixture(FIXTURE);
@@ -639,15 +644,7 @@ mod tests {
 
     #[test]
     fn btlazy2_tiny_block_returns_literals_only() {
-        let params = CParams {
-            window_log: NonZeroU8::new(17).unwrap(),
-            chain_log: NonZeroU8::new(15).unwrap(),
-            hash_log: NonZeroU8::new(16).unwrap(),
-            search_log: NonZeroU8::new(2).unwrap(),
-            min_match: NonZeroU8::new(5).unwrap(),
-            target_length: 0,
-            strategy: crate::parameters::Strategy::BtLazy2,
-        };
+        let params = test_params();
         let data = b"abcdefghij";
         let mut hash_table = Vec::new();
         let mut chain_table = Vec::new();

@@ -137,6 +137,39 @@ pub(crate) const fn apply_dparam(
     Ok(())
 }
 
+/// Borrow the dictionary for `make_frame_settings`: an owned `Raw` state is
+/// re-borrowed as a shared slice so the temporary owning value is not moved.
+pub(crate) fn logical_dictionary_state<'a>(
+    state: &'a crate::dict::DictState<'a>,
+) -> crate::dict::DictState<'a> {
+    match state {
+        crate::dict::DictState::Raw(std::borrow::Cow::Owned(b)) => {
+            crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(b))
+        }
+        crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(b)) => {
+            crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(b))
+        }
+        crate::dict::DictState::Prepared(pp) => crate::dict::DictState::Prepared(pp),
+        crate::dict::DictState::DecoderPrepared(pp) => crate::dict::DictState::DecoderPrepared(pp),
+    }
+}
+
+/// Sets the maximum back-reference distance bound; rejects `log > 31`.
+pub(crate) const fn set_window_log_max(
+    slot: &mut Option<NonZeroU8>,
+    log_distance: Option<NonZeroU8>,
+) -> Result<(), crate::error::Error> {
+    if let Some(log) = log_distance
+        && log.get() > 31
+    {
+        return Err(crate::error::Error::InvalidArgument(
+            "invalid window log max",
+        ));
+    }
+    *slot = log_distance;
+    Ok(())
+}
+
 pub(crate) const fn check_pledged_size(
     pledged: Option<u64>,
     len: usize,

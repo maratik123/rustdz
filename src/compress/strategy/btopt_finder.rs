@@ -743,8 +743,6 @@ impl BtOptFinder {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU8;
-
     use super::*;
     use crate::common::REP_START;
     use crate::compress::parity_fixtures::fill_deterministic;
@@ -768,15 +766,7 @@ mod tests {
     }
 
     fn fixture_params() -> CParams {
-        CParams {
-            window_log: NonZeroU8::new(17).unwrap(),
-            chain_log: NonZeroU8::new(15).unwrap(),
-            hash_log: NonZeroU8::new(16).unwrap(),
-            search_log: NonZeroU8::new(2).unwrap(),
-            min_match: NonZeroU8::new(5).unwrap(),
-            target_length: 0,
-            strategy: Strategy::BtOpt,
-        }
+        CParams::new(17, 15, 16, 2, 5, 0, Strategy::BtOpt)
     }
 
     fn parse_fixture() -> Vec<ExpectedBlock> {

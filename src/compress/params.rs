@@ -24,13 +24,10 @@ const fn nz(v: u8) -> NonZeroU8 {
 /// use) to `NonZeroU8`; falls back to 1 for the impossible out-of-range case
 /// so non-const clamp paths stay total.
 fn nz_u32(v: u32) -> NonZeroU8 {
-    match u8::try_from(v) {
-        Ok(v) => match NonZeroU8::new(v) {
-            Some(x) => x,
-            None => NonZeroU8::MIN,
-        },
-        Err(_) => NonZeroU8::MIN,
-    }
+    u8::try_from(v)
+        .ok()
+        .and_then(NonZeroU8::new)
+        .unwrap_or(NonZeroU8::MIN)
 }
 
 /// Mirrors the C reference `ZSTD_compressionParameters`.
@@ -46,7 +43,7 @@ pub(crate) struct CParams {
 }
 
 impl CParams {
-    const fn new(
+    pub(crate) const fn new(
         window_log: u8,
         chain_log: u8,
         hash_log: u8,

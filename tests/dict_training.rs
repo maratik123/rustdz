@@ -84,12 +84,13 @@ fn from_samples_huge_max_size_errors() {
 
 #[test]
 fn from_sample_iterator_from_files_returns_valid_dict() {
+    use std::io::Result;
     let dir = tempfile::tempdir().unwrap();
     let mut files = Vec::new();
     for i in 0..3u8 {
         let path = dir.path().join(format!("sample{i}.txt"));
         std::fs::write(&path, training_sample(i, 512)).unwrap();
-        files.push(std::io::Result::<std::fs::File>::Ok(
+        files.push(Result::<std::fs::File>::Ok(
             std::fs::File::open(&path).unwrap(),
         ));
     }

@@ -144,9 +144,8 @@ pub(crate) fn lazy_sequences(
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU8;
-
     use super::*;
+    use crate::parameters::Strategy;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
     };
@@ -160,15 +159,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn lazy_matches_c_reference_fixture() {
-        let params = CParams {
-            window_log: NonZeroU8::new(17).unwrap(),
-            chain_log: NonZeroU8::new(15).unwrap(),
-            hash_log: NonZeroU8::new(16).unwrap(),
-            search_log: NonZeroU8::new(2).unwrap(),
-            min_match: NonZeroU8::new(5).unwrap(),
-            target_length: 0,
-            strategy: crate::parameters::Strategy::Lazy,
-        };
+        let params = CParams::new(17, 15, 16, 2, 5, 0, Strategy::Lazy);
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
         let parsed = parse_fixture(FIXTURE);
@@ -195,15 +186,7 @@ mod tests {
 
     #[test]
     fn lazy_tiny_block_returns_literals_only() {
-        let params = CParams {
-            window_log: NonZeroU8::new(17).unwrap(),
-            chain_log: NonZeroU8::new(15).unwrap(),
-            hash_log: NonZeroU8::new(16).unwrap(),
-            search_log: NonZeroU8::new(2).unwrap(),
-            min_match: NonZeroU8::new(5).unwrap(),
-            target_length: 0,
-            strategy: crate::parameters::Strategy::Lazy,
-        };
+        let params = CParams::new(17, 15, 16, 2, 5, 0, Strategy::Lazy);
         let data = b"abcdefghij";
         let mut hash_table = Vec::new();
         let mut chain_table = Vec::new();

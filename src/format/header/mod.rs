@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn roundtrip_with_dict_id() {
         for id in [1u32, 255, 256, 65535, 65536, 0xFFFF_FFFF] {
-            let nz = core::num::NonZeroU32::new(id).unwrap();
+            let nz = NonZeroU32::new(id).unwrap();
             let h = header_non_single(1 << 20, None, Some(nz), false);
             let mut out = Vec::new();
             write_header(&h, &mut out).unwrap();
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn parse_consumes_only_header_bytes() {
-        let h = header_non_single(1 << 20, Some(1 << 20), core::num::NonZeroU32::new(7), true);
+        let h = header_non_single(1 << 20, Some(1 << 20), NonZeroU32::new(7), true);
         let mut out = Vec::new();
         write_header(&h, &mut out).unwrap();
         let mut full = out.clone();

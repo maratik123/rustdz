@@ -1256,10 +1256,7 @@ fn encoder_retains_buffers_across_flushes() {
     }
     assert_eq!(
         out,
-        data.clone()
-            .into_iter()
-            .chain(data.clone())
-            .collect::<Vec<u8>>()
+        data.clone().into_iter().chain(data).collect::<Vec<u8>>()
     );
 }
 

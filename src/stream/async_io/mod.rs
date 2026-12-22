@@ -762,6 +762,9 @@ impl<R: AsyncRead> Future for DecoderFinish<R> {
     }
 }
 
+/// State for an async decoder. `AsyncDecoder` has no `pledged_src_size`
+/// (eager read-all); the sync writers expose `set_pledged_src_size` for
+/// callers that want the size checked up front.
 struct DecoderState {
     dictionary: Option<DictState<'static>>,
     single_frame: bool,

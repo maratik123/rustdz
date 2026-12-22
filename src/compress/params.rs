@@ -193,7 +193,7 @@ const TARGETLENGTH_MAX: u32 = 131_072;
 
 const ZSTD_CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
 
-fn clamp_params(mut c_params: CParams) -> CParams {
+pub(crate) fn clamp_params(mut c_params: CParams) -> CParams {
     c_params.window_log =
         nz_u32(u32::from(c_params.window_log.get()).clamp(WINDOWLOG_MIN, WINDOWLOG_MAX));
     c_params.chain_log =
@@ -246,7 +246,7 @@ fn dict_and_window_log(window_log: u32, src_size: u64, dict_size: u64) -> u32 {
     }
 }
 
-fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
+pub(crate) fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
     const MAX_WINDOW_RESIZE: u64 = 1u64 << 30;
 
     // Resize windowLog if the input is small enough.

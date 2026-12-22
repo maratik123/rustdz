@@ -3,17 +3,6 @@
 use core::num::NonZeroU8;
 use core::num::NonZeroU32;
 
-/// Wraps a u32 <= 31 (validated by callers) in `NonZeroU8`.
-const fn const_nz_u8(log: u32) -> Option<NonZeroU8> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "log is validated <= 31 by the caller; never truncates"
-    )]
-    {
-        NonZeroU8::new(log as u8)
-    }
-}
-
 /// Mutable view over the parameter-bearing fields of a stream encoder.
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
 pub(crate) struct EncoderParams<'a> {
@@ -129,7 +118,17 @@ pub(crate) const fn apply_dparam(
                     "invalid window log max",
                 ));
             }
-            *params.window_log_max = if log == 0 { None } else { const_nz_u8(log) };
+            *params.window_log_max = if log == 0 {
+                None
+            } else {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "log is validated <= 31; never truncates"
+                )]
+                {
+                    NonZeroU8::new(log as u8)
+                }
+            };
         }
         crate::parameters::DParameter::Format(format) => {
             *params.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
@@ -200,7 +199,7 @@ pub(crate) const fn frame_settings(
 ) -> crate::compress::FrameSettings<'_> {
     crate::compress::FrameSettings {
         block_size_max: crate::compress::DEFAULT_MAX_BLOCK_SIZE,
-        magicbytes: Some(magicbytes),
+        magicbytes,
         content_size,
         dictionary,
         dict_id: None,

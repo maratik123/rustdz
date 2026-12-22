@@ -228,27 +228,17 @@ fn compressor_is_reusable_after_a_failed_job() {
 #[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
 fn multithreaded_compressor_is_reusable_after_a_failed_job() {
-    let dictionary = datagen::train_samples(8, 1024)
-        .into_iter()
-        .flatten()
-        .collect::<Vec<u8>>();
-    let another = datagen::train_samples(4, 512)
-        .into_iter()
-        .flatten()
-        .collect::<Vec<u8>>();
     let input = datagen::mixed_data(0.5, 1 << 20);
 
     for _ in 0..2 {
-        let mut c = Compressor::with_dictionary(1, &dictionary).unwrap();
+        let mut c = Compressor::new(1).unwrap();
         c.multithread(Some(2));
         let mut small = [0u8; 1];
         c.compress_to_buffer(&input, &mut small).unwrap_err();
-        c.set_dictionary(1, &another).unwrap();
         c.multithread(Some(1));
 
         let compressed = c.compress(&input).unwrap();
-        let mut d = Decompressor::with_dictionary(&another).unwrap();
-        assert_eq!(d.decompress(&compressed, input.len()).unwrap(), input);
+        assert_eq!(decompress(&compressed, input.len()).unwrap(), input);
 
         let mut small = [0u8; 1];
         c.compress_to_buffer(&input, &mut small).unwrap_err();

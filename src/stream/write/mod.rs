@@ -639,6 +639,17 @@ impl<'a, W: Write> Encoder<'a, W> {
             }
             check_pledged_size(self.pledged_src_size, state.buffered.len())?;
             if let Some(n_workers) = self.nb_workers {
+                crate::compress::mt::check_mt_settings(
+                    self.dictionary
+                        .as_ref()
+                        .is_some_and(DictState::is_non_empty),
+                    self.toggles.checksum,
+                    self.toggles.magicbytes,
+                    self.enable_ldm,
+                    self.target_cblock_size,
+                    self.strategy,
+                    self.pledged_src_size,
+                )?;
                 let chunk = std::mem::take(&mut state.buffered);
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
@@ -815,6 +826,17 @@ impl<W: Write> Encoder<'_, W> {
     #[cfg(not(feature = "parallel"))]
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
+            crate::compress::mt::check_mt_settings(
+                self.dictionary
+                    .as_ref()
+                    .is_some_and(DictState::is_non_empty),
+                self.toggles.checksum,
+                self.toggles.magicbytes,
+                self.enable_ldm,
+                self.target_cblock_size,
+                self.strategy,
+                self.pledged_src_size,
+            )?;
             self.pending = crate::compress::mt::mt_encode(
                 data,
                 self.window_log,

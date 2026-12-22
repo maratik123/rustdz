@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-use crate::compress::mt::resolve_worker_count;
+use crate::compress::mt::{check_mt_settings, resolve_worker_count};
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameCoreInput, FrameSettings, encode_frame_into_out};
 use crate::dict::{DictState, EncoderDictionary, validate};
@@ -198,7 +198,7 @@ impl<'a> Compressor<'a> {
     ) -> FrameSettings<'a> {
         FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(self.toggles.magicbytes),
+            magicbytes: self.toggles.magicbytes,
             content_size: if self.toggles.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(source_len))
             } else {
@@ -321,6 +321,17 @@ impl<'a> Compressor<'a> {
     }
 
     fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
+        check_mt_settings(
+            self.dictionary
+                .as_ref()
+                .is_some_and(DictState::is_non_empty),
+            self.toggles.checksum,
+            self.toggles.magicbytes,
+            self.enable_ldm,
+            self.target_cblock_size,
+            self.strategy,
+            self.pledged_src_size,
+        )?;
         let window_log = self.window_log;
         #[cfg(feature = "parallel")]
         let frame = {

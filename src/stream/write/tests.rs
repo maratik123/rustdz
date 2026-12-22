@@ -870,7 +870,7 @@ fn decoder_with_dictionary_round_trip() {
         None,
         &FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
+            magicbytes: true,
             content_size: None,
             dictionary: Some(DictState::Raw(Cow::Owned(dict.to_vec()))),
             include_dictid: true,

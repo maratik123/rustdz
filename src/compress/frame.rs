@@ -25,7 +25,7 @@ use std::borrow::Cow;
 use super::block::{
     DEFAULT_MAX_BLOCK_SIZE, FrameShared, encode_block, encode_raw_block, max_block_size,
 };
-use super::params::params_for_level_with_window;
+use super::params::{adjust_cparams, clamp_params, params_for_level_with_window};
 use super::split_plan::optimal_block_size;
 use crate::workspace::CompressWorkspace;
 
@@ -51,13 +51,16 @@ pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<
 pub(crate) struct FrameSettings<'a> {
     /// Emit the 4-byte magic bytes at the start of the frame. `None` (default)
     /// means magic bytes are present.
-    pub magicbytes: Option<bool>,
+    pub magicbytes: bool,
     /// Store the content size in the header (None = unknown).
     pub content_size: Option<u64>,
     /// Dictionary state for this frame.
     pub dictionary: Option<DictState<'a>>,
-    /// Explicit dictionary ID to emit in the header. Set when the caller
-    /// carries the prepared-dictionary ID across a `'static` dispatch closure.
+    /// Explicit dictionary ID to emit in the header. This override exists only
+    /// for the sync-parallel flush path: its dispatch closures are `'static`
+    /// and cannot borrow the dictionary, so the dict id is injected here.
+    /// Bulk and async callers pass `None` and have the id read from the
+    /// prepared dictionary inside `dict_id_for`.
     pub dict_id: Option<NonZeroU32>,
     /// Raw `maxBlockSize` config value; 0 selects the C reference default
     /// (`ZSTD_resolveMaxBlockSize`).
@@ -73,11 +76,9 @@ pub(crate) struct FrameSettings<'a> {
     pub strategy: Option<Strategy>,
 }
 
-/// `header_magicbytes`: the effective emit-magic flag (`None` => present).
-/// Kept separate from the public `include_magicbytes` flag so the core can be
-/// driven directly.
-fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
-    settings.magicbytes.unwrap_or(true)
+/// `header_magicbytes`: the effective emit-magic flag (`false` => no magic bytes).
+const fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
+    settings.magicbytes
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
@@ -133,7 +134,7 @@ pub(crate) fn encode_frame_with_window(
         window_log,
         &FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: None,
+            magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,
@@ -277,6 +278,15 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
     let mut params = params_for_level_with_window(input.level, data.len(), input.window_log)?;
     if let Some(strategy) = settings.strategy {
         params.strategy = strategy;
+        // Re-derive the strategy-dependent knobs (cycle_log, hash_log, search_log
+        // clamp) for the overridden strategy so they match the C reference, whose
+        // ZSTD_c_strategy is applied before ZSTD_adjustCParams.
+        let r_size = if data.is_empty() {
+            u64::MAX
+        } else {
+            data.len() as u64
+        };
+        params = adjust_cparams(clamp_params(params), r_size);
     }
     let prefix = dict_prefix(settings);
     let mut full = Vec::new();
@@ -519,7 +529,7 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
     } = input;
     let settings = FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-        magicbytes: None,
+        magicbytes: true,
         content_size: None,
         dictionary: Some(DictState::Raw(Cow::Borrowed(prefix))),
         include_dictid: true,
@@ -564,7 +574,7 @@ mod tests {
         let data = b"hello world";
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(false),
+            magicbytes: false,
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,
@@ -587,7 +597,7 @@ mod tests {
         assert_ne!(rest, []);
         // A magic-bearing frame for the same data differs by exactly the 4-byte magic.
         let magic_settings = FrameSettings {
-            magicbytes: Some(true),
+            magicbytes: true,
             ..settings.clone()
         };
         let magic_frame =
@@ -665,7 +675,7 @@ mod tests {
         let dict = EncoderDictionary::try_copy(&bytes, 3).unwrap();
         let mut settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
+            magicbytes: true,
             content_size: Some(11),
             dictionary: Some(DictState::Prepared(&dict)),
             include_dictid: true,
@@ -901,7 +911,7 @@ mod tests {
         }
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(true),
+            magicbytes: true,
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,
@@ -962,7 +972,7 @@ mod tests {
     fn encode_frame_with_custom_block_size_max_roundtrips() {
         let data = vec![0xAB; 200_000usize];
         let settings = FrameSettings {
-            magicbytes: Some(true),
+            magicbytes: true,
             content_size: Some(200_000),
             dictionary: None,
             block_size_max: 65_536,
@@ -997,7 +1007,7 @@ mod tests {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             content_size: None,
-            magicbytes: Some(true),
+            magicbytes: true,
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
@@ -1025,7 +1035,7 @@ mod tests {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             content_size: Some(100),
-            magicbytes: Some(true),
+            magicbytes: true,
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
@@ -1053,7 +1063,7 @@ mod tests {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
             content_size: Some(3000),
-            magicbytes: Some(true),
+            magicbytes: true,
             dictionary: None,
             include_dictid: true,
             enable_ldm: None,
@@ -1073,5 +1083,45 @@ mod tests {
         let parsed = parse_header(&frame[4..]).unwrap().0;
         assert!(!parsed.single_segment);
         assert_eq!(parsed.content_size, Some(3000));
+    }
+
+    #[test]
+    fn strategy_override_re_runs_adjust_and_changes_output() {
+        let data = vec![0x5Au8; 131_072];
+        let default_settings = no_dict_settings(&data);
+        let mut override_settings = default_settings.clone();
+        override_settings.strategy = Some(Strategy::BtUltra2);
+        let default_frame =
+            encode_frame_with_settings(&data, false, 3, None, &default_settings, NeverCancelled)
+                .unwrap();
+        let override_frame =
+            encode_frame_with_settings(&data, false, 3, None, &override_settings, NeverCancelled)
+                .unwrap();
+        assert_ne!(
+            default_frame, override_frame,
+            "strategy override must change the emitted frame"
+        );
+        let mut decompressed = Vec::new();
+        decompress_frame_with_dict(
+            &override_frame,
+            &mut decompressed,
+            None,
+            None,
+            None,
+            None,
+            NeverCancelled,
+            &mut DecompressWorkspace::new(),
+        )
+        .unwrap();
+        assert_eq!(decompressed, data);
+    }
+
+    #[test]
+    fn strategy_override_leaves_default_params_untouched() {
+        // Re-running adjust_cparams for the unchanged strategy must be a no-op
+        // (it is already run inside params_for_level_with_window).
+        let base = params_for_level_with_window(3, 131_072, None).unwrap();
+        let re = adjust_cparams(clamp_params(base), 131_072);
+        assert_eq!(re, base);
     }
 }

@@ -321,7 +321,7 @@ pub(crate) fn prepared_dict_settings<'a>(
 ) -> FrameSettings<'a> {
     FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-        magicbytes: Some(true),
+        magicbytes: true,
         content_size: Some(data.len() as u64),
         dictionary: Some(DictState::Prepared(dict)),
         include_dictid: true,
@@ -336,7 +336,7 @@ pub(crate) fn prepared_dict_settings<'a>(
 pub(crate) fn raw_dict_settings<'a>(dict: &'a [u8], data: &[u8]) -> FrameSettings<'a> {
     FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-        magicbytes: Some(true),
+        magicbytes: true,
         content_size: Some(data.len() as u64),
         dictionary: Some(DictState::Raw(Cow::Borrowed(dict))),
         include_dictid: true,
@@ -351,7 +351,7 @@ pub(crate) fn raw_dict_settings<'a>(dict: &'a [u8], data: &[u8]) -> FrameSetting
 pub(crate) fn no_dict_settings(data: &[u8]) -> FrameSettings<'static> {
     FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-        magicbytes: Some(true),
+        magicbytes: true,
         content_size: Some(data.len() as u64),
         dictionary: None,
         include_dictid: true,

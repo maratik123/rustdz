@@ -163,3 +163,59 @@ fn fixtures_decode_to_original() {
         assert_eq!(out, original, "decoder mismatch for {name}");
     }
 }
+
+// ---- MT unsupported-setting rejection ----
+
+fn mt_bulk_rejects(configure: impl FnOnce(&mut Compressor)) {
+    let data = b"payload for the MT rejection check";
+    let mut c = Compressor::new(3).unwrap();
+    configure(&mut c);
+    c.multithread(Some(1));
+    let err = c.compress(data).unwrap_err();
+    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
+}
+
+#[test]
+fn multithread_rejects_checksum() {
+    mt_bulk_rejects(|c| c.include_checksum(true));
+}
+
+#[test]
+fn multithread_rejects_magicbytes_disabled() {
+    mt_bulk_rejects(|c| c.include_magicbytes(false));
+}
+
+#[test]
+fn multithread_rejects_enable_ldm() {
+    mt_bulk_rejects(|c| c.long_distance_matching(true));
+}
+
+#[test]
+fn multithread_rejects_target_cblock_size() {
+    mt_bulk_rejects(|c| c.set_target_cblock_size(Some(core::num::NonZeroU32::new(1024).unwrap())));
+}
+
+#[test]
+fn multithread_rejects_strategy_override() {
+    mt_bulk_rejects(|c| {
+        c.set_parameter(rustdz::parameters::CParameter::Strategy(
+            rustdz::parameters::Strategy::BtOpt,
+        ))
+        .unwrap();
+    });
+}
+
+#[test]
+fn multithread_rejects_pledged_size() {
+    mt_bulk_rejects(|c| c.set_pledged_src_size(Some(26)));
+}
+
+#[test]
+fn multithread_rejects_dictionary() {
+    let mut c = Compressor::with_dictionary(3, b"some dictionary").unwrap();
+    c.multithread(Some(1));
+    let err = c
+        .compress(b"payload for the MT dictionary rejection")
+        .unwrap_err();
+    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
+}

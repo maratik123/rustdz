@@ -15,7 +15,7 @@ use std::rc::Rc;
 #[path = "common/datagen.rs"]
 mod datagen;
 
-use rustdz::bulk::{Compressor, Decompressor, decompress};
+use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
 use rustdz::format::header::parse::parse_header;
 use rustdz::stream::read::Decoder;
@@ -236,32 +236,28 @@ fn mismatched_formatted_dictionaries_error() {
 
 #[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
-fn multithread_one_with_raw_dictionary_diverges_documented() {
-    // Divergence (rustdz): the MT path ignores the dictionary — no dict_id is
-    // written and the frame decodes only without the dictionary. This test
-    // pins the actual behavior rather than the C reference (which seeds job 0
-    // with the external dictionary).
+fn multithread_one_with_raw_dictionary_is_rejected() {
+    // The MT path does not support dictionaries; passing one must fail fast
+    // rather than silently dropping it (the C reference seeds job 0 with the
+    // external dictionary).
     let dict = b"raw content dictionary, no magic bytes";
-    let data = b"payload for the multithread(1)-with-dict divergence check";
+    let data = b"payload for the multithread(1)-with-dict rejection check";
     let mut c = Compressor::with_dictionary(3, dict).unwrap();
     c.multithread(Some(1));
-    let frame = c.compress(data).unwrap();
-    assert_eq!(parse_frame_dict_id(&frame), None);
-    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+    let err = c.compress(data).unwrap_err();
+    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
-fn multithread_zero_with_prepared_dictionary_diverges_documented() {
-    // Divergence (rustdz): the MT path ignores the dictionary — no dict_id is
-    // written and the frame decodes only without the dictionary.
+fn multithread_zero_with_prepared_dictionary_is_rejected() {
+    // The MT path does not support dictionaries; passing one must fail fast.
     let samples = datagen::train_samples(4, 300);
     let trained = rustdz::dict::from_samples(&samples, 1024).unwrap();
     let encoder = EncoderDictionary::try_copy(&trained, 3).unwrap();
-    let data = b"payload for the multithread(0)-with-dict divergence check";
+    let data = b"payload for the multithread(0)-with-dict rejection check";
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     c.multithread(Some(0));
-    let frame = c.compress(data).unwrap();
-    assert_eq!(parse_frame_dict_id(&frame), None);
-    assert_eq!(decompress(&frame, data.len()).unwrap(), data);
+    let err = c.compress(data).unwrap_err();
+    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
 }

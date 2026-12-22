@@ -517,7 +517,7 @@ mod magicless_tests {
     fn magicless_frame(data: &[u8]) -> Vec<u8> {
         let settings = FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: Some(false),
+            magicbytes: false,
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,

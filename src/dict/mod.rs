@@ -151,6 +151,17 @@ pub(crate) enum DictState<'a> {
     DecoderPrepared(&'a DecoderDictionary<'a>),
 }
 
+impl DictState<'_> {
+    /// Whether this state holds a non-empty dictionary. Raw states holding
+    /// an empty slice (e.g. the default `Encoder::new` path) count as unset.
+    pub(crate) fn is_non_empty(&self) -> bool {
+        match self {
+            DictState::Raw(b) => !b.is_empty(),
+            DictState::Prepared(_) | DictState::DecoderPrepared(_) => true,
+        }
+    }
+}
+
 /// Public mirror of zstd-rs `CDict<'a>`: a digested compression dictionary.
 ///
 /// A handle to a validated dictionary. Cloning shares the same bytes and

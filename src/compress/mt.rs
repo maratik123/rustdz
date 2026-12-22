@@ -111,6 +111,57 @@ pub(crate) fn resolve_worker_count() -> NonZeroU32 {
     NonZeroU32::new(u32::try_from(n).unwrap_or(1)).unwrap_or(NonZeroU32::MIN)
 }
 
+/// The MT path only produces the plain default frame (default magic bytes, no
+/// checksum, no dictionary prefix, no strategy/target-cblock-size override and
+/// no pledged size). Callers with any of the unsupported knobs set must fail
+/// fast instead of silently dropping them.
+pub(crate) const fn check_mt_settings(
+    dictionary_set: bool,
+    checksum: bool,
+    magicbytes: bool,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<NonZeroU32>,
+    strategy: Option<Strategy>,
+    pledged_src_size: Option<u64>,
+) -> Result<(), Error> {
+    if dictionary_set {
+        return Err(Error::InvalidArgument(
+            "multithread not supported with dictionary",
+        ));
+    }
+    if checksum {
+        return Err(Error::InvalidArgument(
+            "multithread not supported with checksum",
+        ));
+    }
+    if !magicbytes {
+        return Err(Error::InvalidArgument(
+            "multithread not supported without magic bytes",
+        ));
+    }
+    if enable_ldm.is_some() {
+        return Err(Error::InvalidArgument(
+            "multithread not supported with long-distance matching",
+        ));
+    }
+    if target_cblock_size.is_some() {
+        return Err(Error::InvalidArgument(
+            "multithread not supported with target cblock size",
+        ));
+    }
+    if strategy.is_some() {
+        return Err(Error::InvalidArgument(
+            "multithread not supported with strategy override",
+        ));
+    }
+    if pledged_src_size.is_some() {
+        return Err(Error::InvalidArgument(
+            "multithread not supported with pledged source size",
+        ));
+    }
+    Ok(())
+}
+
 /// `window_log <= 0` selects the C default. For inputs at or below the 512 KiB
 /// job floor (`<= JOBSIZE_MIN`) this delegates verbatim to the plain single-thread
 /// path (as in the C reference: nbWorkers is set to 0 and MT never engages).

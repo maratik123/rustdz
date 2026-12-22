@@ -33,18 +33,12 @@ fn nz_u32(v: u32) -> NonZeroU8 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 pub(crate) enum MinMatch {
-    MinMatch3,
+    MinMatch3 = 3,
     MinMatch4,
     MinMatch5,
     MinMatch6,
     MinMatch7,
     MinMatch8,
-}
-
-impl From<MinMatch> for usize {
-    fn from(value: MinMatch) -> Self {
-        value as Self + 3
-    }
 }
 
 /// Mirrors the C reference `ZSTD_compressionParameters`.

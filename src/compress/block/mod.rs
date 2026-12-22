@@ -50,7 +50,7 @@ fn scan_block_sequences(
     let mut pos = block_start;
     while pos < block_end {
         let hash = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match);
-        let min_match = usize::from(params.min_match);
+        let min_match = params.min_match as usize;
         let match_found = longest_match(
             frame,
             table,
@@ -256,7 +256,7 @@ fn dict_window_sequences(
     let table = shared.fallback_table.get_or_insert_with(|| {
         let mut t = HashTable::new(params.hash_log.get());
         let begin = block_start.saturating_sub(window_size);
-        let min_match = usize::from(params.min_match);
+        let min_match = params.min_match as usize;
         for pos in begin..block_start {
             if pos + min_match > frame.len() {
                 break;

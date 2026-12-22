@@ -283,15 +283,7 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
         prefix_len: 10,
         ..Default::default()
     };
-    let params = CParams {
-        window_log: NonZeroU8::new(20).unwrap(),
-        chain_log: NonZeroU8::new(16).unwrap(),
-        hash_log: NonZeroU8::new(8).unwrap(),
-        search_log: NonZeroU8::new(2).unwrap(),
-        min_match: MinMatch4,
-        target_length: 0,
-        strategy: Strategy::Greedy,
-    };
+    let params = CParams::new(20, 16, 8, 2, MinMatch4, 0, Strategy::Greedy);
     let mut workspace = CompressWorkspace::default();
     build_sequences(
         data,
@@ -306,16 +298,8 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
     assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());
 }
 
-fn small_params(strategy: Strategy) -> CParams {
-    CParams {
-        window_log: NonZeroU8::new(20).unwrap(),
-        chain_log: NonZeroU8::new(16).unwrap(),
-        hash_log: NonZeroU8::new(8).unwrap(),
-        search_log: NonZeroU8::new(2).unwrap(),
-        min_match: MinMatch3,
-        target_length: 0,
-        strategy,
-    }
+const fn small_params(strategy: Strategy) -> CParams {
+    CParams::new(20, 16, 8, 2, MinMatch3, 0, strategy)
 }
 
 #[test]

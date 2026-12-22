@@ -595,24 +595,16 @@ pub(crate) fn btlazy2_sequences(
 mod tests {
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
+    use crate::parameters::Strategy;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
     };
-    use core::num::NonZeroU8;
 
     const FIXTURE: &str = include_str!("../../../tests/data/btlazy2/btlazy2-w17.txt");
 
     /// Standard `BtLazy2` test params (w17/c15/h16/s2/min-match 5).
-    fn test_params() -> CParams {
-        CParams {
-            window_log: NonZeroU8::new(17).unwrap(),
-            chain_log: NonZeroU8::new(15).unwrap(),
-            hash_log: NonZeroU8::new(16).unwrap(),
-            search_log: NonZeroU8::new(2).unwrap(),
-            min_match: MinMatch5,
-            target_length: 0,
-            strategy: crate::parameters::Strategy::BtLazy2,
-        }
+    const fn test_params() -> CParams {
+        CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::BtLazy2)
     }
 
     #[cfg_attr(miri, ignore = "slow under miri")]

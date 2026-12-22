@@ -14,7 +14,7 @@ use core::num::NonZeroU8;
 /// value-1 case that cannot occur in valid C parameters.
 /// Note: this helper is used in const contexts where the argument is known
 /// non-zero by construction (`CLEVEL_TABLE` and callers after clamping).
-const fn nz(v: u8) -> NonZeroU8 {
+pub(crate) const fn nz(v: u8) -> NonZeroU8 {
     match NonZeroU8::new(v) {
         Some(x) => x,
         None => NonZeroU8::MIN,

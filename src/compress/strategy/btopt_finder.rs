@@ -773,7 +773,7 @@ mod tests {
         next_to_update: usize,
     }
 
-    fn fixture_params() -> CParams {
+    const fn fixture_params() -> CParams {
         CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::BtOpt)
     }
 

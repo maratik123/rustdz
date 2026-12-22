@@ -423,18 +423,9 @@ mod enablement_tests {
     use super::super::*;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
-    use core::num::NonZeroU8;
 
-    fn params_for(strategy: Strategy, window_log: u8) -> CParams {
-        CParams {
-            window_log: NonZeroU8::new(window_log).unwrap(),
-            chain_log: NonZeroU8::new(15).unwrap(),
-            hash_log: NonZeroU8::new(16).unwrap(),
-            search_log: NonZeroU8::new(2).unwrap(),
-            min_match: MinMatch5,
-            target_length: 0,
-            strategy,
-        }
+    const fn params_for(strategy: Strategy, window_log: u8) -> CParams {
+        CParams::new(window_log, 15, 16, 2, MinMatch5, 0, strategy)
     }
 
     #[test]

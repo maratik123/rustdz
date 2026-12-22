@@ -4,6 +4,7 @@
 
 use crate::DEFAULT_COMPRESSION_LEVEL;
 use crate::common::highbit32;
+use crate::compress::params::MinMatch::{MinMatch3, MinMatch4, MinMatch5, MinMatch6, MinMatch7};
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::parameters::validate_level;
@@ -30,6 +31,22 @@ fn nz_u32(v: u32) -> NonZeroU8 {
         .unwrap_or(NonZeroU8::MIN)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
+pub(crate) enum MinMatch {
+    MinMatch3,
+    MinMatch4,
+    MinMatch5,
+    MinMatch6,
+    MinMatch7,
+    MinMatch8,
+}
+
+impl From<MinMatch> for usize {
+    fn from(value: MinMatch) -> Self {
+        value as Self + 3
+    }
+}
+
 /// Mirrors the C reference `ZSTD_compressionParameters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CParams {
@@ -37,7 +54,7 @@ pub(crate) struct CParams {
     pub chain_log: NonZeroU8,
     pub hash_log: NonZeroU8,
     pub search_log: NonZeroU8,
-    pub min_match: NonZeroU8,
+    pub min_match: MinMatch,
     pub target_length: u32,
     pub strategy: Strategy,
 }
@@ -48,7 +65,7 @@ impl CParams {
         chain_log: u8,
         hash_log: u8,
         search_log: u8,
-        min_match: u8,
+        min_match: MinMatch,
         target_length: u32,
         strategy: Strategy,
     ) -> Self {
@@ -57,7 +74,7 @@ impl CParams {
             chain_log: nz(chain_log),
             hash_log: nz(hash_log),
             search_log: nz(search_log),
-            min_match: nz(min_match),
+            min_match,
             target_length,
             strategy,
         }
@@ -70,107 +87,107 @@ impl CParams {
 const CLEVEL_TABLE: [[CParams; 23]; 4] = [
     [
         // srcSize > 256 KB ("default")
-        CParams::new(19, 12, 13, 1, 6, 1, Strategy::Fast), // base for negative levels
-        CParams::new(19, 13, 14, 1, 7, 0, Strategy::Fast), // level 1
-        CParams::new(20, 15, 16, 1, 6, 0, Strategy::Fast), // level 2
-        CParams::new(21, 16, 17, 1, 5, 0, Strategy::DFast), // level 3
-        CParams::new(21, 18, 18, 1, 5, 0, Strategy::DFast), // level 4
-        CParams::new(21, 18, 19, 3, 5, 2, Strategy::Greedy), // level 5
-        CParams::new(21, 18, 19, 3, 5, 4, Strategy::Lazy), // level 6
-        CParams::new(21, 19, 20, 4, 5, 8, Strategy::Lazy), // level 7
-        CParams::new(21, 19, 20, 4, 5, 16, Strategy::Lazy2), // level 8
-        CParams::new(22, 20, 21, 4, 5, 16, Strategy::Lazy2), // level 9
-        CParams::new(22, 21, 22, 5, 5, 16, Strategy::Lazy2), // level 10
-        CParams::new(22, 21, 22, 6, 5, 16, Strategy::Lazy2), // level 11
-        CParams::new(22, 22, 23, 6, 5, 32, Strategy::Lazy2), // level 12
-        CParams::new(22, 22, 22, 4, 5, 32, Strategy::BtLazy2), // level 13
-        CParams::new(22, 22, 23, 5, 5, 32, Strategy::BtLazy2), // level 14
-        CParams::new(22, 23, 23, 6, 5, 32, Strategy::BtLazy2), // level 15
-        CParams::new(22, 22, 22, 5, 5, 48, Strategy::BtOpt), // level 16
-        CParams::new(23, 23, 22, 5, 4, 64, Strategy::BtOpt), // level 17
-        CParams::new(23, 23, 22, 6, 3, 64, Strategy::BtUltra), // level 18
-        CParams::new(23, 24, 22, 7, 3, 256, Strategy::BtUltra2), // level 19
-        CParams::new(25, 25, 23, 7, 3, 256, Strategy::BtUltra2), // level 20
-        CParams::new(26, 26, 24, 7, 3, 512, Strategy::BtUltra2), // level 21
-        CParams::new(27, 27, 25, 9, 3, 999, Strategy::BtUltra2), // level 22
+        CParams::new(19, 12, 13, 1, MinMatch6, 1, Strategy::Fast), // base for negative levels
+        CParams::new(19, 13, 14, 1, MinMatch7, 0, Strategy::Fast), // level 1
+        CParams::new(20, 15, 16, 1, MinMatch6, 0, Strategy::Fast), // level 2
+        CParams::new(21, 16, 17, 1, MinMatch5, 0, Strategy::DFast), // level 3
+        CParams::new(21, 18, 18, 1, MinMatch5, 0, Strategy::DFast), // level 4
+        CParams::new(21, 18, 19, 3, MinMatch5, 2, Strategy::Greedy), // level 5
+        CParams::new(21, 18, 19, 3, MinMatch5, 4, Strategy::Lazy), // level 6
+        CParams::new(21, 19, 20, 4, MinMatch5, 8, Strategy::Lazy), // level 7
+        CParams::new(21, 19, 20, 4, MinMatch5, 16, Strategy::Lazy2), // level 8
+        CParams::new(22, 20, 21, 4, MinMatch5, 16, Strategy::Lazy2), // level 9
+        CParams::new(22, 21, 22, 5, MinMatch5, 16, Strategy::Lazy2), // level 10
+        CParams::new(22, 21, 22, 6, MinMatch5, 16, Strategy::Lazy2), // level 11
+        CParams::new(22, 22, 23, 6, MinMatch5, 32, Strategy::Lazy2), // level 12
+        CParams::new(22, 22, 22, 4, MinMatch5, 32, Strategy::BtLazy2), // level 13
+        CParams::new(22, 22, 23, 5, MinMatch5, 32, Strategy::BtLazy2), // level 14
+        CParams::new(22, 23, 23, 6, MinMatch5, 32, Strategy::BtLazy2), // level 15
+        CParams::new(22, 22, 22, 5, MinMatch5, 48, Strategy::BtOpt), // level 16
+        CParams::new(23, 23, 22, 5, MinMatch4, 64, Strategy::BtOpt), // level 17
+        CParams::new(23, 23, 22, 6, MinMatch3, 64, Strategy::BtUltra), // level 18
+        CParams::new(23, 24, 22, 7, MinMatch3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(25, 25, 23, 7, MinMatch3, 256, Strategy::BtUltra2), // level 20
+        CParams::new(26, 26, 24, 7, MinMatch3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(27, 27, 25, 9, MinMatch3, 999, Strategy::BtUltra2), // level 22
     ],
     [
         // srcSize <= 256 KB
-        CParams::new(18, 12, 13, 1, 5, 1, Strategy::Fast), // base for negative levels
-        CParams::new(18, 13, 14, 1, 6, 0, Strategy::Fast), // level 1
-        CParams::new(18, 14, 14, 1, 5, 0, Strategy::DFast), // level 2
-        CParams::new(18, 16, 16, 1, 4, 0, Strategy::DFast), // level 3
-        CParams::new(18, 16, 17, 3, 5, 2, Strategy::Greedy), // level 4
-        CParams::new(18, 17, 18, 5, 5, 2, Strategy::Greedy), // level 5
-        CParams::new(18, 18, 19, 3, 5, 4, Strategy::Lazy), // level 6
-        CParams::new(18, 18, 19, 4, 4, 4, Strategy::Lazy), // level 7
-        CParams::new(18, 18, 19, 4, 4, 8, Strategy::Lazy2), // level 8
-        CParams::new(18, 18, 19, 5, 4, 8, Strategy::Lazy2), // level 9
-        CParams::new(18, 18, 19, 6, 4, 8, Strategy::Lazy2), // level 10
-        CParams::new(18, 18, 19, 5, 4, 12, Strategy::BtLazy2), // level 11
-        CParams::new(18, 19, 19, 7, 4, 12, Strategy::BtLazy2), // level 12
-        CParams::new(18, 18, 19, 4, 4, 16, Strategy::BtOpt), // level 13
-        CParams::new(18, 18, 19, 4, 3, 32, Strategy::BtOpt), // level 14
-        CParams::new(18, 18, 19, 6, 3, 128, Strategy::BtOpt), // level 15
-        CParams::new(18, 19, 19, 6, 3, 128, Strategy::BtUltra), // level 16
-        CParams::new(18, 19, 19, 8, 3, 256, Strategy::BtUltra), // level 17
-        CParams::new(18, 19, 19, 6, 3, 128, Strategy::BtUltra2), // level 18
-        CParams::new(18, 19, 19, 8, 3, 256, Strategy::BtUltra2), // level 19
-        CParams::new(18, 19, 19, 10, 3, 512, Strategy::BtUltra2), // level 20
-        CParams::new(18, 19, 19, 12, 3, 512, Strategy::BtUltra2), // level 21
-        CParams::new(18, 19, 19, 13, 3, 999, Strategy::BtUltra2), // level 22
+        CParams::new(18, 12, 13, 1, MinMatch5, 1, Strategy::Fast), // base for negative levels
+        CParams::new(18, 13, 14, 1, MinMatch6, 0, Strategy::Fast), // level 1
+        CParams::new(18, 14, 14, 1, MinMatch5, 0, Strategy::DFast), // level 2
+        CParams::new(18, 16, 16, 1, MinMatch4, 0, Strategy::DFast), // level 3
+        CParams::new(18, 16, 17, 3, MinMatch5, 2, Strategy::Greedy), // level 4
+        CParams::new(18, 17, 18, 5, MinMatch5, 2, Strategy::Greedy), // level 5
+        CParams::new(18, 18, 19, 3, MinMatch5, 4, Strategy::Lazy), // level 6
+        CParams::new(18, 18, 19, 4, MinMatch4, 4, Strategy::Lazy), // level 7
+        CParams::new(18, 18, 19, 4, MinMatch4, 8, Strategy::Lazy2), // level 8
+        CParams::new(18, 18, 19, 5, MinMatch4, 8, Strategy::Lazy2), // level 9
+        CParams::new(18, 18, 19, 6, MinMatch4, 8, Strategy::Lazy2), // level 10
+        CParams::new(18, 18, 19, 5, MinMatch4, 12, Strategy::BtLazy2), // level 11
+        CParams::new(18, 19, 19, 7, MinMatch4, 12, Strategy::BtLazy2), // level 12
+        CParams::new(18, 18, 19, 4, MinMatch4, 16, Strategy::BtOpt), // level 13
+        CParams::new(18, 18, 19, 4, MinMatch3, 32, Strategy::BtOpt), // level 14
+        CParams::new(18, 18, 19, 6, MinMatch3, 128, Strategy::BtOpt), // level 15
+        CParams::new(18, 19, 19, 6, MinMatch3, 128, Strategy::BtUltra), // level 16
+        CParams::new(18, 19, 19, 8, MinMatch3, 256, Strategy::BtUltra), // level 17
+        CParams::new(18, 19, 19, 6, MinMatch3, 128, Strategy::BtUltra2), // level 18
+        CParams::new(18, 19, 19, 8, MinMatch3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(18, 19, 19, 10, MinMatch3, 512, Strategy::BtUltra2), // level 20
+        CParams::new(18, 19, 19, 12, MinMatch3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(18, 19, 19, 13, MinMatch3, 999, Strategy::BtUltra2), // level 22
     ],
     [
         // srcSize <= 128 KB
-        CParams::new(17, 12, 12, 1, 5, 1, Strategy::Fast), // base for negative levels
-        CParams::new(17, 12, 13, 1, 6, 0, Strategy::Fast), // level 1
-        CParams::new(17, 13, 15, 1, 5, 0, Strategy::Fast), // level 2
-        CParams::new(17, 15, 16, 2, 5, 0, Strategy::DFast), // level 3
-        CParams::new(17, 17, 17, 2, 4, 0, Strategy::DFast), // level 4
-        CParams::new(17, 16, 17, 3, 4, 2, Strategy::Greedy), // level 5
-        CParams::new(17, 16, 17, 3, 4, 4, Strategy::Lazy), // level 6
-        CParams::new(17, 16, 17, 3, 4, 8, Strategy::Lazy2), // level 7
-        CParams::new(17, 16, 17, 4, 4, 8, Strategy::Lazy2), // level 8
-        CParams::new(17, 16, 17, 5, 4, 8, Strategy::Lazy2), // level 9
-        CParams::new(17, 16, 17, 6, 4, 8, Strategy::Lazy2), // level 10
-        CParams::new(17, 17, 17, 5, 4, 8, Strategy::BtLazy2), // level 11
-        CParams::new(17, 18, 17, 7, 4, 12, Strategy::BtLazy2), // level 12
-        CParams::new(17, 18, 17, 3, 4, 12, Strategy::BtOpt), // level 13
-        CParams::new(17, 18, 17, 4, 3, 32, Strategy::BtOpt), // level 14
-        CParams::new(17, 18, 17, 6, 3, 256, Strategy::BtOpt), // level 15
-        CParams::new(17, 18, 17, 6, 3, 128, Strategy::BtUltra), // level 16
-        CParams::new(17, 18, 17, 8, 3, 256, Strategy::BtUltra), // level 17
-        CParams::new(17, 18, 17, 10, 3, 512, Strategy::BtUltra), // level 18
-        CParams::new(17, 18, 17, 5, 3, 256, Strategy::BtUltra2), // level 19
-        CParams::new(17, 18, 17, 7, 3, 512, Strategy::BtUltra2), // level 20
-        CParams::new(17, 18, 17, 9, 3, 512, Strategy::BtUltra2), // level 21
-        CParams::new(17, 18, 17, 11, 3, 999, Strategy::BtUltra2), // level 22
+        CParams::new(17, 12, 12, 1, MinMatch5, 1, Strategy::Fast), // base for negative levels
+        CParams::new(17, 12, 13, 1, MinMatch6, 0, Strategy::Fast), // level 1
+        CParams::new(17, 13, 15, 1, MinMatch5, 0, Strategy::Fast), // level 2
+        CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::DFast), // level 3
+        CParams::new(17, 17, 17, 2, MinMatch4, 0, Strategy::DFast), // level 4
+        CParams::new(17, 16, 17, 3, MinMatch4, 2, Strategy::Greedy), // level 5
+        CParams::new(17, 16, 17, 3, MinMatch4, 4, Strategy::Lazy), // level 6
+        CParams::new(17, 16, 17, 3, MinMatch4, 8, Strategy::Lazy2), // level 7
+        CParams::new(17, 16, 17, 4, MinMatch4, 8, Strategy::Lazy2), // level 8
+        CParams::new(17, 16, 17, 5, MinMatch4, 8, Strategy::Lazy2), // level 9
+        CParams::new(17, 16, 17, 6, MinMatch4, 8, Strategy::Lazy2), // level 10
+        CParams::new(17, 17, 17, 5, MinMatch4, 8, Strategy::BtLazy2), // level 11
+        CParams::new(17, 18, 17, 7, MinMatch4, 12, Strategy::BtLazy2), // level 12
+        CParams::new(17, 18, 17, 3, MinMatch4, 12, Strategy::BtOpt), // level 13
+        CParams::new(17, 18, 17, 4, MinMatch3, 32, Strategy::BtOpt), // level 14
+        CParams::new(17, 18, 17, 6, MinMatch3, 256, Strategy::BtOpt), // level 15
+        CParams::new(17, 18, 17, 6, MinMatch3, 128, Strategy::BtUltra), // level 16
+        CParams::new(17, 18, 17, 8, MinMatch3, 256, Strategy::BtUltra), // level 17
+        CParams::new(17, 18, 17, 10, MinMatch3, 512, Strategy::BtUltra), // level 18
+        CParams::new(17, 18, 17, 5, MinMatch3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(17, 18, 17, 7, MinMatch3, 512, Strategy::BtUltra2), // level 20
+        CParams::new(17, 18, 17, 9, MinMatch3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(17, 18, 17, 11, MinMatch3, 999, Strategy::BtUltra2), // level 22
     ],
     [
         // srcSize <= 16 KB
-        CParams::new(14, 12, 13, 1, 5, 1, Strategy::Fast), // base for negative levels
-        CParams::new(14, 14, 15, 1, 5, 0, Strategy::Fast), // level 1
-        CParams::new(14, 14, 15, 1, 4, 0, Strategy::Fast), // level 2
-        CParams::new(14, 14, 15, 2, 4, 0, Strategy::DFast), // level 3
-        CParams::new(14, 14, 14, 4, 4, 2, Strategy::Greedy), // level 4
-        CParams::new(14, 14, 14, 3, 4, 4, Strategy::Lazy), // level 5
-        CParams::new(14, 14, 14, 4, 4, 8, Strategy::Lazy2), // level 6
-        CParams::new(14, 14, 14, 6, 4, 8, Strategy::Lazy2), // level 7
-        CParams::new(14, 14, 14, 8, 4, 8, Strategy::Lazy2), // level 8
-        CParams::new(14, 15, 14, 5, 4, 8, Strategy::BtLazy2), // level 9
-        CParams::new(14, 15, 14, 9, 4, 8, Strategy::BtLazy2), // level 10
-        CParams::new(14, 15, 14, 3, 4, 12, Strategy::BtOpt), // level 11
-        CParams::new(14, 15, 14, 4, 3, 24, Strategy::BtOpt), // level 12
-        CParams::new(14, 15, 14, 5, 3, 32, Strategy::BtUltra), // level 13
-        CParams::new(14, 15, 15, 6, 3, 64, Strategy::BtUltra), // level 14
-        CParams::new(14, 15, 15, 7, 3, 256, Strategy::BtUltra), // level 15
-        CParams::new(14, 15, 15, 5, 3, 48, Strategy::BtUltra2), // level 16
-        CParams::new(14, 15, 15, 6, 3, 128, Strategy::BtUltra2), // level 17
-        CParams::new(14, 15, 15, 7, 3, 256, Strategy::BtUltra2), // level 18
-        CParams::new(14, 15, 15, 8, 3, 256, Strategy::BtUltra2), // level 19
-        CParams::new(14, 15, 15, 8, 3, 512, Strategy::BtUltra2), // level 20
-        CParams::new(14, 15, 15, 9, 3, 512, Strategy::BtUltra2), // level 21
-        CParams::new(14, 15, 15, 10, 3, 999, Strategy::BtUltra2), // level 22
+        CParams::new(14, 12, 13, 1, MinMatch5, 1, Strategy::Fast), // base for negative levels
+        CParams::new(14, 14, 15, 1, MinMatch5, 0, Strategy::Fast), // level 1
+        CParams::new(14, 14, 15, 1, MinMatch4, 0, Strategy::Fast), // level 2
+        CParams::new(14, 14, 15, 2, MinMatch4, 0, Strategy::DFast), // level 3
+        CParams::new(14, 14, 14, 4, MinMatch4, 2, Strategy::Greedy), // level 4
+        CParams::new(14, 14, 14, 3, MinMatch4, 4, Strategy::Lazy), // level 5
+        CParams::new(14, 14, 14, 4, MinMatch4, 8, Strategy::Lazy2), // level 6
+        CParams::new(14, 14, 14, 6, MinMatch4, 8, Strategy::Lazy2), // level 7
+        CParams::new(14, 14, 14, 8, MinMatch4, 8, Strategy::Lazy2), // level 8
+        CParams::new(14, 15, 14, 5, MinMatch4, 8, Strategy::BtLazy2), // level 9
+        CParams::new(14, 15, 14, 9, MinMatch4, 8, Strategy::BtLazy2), // level 10
+        CParams::new(14, 15, 14, 3, MinMatch4, 12, Strategy::BtOpt), // level 11
+        CParams::new(14, 15, 14, 4, MinMatch3, 24, Strategy::BtOpt), // level 12
+        CParams::new(14, 15, 14, 5, MinMatch3, 32, Strategy::BtUltra), // level 13
+        CParams::new(14, 15, 15, 6, MinMatch3, 64, Strategy::BtUltra), // level 14
+        CParams::new(14, 15, 15, 7, MinMatch3, 256, Strategy::BtUltra), // level 15
+        CParams::new(14, 15, 15, 5, MinMatch3, 48, Strategy::BtUltra2), // level 16
+        CParams::new(14, 15, 15, 6, MinMatch3, 128, Strategy::BtUltra2), // level 17
+        CParams::new(14, 15, 15, 7, MinMatch3, 256, Strategy::BtUltra2), // level 18
+        CParams::new(14, 15, 15, 8, MinMatch3, 256, Strategy::BtUltra2), // level 19
+        CParams::new(14, 15, 15, 8, MinMatch3, 512, Strategy::BtUltra2), // level 20
+        CParams::new(14, 15, 15, 9, MinMatch3, 512, Strategy::BtUltra2), // level 21
+        CParams::new(14, 15, 15, 10, MinMatch3, 999, Strategy::BtUltra2), // level 22
     ],
 ];
 
@@ -183,8 +200,8 @@ const CHAINLOG_MIN: u32 = 6;
 const CHAINLOG_MAX: u32 = 30;
 const SEARCHLOG_MIN: u32 = 1;
 const SEARCHLOG_MAX: u32 = 30; // WINDOWLOG_MAX - 1
-const MINMATCH_MIN: u32 = 3;
-const MINMATCH_MAX: u32 = 7;
+const MINMATCH_MIN: MinMatch = MinMatch3;
+const MINMATCH_MAX: MinMatch = MinMatch7;
 const TARGETLENGTH_MIN: u32 = 0;
 const TARGETLENGTH_MAX: u32 = 131_072;
 
@@ -198,8 +215,7 @@ pub(crate) fn clamp_params(mut c_params: CParams) -> CParams {
     c_params.hash_log = nz_u32(u32::from(c_params.hash_log.get()).clamp(HASHLOG_MIN, HASHLOG_MAX));
     c_params.search_log =
         nz_u32(u32::from(c_params.search_log.get()).clamp(SEARCHLOG_MIN, SEARCHLOG_MAX));
-    c_params.min_match =
-        nz_u32(u32::from(c_params.min_match.get()).clamp(MINMATCH_MIN, MINMATCH_MAX));
+    c_params.min_match = c_params.min_match.clamp(MINMATCH_MIN, MINMATCH_MAX);
     c_params.target_length = c_params
         .target_length
         .clamp(TARGETLENGTH_MIN, TARGETLENGTH_MAX);
@@ -362,12 +378,12 @@ mod tests {
 
     #[test]
     fn cparams_new_sets_all_fields() {
-        let p = CParams::new(19, 12, 13, 1, 6, 1, Strategy::Fast);
+        let p = CParams::new(19, 12, 13, 1, MinMatch6, 1, Strategy::Fast);
         assert_eq!(p.window_log, nz(19));
         assert_eq!(p.chain_log, nz(12));
         assert_eq!(p.hash_log, nz(13));
         assert_eq!(p.search_log, nz(1));
-        assert_eq!(p.min_match, nz(6));
+        assert_eq!(p.min_match, MinMatch6);
         assert_eq!(p.target_length, 1);
         assert_eq!(p.strategy, Strategy::Fast);
     }
@@ -414,7 +430,7 @@ mod tests {
         assert_eq!(p.chain_log, nz(15));
         assert_eq!(p.hash_log, nz(16));
         assert_eq!(p.search_log, nz(2));
-        assert_eq!(p.min_match, nz(5));
+        assert_eq!(p.min_match, MinMatch5);
         assert_eq!(p.target_length, 0);
         assert_eq!(p.strategy, Strategy::DFast);
     }
@@ -427,7 +443,7 @@ mod tests {
         assert_eq!(p.chain_log, nz(16));
         assert_eq!(p.hash_log, nz(17));
         assert_eq!(p.search_log, nz(1));
-        assert_eq!(p.min_match, nz(5));
+        assert_eq!(p.min_match, MinMatch5);
         assert_eq!(p.target_length, 0);
         assert_eq!(p.strategy, Strategy::DFast);
     }
@@ -440,7 +456,7 @@ mod tests {
         assert_eq!(p.chain_log, nz(16));
         assert_eq!(p.hash_log, nz(17));
         assert_eq!(p.search_log, nz(5));
-        assert_eq!(p.min_match, nz(4));
+        assert_eq!(p.min_match, MinMatch4);
         assert_eq!(p.target_length, 8);
         assert_eq!(p.strategy, Strategy::Lazy2);
     }
@@ -453,7 +469,7 @@ mod tests {
         assert_eq!(p.chain_log, nz(19));
         assert_eq!(p.hash_log, nz(20));
         assert_eq!(p.search_log, nz(4));
-        assert_eq!(p.min_match, nz(5));
+        assert_eq!(p.min_match, MinMatch5);
         assert_eq!(p.target_length, 16);
         assert_eq!(p.strategy, Strategy::Lazy2);
     }

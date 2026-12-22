@@ -17,7 +17,8 @@
 
 use crate::common::{REP_START_LEN, RepStartType, count_match, offset_to_offbase, read_ne32};
 use crate::compress::hash_table::hash_ptr;
-use crate::compress::params::CParams;
+use crate::compress::params::MinMatch::MinMatch3;
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::strategy::btopt_price::Match;
 
 /// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
@@ -160,7 +161,7 @@ pub(crate) struct MatchSearchCtx<'a> {
     rep: [u32; REP_START_LEN as usize],
     ll0: u32,
     length_to_beat: u32,
-    mls: u8,
+    mls: MinMatch,
     curr: usize,
     bt_mask: usize,
     bt_low: usize,
@@ -194,7 +195,7 @@ impl<'a> MatchSearchCtx<'a> {
         rep: RepStartType,
         ll0: u32,
         length_to_beat: u32,
-        mls: u8,
+        mls: MinMatch,
         matches: &'a mut Vec<Match>,
     ) -> Self {
         Self {
@@ -279,7 +280,7 @@ fn tree_byte_step(chain_table: &mut [u32], ctx: &mut StepContext<'_>) -> ByteSte
 impl BtOptFinder {
     pub(crate) fn new(params: &CParams) -> Self {
         // C reference: hashLog3 = min(17, windowLog) when minMatch == 3 (CCtx path)
-        let hash_log3 = if params.min_match.get() == 3 {
+        let hash_log3 = if params.min_match == MinMatch3 {
             params.window_log.get().min(17)
         } else {
             0
@@ -374,7 +375,7 @@ impl BtOptFinder {
         pos_c: usize,
         target_c: usize,
         i_limit: usize,
-        mls: u8,
+        mls: MinMatch,
     ) -> usize {
         let bt_mask = self.bt_mask();
         let bt_low = pos_c.saturating_sub(bt_mask);
@@ -479,7 +480,13 @@ impl BtOptFinder {
 
     /// Mirrors C `ZSTD_updateTree_internal` (noDict). Fills the tree up to
     /// (not including) `target` (data-relative).
-    pub(crate) fn update_tree(&mut self, data: &[u8], target: usize, i_limit: usize, mls: u8) {
+    pub(crate) fn update_tree(
+        &mut self,
+        data: &[u8],
+        target: usize,
+        i_limit: usize,
+        mls: MinMatch,
+    ) {
         let target_c = target + WINDOW_START_INDEX + self.base_shift;
         let mut idx = self.next_to_update;
         while idx < target_c {
@@ -545,7 +552,7 @@ impl BtOptFinder {
 
     /// HC3 match finder (mls == 3) phase. Returns `true` on early return.
     fn hc3_match(&mut self, ctx: &mut MatchSearchCtx<'_>) -> bool {
-        if ctx.mls != 3 || ctx.best_length >= 3 {
+        if ctx.mls != MinMatch3 || ctx.best_length >= 3 {
             return false;
         }
         let mut idx = self.next_to_update3;
@@ -560,7 +567,7 @@ impl BtOptFinder {
             let h3 = hash_ptr(
                 &ctx.data[idx - WINDOW_START_INDEX - self.base_shift..],
                 self.hash_log3,
-                3,
+                MinMatch3,
             ) as usize;
             #[expect(
                 clippy::cast_possible_truncation,
@@ -572,7 +579,7 @@ impl BtOptFinder {
             idx += 1;
         }
         self.next_to_update3 = ctx.curr;
-        let h3 = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log3, 3) as usize;
+        let h3 = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log3, MinMatch3) as usize;
         let match_index3 = self.hash_table3[h3] as usize;
         if match_index3 >= ctx.match_low && ctx.curr - match_index3 < (1 << 18) {
             let match_idx = match_index3 - WINDOW_START_INDEX - self.base_shift;
@@ -671,7 +678,7 @@ impl BtOptFinder {
     fn insert_bt_and_get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) {
         ctx.bt_mask = self.bt_mask();
         ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
-        ctx.min_match = if ctx.mls == 3 { 3 } else { 4 };
+        ctx.min_match = if ctx.mls == MinMatch3 { 3 } else { 4 };
         ctx.sufficient_len = (self.target_length as usize).min(ZSTD_OPT_NUM - 1);
         let h = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log, ctx.mls) as usize;
         ctx.match_index = self.hash_table[h] as usize;
@@ -745,6 +752,7 @@ impl BtOptFinder {
 mod tests {
     use super::*;
     use crate::common::REP_START;
+    use crate::compress::params::MinMatch::MinMatch5;
     use crate::compress::parity_fixtures::fill_deterministic;
     use crate::parameters::Strategy;
 
@@ -766,7 +774,7 @@ mod tests {
     }
 
     fn fixture_params() -> CParams {
-        CParams::new(17, 15, 16, 2, 5, 0, Strategy::BtOpt)
+        CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::BtOpt)
     }
 
     fn parse_fixture() -> Vec<ExpectedBlock> {
@@ -836,7 +844,7 @@ mod tests {
         let params = fixture_params();
         let mut finder = BtOptFinder::new(&params);
         // minMatch == 5 => mls = BOUNDED(3, 5, 6) = 5
-        let mls = 5u8;
+        let mls = MinMatch5;
 
         for (i, blk) in expected.iter().enumerate() {
             let mut matches = Vec::new();

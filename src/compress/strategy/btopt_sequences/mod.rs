@@ -21,7 +21,8 @@ use crate::compress::ldm::{
     LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate, resolve_enable_ldm,
 };
-use crate::compress::params::CParams;
+use crate::compress::params::MinMatch::{MinMatch3, MinMatch6};
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, update_rep};
 use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx};
 use crate::compress::strategy::btopt_price::{
@@ -101,7 +102,7 @@ impl BtOptShared {
             return;
         }
         let fill_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        let mls = params.min_match.get().clamp(3, 6);
+        let mls = params.min_match.clamp(MinMatch3, MinMatch6);
         self.finder.update_tree(frame, fill_end, prefix_len, mls);
         // Dict-load path: after `ZSTD_updateTree`, nextToUpdate is reset to (iend - base).
         self.finder.set_next_to_update_c_referential(prefix_len + 2);
@@ -412,7 +413,7 @@ fn search_matches(
     iend: usize,
     block_start: usize,
     min_match: u32,
-    mls: u8,
+    mls: MinMatch,
     cur: usize,
 ) {
     let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
@@ -478,7 +479,7 @@ fn forward_pass(
     ilimit: usize,
     sufficient_len: u32,
     min_match: u32,
-    mls: u8,
+    mls: MinMatch,
     opt_level: i32,
     last_pos: u32,
 ) -> ForwardOutcome {
@@ -574,7 +575,7 @@ struct OptCtx<'a, 'b> {
     ilimit: usize,
     sufficient_len: u32,
     min_match: u32,
-    mls: u8,
+    mls: MinMatch,
     opt_level: i32,
 }
 
@@ -807,8 +808,8 @@ fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     let ldm_store = &mut *ctx.ldm_store;
     let iend = block_end;
     let ilimit = iend.saturating_sub(8);
-    let mls = params.min_match.get().clamp(3, 6);
-    let min_match = if params.min_match.get() == 3 { 3 } else { 4 };
+    let mls = params.min_match.clamp(MinMatch3, MinMatch6);
+    let min_match = if params.min_match == MinMatch3 { 3 } else { 4 };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"

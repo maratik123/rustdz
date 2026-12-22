@@ -49,8 +49,8 @@ fn scan_block_sequences(
     let mut pending_start = block_start;
     let mut pos = block_start;
     while pos < block_end {
-        let hash = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match.get());
-        let min_match = usize::from(params.min_match.get());
+        let hash = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match);
+        let min_match = usize::from(params.min_match);
         let match_found = longest_match(
             frame,
             table,
@@ -58,7 +58,7 @@ fn scan_block_sequences(
             window_size,
             min_match,
             params.hash_log.get(),
-            params.min_match.get(),
+            params.min_match,
         );
         table.insert(hash, u32::try_from(pos).map_err(|_| Error::InvalidBlock)?);
         if let Some(m) = match_found {
@@ -256,12 +256,12 @@ fn dict_window_sequences(
     let table = shared.fallback_table.get_or_insert_with(|| {
         let mut t = HashTable::new(params.hash_log.get());
         let begin = block_start.saturating_sub(window_size);
-        let min_match = usize::from(params.min_match.get());
+        let min_match = usize::from(params.min_match);
         for pos in begin..block_start {
             if pos + min_match > frame.len() {
                 break;
             }
-            let h = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match.get());
+            let h = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match);
             t.insert(h, u32::try_from(pos).unwrap_or(u32::MAX));
         }
         t

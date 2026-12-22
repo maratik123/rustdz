@@ -21,9 +21,11 @@ use crate::compress::match_common::{
     repcode_first_match,
 };
 use crate::compress::params::CParams;
+use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, gain, lazy_catch_up, lazy_repcode_at,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
+    lazy_repcode_at,
 };
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
@@ -38,7 +40,7 @@ pub(crate) fn lazy_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     let total = data.len();
-    let mls = params.min_match.get().clamp(4, 6);
+    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = total;
     let ilimit = iend.saturating_sub(8);
@@ -109,7 +111,7 @@ pub(crate) fn lazy_sequences(
         }
 
         // catch up (offset-based only)
-        lazy_catch_up(
+        backtrack_offset_match(
             data,
             anchor,
             &mut start,
@@ -145,6 +147,7 @@ pub(crate) fn lazy_sequences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
@@ -159,7 +162,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn lazy_matches_c_reference_fixture() {
-        let params = CParams::new(17, 15, 16, 2, 5, 0, Strategy::Lazy);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
         let parsed = parse_fixture(FIXTURE);
@@ -186,7 +189,7 @@ mod tests {
 
     #[test]
     fn lazy_tiny_block_returns_literals_only() {
-        let params = CParams::new(17, 15, 16, 2, 5, 0, Strategy::Lazy);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
         let data = b"abcdefghij";
         let mut hash_table = Vec::new();
         let mut chain_table = Vec::new();

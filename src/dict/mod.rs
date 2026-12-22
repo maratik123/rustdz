@@ -468,14 +468,14 @@ fn best_segment(
     let mut seg_begin = begin;
     let mut score = 0u32;
     for e in begin..end {
-        let h = hash_ptr(&data[e..], FASTCOVER_F, 8) as usize;
+        let h = hash_ptr(&data[e..], FASTCOVER_F, MinMatch8) as usize;
         if segment_freqs[h] == 0 {
             score += freqs[h];
         }
         segment_freqs[h] += 1;
         // Drop first position once window exceeds k.
         if e - seg_begin + 1 > FASTCOVER_K - FASTCOVER_D + 1 {
-            let del = hash_ptr(&data[seg_begin..], FASTCOVER_F, 8) as usize;
+            let del = hash_ptr(&data[seg_begin..], FASTCOVER_F, MinMatch8) as usize;
             segment_freqs[del] -= 1;
             if segment_freqs[del] == 0 {
                 score -= freqs[del];
@@ -506,7 +506,7 @@ fn build_content(data: &[u8], max_size: usize) -> Vec<u8> {
     let n_dmers = data.len() - FASTCOVER_D + 1;
     let mut freqs = vec![0u32; 1usize << FASTCOVER_F];
     for i in 0..n_dmers {
-        freqs[hash_ptr(&data[i..], FASTCOVER_F, 8) as usize] += 1;
+        freqs[hash_ptr(&data[i..], FASTCOVER_F, MinMatch8) as usize] += 1;
     }
     let mut segment_freqs = vec![0u32; 1usize << FASTCOVER_F];
     // Epochs: one per target dictionary chunk, mirroring COVER_computeEpochs.
@@ -544,7 +544,7 @@ fn build_content(data: &[u8], max_size: usize) -> Vec<u8> {
         content.extend_from_slice(&data[best_begin..best_begin + take]);
         // Zero out covered dmers.
         for i in best_begin..best_end {
-            let h = hash_ptr(&data[i..], FASTCOVER_F, 8) as usize;
+            let h = hash_ptr(&data[i..], FASTCOVER_F, MinMatch8) as usize;
             freqs[h] = 0;
         }
         epoch = (epoch + 1) % epochs_num.max(1);
@@ -823,9 +823,9 @@ impl TrainingStats {
                 window_size,
                 MIN_MATCH,
                 TRAIN_WINDOW_LOG,
-                4,
+                MinMatch4,
             );
-            let h = hash_ptr(&data[pos..], TRAIN_WINDOW_LOG, 4);
+            let h = hash_ptr(&data[pos..], TRAIN_WINDOW_LOG, MinMatch4);
             if let Ok(p) = u32::try_from(pos) {
                 table.insert(h, p);
             }
@@ -909,6 +909,7 @@ impl TrainingStats {
 
 use crate::compress::fse::{normalize_count, write_ncount_body};
 use crate::compress::huffman::{build_table, write_header};
+use crate::compress::params::MinMatch::{MinMatch4, MinMatch8};
 use crate::workspace::EntropyScratch;
 
 // C `zdict.c`: HBUFFSIZE — the bound for the header buffer (entropy tables + rep values).

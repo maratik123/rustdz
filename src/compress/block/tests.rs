@@ -1,4 +1,5 @@
 use super::*;
+use crate::compress::params::MinMatch::{MinMatch3, MinMatch4};
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
 use core::num::NonZeroU8;
@@ -26,7 +27,7 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
     let data = vec![b'x'; 100];
     let literals = vec![b'x'; 100];
     let sequences = Vec::new();
-    let params = CParams::new(20, 16, 8, 2, 3, 0, Strategy::DFast);
+    let params = CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::DFast);
     let mut body = Vec::new();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
@@ -55,7 +56,7 @@ fn build_sequences_finds_known_match() {
         data,
         0,
         data.len(),
-        CParams::new(20, 16, 8, 2, 3, 0, Strategy::BtUltra2),
+        CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::BtUltra2),
         &mut shared,
         &mut workspace,
         131_072usize,
@@ -220,7 +221,7 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
 fn scan_block_sequences_finds_known_match_and_literals() {
     let data = b"ABCDEFGHABCDEFGHABCDEFGH";
     let mut table = HashTable::new(8);
-    let params = CParams::new(20, 16, 8, 2, 3, 0, Strategy::BtUltra2);
+    let params = CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::BtUltra2);
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
     scan_block_sequences(
@@ -243,7 +244,7 @@ fn scan_block_sequences_finds_known_match_and_literals() {
 fn scan_block_sequences_empty_range_yields_no_matches() {
     let data = b"abcdefghij";
     let mut table = HashTable::new(8);
-    let params = CParams::new(20, 16, 8, 2, 3, 0, Strategy::BtUltra2);
+    let params = CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::BtUltra2);
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
     scan_block_sequences(
@@ -268,7 +269,7 @@ fn dict_window_sequences_seeds_prefix_positions_and_scans() {
         prefix_len: 7,
         ..Default::default()
     };
-    let params = CParams::new(20, 16, 8, 2, 3, 0, Strategy::Greedy);
+    let params = CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::Greedy);
     dict_window_sequences(data, 7, data.len(), params, &mut shared).unwrap();
     assert!(shared.fallback_table.is_some());
     assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());
@@ -287,7 +288,7 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
         chain_log: NonZeroU8::new(16).unwrap(),
         hash_log: NonZeroU8::new(8).unwrap(),
         search_log: NonZeroU8::new(2).unwrap(),
-        min_match: NonZeroU8::new(4).unwrap(),
+        min_match: MinMatch4,
         target_length: 0,
         strategy: Strategy::Greedy,
     };
@@ -311,7 +312,7 @@ fn small_params(strategy: Strategy) -> CParams {
         chain_log: NonZeroU8::new(16).unwrap(),
         hash_log: NonZeroU8::new(8).unwrap(),
         search_log: NonZeroU8::new(2).unwrap(),
-        min_match: NonZeroU8::new(3).unwrap(),
+        min_match: MinMatch3,
         target_length: 0,
         strategy,
     }

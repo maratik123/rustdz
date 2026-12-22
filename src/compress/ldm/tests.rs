@@ -421,6 +421,7 @@ fn maybe_add_match_push_when_longer_and_under_limit() {
 mod enablement_tests {
     use super::super::super::params::CParams;
     use super::super::*;
+    use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use core::num::NonZeroU8;
 
@@ -430,7 +431,7 @@ mod enablement_tests {
             chain_log: NonZeroU8::new(15).unwrap(),
             hash_log: NonZeroU8::new(16).unwrap(),
             search_log: NonZeroU8::new(2).unwrap(),
-            min_match: NonZeroU8::new(5).unwrap(),
+            min_match: MinMatch5,
             target_length: 0,
             strategy,
         }

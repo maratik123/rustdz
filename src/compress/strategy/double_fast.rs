@@ -9,23 +9,22 @@
 //! (1..3 for repcodes, `offset + 3` for plain offsets).
 
 use crate::common::{REP_START, REP_START_LEN, RepStartType, count_match};
-use crate::error::Error;
-
 use crate::compress::block::{EncodeBodyCtx, encode_compressed_body};
-use crate::compress::hash_table::hash_ptr;
-use crate::compress::params::CParams;
+use crate::compress::hash_table::{hash_long_from_le, hash_ptr, hash_small_from_le};
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
+use crate::error::Error;
 use crate::workspace::{EntropyScratch, SequenceScratch};
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
 
-fn hash_long(data: &[u8], index: usize, hlog: u8) -> usize {
-    usize::try_from(hash_ptr(&data[index..], hlog, 8)).unwrap_or(0)
+fn hash_long(data: &[u8], hlog: u8) -> usize {
+    usize::try_from(hash_ptr(data, hlog, MinMatch::MinMatch8)).unwrap_or(0)
 }
 
-fn hash_small(data: &[u8], index: usize, hlog: u8, mls: u8) -> usize {
-    usize::try_from(hash_ptr(&data[index..], hlog, mls)).unwrap_or(0)
+fn hash_small(data: &[u8], hlog: u8, mls: MinMatch) -> usize {
+    usize::try_from(hash_ptr(data, hlog, mls)).unwrap_or(0)
 }
 
 /// Native-endian fixed-width reads: identical to `common::read_ne32` /
@@ -35,38 +34,13 @@ fn hash_small(data: &[u8], index: usize, hlog: u8, mls: u8) -> usize {
 fn ne32(data: &[u8], index: usize) -> u32 {
     data.get(index..)
         .and_then(|s| s.first_chunk::<4>())
-        .map_or(0, |bytes: &[u8; 4]| u32::from_ne_bytes(*bytes))
+        .map_or(0, |bytes| u32::from_ne_bytes(*bytes))
 }
 
 fn ne64(data: &[u8], index: usize) -> u64 {
     data.get(index..)
         .and_then(|s| s.first_chunk::<8>())
-        .map_or(0, |bytes: &[u8; 8]| u64::from_ne_bytes(*bytes))
-}
-
-/// LE-u64 view for `mls = 8`: identical to `hash_ptr(&data[index..], hlog, 8)`
-/// when the 8 bytes at `index` are first loaded into `cur_bytes`.
-#[expect(clippy::cast_possible_truncation, reason = "result is < 2^bits ≤ 2^32")]
-fn hash_long_from_le(u64_le: u64, hlog: u8) -> usize {
-    let bits = hlog.min(32);
-    let value = u64_le.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits);
-    value as u32 as usize
-}
-
-/// LE-views for `mls ∈ {3,4}` (low 4 bytes) and `mls ∈ {5,6,7,8}` (low 8 bytes):
-/// identical to `hash_ptr(&data[index..], hlog, mls)` given the same first 8 bytes.
-#[expect(clippy::cast_possible_truncation, reason = "result is < 2^bits ≤ 2^32")]
-fn hash_small_from_le(u64_le: u64, u32_le: u32, mls: u8, hlog: u8) -> usize {
-    let bits = hlog.min(32);
-    let value: u64 = match mls {
-        3 => u64::from(u32_le.wrapping_shl(32 - 24).wrapping_mul(506_832_829) >> (32 - bits)),
-        5 => (u64_le << (64 - 40)).wrapping_mul(889_523_592_379) >> (64 - bits),
-        6 => (u64_le << (64 - 48)).wrapping_mul(227_718_039_650_203) >> (64 - bits),
-        7 => (u64_le << (64 - 56)).wrapping_mul(58_295_818_150_454_627) >> (64 - bits),
-        8 => u64_le.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits),
-        _ => u64::from(u32_le.wrapping_mul(2_654_435_761) >> (32 - bits)),
-    };
-    value as u32 as usize
+        .map_or(0, |bytes| u64::from_ne_bytes(*bytes))
 }
 
 /// Shared, frame-level double-fast state. The C reference keeps the hash
@@ -126,7 +100,7 @@ struct DoubleFastState<'a> {
     offset_saved: [u32; 2],
     hlog_long: u8,
     hlog_small: u8,
-    mls: u8,
+    mls: MinMatch,
     iend: usize,
     ilimit: usize,
 }
@@ -165,16 +139,16 @@ impl DoubleFastState<'_> {
         }
         // Complementary insertion
         let index_to_insert = curr + 2;
-        self.hash_long[hash_long(self.data, index_to_insert, self.hlog_long)] =
+        self.hash_long[hash_long(&self.data[index_to_insert..], self.hlog_long)] =
             u32::try_from(index_to_insert).map_err(|_| Error::InvalidBlock)?;
         if ip > 1 {
-            self.hash_long[hash_long(self.data, ip - 2, self.hlog_long)] =
+            self.hash_long[hash_long(&self.data[ip - 2..], self.hlog_long)] =
                 u32::try_from(ip - 2).map_err(|_| Error::InvalidBlock)?;
         }
-        self.hash_small[hash_small(self.data, index_to_insert, self.hlog_small, self.mls)] =
+        self.hash_small[hash_small(&self.data[index_to_insert..], self.hlog_small, self.mls)] =
             u32::try_from(index_to_insert).map_err(|_| Error::InvalidBlock)?;
         if ip > 0 {
-            self.hash_small[hash_small(self.data, ip - 1, self.hlog_small, self.mls)] =
+            self.hash_small[hash_small(&self.data[ip - 1..], self.hlog_small, self.mls)] =
                 u32::try_from(ip - 1).map_err(|_| Error::InvalidBlock)?;
         }
         // Immediate repcode drain
@@ -189,9 +163,9 @@ impl DoubleFastState<'_> {
                 self.iend,
             ) + 4;
             self.offset.swap(1, 0);
-            self.hash_small[hash_small(self.data, ip, self.hlog_small, self.mls)] =
+            self.hash_small[hash_small(&self.data[ip..], self.hlog_small, self.mls)] =
                 u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-            self.hash_long[hash_long(self.data, ip, self.hlog_long)] =
+            self.hash_long[hash_long(&self.data[ip..], self.hlog_long)] =
                 u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             sequences.push(CompressSeq {
                 literals_length: 0,
@@ -411,7 +385,7 @@ fn init_job_state(
     data: &[u8],
     hlog_long: u8,
     hlog_small: u8,
-    mls: u8,
+    mls: MinMatch,
     prefix_len: usize,
 ) -> Result<(), Error> {
     if long_table.is_empty() {
@@ -431,8 +405,8 @@ fn init_job_state(
         let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
         let mut ip = 0usize;
         while ip + 2 <= fi_end {
-            let lg = hash_long(data, ip, hlog_long);
-            let ls = hash_small(data, ip, hlog_small, mls);
+            let lg = hash_long(&data[ip..], hlog_long);
+            let ls = hash_small(&data[ip..], hlog_small, mls);
             long_table[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             small_table[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             ip += 3;
@@ -679,7 +653,7 @@ pub(crate) fn double_fast_sequences(
 
     let hlog_long = params.hash_log.get();
     let hlog_small = params.chain_log.get();
-    let mls = params.min_match.get();
+    let mls = params.min_match;
     let window_size = 1usize << params.window_log.get();
 
     init_job_state(

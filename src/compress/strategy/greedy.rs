@@ -22,7 +22,8 @@ use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
     drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
 };
-use crate::compress::params::CParams;
+use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 
 pub(crate) const K_SEARCH_STRENGTH: usize = 8;
@@ -61,7 +62,7 @@ pub(crate) fn lazy_repcode_at(
 
 /// Back-track an offset-based match toward `anchor` and rotate the rep-history
 /// offsets. Shared by `lazy_catch_up` and `catch_up_and_store`.
-const fn backtrack_offset_match(
+pub(crate) const fn backtrack_offset_match(
     data: &[u8],
     anchor: usize,
     start: &mut usize,
@@ -82,19 +83,6 @@ const fn backtrack_offset_match(
     }
 }
 
-/// Catch-up block at the end of a lazy depth loop: back-track an offset-based
-/// match toward `anchor` and rotate the rep-history offsets.
-pub(crate) const fn lazy_catch_up(
-    data: &[u8],
-    anchor: usize,
-    start: &mut usize,
-    offbase: u32,
-    match_length: &mut usize,
-    offset: &mut [u32; 2],
-) {
-    backtrack_offset_match(data, anchor, start, offbase, match_length, offset);
-}
-
 /// Store context for the catch-up-and-store arm.
 pub(crate) struct StoreCtx<'a> {
     literals: &'a mut Vec<u8>,
@@ -105,28 +93,6 @@ pub(crate) struct StoreCtx<'a> {
     offbase: u32,
     match_length: &'a mut usize,
     offset: &'a mut [u32; 2],
-}
-
-/// Catches an offset-based match backward up to `anchor`, keeping the rep
-/// history in sync, then stores the sequence. Returns the new `anchor`.
-pub(crate) fn catch_up_and_store(ctx: &mut StoreCtx<'_>) -> Result<usize, Error> {
-    backtrack_offset_match(
-        ctx.data,
-        ctx.anchor,
-        ctx.start,
-        ctx.offbase,
-        ctx.match_length,
-        ctx.offset,
-    );
-    emit_sequence(
-        ctx.literals,
-        ctx.sequences,
-        ctx.data,
-        ctx.anchor,
-        *ctx.start,
-        ctx.offbase,
-        *ctx.match_length,
-    )
 }
 
 /// Column-based chain table matchfinder state, mirroring C `ZSTD_MatchState_t`
@@ -181,7 +147,7 @@ impl<'a> ColumnState<'a> {
     /// `next_to_update..target-1` into the hash table, then return the hash
     /// table entry for `ip` (the position is never inserted itself). The
     /// lazy-skipping mode inserts at most one position.
-    pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: u8) -> usize {
+    pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: MinMatch) -> usize {
         let target = ip; // base is istart; positions are relative
         let mask = self.chain_mask();
         let mut idx = self.next_to_update;
@@ -206,7 +172,7 @@ impl<'a> ColumnState<'a> {
         ip: usize,
         i_limit: usize,
         ml_init: usize,
-        mls: u8,
+        mls: MinMatch,
     ) -> (usize, u32) {
         let base = 0usize;
         let curr = ip - base;
@@ -281,7 +247,7 @@ pub(crate) fn greedy_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     let total = data.len();
-    let mls = params.min_match.get().clamp(4, 6);
+    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = total;
     let ilimit = iend.saturating_sub(8);
@@ -328,7 +294,7 @@ pub(crate) fn greedy_sequences(
             continue;
         }
 
-        anchor = catch_up_and_store(&mut StoreCtx {
+        let ctx = &mut StoreCtx {
             literals,
             sequences,
             data,
@@ -337,7 +303,25 @@ pub(crate) fn greedy_sequences(
             offbase,
             match_length: &mut match_length,
             offset: &mut offset,
-        })?;
+        };
+        backtrack_offset_match(
+            ctx.data,
+            ctx.anchor,
+            ctx.start,
+            ctx.offbase,
+            ctx.match_length,
+            ctx.offset,
+        );
+        anchor = emit_sequence(
+            ctx.literals,
+            ctx.sequences,
+            ctx.data,
+            ctx.anchor,
+            *ctx.start,
+            ctx.offbase,
+            *ctx.match_length,
+        )?;
+
         ip = anchor;
         if state.lazy_skipping {
             state.lazy_skipping = false;
@@ -356,6 +340,7 @@ pub(crate) fn greedy_sequences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
@@ -371,7 +356,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn greedy_matches_c_reference_fixture() {
-        let params = CParams::new(17, 15, 16, 2, 5, 0, Strategy::Greedy);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
         let parsed = parse_fixture(FIXTURE);
@@ -400,7 +385,7 @@ mod tests {
     fn greedy_tiny_block_returns_literals_only() {
         // A block smaller than the 8-byte ilimit window yields all literals
         // (mirrors the C reference's raw-fallback path).
-        let params = CParams::new(17, 15, 16, 2, 5, 0, Strategy::Greedy);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
         let data = b"abcdefghij";
         let mut hash_table = Vec::new();
         let mut chain_table = Vec::new();

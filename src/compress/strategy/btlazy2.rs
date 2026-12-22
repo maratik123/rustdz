@@ -21,7 +21,8 @@ use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, initial_repcode_fixup,
     repcode_first_match, repcode_match_at,
 };
-use crate::compress::params::CParams;
+use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::K_SEARCH_STRENGTH;
 
@@ -80,7 +81,7 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_updateDUBT`: insert all positions from `next_to_update`
     /// up to (but not including) `target`.
-    fn update_ds(&mut self, target: usize, mls: u8) {
+    fn update_ds(&mut self, target: usize, mls: MinMatch) {
         let bt_mask = self.bt_mask();
         let mut idx = self.next_to_update;
         while idx < target {
@@ -159,7 +160,7 @@ impl BTState<'_> {
 
     /// Mirrors C `ZSTD_DUBT_findBestMatch` (noDict). Returns the match length
     /// and the updated offBase (only overwritten on improvement).
-    fn find_best_match(&mut self, ip: usize, iend: usize, mls: u8) -> (usize, u32) {
+    fn find_best_match(&mut self, ip: usize, iend: usize, mls: MinMatch) -> (usize, u32) {
         let off_base_found = OFFSET_BASE_CANDIDATE;
         let h = hash_ptr(&self.data[ip..], self.hash_log, mls) as usize;
         let match_index0 = self.hash_table[h] as usize;
@@ -375,7 +376,7 @@ impl BTState<'_> {
     }
 
     /// Mirrors C `ZSTD_BtFindBestMatch`. If `ip` is in the skipped area, returns 0.
-    fn bt_find_best_match(&mut self, ip: usize, iend: usize, mls: u8) -> (usize, u32) {
+    fn bt_find_best_match(&mut self, ip: usize, iend: usize, mls: MinMatch) -> (usize, u32) {
         if ip < self.next_to_update {
             return (0, OFFSET_BASE_CANDIDATE);
         }
@@ -389,7 +390,7 @@ struct Lazy2Work<'a> {
     data: &'a [u8],
     iend: usize,
     ilimit: usize,
-    mls: u8,
+    mls: MinMatch,
     anchor: usize,
     ip: usize,
     offset: [u32; 2],
@@ -549,7 +550,7 @@ pub(crate) fn btlazy2_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     let total = data.len();
-    let mls = params.min_match.get().clamp(4, 6);
+    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = total;
     let ilimit = iend.saturating_sub(8);
@@ -592,12 +593,12 @@ pub(crate) fn btlazy2_sequences(
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU8;
-
     use super::*;
+    use crate::compress::params::MinMatch::MinMatch5;
     use crate::test_util::{
         assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
     };
+    use core::num::NonZeroU8;
 
     const FIXTURE: &str = include_str!("../../../tests/data/btlazy2/btlazy2-w17.txt");
 
@@ -608,7 +609,7 @@ mod tests {
             chain_log: NonZeroU8::new(15).unwrap(),
             hash_log: NonZeroU8::new(16).unwrap(),
             search_log: NonZeroU8::new(2).unwrap(),
-            min_match: NonZeroU8::new(5).unwrap(),
+            min_match: MinMatch5,
             target_length: 0,
             strategy: crate::parameters::Strategy::BtLazy2,
         }

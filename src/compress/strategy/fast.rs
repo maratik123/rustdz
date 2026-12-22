@@ -9,14 +9,14 @@ use crate::common::{REP_START, REP_START_LEN, count_match, read_ne32};
 use crate::error::Error;
 
 use crate::compress::hash_table::hash_ptr;
-use crate::compress::params::CParams;
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::double_fast::clamp_rep_offsets;
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 7; // 1 << (kSearchStrength - 1); kSearchStrength = 8
 
-fn hash_at(data: &[u8], index: usize, hlog: u8, mls: u8) -> u32 {
+fn hash_at(data: &[u8], index: usize, hlog: u8, mls: MinMatch) -> u32 {
     hash_ptr(&data[index..], hlog, mls)
 }
 
@@ -55,7 +55,7 @@ struct FastBlock<'a> {
     ilimit: usize,
     iend: usize,
     hlog: u8,
-    mls: u8,
+    mls: MinMatch,
 }
 
 impl FastBlock<'_> {
@@ -302,7 +302,7 @@ fn init_job_state(
     table: &mut Vec<u32>,
     data: &[u8],
     hlog: u8,
-    mls: u8,
+    mls: MinMatch,
     prefix_len: usize,
 ) -> Result<(), Error> {
     if table.is_empty() {
@@ -373,7 +373,7 @@ pub(crate) fn fast_sequences(
     let data = frame;
 
     let hlog = params.hash_log.get();
-    let mls = params.min_match.get();
+    let mls = params.min_match;
     let window_size = 1usize << params.window_log.get();
 
     init_job_state(state, table, data, hlog, mls, prefix_len)?;
@@ -424,7 +424,7 @@ fn fill_positions(
     table: &mut [u32],
     data: &[u8],
     hlog: u8,
-    mls: u8,
+    mls: MinMatch,
     current0: usize,
     ip0: usize,
 ) -> Result<(), Error> {

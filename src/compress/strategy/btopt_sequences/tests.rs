@@ -1,4 +1,5 @@
 use super::*;
+use crate::compress::params::MinMatch::MinMatch5;
 use crate::compress::parity_fixtures::fill_deterministic;
 use crate::parameters::Strategy;
 use crate::test_util::{
@@ -8,7 +9,7 @@ use crate::workspace::MatchFinderScratch;
 use core::num::NonZeroU8;
 
 fn w17_params() -> CParams {
-    CParams::new(17, 15, 16, 2, 5, 0, Strategy::BtOpt)
+    CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::BtOpt)
 }
 
 const SEQ_FIXTURE: &str = include_str!(concat!(
@@ -254,7 +255,7 @@ fn ldm_block256_final_stretch_matches_golden_split() {
         chain_log: NonZeroU8::new(15).unwrap(),
         hash_log: NonZeroU8::new(16).unwrap(),
         search_log: NonZeroU8::new(2).unwrap(),
-        min_match: NonZeroU8::new(5).unwrap(),
+        min_match: MinMatch5,
         target_length: 0,
         strategy: Strategy::BtOpt,
     };

@@ -199,7 +199,7 @@ impl SeqStore {
 }
 
 /// Mirrors C `ZSTD_seqToCodes` (`MEM_64bits` — longOffsets always 0).
-fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
+pub(crate) fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
     let nb_seq = store.sequences.len();
     store.ll_code.clear();
     store.of_code.clear();
@@ -770,7 +770,7 @@ fn encode_loop_seq(
 }
 
 /// Mirrors C `ZSTD_encodeSequences_body` (`MEM_64bits`, no longOffsets).
-fn encode_sequences_body(
+pub(crate) fn encode_sequences_body(
     store: &SeqStore,
     next: &FseEntropy,
     out: &mut Vec<u8>,

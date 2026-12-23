@@ -139,7 +139,7 @@ pub(crate) const fn min_gain(src_size: usize, strategy: Strategy) -> usize {
 /// Raw literals section (C `ZSTD_noCompressLiterals`): kind=0, `size_format`
 /// encodes the field width (1 byte: kind 2 bits + size 5 bits; 2 bytes: 12-bit;
 /// 4 bytes: 20-bit), then the literals are stored verbatim.
-fn write_raw_literals(out: &mut Vec<u8>, literals: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_raw_literals(out: &mut Vec<u8>, literals: &[u8]) -> Result<(), Error> {
     let src = literals.len();
     let fl_size = 1 + u8::from(src > 31) + u8::from(src > 4095);
     match fl_size {
@@ -159,7 +159,7 @@ fn write_raw_literals(out: &mut Vec<u8>, literals: &[u8]) -> Result<(), Error> {
     out.extend_from_slice(literals);
     Ok(())
 }
-fn literals_header_bytes(
+pub(crate) fn literals_header_bytes(
     regenerated: u32,
     compressed: u32,
     single_stream: bool,
@@ -189,7 +189,7 @@ fn literals_header_bytes(
 
 /// Encodes the Huffman `CTable` header (weights) per C `HUF_writeCTable_wksp`.
 /// Writes into `scratch.huf_header_buf`.
-fn encode_huffman_tree_header(
+pub(crate) fn encode_huffman_tree_header(
     table: &HuffmanTable,
     scratch: &mut EntropyScratch,
 ) -> Result<(), Error> {
@@ -534,7 +534,7 @@ fn encode_rle_literals_section(
     })
 }
 
-fn encode_stream_with(
+pub(crate) fn encode_stream_with(
     single_stream: bool,
     table: &HuffmanTable,
     symbols: &[u8],
@@ -1049,5 +1049,8 @@ pub(crate) fn encode_block(
     }
 }
 
+// Intentionally unwired into the encode path this stage: functions exist
+// and are unit-tested; Stage 6.8.7b wires them up.
+mod superblock;
 #[cfg(test)]
 mod tests;

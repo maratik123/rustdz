@@ -219,3 +219,35 @@ fn multithread_rejects_dictionary() {
         .unwrap_err();
     assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
 }
+
+// ---- Parallel vs sequential dispatch (rayon) ----
+
+#[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn fixtures_parallel_dispatch_matches_sequential_bulk() {
+    for &(name, level, window_log) in FIXTURES {
+        let original = decompress_fixture(name);
+        if original.len() <= 512 * 1024 {
+            continue; // single-job path — identical by construction
+        }
+        let seq = bulk_encode_mt(&original, level, window_log, 1);
+        let par = bulk_encode_mt(&original, level, window_log, 4);
+        assert_eq!(seq, par, "parallel vs sequential bulk mismatch for {name}");
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn fixtures_parallel_dispatch_matches_sequential_stream() {
+    for &(name, level, window_log) in FIXTURES {
+        let original = decompress_fixture(name);
+        if original.len() <= 512 * 1024 {
+            continue; // single-job path — identical by construction
+        }
+        let seq = stream_encode_mt(&original, level, window_log, 1);
+        let par = stream_encode_mt(&original, level, window_log, 4);
+        assert_eq!(seq, par, "parallel vs sequential stream mismatch for {name}");
+    }
+}

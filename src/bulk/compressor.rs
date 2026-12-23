@@ -327,15 +327,15 @@ impl<'a> Compressor<'a> {
                 .is_some_and(DictState::is_non_empty),
             self.toggles.checksum,
             self.enable_ldm,
-            self.target_cblock_size,
-            self.strategy,
-            self.pledged_src_size,
         )?;
         let opts = crate::compress::mt::MTOptions {
             window_log: self.window_log,
             level: self.level,
             checksum: self.toggles.checksum,
             magicbytes: self.toggles.magicbytes,
+            target_cblock_size: self.target_cblock_size,
+            strategy: self.strategy,
+            pledged_src_size: self.pledged_src_size,
         };
         #[cfg(feature = "parallel")]
         let frame = {

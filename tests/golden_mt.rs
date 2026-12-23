@@ -209,23 +209,36 @@ fn multithread_rejects_enable_ldm() {
 }
 
 #[test]
-fn multithread_rejects_target_cblock_size() {
-    mt_bulk_rejects(|c| c.set_target_cblock_size(Some(core::num::NonZeroU32::new(1024).unwrap())));
+fn multithread_accepts_target_cblock_size() {
+    let data = b"payload for the MT target-cblock check";
+    let mut c = Compressor::new(3).unwrap();
+    c.set_target_cblock_size(Some(core::num::NonZeroU32::new(1024).unwrap()));
+    c.multithread(Some(1));
+    let out = c.compress(data).unwrap();
+    assert_eq!(decompress(&out, data.len()).unwrap(), data);
 }
 
 #[test]
-fn multithread_rejects_strategy_override() {
-    mt_bulk_rejects(|c| {
-        c.set_parameter(rustdz::parameters::CParameter::Strategy(
-            rustdz::parameters::Strategy::BtOpt,
-        ))
-        .unwrap();
-    });
+fn multithread_accepts_strategy_override() {
+    let data = b"payload for the MT strategy check";
+    let mut c = Compressor::new(3).unwrap();
+    c.set_parameter(rustdz::parameters::CParameter::Strategy(
+        rustdz::parameters::Strategy::BtUltra2,
+    ))
+    .unwrap();
+    c.multithread(Some(1));
+    let out = c.compress(data).unwrap();
+    assert_eq!(decompress(&out, data.len()).unwrap(), data);
 }
 
 #[test]
-fn multithread_rejects_pledged_size() {
-    mt_bulk_rejects(|c| c.set_pledged_src_size(Some(26)));
+fn multithread_accepts_pledged_size() {
+    let data = b"payload for the MT pledged-size check";
+    let mut c = Compressor::new(3).unwrap();
+    c.set_pledged_src_size(Some(data.len() as u64));
+    c.multithread(Some(1));
+    let out = c.compress(data).unwrap();
+    assert_eq!(decompress(&out, data.len()).unwrap(), data);
 }
 
 #[test]

@@ -491,6 +491,8 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub job_last: bool,
     pub job_first: bool,
     pub cancel: C,
+    pub strategy: Option<Strategy>,
+    pub target_cblock_size: Option<NonZeroU32>,
 }
 
 /// Encodes the blocks/frame of `data` into `out` (cleared by the caller).
@@ -527,6 +529,8 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         job_last,
         job_first,
         cancel,
+        strategy,
+        target_cblock_size,
     } = input;
     let settings = FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
@@ -535,9 +539,9 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         dictionary: Some(DictState::Raw(Cow::Borrowed(prefix))),
         include_dictid: true,
         enable_ldm: Some(false),
-        target_cblock_size: None,
+        target_cblock_size,
         dict_id: None,
-        strategy: None,
+        strategy,
     };
     out.clear();
     workspace.clear();

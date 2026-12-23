@@ -570,7 +570,6 @@ fn generate_sequences_internal(
     Ok(iend - anchor)
 }
 impl RawSeqStore {
-    #[cfg(test)]
     pub(crate) const fn new(capacity: usize) -> Self {
         Self {
             seq: Vec::new(),

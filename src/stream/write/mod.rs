@@ -668,6 +668,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                     strategy: self.strategy,
                     pledged_src_size: self.pledged_src_size,
                     dictionary,
+                    enable_ldm: self.enable_ldm,
                 };
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
@@ -860,6 +861,7 @@ impl<W: Write> Encoder<'_, W> {
                 strategy: self.strategy,
                 pledged_src_size: self.pledged_src_size,
                 dictionary,
+                enable_ldm: self.enable_ldm,
             };
             self.pending =
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;

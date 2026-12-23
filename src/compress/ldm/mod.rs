@@ -14,16 +14,15 @@ pub(crate) use generate::{
 };
 pub(crate) use hash::{LdState, LdmParams};
 
+pub(crate) use hash::{LDM_BATCH_SIZE, LdEntry, gear_feed, gear_init, insert_entry};
+
 #[cfg(test)]
 pub(crate) use generate::{
     RawSeq, ldm_reduce_table, opt_ldm_maybe_add_match, opt_ldm_skip_raw_seq_store_bytes,
     window_correct_overflow,
 };
 #[cfg(test)]
-pub(crate) use hash::{
-    GEAR_TAB, LDM_BATCH_SIZE, LdEntry, RollingHashState, gear_feed, gear_init, gear_reset,
-    insert_entry,
-};
+pub(crate) use hash::{GEAR_TAB, RollingHashState, gear_reset};
 
 /// mirrors C `ZSTD_resolveEnableLdm` (`zstd_compress.c`).
 pub(crate) fn resolve_enable_ldm(strategy: Strategy, window_log: u32) -> bool {

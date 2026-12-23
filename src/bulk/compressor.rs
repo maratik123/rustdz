@@ -341,6 +341,7 @@ impl<'a> Compressor<'a> {
             strategy: self.strategy,
             pledged_src_size: self.pledged_src_size,
             dictionary,
+            enable_ldm: self.enable_ldm,
         };
         #[cfg(feature = "parallel")]
         let frame = {

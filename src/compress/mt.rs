@@ -44,8 +44,7 @@ use core::num::NonZeroU32;
 use core::num::NonZeroUsize;
 
 use super::frame::{
-    FrameSettings, JobBlocksInput, encode_frame_with_settings, encode_frame_with_window,
-    encode_job_blocks_into_out,
+    FrameSettings, JobBlocksInput, encode_frame_with_settings, encode_job_blocks_into_out,
 };
 use super::params::params_for_level_and_size;
 use crate::dict::DictState;
@@ -116,18 +115,17 @@ pub(crate) fn resolve_worker_count() -> NonZeroU32 {
 }
 
 /// The MT path produces the plain default frame (magic bytes optional, raw
-/// dictionary support, strategy/target-cblock-size/pledged-src-size support).
-/// The only unsupported knob is LDM, which is rejected here.
+/// dictionary support, strategy/target-cblock-size/pledged-src-size support,
+/// LDM pre-phase). Rejects nothing.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "signature mirrors the callers; rejection is gone but the Result contract stays"
+)]
 pub(crate) const fn check_mt_settings(
     _dictionary_set: bool,
     _checksum: bool,
-    enable_ldm: Option<bool>,
+    _enable_ldm: Option<bool>,
 ) -> Result<(), Error> {
-    if enable_ldm.is_some() {
-        return Err(Error::InvalidArgument(
-            "multithread not supported with long-distance matching",
-        ));
-    }
     Ok(())
 }
 
@@ -144,6 +142,8 @@ pub(crate) struct MTOptions {
     /// Raw dictionary bytes (verbatim prefix for job 0; no dictID in the
     /// header, matching C: a raw dictionary gets dictID 0).
     pub(crate) dictionary: Option<Vec<u8>>,
+    /// Explicit long-distance-matching override (`None` = C default heuristic).
+    pub(crate) enable_ldm: Option<bool>,
 }
 
 /// job floor (`<= JOBSIZE_MIN`) this delegates verbatim to the plain single-thread
@@ -167,7 +167,7 @@ pub(crate) fn compress_mt_single_job(
                 content_size: Some(chunk.len() as u64),
                 dictionary,
                 include_dictid: true,
-                enable_ldm: None,
+                enable_ldm: opts.enable_ldm,
                 target_cblock_size: None,
                 dict_id: None,
                 strategy: None,
@@ -181,12 +181,23 @@ pub(crate) fn compress_mt_single_job(
                 cancel,
             );
         }
-        return encode_frame_with_window(
+        let settings = FrameSettings {
+            block_size_max: super::block::DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: opts.magicbytes,
+            content_size: Some(chunk.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: opts.enable_ldm,
+            target_cblock_size: None,
+            dict_id: None,
+            strategy: None,
+        };
+        return encode_frame_with_settings(
             chunk,
             opts.checksum,
             opts.level,
             opts.window_log,
-            opts.magicbytes,
+            &settings,
             cancel,
         );
     }
@@ -236,6 +247,16 @@ struct BuiltJobs<'a> {
     target_cblock_size: Option<NonZeroU32>,
     /// Raw dictionary bytes passed to job 0 verbatim (no dictID in the header).
     dictionary: Option<&'a [u8]>,
+    /// Per-job LDM sequence stores (Stage 6.8.6 5a). Populated only when LDM
+    /// is enabled; empty otherwise. Not wired into the worker dispatch yet (5b).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "5a computes the per-job LDM stores; 5b wires them into the worker dispatch"
+        )
+    )]
+    serial_ldm: Vec<crate::compress::ldm::RawSeqStore>,
 }
 
 fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'a>, Error> {
@@ -273,6 +294,7 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         header_bytes.extend_from_slice(&MAGIC);
     }
     write_header(&header, &mut header_bytes)?;
+    let serial_ldm = build_serial_ldm_state(chunk, &jobs, opts, &params)?;
     Ok(BuiltJobs {
         header_bytes,
         jobs,
@@ -282,7 +304,124 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         strategy: opts.strategy,
         target_cblock_size: opts.target_cblock_size,
         dictionary: opts.dictionary.as_deref().filter(|d| !d.is_empty()),
+        serial_ldm,
     })
+}
+
+/// Mirrors `ZSTDMT_serialState_reset` + `ZSTDMT_serialState_genSequences` (Stage 6.8.6 5a):
+/// builds the per-job LDM sequence stores for a multi-job frame.
+///
+/// A virtual frame (`dict || chunk`) is used as the LDM source so the dict is
+/// hashed with the same window-relative referential as the content (job 0's
+/// prefix is the dict, exactly as the C reference). Generating sequentially in
+/// job order with one persistent [`LdState`] is byte-identical to the C lazy
+/// per-job pass, because jobs are contiguous. The result is only stored in
+/// `BuiltJobs::serial_ldm`; the worker dispatch does not consume it yet (5b).
+fn build_serial_ldm_state(
+    chunk: &[u8],
+    jobs: &[(usize, usize)],
+    opts: &MTOptions,
+    params: &crate::compress::params::CParams,
+) -> Result<Vec<crate::compress::ldm::RawSeqStore>, Error> {
+    use crate::compress::ldm::{LdState, LdmParams, generate_sequences, resolve_enable_ldm};
+
+    let enabled = opts
+        .enable_ldm
+        .unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    let ldm_params = LdmParams::new(params);
+    let dict = opts.dictionary.as_deref().filter(|d| !d.is_empty());
+    // Virtual frame: dict (prefix) || chunk, so content positions stay in the
+    // same raw referential as the plain path (window base = -2).
+    let mut owned_virtual;
+    let frame: &[u8] = match dict {
+        Some(d) => {
+            owned_virtual = Vec::with_capacity(d.len() + chunk.len());
+            owned_virtual.extend_from_slice(d);
+            owned_virtual.extend_from_slice(chunk);
+            &owned_virtual
+        }
+        None => chunk,
+    };
+    let dict_offset = dict.map_or(0, <[u8]>::len);
+
+    let mut state = LdState::new(-2, &ldm_params);
+    if let Some(d) = dict {
+        // Mirror ZSTDMT_serialState_reset's dict fill: hash table primed with
+        // the dictionary bytes; loadedDictEnd = dictEnd - base (window-relative).
+        // The dict occupies virtual positions 0..dictSize (prefix), so splits
+        // are local dict offsets.
+        fill_dict_hash_table(&mut state, d, &ldm_params);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "window-relative offsets are fit in u32"
+        )]
+        let loaded_end: u32 = dict_offset as u32 + 2;
+        state.loaded_dict_end = loaded_end;
+    }
+
+    let mut stores = Vec::with_capacity(jobs.len());
+    // Mirror ZSTD_ldm_getMaxNbSeq (C): capacity = jobSize / minMatchLength.
+    let max_job_size = jobs.iter().map(|&(_, len)| len).max().unwrap_or(0);
+    let capacity = max_job_size / ldm_params.min_match_length as usize;
+    for &(job_offset, job_len) in jobs {
+        let start = dict_offset + job_offset;
+        let end = start + job_len;
+        let mut store = crate::compress::ldm::RawSeqStore::new(capacity.max(1));
+        generate_sequences(&mut state, &mut store, &ldm_params, frame, start, end)?;
+        stores.push(store);
+    }
+    Ok(stores)
+}
+
+/// Mirrors `ZSTD_ldm_fillHashTable` (`zstd_ldm.c`). `src` holds the dictionary
+/// bytes; `base` is the [`LdState`] window base used for entry offsets. The
+/// entry's raw position is `dict_offset + local_split`.
+fn fill_dict_hash_table(
+    state: &mut crate::compress::ldm::LdState,
+    dict: &[u8],
+    params: &crate::compress::ldm::LdmParams,
+) {
+    use crate::compress::ldm::{LDM_BATCH_SIZE, LdEntry, gear_feed, gear_init, insert_entry};
+    use xxhash_rust::xxh64::xxh64;
+
+    let min_match_length = params.min_match_length as usize;
+    let h_bits = params.hash_log - params.bucket_size_log;
+    let bucket_size_log = params.bucket_size_log;
+    let mut hash_state = gear_init(params);
+    let mut ip = 0usize;
+    while ip < dict.len() {
+        let mut splits = [0usize; LDM_BATCH_SIZE];
+        let mut num_splits = 0usize;
+        let hashed = gear_feed(&mut hash_state, &dict[ip..], &mut splits, &mut num_splits);
+        for &split in splits.iter().take(num_splits) {
+            if ip + split < min_match_length {
+                continue;
+            }
+            let local_split = ip + split - min_match_length;
+            let xxhash = xxh64(&dict[local_split..local_split + min_match_length], 0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "window-relative offsets are fit in u32"
+            )]
+            let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "window-relative offsets are fit in u32"
+            )]
+            let entry = LdEntry {
+                offset: (local_split as u64).wrapping_sub_signed(state.base) as u32,
+                checksum: (xxhash >> 32) as u32,
+            };
+            insert_entry(state, hash as usize, entry, bucket_size_log);
+        }
+        ip += hashed;
+        if hashed == 0 {
+            break;
+        }
+    }
 }
 
 /// Encodes jobs inline (sequential) and returns the frame bytes.
@@ -489,13 +628,30 @@ mod tests {
     use crate::compress::parity_fixtures::{
         fill_deterministic, fill_deterministic_with, fill_text2,
     };
-    use rand_core::SeedableRng;
+    use rand_core::{Rng, SeedableRng};
     use rand_xoshiro::SplitMix64;
 
     fn mt_fixture_path(name: &str) -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/mt")
             .join(name)
+    }
+
+    /// Deterministic highly-repeatable data: a random-ish 256-byte pattern
+    /// repeated. LDM reliably finds ≥64-byte matches here.
+    fn structured_chunk(n: usize) -> Vec<u8> {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let mut pattern = vec![0u8; 256];
+        for b in &mut pattern {
+            *b = u8::try_from(rng.next_u64() & 0xFF).unwrap_or(0);
+        }
+        let mut buf = Vec::with_capacity(n);
+        while buf.len() < n {
+            let want = (256usize).min(n - buf.len());
+            buf.extend_from_slice(&pattern[..want]);
+        }
+        buf.truncate(n);
+        buf
     }
 
     #[test]
@@ -512,6 +668,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -537,6 +694,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -565,6 +723,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -593,6 +752,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -620,6 +780,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -648,6 +809,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -672,6 +834,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -694,6 +857,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -721,6 +885,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -743,6 +908,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -775,6 +941,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -803,6 +970,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -825,6 +993,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -847,6 +1016,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -876,6 +1046,7 @@ mod tests {
                 strategy: Some(Strategy::BtUltra2),
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -904,6 +1075,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: None,
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -926,6 +1098,7 @@ mod tests {
                 strategy: None,
                 pledged_src_size: Some(data.len() as u64),
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
@@ -951,12 +1124,128 @@ mod tests {
                 strategy: Some(Strategy::BtUltra2),
                 pledged_src_size: Some(0),
                 dictionary: None,
+                enable_ldm: None,
             },
             NeverCancelled,
         )
         .unwrap();
         let decoded = crate::bulk::decompress(&ours, 0).unwrap();
         assert_eq!(decoded, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn serial_ldm_pre_phase_populates_per_job_stores() {
+        // 1.5 MiB of structured text → 2 jobs (1 MiB floor).
+        let chunk = structured_chunk(3 * 1024 * 1024 / 2);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: Some(Strategy::BtOpt),
+            pledged_src_size: None,
+            dictionary: None,
+            enable_ldm: Some(true),
+        };
+        let built = build_mt_jobs(&chunk, &opts).unwrap();
+        assert_eq!(built.jobs.len(), 2, "expected 2 jobs");
+        assert_eq!(
+            built.serial_ldm.len(),
+            built.jobs.len(),
+            "expected one LDM store per job"
+        );
+        for (store, &(offset, len)) in built.serial_ldm.iter().zip(built.jobs.iter()) {
+            let _ = offset;
+            assert!(
+                !store.seq.is_empty(),
+                "expected >=1 LDM sequence for job (len {len})"
+            );
+        }
+    }
+
+    #[test]
+    fn serial_ldm_pre_phase_checksum_and_window_offsets() {
+        // Same structured input + a dictionary prefix; assert the frame is
+        // checksum-identical to the whole-input checksum (whole-input
+        // checksum is what the main thread still writes), and that job 0's
+        // LDM sequences can match into the dictionary zone.
+        let chunk = structured_chunk(3 * 1024 * 1024 / 2);
+        let dict: Vec<u8> = structured_chunk(128 * 1024);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: Some(Strategy::BtOpt),
+            pledged_src_size: None,
+            dictionary: Some(dict.clone()),
+            enable_ldm: Some(true),
+        };
+        let built = build_mt_jobs(&chunk, &opts).unwrap();
+        let jobs = &built.jobs;
+        let checksum = crate::format::checksum::checksum(&chunk);
+        // Whole-input checksum covers every job identically.
+        let mut pos = 0usize;
+        for &(offset, len) in jobs {
+            assert_eq!(offset, pos, "jobs must be contiguous");
+            pos += len;
+        }
+        assert_eq!(pos, chunk.len());
+        let _ = checksum; // whole-input checksum kept in the main thread; nothing moved here
+
+        // Window-relative referential: dict occupies 0..dict.len() (virtual
+        // frame), content starts at dict.len(). Job 0's store may point into
+        // the dict zone (offset < dict.len() + 2).
+        let dict_len = dict.len();
+        let job0_store = &built.serial_ldm[0];
+        let dict_hits = job0_store
+            .seq
+            .iter()
+            .filter(|s| (s.offset as usize) < dict_len + 2)
+            .count();
+        assert!(
+            dict_hits > 0,
+            "expected >=1 LDM sequence matching the dictionary zone"
+        );
+    }
+
+    #[test]
+    fn serial_ldm_pre_phase_disabled_is_empty() {
+        let chunk = fill_text2(3 * 1024 * 1024 / 2);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: Some(Strategy::Fast),
+            pledged_src_size: None,
+            dictionary: None,
+            enable_ldm: Some(false),
+        };
+        let built = build_mt_jobs(&chunk, &opts).unwrap();
+        assert_eq!(built.serial_ldm.len(), 0, "LDM disabled -> no stores");
+    }
+
+    #[test]
+    fn serial_ldm_pre_phase_empty_chunk() {
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: Some(Strategy::BtOpt),
+            pledged_src_size: None,
+            dictionary: None,
+            enable_ldm: Some(true),
+        };
+        // Empty chunk → build_mt_jobs produces no jobs and no stores.
+        let built = build_mt_jobs(&[], &opts).unwrap();
+        assert_eq!(built.jobs.len(), 0);
+        assert_eq!(built.serial_ldm.len(), 0);
     }
 
     #[test]

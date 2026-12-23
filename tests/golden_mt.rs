@@ -217,17 +217,6 @@ fn fixtures_decode_to_original() {
     }
 }
 
-// ---- MT unsupported-setting rejection ----
-
-fn mt_bulk_rejects(configure: impl FnOnce(&mut Compressor)) {
-    let data = b"payload for the MT rejection check";
-    let mut c = Compressor::new(3).unwrap();
-    configure(&mut c);
-    c.multithread(Some(1));
-    let err = c.compress(data).unwrap_err();
-    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
-}
-
 #[test]
 fn multithread_accepts_checksum() {
     let data = b"payload for the MT checksum check";
@@ -260,8 +249,16 @@ fn multithread_accepts_magicless() {
 }
 
 #[test]
-fn multithread_rejects_enable_ldm() {
-    mt_bulk_rejects(|c| c.long_distance_matching(true));
+fn multithread_accepts_enable_ldm() {
+    let data: Vec<u8> = (0u32..700 * 1024)
+        .map(|i| u8::try_from(i % 251 + 1).unwrap_or(0))
+        .collect();
+    let mut c = Compressor::new(3).unwrap();
+    c.long_distance_matching(true);
+    c.multithread(Some(1));
+    let out = c.compress(&data).unwrap();
+    let expected = decompress(&out, data.len()).unwrap();
+    assert_eq!(expected, data);
 }
 
 #[test]

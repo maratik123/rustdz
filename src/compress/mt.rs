@@ -108,7 +108,7 @@ const SUB_CHUNK_SIZE: NonZeroUsize = NonZeroUsize::new(4 * 131_072).unwrap();
 /// Resolves the `-T0` default (`available_parallelism`) to a non-zero worker count.
 pub(crate) fn resolve_worker_count() -> NonZeroU32 {
     let n = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    NonZeroU32::new(u32::try_from(n).unwrap_or(1)).unwrap_or(NonZeroU32::MIN)
+    NonZeroU32::new(u32::try_from(n).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN)
 }
 
 /// The MT path only produces the plain default frame (default magic bytes, no

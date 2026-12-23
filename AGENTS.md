@@ -63,6 +63,11 @@ Work TDD: write/port the failing test first, then implement.
 
 Subagents (any kind) are always launched sequentially, never in parallel. Each subagent commits its own work at the end of its task.
 
+When acting as the orchestrator (launching stages to subagents):
+- Do NOT silently drop gaps from a subagent's report. Every disclosed or discovered gap (missing port, suppressed lint, stale test, unverified claim) must be either (a) explicitly escalated to the relevant subagent as a follow-up acceptance item, or (b) tracked in the docs/plan and surfaced to the owner — never ignored by the orchestrator.
+- Do NOT edit files a running subagent is actively editing; escalate via the subagent's session instead.
+- Report the escalation set honestly: what you found, what was sent, what remains open.
+
 If a subagent needs to check how the C implementation behaves (e.g. println-debug), it may copy `zstd-rs/zstd-safe/zstd-sys/zstd` into `target/` and build it there. `target/` is gitignored; do not modify the `zstd-rs/` copy itself.
 
 ## Git workflow

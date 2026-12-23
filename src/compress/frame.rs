@@ -1266,11 +1266,20 @@ mod tests {
         use rand_xoshiro::SplitMix64;
         let mut rng = SplitMix64::seed_from_u64(0x5EED);
         let data = crate::compress::parity_fixtures::fill_deterministic_with(&mut rng, 1536 * 1024);
-        let golden = std::fs::read(targetcblock_fixture_path("mt-single-thread-targetcblock-l3-w17-t0.zst")).unwrap();
+        let golden = std::fs::read(targetcblock_fixture_path(
+            "mt-single-thread-targetcblock-l3-w17-t0.zst",
+        ))
+        .unwrap();
         let settings = plain_targetcblock_settings(data.len());
         let frame = encode_frame_with_settings(
-            &data, false, 3, Some(NonZeroU8::new(17).unwrap()), &settings, NeverCancelled,
-        ).unwrap();
+            &data,
+            false,
+            3,
+            Some(NonZeroU8::new(17).unwrap()),
+            &settings,
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(frame, golden);
     }
 
@@ -1279,11 +1288,20 @@ mod tests {
         // Fixture: reference C plain single-thread (nbWorkers=0) empty-input encode
         // with targetCBlockSize=65536 (target/gen-targetcblock-fixtures.sh).
         let data: &[u8] = &[];
-        let golden = std::fs::read(targetcblock_fixture_path("mt-single-thread-targetcblock-empty-l3-w17-t0.zst")).unwrap();
+        let golden = std::fs::read(targetcblock_fixture_path(
+            "mt-single-thread-targetcblock-empty-l3-w17-t0.zst",
+        ))
+        .unwrap();
         let settings = plain_targetcblock_settings(0);
         let frame = encode_frame_with_settings(
-            data, false, 3, Some(NonZeroU8::new(17).unwrap()), &settings, NeverCancelled,
-        ).unwrap();
+            data,
+            false,
+            3,
+            Some(NonZeroU8::new(17).unwrap()),
+            &settings,
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(frame, golden);
     }
 }

@@ -176,8 +176,17 @@ fn mt_bulk_rejects(configure: impl FnOnce(&mut Compressor)) {
 }
 
 #[test]
-fn multithread_rejects_checksum() {
-    mt_bulk_rejects(|c| c.include_checksum(true));
+fn multithread_accepts_checksum() {
+    let data = b"payload for the MT checksum check";
+    let mut c = Compressor::new(3).unwrap();
+    c.include_checksum(true);
+    c.multithread(Some(1));
+    let out = c.compress(data).unwrap();
+    // header checksum flag set + tail verifies
+    assert!(rustdz::format::checksum::checksum_flag(out[4]));
+    let expected = rustdz::format::checksum::checksum(data);
+    let tail = &out[out.len() - 4..];
+    assert_eq!(rustdz::format::checksum::parse_checksum(tail).unwrap(), expected);
 }
 
 #[test]

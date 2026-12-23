@@ -336,13 +336,14 @@ impl<'a> Compressor<'a> {
         #[cfg(feature = "parallel")]
         let frame = {
             let cancel = Arc::default();
-            crate::compress::mt::mt_encode(data, window_log, self.level, n_workers, None, &cancel)?
+            crate::compress::mt::mt_encode(data, window_log, self.level, self.toggles.checksum, n_workers, None, &cancel)?
         };
         #[cfg(not(feature = "parallel"))]
         let frame = crate::compress::mt::mt_encode(
             data,
             window_log,
             self.level,
+            self.toggles.checksum,
             n_workers,
             NeverCancelled,
         )?;

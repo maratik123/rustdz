@@ -15,7 +15,7 @@
 //! previous job as the prefix window, and every job emits a flush block
 //! (`Last_Block = 0`) except the last one, which emits a frame-ending block
 //! (`Last_Block = 1`). The frame header is written once for the full chunk;
-//! checksum/disabled for these fixtures (checksumFlag default is 0).
+//! checksum disabled by default (checksumFlag default is 0).
 //!
 //! Each job's chunk is encoded in 512 KiB sub-chunks (C reference worker:
 //! 4 * `ZSTD_BLOCKSIZE_MAX`), producing a flush block at each sub-chunk boundary.
@@ -117,7 +117,7 @@ pub(crate) fn resolve_worker_count() -> NonZeroU32 {
 /// fast instead of silently dropping them.
 pub(crate) const fn check_mt_settings(
     dictionary_set: bool,
-    checksum: bool,
+    _checksum: bool,
     magicbytes: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
@@ -127,11 +127,6 @@ pub(crate) const fn check_mt_settings(
     if dictionary_set {
         return Err(Error::InvalidArgument(
             "multithread not supported with dictionary",
-        ));
-    }
-    if checksum {
-        return Err(Error::InvalidArgument(
-            "multithread not supported with checksum",
         ));
     }
     if !magicbytes {
@@ -173,12 +168,13 @@ pub(crate) fn compress_mt_single_job(
     chunk: &[u8],
     window_log: Option<NonZeroU8>,
     level: i32,
+    checksum: bool,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     if chunk.len() <= JOBSIZE_MIN {
-        return encode_frame_with_window(chunk, false, level, window_log, cancel);
+        return encode_frame_with_window(chunk, checksum, level, window_log, cancel);
     }
-    multi_job_compress(chunk, window_log, level, cancel)
+    multi_job_compress(chunk, window_log, level, checksum, cancel)
 }
 
 /// MT multi-job path (in-memory, sequential — used for tier-1 `multithread(1)`
@@ -187,30 +183,28 @@ fn multi_job_compress(
     chunk: &[u8],
     window_log: Option<NonZeroU8>,
     level: i32,
+    checksum: bool,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
-    let (header_bytes, jobs, overlap_size, window_log_eff) =
-        build_mt_jobs(chunk, window_log, level)?;
-    run_mt_jobs(
-        chunk,
-        &jobs,
-        overlap_size,
-        window_log_eff,
-        level,
-        header_bytes,
-        cancel,
-    )
+    let built = build_mt_jobs(chunk, window_log, level, checksum)?;
+    run_mt_jobs(chunk, &built, level, cancel)
 }
 
-/// Job geometry + frame header for the MT path. Returns the header bytes, the
-/// `(offset, len)` job boundaries, the overlap size and the effective window log.
-/// Callers decide how jobs are dispatched (inline or via a worker executor).
-type BuiltJobs = (Vec<u8>, Vec<(usize, usize)>, usize, NonZeroU8);
+/// Job geometry + frame header for the MT path. Callers decide how jobs are
+/// dispatched (inline or via a worker executor).
+struct BuiltJobs {
+    header_bytes: Vec<u8>,
+    jobs: Vec<(usize, usize)>,
+    overlap_size: usize,
+    window_log_eff: NonZeroU8,
+    checksum: bool,
+}
 
 fn build_mt_jobs(
     chunk: &[u8],
     window_log: Option<NonZeroU8>,
     level: i32,
+    checksum: bool,
 ) -> Result<BuiltJobs, Error> {
     let total = chunk.len();
     let params = params_for_level_with_window(level, total, window_log)?;
@@ -234,31 +228,28 @@ fn build_mt_jobs(
             window_size
         },
         single_segment,
-        checksum: false,
+        checksum,
         content_size: Some(total as u64),
         dict_id: None,
     };
     let mut header_bytes = Vec::new();
     header_bytes.extend_from_slice(&MAGIC);
     write_header(&header, &mut header_bytes)?;
-    Ok((header_bytes, jobs, overlap_size, window_log_eff))
+    Ok(BuiltJobs { header_bytes, jobs, overlap_size, window_log_eff, checksum })
 }
 
 /// Encodes jobs inline (sequential) and returns the frame bytes.
 fn run_mt_jobs(
     chunk: &[u8],
-    jobs: &[(usize, usize)],
-    overlap_size: usize,
-    window_log: NonZeroU8,
+    jobs: &BuiltJobs,
     level: i32,
-    header_bytes: Vec<u8>,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
-    let n_jobs = jobs.len();
-    let mut out = header_bytes;
+    let n_jobs = jobs.jobs.len();
+    let mut out = jobs.header_bytes.clone();
     let mut workspace = CompressWorkspace::new();
     let mut blocks = Vec::new();
-    for (i, &(offset, len)) in jobs.iter().enumerate() {
+    for (i, &(offset, len)) in jobs.jobs.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -266,14 +257,14 @@ fn run_mt_jobs(
         let prefix = if i == 0 {
             &[]
         } else {
-            &chunk[offset.saturating_sub(overlap_size)..offset]
+            &chunk[offset.saturating_sub(jobs.overlap_size)..offset]
         };
         encode_job_blocks_into_out(
             JobBlocksInput {
                 data: job_chunk,
                 prefix,
                 level,
-                window_log: Some(window_log),
+                window_log: Some(jobs.window_log_eff),
                 sub_chunk_size: Some(SUB_CHUNK_SIZE),
                 job_last: i == n_jobs - 1,
                 job_first: i == 0,
@@ -283,6 +274,9 @@ fn run_mt_jobs(
             &mut blocks,
         )?;
         out.extend_from_slice(&blocks);
+    }
+    if jobs.checksum {
+        crate::format::checksum::write_checksum(crate::format::checksum::checksum(chunk), &mut out);
     }
     Ok(out)
 }
@@ -296,12 +290,15 @@ fn compress_mt_parallel(
     chunk: &[u8],
     window_log: Option<NonZeroU8>,
     level: i32,
+    checksum: bool,
     cancel: &Arc<CancelFlag>,
     executor: Arc<dyn BlockExecutor>,
     custom_executor: bool,
 ) -> Result<Vec<u8>, Error> {
-    let (header_bytes, jobs, overlap_size, encode_window_log) =
-        build_mt_jobs(chunk, window_log, level)?;
+    let built = build_mt_jobs(chunk, window_log, level, checksum)?;
+    let jobs = &built.jobs;
+    let overlap_size = built.overlap_size;
+    let encode_window_log = built.window_log_eff;
     let n_jobs = jobs.len();
     let ring = RingBuffer::with_cancel_flag(executor, Arc::clone(cancel));
     let mut handles: Vec<usize> = Vec::with_capacity(n_jobs);
@@ -371,12 +368,15 @@ fn compress_mt_parallel(
         }
         handles.push(handle);
     }
-    let mut out = header_bytes;
+    let mut out = built.header_bytes.clone();
     for &handle in &handles {
         let bytes = ring.wait_ready_sync(handle)?;
         out.extend_from_slice(&bytes);
         drop(bytes);
         ring.release_slot(handle);
+    }
+    if built.checksum {
+        crate::format::checksum::write_checksum(crate::format::checksum::checksum(chunk), &mut out);
     }
     Ok(out)
 }
@@ -388,10 +388,11 @@ pub(crate) fn mt_encode(
     chunk: &[u8],
     window_log: Option<NonZeroU8>,
     level: i32,
+    checksum: bool,
     _nb_workers: u32,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
-    compress_mt_single_job(chunk, window_log, level, cancel)
+    compress_mt_single_job(chunk, window_log, level, checksum, cancel)
 }
 
 #[cfg(feature = "parallel")]
@@ -412,16 +413,17 @@ pub(crate) fn mt_encode(
     chunk: &[u8],
     window_log: Option<NonZeroU8>,
     level: i32,
+    checksum: bool,
     nb_workers: u32,
     custom: Option<&Arc<dyn BlockExecutor>>,
     cancel: &Arc<CancelFlag>,
 ) -> Result<Vec<u8>, Error> {
     if nb_workers == 1 || chunk.len() <= JOBSIZE_MIN {
-        return compress_mt_single_job(chunk, window_log, level, cancel);
+        return compress_mt_single_job(chunk, window_log, level, checksum, cancel);
     }
     let custom_executor = custom.is_some();
     let executor = custom.map_or_else(default_executor, Clone::clone);
-    compress_mt_parallel(chunk, window_log, level, cancel, executor, custom_executor)
+    compress_mt_parallel(chunk, window_log, level, checksum, cancel, executor, custom_executor)
 }
 
 #[cfg(test)]
@@ -444,7 +446,7 @@ mod tests {
     fn empty_frame_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-l3-w17-t1.zst")).unwrap();
         let ours =
-            compress_mt_single_job(&[], Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+            compress_mt_single_job(&[], Some(NonZeroU8::new(17).unwrap()), 3, false, NeverCancelled)
                 .unwrap();
         assert_eq!(ours, golden);
     }
@@ -457,7 +459,7 @@ mod tests {
         let data = fill_deterministic(100 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
         let ours =
-            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, false, NeverCancelled)
                 .unwrap();
         assert_eq!(ours, golden);
     }
@@ -473,7 +475,7 @@ mod tests {
         let data = fill_deterministic_with(&mut rng, 512 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-single-job-l3-w17-t1.zst")).unwrap();
         let ours =
-            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, false, NeverCancelled)
                 .unwrap();
         assert_eq!(ours, golden);
     }
@@ -489,7 +491,7 @@ mod tests {
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l3-w17-t1.zst")).unwrap();
         let ours =
-            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, NeverCancelled)
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, false, NeverCancelled)
                 .unwrap();
         assert_eq!(ours, golden);
     }
@@ -504,7 +506,7 @@ mod tests {
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l1-w17-t1.zst")).unwrap();
         let ours =
-            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 1, NeverCancelled)
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 1, false, NeverCancelled)
                 .unwrap();
         assert_eq!(ours, golden);
     }
@@ -520,7 +522,7 @@ mod tests {
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l19-w17-t1.zst")).unwrap();
         let ours =
-            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 19, NeverCancelled)
+            compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 19, false, NeverCancelled)
                 .unwrap();
         assert_eq!(ours, golden);
     }
@@ -531,8 +533,46 @@ mod tests {
         // Text fixture: 2 MiB, generated via fill_text2 (no PRNG consumption).
         let data = fill_text2(2 * 1024 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-text-l3-2mb-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, None, 3, NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(&data, None, 3, false, NeverCancelled).unwrap();
         assert_eq!(ours, golden);
+    }
+
+    #[test]
+    fn empty_frame_with_checksum_byte_exact() {
+        let golden = std::fs::read(mt_fixture_path("mt-empty-with-checksum-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(&[], Some(NonZeroU8::new(17).unwrap()), 3, true, NeverCancelled)
+            .unwrap();
+        assert_eq!(ours, golden);
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn multi_job_with_checksum_byte_exact() {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let _small = fill_deterministic_with(&mut rng, 100 * 1024);
+        let _single = fill_deterministic_with(&mut rng, 512 * 1024);
+        let data = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let golden = std::fs::read(mt_fixture_path("mt-multi-job-with-checksum-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, true, NeverCancelled)
+            .unwrap();
+        assert_eq!(ours, golden);
+    }
+
+    #[test]
+    fn checksum_flag_in_header_and_tail() {
+        let data = fill_deterministic(100 * 1024);
+        let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(&data, Some(NonZeroU8::new(17).unwrap()), 3, true, NeverCancelled)
+            .unwrap();
+        // header checksum flag (bit 2 of descriptor, offset 4)
+        assert!(crate::format::checksum::checksum_flag(ours[4]));
+        // trailing 4-byte checksum verifies against FULL uncompressed data
+        let expected = crate::format::checksum::checksum(&data);
+        let tail = &ours[ours.len() - 4..];
+        assert_eq!(crate::format::checksum::parse_checksum(tail).unwrap(), expected);
+        assert!(crate::format::checksum::verify_checksum(&data, expected).is_ok());
+        // non-checksum frame is the reference shape (no checksum flag / tail)
+        assert!(!crate::format::checksum::checksum_flag(golden[4]));
     }
 
     #[test]

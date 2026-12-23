@@ -677,6 +677,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                     &chunk,
                     self.window_log,
                     self.level,
+                    self.toggles.checksum,
                     n_workers.get(),
                     self.custom_executor.as_ref(),
                     &state.cancel,
@@ -863,6 +864,7 @@ impl<W: Write> Encoder<'_, W> {
                 data,
                 self.window_log,
                 self.level,
+                self.toggles.checksum,
                 n_workers.get(),
                 NeverCancelled,
             )?;

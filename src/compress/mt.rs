@@ -677,8 +677,6 @@ mod tests {
     #[test]
     fn pledged_src_size_sets_header_content_size() {
         let mut rng = SplitMix64::seed_from_u64(0x5EED);
-        let _small = fill_deterministic_with(&mut rng, 100 * 1024);
-        let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let ours = compress_mt_single_job(
             &data,

@@ -9,7 +9,7 @@ use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::mt::{check_mt_settings, resolve_worker_count};
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
-use crate::compress::{FrameCoreInput, FrameSettings, encode_frame_into_out};
+use crate::compress::{FrameCoreInput, FrameSettings, dict_content_size, encode_frame_into_out};
 use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
@@ -242,6 +242,7 @@ impl<'a> Compressor<'a> {
             level: self.level,
             window_log: self.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel: NeverCancelled,
             sub_chunk_size: None,
             job_last: true,
@@ -275,6 +276,7 @@ impl<'a> Compressor<'a> {
             level: self.level,
             window_log: self.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel: NeverCancelled,
             sub_chunk_size: None,
             job_last: true,
@@ -307,6 +309,7 @@ impl<'a> Compressor<'a> {
             level: self.level,
             window_log: self.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel: NeverCancelled,
             sub_chunk_size: None,
             job_last: true,
@@ -328,6 +331,7 @@ impl<'a> Compressor<'a> {
             self.toggles.checksum,
             self.enable_ldm,
         )?;
+        let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
         let opts = crate::compress::mt::MTOptions {
             window_log: self.window_log,
             level: self.level,
@@ -336,6 +340,7 @@ impl<'a> Compressor<'a> {
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
             pledged_src_size: self.pledged_src_size,
+            dictionary,
         };
         #[cfg(feature = "parallel")]
         let frame = {
@@ -373,6 +378,7 @@ impl<'a> Compressor<'a> {
             level: self.level,
             window_log: self.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel: NeverCancelled,
             sub_chunk_size: None,
             job_last: true,
@@ -409,6 +415,7 @@ impl<'a> Compressor<'a> {
             level: self.level,
             window_log: self.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel: NeverCancelled,
             sub_chunk_size: None,
             job_last: true,
@@ -441,6 +448,7 @@ impl<'a> Compressor<'a> {
             level: self.level,
             window_log: self.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel: NeverCancelled,
             sub_chunk_size: None,
             job_last: true,

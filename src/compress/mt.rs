@@ -43,8 +43,12 @@ use core::num::NonZeroU8;
 use core::num::NonZeroU32;
 use core::num::NonZeroUsize;
 
-use super::frame::{JobBlocksInput, encode_frame_with_window, encode_job_blocks_into_out};
+use super::frame::{
+    FrameSettings, JobBlocksInput, encode_frame_with_settings, encode_frame_with_window,
+    encode_job_blocks_into_out,
+};
 use super::params::params_for_level_and_size;
+use crate::dict::DictState;
 use crate::workspace::CompressWorkspace;
 
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
@@ -111,20 +115,14 @@ pub(crate) fn resolve_worker_count() -> NonZeroU32 {
     NonZeroU32::new(u32::try_from(n).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN)
 }
 
-/// The MT path only produces the plain default frame (magic bytes optional,
-/// no dictionary prefix, no strategy/target-cblock-size override and no pledged
-/// size). Callers with any of the unsupported knobs set must fail fast instead
-/// of silently dropping them.
+/// The MT path produces the plain default frame (magic bytes optional, raw
+/// dictionary support, strategy/target-cblock-size/pledged-src-size support).
+/// The only unsupported knob is LDM, which is rejected here.
 pub(crate) const fn check_mt_settings(
-    dictionary_set: bool,
+    _dictionary_set: bool,
     _checksum: bool,
     enable_ldm: Option<bool>,
 ) -> Result<(), Error> {
-    if dictionary_set {
-        return Err(Error::InvalidArgument(
-            "multithread not supported with dictionary",
-        ));
-    }
     if enable_ldm.is_some() {
         return Err(Error::InvalidArgument(
             "multithread not supported with long-distance matching",
@@ -143,6 +141,9 @@ pub(crate) struct MTOptions {
     pub(crate) target_cblock_size: Option<NonZeroU32>,
     pub(crate) strategy: Option<Strategy>,
     pub(crate) pledged_src_size: Option<u64>,
+    /// Raw dictionary bytes (verbatim prefix for job 0; no dictID in the
+    /// header, matching C: a raw dictionary gets dictID 0).
+    pub(crate) dictionary: Option<Vec<u8>>,
 }
 
 /// job floor (`<= JOBSIZE_MIN`) this delegates verbatim to the plain single-thread
@@ -157,6 +158,29 @@ pub(crate) fn compress_mt_single_job(
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     if chunk.len() <= JOBSIZE_MIN {
+        if let Some(dict) = opts.dictionary.as_deref() {
+            let dictionary =
+                (!dict.is_empty()).then_some(DictState::Raw(std::borrow::Cow::Borrowed(dict)));
+            let settings = FrameSettings {
+                block_size_max: super::block::DEFAULT_MAX_BLOCK_SIZE,
+                magicbytes: opts.magicbytes,
+                content_size: Some(chunk.len() as u64),
+                dictionary,
+                include_dictid: true,
+                enable_ldm: None,
+                target_cblock_size: None,
+                dict_id: None,
+                strategy: None,
+            };
+            return encode_frame_with_settings(
+                chunk,
+                opts.checksum,
+                opts.level,
+                opts.window_log,
+                &settings,
+                cancel,
+            );
+        }
         return encode_frame_with_window(
             chunk,
             opts.checksum,
@@ -180,9 +204,29 @@ fn multi_job_compress(
     run_mt_jobs(chunk, &built, opts.level, cancel)
 }
 
+/// Extracts raw dictionary bytes from a `DictState` for the MT path (only
+/// a raw dictionary is supported; prepared dictionaries are rejected).
+pub(crate) fn raw_dictionary_bytes(
+    state: Option<&DictState<'_>>,
+) -> Result<Option<Vec<u8>>, Error> {
+    match state {
+        None => Ok(None),
+        Some(DictState::Raw(b)) => {
+            if b.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(b.to_vec()))
+            }
+        }
+        Some(DictState::Prepared(_) | DictState::DecoderPrepared(_)) => Err(
+            Error::InvalidArgument("multithread not supported with prepared dictionary"),
+        ),
+    }
+}
+
 /// Job geometry + frame header for the MT path. Callers decide how jobs are
 /// dispatched (inline or via a worker executor).
-struct BuiltJobs {
+struct BuiltJobs<'a> {
     header_bytes: Vec<u8>,
     jobs: Vec<(usize, usize)>,
     overlap_size: usize,
@@ -190,14 +234,16 @@ struct BuiltJobs {
     checksum: bool,
     strategy: Option<Strategy>,
     target_cblock_size: Option<NonZeroU32>,
+    /// Raw dictionary bytes passed to job 0 verbatim (no dictID in the header).
+    dictionary: Option<&'a [u8]>,
 }
 
-fn build_mt_jobs(chunk: &[u8], opts: &MTOptions) -> Result<BuiltJobs, Error> {
+fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'a>, Error> {
     let total = chunk.len();
     // Mirror ZSTD_getCParamsFromCCtxParams: derive the level defaults, apply the
     // window/strategy overrides together, then adjust once.
     let params =
-        params_for_level_and_size(opts.level, total as u64, opts.window_log, opts.strategy)?;
+        params_for_level_and_size(opts.level, total as u64, opts.window_log, opts.strategy, 0)?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;
     let overlap_size = mt_overlap_size(i32::from(window_log_eff.get()), strategy);
@@ -235,6 +281,7 @@ fn build_mt_jobs(chunk: &[u8], opts: &MTOptions) -> Result<BuiltJobs, Error> {
         checksum: opts.checksum,
         strategy: opts.strategy,
         target_cblock_size: opts.target_cblock_size,
+        dictionary: opts.dictionary.as_deref().filter(|d| !d.is_empty()),
     })
 }
 
@@ -255,7 +302,7 @@ fn run_mt_jobs(
         }
         let job_chunk = &chunk[offset..offset + len];
         let prefix = if i == 0 {
-            &[]
+            jobs.dictionary.unwrap_or(&[])
         } else {
             &chunk[offset.saturating_sub(jobs.overlap_size)..offset]
         };
@@ -309,6 +356,11 @@ fn compress_mt_parallel(
     // The default executors run jobs synchronously inside the call, so jobs
     // there borrow the source bytes directly (no input-byte copies).
     let owned = custom_executor.then(|| Arc::<[u8]>::from(chunk));
+    let owned_dict = if custom_executor {
+        built.dictionary.map(Arc::<[u8]>::from)
+    } else {
+        None
+    };
     for (i, &(offset, len)) in jobs.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -322,10 +374,11 @@ fn compress_mt_parallel(
         if let Some(owned_chunk) = owned.as_ref() {
             let prefix_len = if i == 0 { 0 } else { overlap_size.min(offset) };
             let owned_chunk = Arc::clone(owned_chunk);
+            let owned_dict_inner = owned_dict.as_ref().map(Arc::clone);
             ring.dispatch_pooled(handle, move |workspace, _, out| {
                 let job_chunk = &owned_chunk[offset..offset + len];
-                let prefix = if prefix_len == 0 {
-                    &[][..]
+                let prefix = if i == 0 {
+                    owned_dict_inner.as_deref().unwrap_or(&[][..])
                 } else {
                     &owned_chunk[offset - prefix_len..offset]
                 };
@@ -349,7 +402,7 @@ fn compress_mt_parallel(
         } else {
             let job_chunk = &chunk[offset..offset + len];
             let prefix = if i == 0 {
-                &[][..]
+                built.dictionary.unwrap_or(&[][..])
             } else {
                 &chunk[offset.saturating_sub(overlap_size)..offset]
             };
@@ -458,6 +511,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -482,6 +536,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -509,6 +564,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -536,6 +592,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -562,6 +619,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -589,6 +647,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -612,6 +671,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -633,6 +693,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -659,6 +720,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -680,6 +742,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -711,6 +774,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -738,6 +802,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -759,6 +824,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -780,6 +846,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -808,6 +875,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: Some(Strategy::BtUltra2),
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -835,6 +903,7 @@ mod tests {
                 target_cblock_size: Some(NonZeroU32::new(65536).unwrap()),
                 strategy: None,
                 pledged_src_size: None,
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -856,6 +925,7 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: Some(data.len() as u64),
+                dictionary: None,
             },
             NeverCancelled,
         )
@@ -880,6 +950,7 @@ mod tests {
                 target_cblock_size: Some(NonZeroU32::new(65536).unwrap()),
                 strategy: Some(Strategy::BtUltra2),
                 pledged_src_size: Some(0),
+                dictionary: None,
             },
             NeverCancelled,
         )

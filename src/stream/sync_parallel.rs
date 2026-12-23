@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use crate::cancel::CancelFlag;
 use crate::compress::FrameSettings;
-use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 use crate::dict::DictState;
 use crate::parallel::queue::RingBuffer;
 use crate::stream::make_frame_settings;
@@ -165,6 +165,7 @@ pub(crate) fn dispatch_chunk(
                 level,
                 window_log,
                 settings: &settings,
+                dict_size: dict_content_size(&settings),
                 cancel: &cancel,
                 sub_chunk_size: None,
                 job_last: true,

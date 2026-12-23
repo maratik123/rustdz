@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read};
 
 use crate::cancel::NeverCancelled;
-use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 use crate::decompress::frame::decompress_all_with_dict_into_workspace;
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
@@ -506,6 +506,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     level: self.level,
                     window_log: self.window_log,
                     settings: &settings,
+                    dict_size: dict_content_size(&settings),
                     cancel: NeverCancelled,
                     sub_chunk_size: None,
                     job_last: true,

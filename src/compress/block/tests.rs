@@ -77,10 +77,12 @@ fn build_sequences_finds_known_match() {
 #[test]
 fn second_block_emits_set_repeat_with_valid_previous_table() {
     let data = text_data(2 * 5000);
-    let params = crate::compress::params::params_for_level_with_window(
+    let params = crate::compress::params::params_for_level_and_size(
         3,
-        data.len(),
+        data.len() as u64,
         Some(NonZeroU8::new(13).unwrap()),
+        None,
+        0,
     )
     .unwrap();
     let mut shared = FrameShared::default();
@@ -173,10 +175,12 @@ fn seq_head_modes(block: &[u8]) -> Option<u8> {
 #[test]
 fn later_block_repeats_ll_fse_table_across_blocks() {
     let data = repeated_data(5000, 3);
-    let params = crate::compress::params::params_for_level_with_window(
+    let params = crate::compress::params::params_for_level_and_size(
         17,
-        data.len(),
+        data.len() as u64,
         Some(NonZeroU8::new(27).unwrap()),
+        None,
+        0,
     )
     .unwrap();
     let mut shared = FrameShared::default();

@@ -58,6 +58,11 @@ fn fixture(name: &str) -> Vec<u8> {
             "/tests/data/mt/mt-text-l3-2mb-t1.zst"
         ))
         .to_vec(),
+        "mt-multi-job-dict-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-dict-l3-w17-t1.zst"
+        ))
+        .to_vec(),
         _ => panic!("unknown fixture {name}"),
     }
 }
@@ -66,6 +71,54 @@ fn decompress_fixture(name: &str) -> Vec<u8> {
     let golden = fixture(name);
     let capacity = Decompressor::upper_bound(&golden).unwrap_or(usize::MAX);
     decompress(&golden, capacity).unwrap()
+}
+
+fn dict_bytes(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/mt")
+        .join(name)
+        .with_extension("zst.dict");
+    // fixture names end with .zst; the dict file is named `<fixture>.dict`.
+    let _ = path;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/mt")
+        .join(format!("{name}.dict"));
+    std::fs::read(path).unwrap()
+}
+
+fn bulk_encode_mt_with_dict(
+    data: &[u8],
+    level: i32,
+    window_log: Option<u8>,
+    workers: u32,
+    dict: &[u8],
+) -> Vec<u8> {
+    let mut c = Compressor::with_dictionary(level, dict).unwrap();
+    if let Some(wl) = window_log {
+        c.window_log(NonZeroU8::new(wl)).unwrap();
+    }
+    c.multithread(Some(workers));
+    c.compress(data).unwrap()
+}
+
+fn stream_encode_mt_with_dict(
+    data: &[u8],
+    level: i32,
+    window_log: Option<u8>,
+    workers: u32,
+    dict: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut enc = Encoder::with_dictionary(&mut buf, level, dict).unwrap();
+        if let Some(wl) = window_log {
+            enc.window_log(NonZeroU8::new(wl));
+        }
+        enc.multithread(Some(workers));
+        enc.write_all(data).unwrap();
+        enc.flush().unwrap();
+    }
+    buf
 }
 
 fn bulk_encode_mt(data: &[u8], level: i32, window_log: Option<u8>, workers: u32) -> Vec<u8> {
@@ -245,13 +298,58 @@ fn multithread_accepts_pledged_size() {
 }
 
 #[test]
-fn multithread_rejects_dictionary() {
-    let mut c = Compressor::with_dictionary(3, b"some dictionary").unwrap();
+fn multithread_dictionary_roundtrips_bulk() {
+    let dict = b"some dictionary";
+    let mut c = Compressor::with_dictionary(3, dict).unwrap();
     c.multithread(Some(1));
-    let err = c
-        .compress(b"payload for the MT dictionary rejection")
-        .unwrap_err();
-    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
+    let out = c
+        .compress(b"payload for the MT dictionary roundtrip")
+        .unwrap();
+    let capacity = Decompressor::upper_bound(&out).unwrap_or(usize::MAX);
+    let decoded = Decompressor::with_dictionary(dict)
+        .unwrap()
+        .decompress(&out, capacity)
+        .unwrap();
+    assert_eq!(decoded, b"payload for the MT dictionary roundtrip");
+}
+
+#[test]
+fn multithread_dictionary_roundtrips_stream() {
+    let dict = b"some stream dictionary";
+    let mut buf = Vec::new();
+    {
+        let mut enc = Encoder::with_dictionary(&mut buf, 3, dict).unwrap();
+        enc.multithread(Some(1));
+        enc.write_all(b"payload for the MT dictionary roundtrip")
+            .unwrap();
+        enc.flush().unwrap();
+    }
+    let capacity = Decompressor::upper_bound(&buf).unwrap_or(usize::MAX);
+    let decoded = Decompressor::with_dictionary(dict)
+        .unwrap()
+        .decompress(&buf, capacity)
+        .unwrap();
+    assert_eq!(decoded, b"payload for the MT dictionary roundtrip");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn multithread_dictionary_fixture_byte_exact_bulk_t1() {
+    let golden = fixture("mt-multi-job-dict-l3-w17-t1.zst");
+    let original = decompress_fixture("mt-multi-job-dict-l3-w17-t1.zst");
+    let dict = dict_bytes("mt-multi-job-dict-l3-w17-t1.zst");
+    let ours = bulk_encode_mt_with_dict(&original, 3, Some(17), 1, &dict);
+    assert_eq!(ours, golden, "bulk multithread(1) dictionary mismatch");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn multithread_dictionary_fixture_byte_exact_stream_t1() {
+    let golden = fixture("mt-multi-job-dict-l3-w17-t1.zst");
+    let original = decompress_fixture("mt-multi-job-dict-l3-w17-t1.zst");
+    let dict = dict_bytes("mt-multi-job-dict-l3-w17-t1.zst");
+    let ours = stream_encode_mt_with_dict(&original, 3, Some(17), 1, &dict);
+    assert_eq!(ours, golden, "stream multithread(1) dictionary mismatch");
 }
 
 // ---- Parallel vs sequential dispatch (rayon) ----

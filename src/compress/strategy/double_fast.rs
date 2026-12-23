@@ -768,7 +768,7 @@ fn double_fast_run(
 mod tests {
     use crate::common::{REP_START, RepStartType};
     use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
-    use crate::compress::params::params_for_level_with_window;
+    use crate::compress::params::params_for_level_and_size;
     use crate::compress::sequences::{CompressSeq, FseEntropy};
     use crate::compress::split_plan::optimal_block_size;
     use crate::test_util::text_data;
@@ -801,7 +801,9 @@ mod tests {
     fn rotation_of_saved_offsets_after_clamped_init_match() {
         let n = 8192usize;
         let data = repeat_data(n);
-        let params = params_for_level_with_window(3, n, Some(NonZeroU8::new(13).unwrap())).unwrap();
+        let params =
+            params_for_level_and_size(3, n as u64, Some(NonZeroU8::new(13).unwrap()), None, 0)
+                .unwrap();
         let mut shared = clamped_shared([5000, 3000]);
         let mut entropy = crate::workspace::EntropyScratch::default();
         let mut sequences = crate::workspace::SequenceScratch::default();
@@ -840,7 +842,9 @@ mod tests {
     fn saved_offsets_do_not_leak_across_blocks() {
         let n = 8192usize;
         let data = repeat_data(n);
-        let params = params_for_level_with_window(3, n, Some(NonZeroU8::new(13).unwrap())).unwrap();
+        let params =
+            params_for_level_and_size(3, n as u64, Some(NonZeroU8::new(13).unwrap()), None, 0)
+                .unwrap();
         // Block 1: clamped offset_1, no sequences emitted (no matches at pos 0
         // because the block starts at 0 and max_rep is 1).
         let mut shared = clamped_shared([5000, 3000]);
@@ -977,7 +981,7 @@ mod tests {
     fn first_raw_fallback_block() -> Option<RawFallbackBlock> {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
-        let params = params_for_level_with_window(3, n, None).unwrap();
+        let params = params_for_level_and_size(3, n as u64, None, None, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::default();
@@ -1076,7 +1080,7 @@ mod tests {
     fn cross_block_rep_history_matches_decode_simulation() {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
-        let params = params_for_level_with_window(3, n, None).unwrap();
+        let params = params_for_level_and_size(3, n as u64, None, None, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::default();
@@ -1177,7 +1181,7 @@ mod tests {
     fn rep2_remains_inherited_across_blocks() {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
-        let params = params_for_level_with_window(3, n, None).unwrap();
+        let params = params_for_level_and_size(3, n as u64, None, None, 0).unwrap();
         let block_size_max = max_block_size(&params, 131_072usize);
 
         let mut shared = super::DoubleFastShared::default();
@@ -1251,7 +1255,7 @@ mod tests {
 
 #[cfg(test)]
 mod tests_orig {
-    use crate::compress::params::params_for_level_with_window;
+    use crate::compress::params::params_for_level_and_size;
     use crate::parameters::Strategy;
     use core::num::NonZeroU8;
 
@@ -1259,7 +1263,9 @@ mod tests_orig {
     fn seq_count_fixture_like() {
         let n = 131_072usize;
         let buf = crate::compress::parity_fixtures::fill_deterministic(n);
-        let params = params_for_level_with_window(3, n, Some(NonZeroU8::new(17).unwrap())).unwrap();
+        let params =
+            params_for_level_and_size(3, n as u64, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         let mut shared = super::DoubleFastShared::default();
         let mut entropy3 = crate::workspace::EntropyScratch::default();
         let mut sequences_scratch3 = crate::workspace::SequenceScratch::default();

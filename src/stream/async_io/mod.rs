@@ -44,9 +44,9 @@ use crate::parallel::queue::RingBuffer;
 
 use crate::cancel::{CancelFlag, NeverCancelled};
 #[cfg(not(feature = "parallel"))]
-use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 #[cfg(feature = "parallel")]
-use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 use crate::decompress::frame::decompress_all_with_dict_into_workspace;
 use crate::dict::DictState;
 use crate::error::Error;
@@ -482,6 +482,7 @@ fn dispatch_chunk(
                 level,
                 window_log,
                 settings: &settings,
+                dict_size: dict_content_size(&settings),
                 cancel: &cancel,
                 sub_chunk_size: None,
                 job_last: true,
@@ -519,6 +520,7 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
             level: state.level,
             window_log: state.window_log,
             settings: &settings,
+            dict_size: dict_content_size(&settings),
             cancel,
             sub_chunk_size: None,
             job_last: true,

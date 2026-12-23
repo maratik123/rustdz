@@ -236,16 +236,20 @@ fn mismatched_formatted_dictionaries_error() {
 
 #[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
-fn multithread_one_with_raw_dictionary_is_rejected() {
-    // The MT path does not support dictionaries; passing one must fail fast
-    // rather than silently dropping it (the C reference seeds job 0 with the
-    // external dictionary).
+fn multithread_one_with_raw_dictionary_roundtrips() {
+    // The MT path supports raw dictionaries: job 0 is seeded with the
+    // external dictionary, and the frame roundtrips through it.
     let dict = b"raw content dictionary, no magic bytes";
-    let data = b"payload for the multithread(1)-with-dict rejection check";
+    let data = b"payload for the multithread(1)-with-dict roundtrip check";
     let mut c = Compressor::with_dictionary(3, dict).unwrap();
     c.multithread(Some(1));
-    let err = c.compress(data).unwrap_err();
-    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
+    let frame = c.compress(data).unwrap();
+    let capacity = Decompressor::upper_bound(&frame).unwrap_or(usize::MAX);
+    let decoded = Decompressor::with_dictionary(dict)
+        .unwrap()
+        .decompress(&frame, capacity)
+        .unwrap();
+    assert_eq!(decoded, data);
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]

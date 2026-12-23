@@ -743,27 +743,30 @@ pub(crate) fn encode_split_block(
 mod tests {
     use core::num::NonZeroU8;
 
-    use super::super::params::params_for_level_with_window;
+    use super::super::params::params_for_level_and_size;
     use super::*;
 
     #[test]
     fn splitter_enabled_for_btopt_window_17() {
         let p =
-            params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap())).unwrap();
+            params_for_level_and_size(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         assert!(splitter_enabled(&p));
     }
 
     #[test]
     fn splitter_disabled_for_btlazy2_window_17() {
         let p =
-            params_for_level_with_window(10, 1_048_576, Some(NonZeroU8::new(17).unwrap())).unwrap();
+            params_for_level_and_size(10, 1_048_576, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         assert!(!splitter_enabled(&p));
     }
 
     #[test]
     fn splitter_disabled_for_narrow_window() {
         let p =
-            params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(16).unwrap())).unwrap();
+            params_for_level_and_size(22, 1_048_576, Some(NonZeroU8::new(16).unwrap()), None, 0)
+                .unwrap();
         assert!(!splitter_enabled(&p));
     }
 
@@ -778,7 +781,8 @@ mod tests {
             .collect();
         let literals = vec![0u8; 8];
         let p =
-            params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap())).unwrap();
+            params_for_level_and_size(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         let mut splits = Vec::new();
         let mut lit_prefix = Vec::new();
         derive_block_splits(
@@ -808,7 +812,8 @@ mod tests {
             .collect();
         let literals = vec![0u8; 2000 * 40];
         let p =
-            params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap())).unwrap();
+            params_for_level_and_size(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         let mut entropy = EntropyScratch::default();
         let mut splits = Vec::new();
         let mut lit_prefix = Vec::new();
@@ -952,7 +957,8 @@ mod tests {
                 .sum::<usize>()
         ];
         let params =
-            params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap())).unwrap();
+            params_for_level_and_size(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         let mut out = Vec::new();
         let mut lit_prefix = Vec::new();
         literal_offsets(&seqs, &mut lit_prefix);
@@ -1011,7 +1017,8 @@ mod tests {
             }
         }
         let params =
-            params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap())).unwrap();
+            params_for_level_and_size(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()), None, 0)
+                .unwrap();
         let mut sequences = Vec::new();
         let mut literals = Vec::new();
         let mut pos = 0usize;
@@ -1161,8 +1168,14 @@ mod tests {
             block_end: data.len(),
             last_block: true,
             first_block: false,
-            params: params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()))
-                .unwrap(),
+            params: params_for_level_and_size(
+                22,
+                1_048_576,
+                Some(NonZeroU8::new(17).unwrap()),
+                None,
+                0,
+            )
+            .unwrap(),
         };
         let mut shared = FrameShared::default();
         shared.matcher.literals_buf = literals;
@@ -1207,8 +1220,14 @@ mod tests {
             block_end: data.len(),
             last_block: true,
             first_block: true,
-            params: params_for_level_with_window(22, 1_048_576, Some(NonZeroU8::new(17).unwrap()))
-                .unwrap(),
+            params: params_for_level_and_size(
+                22,
+                1_048_576,
+                Some(NonZeroU8::new(17).unwrap()),
+                None,
+                0,
+            )
+            .unwrap(),
         };
         let mut shared = FrameShared::default();
         shared.matcher.literals_buf = literals;

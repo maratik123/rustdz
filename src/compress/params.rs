@@ -253,12 +253,12 @@ fn dict_and_window_log(window_log: u32, src_size: u64, dict_size: u64) -> u32 {
     }
 }
 
-pub(crate) fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
+pub(crate) fn adjust_cparams(mut c_params: CParams, src_size: u64, dict_size: u64) -> CParams {
     const MAX_WINDOW_RESIZE: u64 = 1u64 << 30;
 
     // Resize windowLog if the input is small enough.
-    if src_size <= MAX_WINDOW_RESIZE {
-        let t_size = src_size; // no dictionary: tSize = srcSize + dictSize
+    if src_size <= MAX_WINDOW_RESIZE && dict_size <= MAX_WINDOW_RESIZE {
+        let t_size = src_size.saturating_add(dict_size);
         let hash_size_min = 1u32 << HASHLOG_MIN;
         let src_log = if t_size < u64::from(hash_size_min) {
             HASHLOG_MIN
@@ -271,7 +271,7 @@ pub(crate) fn adjust_cparams(mut c_params: CParams, src_size: u64) -> CParams {
     }
     if src_size != ZSTD_CONTENTSIZE_UNKNOWN {
         let dict_and_window_log =
-            dict_and_window_log(u32::from(c_params.window_log.get()), src_size, 0);
+            dict_and_window_log(u32::from(c_params.window_log.get()), src_size, dict_size);
         let cycle_log = cycle_log(c_params.chain_log.get(), c_params.strategy);
         if u32::from(c_params.hash_log.get()) > dict_and_window_log + 1 {
             c_params.hash_log = nz_u32(dict_and_window_log + 1);
@@ -321,14 +321,21 @@ pub(crate) fn params_for_level_and_size(
     src_size: u64,
     window_log_override: Option<NonZeroU8>,
     strategy_override: Option<Strategy>,
+    dict_size: u64,
 ) -> Result<CParams, Error> {
     validate_level(level)?;
 
     // Resize rows to the "effective" source size as in the C reference.
+    // `src_size == 0` means unknown; the C reference adds 500 bytes for an
+    // unknown source with a dictionary (`ZSTD_getCParamRowSize`).
     let r_size = if src_size == 0 {
-        ZSTD_CONTENTSIZE_UNKNOWN
+        if dict_size == 0 {
+            ZSTD_CONTENTSIZE_UNKNOWN
+        } else {
+            dict_size.saturating_add(500)
+        }
     } else {
-        src_size
+        src_size.saturating_add(dict_size)
     };
 
     let table_id = if r_size == ZSTD_CONTENTSIZE_UNKNOWN {
@@ -357,17 +364,7 @@ pub(crate) fn params_for_level_and_size(
         c_params.strategy = strategy;
     }
 
-    Ok(adjust_cparams(clamp_params(c_params), r_size))
-}
-
-/// Params with an explicit window log override (as passed via `ZSTD_c_windowLog`
-/// in the C reference). An override of 0 means "use the C default".
-pub(crate) fn params_for_level_with_window(
-    level: i32,
-    src_size: usize,
-    window_log: Option<NonZeroU8>,
-) -> Result<CParams, Error> {
-    params_for_level_and_size(level, src_size as u64, window_log, None)
+    Ok(adjust_cparams(clamp_params(c_params), r_size, dict_size))
 }
 
 #[cfg(test)]
@@ -388,34 +385,34 @@ mod tests {
 
     #[test]
     fn level_zero_uses_default() {
-        let a = params_for_level_with_window(0, 8192, None).unwrap();
-        let b = params_for_level_with_window(DEFAULT_COMPRESSION_LEVEL, 8192, None).unwrap();
+        let a = params_for_level_and_size(0, 8192, None, None, 0).unwrap();
+        let b = params_for_level_and_size(DEFAULT_COMPRESSION_LEVEL, 8192, None, None, 0).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn rejects_out_of_range() {
-        assert!(params_for_level_with_window(23, 1024, None).is_err());
-        assert!(params_for_level_with_window(-131_073, 1024, None).is_err());
+        assert!(params_for_level_and_size(23, 1024, None, None, 0).is_err());
+        assert!(params_for_level_and_size(-131_073, 1024, None, None, 0).is_err());
     }
 
     #[test]
     fn small_source_uses_small_table() {
         // 8192-byte source -> <= 16 KB table row 3.
-        let p = params_for_level_with_window(3, 8192, None).unwrap();
+        let p = params_for_level_and_size(3, 8192, None, None, 0).unwrap();
         assert_eq!(p.window_log, nz(13)); // srcLog = 13 after windowLog resize
         assert_eq!(p.strategy, Strategy::DFast);
     }
 
     #[test]
     fn window_log_override_respected_and_resized() {
-        let p = params_for_level_with_window(3, 8192, Some(nz(17))).unwrap();
+        let p = params_for_level_and_size(3, 8192, Some(nz(17)), None, 0).unwrap();
         assert_eq!(p.window_log, nz(13)); // srcLog = 13 resizes windowLog 17 -> 13
     }
 
     #[test]
     fn negative_level_uses_target_length() {
-        let p = params_for_level_with_window(-1, 8192, None).unwrap();
+        let p = params_for_level_and_size(-1, 8192, None, None, 0).unwrap();
         assert_eq!(p.strategy, Strategy::Fast);
         assert_eq!(p.target_length, 1);
     }
@@ -423,7 +420,7 @@ mod tests {
     #[test]
     fn audit_l3_64kib_matches_c_libzstd() {
         // 64 KiB source, level 3 -> <= 128 KB row, adjust per ZSTD_adjustCParams.
-        let p = params_for_level_with_window(3, 65536, None).unwrap();
+        let p = params_for_level_and_size(3, 65536, None, None, 0).unwrap();
         assert_eq!(p.window_log, nz(16));
         assert_eq!(p.chain_log, nz(15));
         assert_eq!(p.hash_log, nz(16));
@@ -436,7 +433,7 @@ mod tests {
     #[test]
     fn audit_l3_512kib_matches_c_libzstd() {
         // 512 KiB source, level 3 -> default row (> 256 KiB), adjust per C.
-        let p = params_for_level_with_window(3, 524_288, None).unwrap();
+        let p = params_for_level_and_size(3, 524_288, None, None, 0).unwrap();
         assert_eq!(p.window_log, nz(19));
         assert_eq!(p.chain_log, nz(16));
         assert_eq!(p.hash_log, nz(17));
@@ -449,7 +446,7 @@ mod tests {
     #[test]
     fn audit_l9_64kib_matches_c_libzstd() {
         // 64 KiB source, level 9 -> <= 128 KB row, adjust per C.
-        let p = params_for_level_with_window(9, 65536, None).unwrap();
+        let p = params_for_level_and_size(9, 65536, None, None, 0).unwrap();
         assert_eq!(p.window_log, nz(16));
         assert_eq!(p.chain_log, nz(16));
         assert_eq!(p.hash_log, nz(17));
@@ -462,7 +459,7 @@ mod tests {
     #[test]
     fn audit_l9_512kib_matches_c_libzstd() {
         // 512 KiB source, level 9 -> default row (> 256 KiB), adjust per C.
-        let p = params_for_level_with_window(9, 524_288, None).unwrap();
+        let p = params_for_level_and_size(9, 524_288, None, None, 0).unwrap();
         assert_eq!(p.window_log, nz(19));
         assert_eq!(p.chain_log, nz(19));
         assert_eq!(p.hash_log, nz(20));
@@ -474,9 +471,9 @@ mod tests {
 
     #[test]
     fn levels_select_distinct_params() {
-        let fast = params_for_level_with_window(1, 8192, None).unwrap();
-        let default = params_for_level_with_window(3, 8192, None).unwrap();
-        let high = params_for_level_with_window(10, 8192, None).unwrap();
+        let fast = params_for_level_and_size(1, 8192, None, None, 0).unwrap();
+        let default = params_for_level_and_size(3, 8192, None, None, 0).unwrap();
+        let high = params_for_level_and_size(10, 8192, None, None, 0).unwrap();
         assert_ne!(fast, default);
         assert_ne!(default, high);
         assert_ne!(fast, high);

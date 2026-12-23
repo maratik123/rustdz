@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use crate::cancel::CancelFlag;
 use crate::cancel::NeverCancelled;
 #[cfg(not(feature = "parallel"))]
-use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
@@ -31,7 +31,7 @@ use crate::workspace::DecompressWorkspace;
 use std::sync::Arc;
 
 /// Shared MT-settings validation: rejects configurations the MT path cannot
-/// handle yet (`dictionary`/`enable_ldm`).
+/// handle (`enable_ldm`).
 const fn check_mt_settings(
     has_dictionary: bool,
     checksum: bool,
@@ -657,6 +657,8 @@ impl<'a, W: Write> Encoder<'a, W> {
                     self.enable_ldm,
                 )?;
                 let chunk = std::mem::take(&mut state.buffered);
+                let dictionary =
+                    crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
                 let opts = crate::compress::mt::MTOptions {
                     window_log: self.window_log,
                     level: self.level,
@@ -665,6 +667,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                     target_cblock_size: self.target_cblock_size,
                     strategy: self.strategy,
                     pledged_src_size: self.pledged_src_size,
+                    dictionary,
                 };
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
@@ -847,6 +850,7 @@ impl<W: Write> Encoder<'_, W> {
                 self.toggles.checksum,
                 self.enable_ldm,
             )?;
+            let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
             let opts = crate::compress::mt::MTOptions {
                 window_log: self.window_log,
                 level: self.level,
@@ -855,6 +859,7 @@ impl<W: Write> Encoder<'_, W> {
                 target_cblock_size: self.target_cblock_size,
                 strategy: self.strategy,
                 pledged_src_size: self.pledged_src_size,
+                dictionary,
             };
             self.pending =
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
@@ -878,6 +883,7 @@ impl<W: Write> Encoder<'_, W> {
                     level: self.level,
                     window_log: self.window_log,
                     settings: &settings,
+                    dict_size: dict_content_size(&settings),
                     cancel: NeverCancelled,
                     sub_chunk_size: None,
                     job_last: true,

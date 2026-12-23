@@ -27,7 +27,7 @@ use super::block::{
     encode_block, encode_raw_block, max_block_size, target_cblock_encode_block,
 };
 use super::huffman::HuffmanTable;
-use super::params::{adjust_cparams, clamp_params, params_for_level_with_window};
+use super::params::{adjust_cparams, clamp_params, params_for_level_and_size};
 use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
 use crate::common::REP_START;
@@ -90,6 +90,13 @@ const fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
 /// its 8-byte magic+dictID header (the reference window; digested entropy tables
 /// are not yet wired into the literal encoder and land with the decompress-side
 /// completion in 4.2.8b).
+/// Dictionary content size (raw prefix length) as used for parameter
+/// derivation: a raw dictionary counts verbatim; a prepared full dictionary
+/// counts its bytes after the 8-byte magic header.
+pub(crate) fn dict_content_size(settings: &FrameSettings<'_>) -> u64 {
+    dict_prefix(settings).len() as u64
+}
+
 fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
     fn from_magic_and_bytes(full_magic: bool, bytes: &[u8]) -> &[u8] {
         if full_magic && bytes.len() >= 8 {
@@ -356,6 +363,8 @@ pub(crate) struct FrameCoreInput<'a, C: CancelCheck> {
     pub sub_chunk_size: Option<NonZeroUsize>,
     pub job_last: bool,
     pub job_first: bool,
+    /// Dictionary content size used to derive row parameters (0 = no dict).
+    pub dict_size: u64,
 }
 
 /// Resolved frame staging: header bits, the window/prefix bookkeeping and
@@ -375,7 +384,13 @@ struct ResolvedFrame {
 fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<ResolvedFrame, Error> {
     let data = input.data;
     let settings = input.settings;
-    let mut params = params_for_level_with_window(input.level, data.len(), input.window_log)?;
+    let mut params = params_for_level_and_size(
+        input.level,
+        data.len() as u64,
+        input.window_log,
+        None,
+        input.dict_size,
+    )?;
     if let Some(strategy) = settings.strategy {
         params.strategy = strategy;
         // Re-derive the strategy-dependent knobs (cycle_log, hash_log, search_log
@@ -386,7 +401,7 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         } else {
             data.len() as u64
         };
-        params = adjust_cparams(clamp_params(params), r_size);
+        params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
     }
     let prefix = dict_prefix(settings);
     let mut full = Vec::new();
@@ -569,6 +584,7 @@ pub(crate) fn encode_frame_with_settings(
             sub_chunk_size: None,
             job_last: true,
             job_first: true,
+            dict_size: dict_content_size(settings),
         },
         &mut workspace,
         &mut blocks,
@@ -656,6 +672,9 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
             sub_chunk_size,
             job_last,
             job_first,
+            // MT jobs derive their parameters from the job chunk, not from
+            // the prefix/dictionary bytes (C reference: noAttachDict mode).
+            dict_size: 0,
         },
         workspace,
         out,
@@ -1231,9 +1250,9 @@ mod tests {
     #[test]
     fn strategy_override_leaves_default_params_untouched() {
         // Re-running adjust_cparams for the unchanged strategy must be a no-op
-        // (it is already run inside params_for_level_with_window).
-        let base = params_for_level_with_window(3, 131_072, None).unwrap();
-        let re = adjust_cparams(clamp_params(base), 131_072);
+        // (it is already run inside params_for_level_and_size).
+        let base = params_for_level_and_size(3, 131_072, None, None, 0).unwrap();
+        let re = adjust_cparams(clamp_params(base), 131_072, 0);
         assert_eq!(re, base);
     }
 

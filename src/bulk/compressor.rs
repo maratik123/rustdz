@@ -343,12 +343,7 @@ impl<'a> Compressor<'a> {
             crate::compress::mt::mt_encode(data, &opts, n_workers, None, &cancel)?
         };
         #[cfg(not(feature = "parallel"))]
-        let frame = crate::compress::mt::mt_encode(
-            data,
-            &opts,
-            n_workers,
-            NeverCancelled,
-        )?;
+        let frame = crate::compress::mt::mt_encode(data, &opts, n_workers, NeverCancelled)?;
         Ok(frame)
     }
 

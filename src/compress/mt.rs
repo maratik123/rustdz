@@ -158,7 +158,12 @@ pub(crate) fn compress_mt_single_job(
 ) -> Result<Vec<u8>, Error> {
     if chunk.len() <= JOBSIZE_MIN {
         return encode_frame_with_window(
-            chunk, opts.checksum, opts.level, opts.window_log, opts.magicbytes, cancel,
+            chunk,
+            opts.checksum,
+            opts.level,
+            opts.window_log,
+            opts.magicbytes,
+            cancel,
         );
     }
     multi_job_compress(chunk, opts, cancel)
@@ -191,12 +196,8 @@ fn build_mt_jobs(chunk: &[u8], opts: &MTOptions) -> Result<BuiltJobs, Error> {
     let total = chunk.len();
     // Mirror ZSTD_getCParamsFromCCtxParams: derive the level defaults, apply the
     // window/strategy overrides together, then adjust once.
-    let params = params_for_level_and_size(
-        opts.level,
-        total as u64,
-        opts.window_log,
-        opts.strategy,
-    )?;
+    let params =
+        params_for_level_and_size(opts.level, total as u64, opts.window_log, opts.strategy)?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;
     let overlap_size = mt_overlap_size(i32::from(window_log_eff.get()), strategy);
@@ -447,9 +448,20 @@ mod tests {
     #[test]
     fn empty_frame_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-l3-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&[], &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &[],
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -460,9 +472,20 @@ mod tests {
         // in a fresh 0x5EED PRNG.
         let data = fill_deterministic(100 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -476,9 +499,20 @@ mod tests {
         let _small = fill_deterministic_with(&mut rng, 100 * 1024);
         let data = fill_deterministic_with(&mut rng, 512 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-single-job-l3-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -492,9 +526,20 @@ mod tests {
         let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l3-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -507,9 +552,20 @@ mod tests {
         let _l3 = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l1-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 1, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 1,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -523,9 +579,20 @@ mod tests {
         let _l1 = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-multi-job-l19-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 19, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 19,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -535,15 +602,41 @@ mod tests {
         // Text fixture: 2 MiB, generated via fill_text2 (no PRNG consumption).
         let data = fill_text2(2 * 1024 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-text-l3-2mb-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, &MTOptions { window_log: None, level: 3, checksum: false, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: None,
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
     #[test]
     fn empty_frame_with_checksum_byte_exact() {
-        let golden = std::fs::read(mt_fixture_path("mt-empty-with-checksum-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&[], &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: true, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-            .unwrap();
+        let golden =
+            std::fs::read(mt_fixture_path("mt-empty-with-checksum-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(
+            &[],
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: true,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -554,9 +647,22 @@ mod tests {
         let _small = fill_deterministic_with(&mut rng, 100 * 1024);
         let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
-        let golden = std::fs::read(mt_fixture_path("mt-multi-job-with-checksum-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: true, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-            .unwrap();
+        let golden =
+            std::fs::read(mt_fixture_path("mt-multi-job-with-checksum-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: true,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -564,26 +670,51 @@ mod tests {
     fn checksum_flag_in_header_and_tail() {
         let data = fill_deterministic(100 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: true, magicbytes: true, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-            .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: true,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         // header checksum flag (bit 2 of descriptor, offset 4)
         assert!(crate::format::checksum::checksum_flag(ours[4]));
         // trailing 4-byte checksum verifies against FULL uncompressed data
         let expected = crate::format::checksum::checksum(&data);
         let tail = &ours[ours.len() - 4..];
-        assert_eq!(crate::format::checksum::parse_checksum(tail).unwrap(), expected);
+        assert_eq!(
+            crate::format::checksum::parse_checksum(tail).unwrap(),
+            expected
+        );
         assert!(crate::format::checksum::verify_checksum(&data, expected).is_ok());
         // non-checksum frame is the reference shape (no checksum flag / tail)
         assert!(!crate::format::checksum::checksum_flag(golden[4]));
     }
 
-
     #[test]
     fn empty_frame_magicless_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-magicless-l3-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&[], &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: false, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &[],
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: false,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
         assert!(!ours.starts_with(&crate::format::magic::MAGIC));
     }
@@ -595,10 +726,22 @@ mod tests {
         let _small = fill_deterministic_with(&mut rng, 100 * 1024);
         let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
-        let golden = std::fs::read(mt_fixture_path("mt-multi-job-magicless-l3-w17-t1.zst")).unwrap();
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: false, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let golden =
+            std::fs::read(mt_fixture_path("mt-multi-job-magicless-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: false,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert_eq!(ours, golden);
         assert!(!ours.starts_with(&crate::format::magic::MAGIC));
     }
@@ -606,9 +749,20 @@ mod tests {
     #[test]
     fn single_job_magicless_decodes_to_original() {
         let data = fill_deterministic(100 * 1024);
-        let ours =
-            compress_mt_single_job(&data, &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: false, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: false,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         assert!(!ours.starts_with(&crate::format::magic::MAGIC));
         let decoded = crate::bulk::decompress(&ours, data.len()).unwrap();
         assert_eq!(decoded, data);
@@ -616,9 +770,20 @@ mod tests {
 
     #[test]
     fn empty_frame_magicless_header_still_valid() {
-        let ours =
-            compress_mt_single_job(&[], &MTOptions { window_log: Some(NonZeroU8::new(17).unwrap()), level: 3, checksum: false, magicbytes: false, target_cblock_size: None, strategy: None, pledged_src_size: None }, NeverCancelled)
-                .unwrap();
+        let ours = compress_mt_single_job(
+            &[],
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: false,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
         // no magic prefix; frame header still written (descriptor byte 0)
         assert!(ours.len() >= 2);
         assert_eq!(ours[0] & 0x20, 0x20); // single_segment flag
@@ -656,7 +821,8 @@ mod tests {
         let _small = fill_deterministic_with(&mut rng, 100 * 1024);
         let _single = fill_deterministic_with(&mut rng, 512 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
-        let golden = std::fs::read(mt_fixture_path("mt-multi-job-targetcblock-l3-w17-t1.zst")).unwrap();
+        let golden =
+            std::fs::read(mt_fixture_path("mt-multi-job-targetcblock-l3-w17-t1.zst")).unwrap();
         let ours = compress_mt_single_job(
             &data,
             &MTOptions {
@@ -692,7 +858,9 @@ mod tests {
             NeverCancelled,
         )
         .unwrap();
-        let header = crate::format::header::parse::parse_header(&ours[4..]).unwrap().0;
+        let header = crate::format::header::parse::parse_header(&ours[4..])
+            .unwrap()
+            .0;
         assert_eq!(header.content_size, Some(data.len() as u64));
         let decoded = crate::bulk::decompress(&ours, data.len()).unwrap();
         assert_eq!(decoded, data);

@@ -186,7 +186,10 @@ fn multithread_accepts_checksum() {
     assert!(rustdz::format::checksum::checksum_flag(out[4]));
     let expected = rustdz::format::checksum::checksum(data);
     let tail = &out[out.len() - 4..];
-    assert_eq!(rustdz::format::checksum::parse_checksum(tail).unwrap(), expected);
+    assert_eq!(
+        rustdz::format::checksum::parse_checksum(tail).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -279,6 +282,9 @@ fn fixtures_parallel_dispatch_matches_sequential_stream() {
         }
         let seq = stream_encode_mt(&original, level, window_log, 1);
         let par = stream_encode_mt(&original, level, window_log, 4);
-        assert_eq!(seq, par, "parallel vs sequential stream mismatch for {name}");
+        assert_eq!(
+            seq, par,
+            "parallel vs sequential stream mismatch for {name}"
+        );
     }
 }

@@ -37,11 +37,7 @@ const fn check_mt_settings(
     checksum: bool,
     enable_ldm: Option<bool>,
 ) -> Result<(), Error> {
-    crate::compress::mt::check_mt_settings(
-        has_dictionary,
-        checksum,
-        enable_ldm,
-    )
+    crate::compress::mt::check_mt_settings(has_dictionary, checksum, enable_ldm)
 }
 
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
@@ -860,12 +856,8 @@ impl<W: Write> Encoder<'_, W> {
                 strategy: self.strategy,
                 pledged_src_size: self.pledged_src_size,
             };
-            self.pending = crate::compress::mt::mt_encode(
-                data,
-                &opts,
-                n_workers.get(),
-                NeverCancelled,
-            )?;
+            self.pending =
+                crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
             Ok(())
         } else {
             let settings = make_frame_settings(

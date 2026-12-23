@@ -190,8 +190,17 @@ fn multithread_accepts_checksum() {
 }
 
 #[test]
-fn multithread_rejects_magicbytes_disabled() {
-    mt_bulk_rejects(|c| c.include_magicbytes(false));
+fn multithread_accepts_magicless() {
+    let data = b"payload for the MT magicless check";
+    let mut c = Compressor::new(3).unwrap();
+    c.include_magicbytes(false);
+    c.multithread(Some(1));
+    let out = c.compress(data).unwrap();
+    // no magic prefix
+    assert!(!out.starts_with(&rustdz::format::magic::MAGIC));
+    // round-trips
+    let expected = rustdz::bulk::decompress(&out, data.len()).unwrap();
+    assert_eq!(expected, data);
 }
 
 #[test]

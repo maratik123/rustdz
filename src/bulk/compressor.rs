@@ -326,24 +326,26 @@ impl<'a> Compressor<'a> {
                 .as_ref()
                 .is_some_and(DictState::is_non_empty),
             self.toggles.checksum,
-            self.toggles.magicbytes,
             self.enable_ldm,
             self.target_cblock_size,
             self.strategy,
             self.pledged_src_size,
         )?;
-        let window_log = self.window_log;
+        let opts = crate::compress::mt::MTOptions {
+            window_log: self.window_log,
+            level: self.level,
+            checksum: self.toggles.checksum,
+            magicbytes: self.toggles.magicbytes,
+        };
         #[cfg(feature = "parallel")]
         let frame = {
             let cancel = Arc::default();
-            crate::compress::mt::mt_encode(data, window_log, self.level, self.toggles.checksum, n_workers, None, &cancel)?
+            crate::compress::mt::mt_encode(data, &opts, n_workers, None, &cancel)?
         };
         #[cfg(not(feature = "parallel"))]
         let frame = crate::compress::mt::mt_encode(
             data,
-            window_log,
-            self.level,
-            self.toggles.checksum,
+            &opts,
             n_workers,
             NeverCancelled,
         )?;

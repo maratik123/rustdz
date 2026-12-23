@@ -197,6 +197,7 @@ mod tests {
                 false,
                 f.level,
                 NonZeroU8::new(f.window_log),
+                true,
                 NeverCancelled,
             );
             let golden = std::fs::read(fixture_path().join(f.name)).unwrap();
@@ -260,7 +261,7 @@ mod l1_saved_offset_fixture {
         // window_log 13 — see tests/data/README.md ("L1 saved-offset fixture").
         let data = fill_deterministic(300 * 1024);
         let golden = std::fs::read(fixture_path().join("multi-block-l3-w13.zst")).unwrap();
-        let ours = encode_frame_with_window(&data, false, 3, NonZeroU8::new(13), NeverCancelled)
+        let ours = encode_frame_with_window(&data, false, 3, NonZeroU8::new(13), true, NeverCancelled)
             .expect("rustdz encode failed");
         assert_eq!(
             ours.len(),

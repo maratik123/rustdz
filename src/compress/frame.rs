@@ -43,7 +43,7 @@ use crate::workspace::CompressWorkspace;
 /// Returns an error if the level is outside the accepted range, or if block
 /// building or header/checksum writing fails.
 pub fn encode_frame(data: &[u8], with_checksum: bool, level: i32) -> Result<Vec<u8>, Error> {
-    encode_frame_with_window(data, with_checksum, level, None, NeverCancelled)
+    encode_frame_with_window(data, with_checksum, level, None, true, NeverCancelled)
 }
 
 /// Additional frame-level options beyond level/checksum/window.
@@ -125,6 +125,7 @@ pub(crate) fn encode_frame_with_window(
     with_checksum: bool,
     level: i32,
     window_log: Option<NonZeroU8>,
+    magicbytes: bool,
     cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
     encode_frame_with_settings(
@@ -134,7 +135,7 @@ pub(crate) fn encode_frame_with_window(
         window_log,
         &FrameSettings {
             block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: true,
+            magicbytes,
             content_size: Some(data.len() as u64),
             dictionary: None,
             include_dictid: true,

@@ -31,11 +31,10 @@ use crate::workspace::DecompressWorkspace;
 use std::sync::Arc;
 
 /// Shared MT-settings validation: rejects configurations the MT path cannot
-/// handle (`dictionary`/`checksum`/`magicbytes`/`enable_ldm`/`target_cblock_size`/`strategy`).
+/// handle (`dictionary`/`enable_ldm`/`target_cblock_size`/`strategy`/`pledged_src_size`).
 const fn check_mt_settings(
     has_dictionary: bool,
     checksum: bool,
-    magicbytes: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
@@ -44,7 +43,6 @@ const fn check_mt_settings(
     crate::compress::mt::check_mt_settings(
         has_dictionary,
         checksum,
-        magicbytes,
         enable_ldm,
         target_cblock_size,
         strategy,
@@ -666,18 +664,21 @@ impl<'a, W: Write> Encoder<'a, W> {
                         .as_ref()
                         .is_some_and(DictState::is_non_empty),
                     self.toggles.checksum,
-                    self.toggles.magicbytes,
                     self.enable_ldm,
                     self.target_cblock_size,
                     self.strategy,
                     self.pledged_src_size,
                 )?;
                 let chunk = std::mem::take(&mut state.buffered);
+                let opts = crate::compress::mt::MTOptions {
+                    window_log: self.window_log,
+                    level: self.level,
+                    checksum: self.toggles.checksum,
+                    magicbytes: self.toggles.magicbytes,
+                };
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
-                    self.window_log,
-                    self.level,
-                    self.toggles.checksum,
+                    &opts,
                     n_workers.get(),
                     self.custom_executor.as_ref(),
                     &state.cancel,
@@ -854,17 +855,20 @@ impl<W: Write> Encoder<'_, W> {
                     .as_ref()
                     .is_some_and(DictState::is_non_empty),
                 self.toggles.checksum,
-                self.toggles.magicbytes,
                 self.enable_ldm,
                 self.target_cblock_size,
                 self.strategy,
                 self.pledged_src_size,
             )?;
+            let opts = crate::compress::mt::MTOptions {
+                window_log: self.window_log,
+                level: self.level,
+                checksum: self.toggles.checksum,
+                magicbytes: self.toggles.magicbytes,
+            };
             self.pending = crate::compress::mt::mt_encode(
                 data,
-                self.window_log,
-                self.level,
-                self.toggles.checksum,
+                &opts,
                 n_workers.get(),
                 NeverCancelled,
             )?;

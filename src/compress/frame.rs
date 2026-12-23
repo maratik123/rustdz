@@ -1236,4 +1236,54 @@ mod tests {
         let re = adjust_cparams(clamp_params(base), 131_072);
         assert_eq!(re, base);
     }
+
+    fn targetcblock_fixture_path(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/mt")
+            .join(name)
+    }
+
+    fn plain_targetcblock_settings(data_len: usize) -> FrameSettings<'static> {
+        FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: true,
+            content_size: Some(data_len as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: NonZeroU32::new(65536),
+            dict_id: None,
+            strategy: None,
+        }
+    }
+
+    #[test]
+    fn single_thread_target_cblock_byte_exact() {
+        // Fixture: reference C plain single-thread (nbWorkers=0) encode of one fresh
+        // 1536 KiB SplitMix64 0x5EED fill with targetCBlockSize=65536
+        // (target/gen-targetcblock-fixtures.sh).
+        use rand_core::SeedableRng;
+        use rand_xoshiro::SplitMix64;
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let data = crate::compress::parity_fixtures::fill_deterministic_with(&mut rng, 1536 * 1024);
+        let golden = std::fs::read(targetcblock_fixture_path("mt-single-thread-targetcblock-l3-w17-t0.zst")).unwrap();
+        let settings = plain_targetcblock_settings(data.len());
+        let frame = encode_frame_with_settings(
+            &data, false, 3, Some(NonZeroU8::new(17).unwrap()), &settings, NeverCancelled,
+        ).unwrap();
+        assert_eq!(frame, golden);
+    }
+
+    #[test]
+    fn empty_input_target_cblock_byte_exact() {
+        // Fixture: reference C plain single-thread (nbWorkers=0) empty-input encode
+        // with targetCBlockSize=65536 (target/gen-targetcblock-fixtures.sh).
+        let data: &[u8] = &[];
+        let golden = std::fs::read(targetcblock_fixture_path("mt-single-thread-targetcblock-empty-l3-w17-t0.zst")).unwrap();
+        let settings = plain_targetcblock_settings(0);
+        let frame = encode_frame_with_settings(
+            data, false, 3, Some(NonZeroU8::new(17).unwrap()), &settings, NeverCancelled,
+        ).unwrap();
+        assert_eq!(frame, golden);
+    }
 }

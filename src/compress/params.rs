@@ -316,10 +316,11 @@ fn row_match_finder_supported(strategy: Strategy) -> bool {
 /// # Errors
 ///
 /// Returns `Error::InvalidLevel` when `level` is outside the accepted range.
-fn params_for_level_and_size(
+pub(crate) fn params_for_level_and_size(
     level: i32,
     src_size: u64,
     window_log_override: Option<NonZeroU8>,
+    strategy_override: Option<Strategy>,
 ) -> Result<CParams, Error> {
     validate_level(level)?;
 
@@ -352,6 +353,9 @@ fn params_for_level_and_size(
     if let Some(log) = window_log_override {
         c_params.window_log = log;
     }
+    if let Some(strategy) = strategy_override {
+        c_params.strategy = strategy;
+    }
 
     Ok(adjust_cparams(clamp_params(c_params), r_size))
 }
@@ -363,7 +367,7 @@ pub(crate) fn params_for_level_with_window(
     src_size: usize,
     window_log: Option<NonZeroU8>,
 ) -> Result<CParams, Error> {
-    params_for_level_and_size(level, src_size as u64, window_log)
+    params_for_level_and_size(level, src_size as u64, window_log, None)
 }
 
 #[cfg(test)]

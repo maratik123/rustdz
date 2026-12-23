@@ -44,7 +44,7 @@ use core::num::NonZeroU32;
 use core::num::NonZeroUsize;
 
 use super::frame::{JobBlocksInput, encode_frame_with_window, encode_job_blocks_into_out};
-use super::params::{adjust_cparams, clamp_params, params_for_level_with_window};
+use super::params::params_for_level_and_size;
 use crate::workspace::CompressWorkspace;
 
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
@@ -189,12 +189,14 @@ struct BuiltJobs {
 
 fn build_mt_jobs(chunk: &[u8], opts: &MTOptions) -> Result<BuiltJobs, Error> {
     let total = chunk.len();
-    let mut params = params_for_level_with_window(opts.level, total, opts.window_log)?;
-    if let Some(strategy) = opts.strategy {
-        params.strategy = strategy;
-        let r_size = if total == 0 { u64::MAX } else { total as u64 };
-        params = adjust_cparams(clamp_params(params), r_size);
-    }
+    // Mirror ZSTD_getCParamsFromCCtxParams: derive the level defaults, apply the
+    // window/strategy overrides together, then adjust once.
+    let params = params_for_level_and_size(
+        opts.level,
+        total as u64,
+        opts.window_log,
+        opts.strategy,
+    )?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;
     let overlap_size = mt_overlap_size(i32::from(window_log_eff.get()), strategy);
@@ -622,6 +624,100 @@ mod tests {
         assert_eq!(ours[0] & 0x20, 0x20); // single_segment flag
         let decoded = crate::bulk::decompress(&ours, 0).unwrap();
         assert_eq!(decoded, []);
+    }
+
+    #[test]
+    fn multi_job_strategy_override_byte_exact() {
+        // Fixture: fresh RNG single fill (see target/gen-strategy-fixtures.sh),
+        // encoded with strategy BtUltra2 (override; overlap size derived from the override).
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let data = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let golden = std::fs::read(mt_fixture_path("mt-multi-job-strategy-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: Some(Strategy::BtUltra2),
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
+        assert_eq!(ours, golden);
+    }
+
+    #[test]
+    fn multi_job_target_cblock_size_byte_exact() {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let _small = fill_deterministic_with(&mut rng, 100 * 1024);
+        let _single = fill_deterministic_with(&mut rng, 512 * 1024);
+        let data = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let golden = std::fs::read(mt_fixture_path("mt-multi-job-targetcblock-l3-w17-t1.zst")).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: Some(NonZeroU32::new(65536).unwrap()),
+                strategy: None,
+                pledged_src_size: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
+        assert_eq!(ours, golden);
+    }
+
+    #[test]
+    fn pledged_src_size_sets_header_content_size() {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let _small = fill_deterministic_with(&mut rng, 100 * 1024);
+        let _single = fill_deterministic_with(&mut rng, 512 * 1024);
+        let data = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let ours = compress_mt_single_job(
+            &data,
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: None,
+                strategy: None,
+                pledged_src_size: Some(data.len() as u64),
+            },
+            NeverCancelled,
+        )
+        .unwrap();
+        let header = crate::format::header::parse::parse_header(&ours[4..]).unwrap().0;
+        assert_eq!(header.content_size, Some(data.len() as u64));
+        let decoded = crate::bulk::decompress(&ours, data.len()).unwrap();
+        assert_eq!(decoded, data);
+    }
+
+    #[test]
+    fn empty_with_strategy_and_pledged_no_errors() {
+        let ours = compress_mt_single_job(
+            &[],
+            &MTOptions {
+                window_log: Some(NonZeroU8::new(17).unwrap()),
+                level: 3,
+                checksum: false,
+                magicbytes: true,
+                target_cblock_size: Some(NonZeroU32::new(65536).unwrap()),
+                strategy: Some(Strategy::BtUltra2),
+                pledged_src_size: Some(0),
+            },
+            NeverCancelled,
+        )
+        .unwrap();
+        let decoded = crate::bulk::decompress(&ours, 0).unwrap();
+        assert!(decoded.is_empty());
     }
 
     #[test]

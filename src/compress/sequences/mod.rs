@@ -576,7 +576,7 @@ fn build_one_table(
 
 /// Mirrors C `ZSTD_buildSequencesStatistics` (`MEM_64bits`; writes LL/OF/ML table
 /// bodies into `out` and updates `next` tables + repeat modes).
-fn build_sequences_statistics(
+pub(crate) fn build_sequences_statistics(
     store: &SeqStore,
     nb_seq: usize,
     prev: &FseEntropy,

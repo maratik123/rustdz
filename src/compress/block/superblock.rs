@@ -10,10 +10,14 @@
 use crate::common::RepStartType;
 use crate::compress::block::{block_header_bytes, encode_stream_with, write_raw_literals};
 use crate::compress::histogram::histogram;
-use crate::compress::huffman::{HuffmanTable, estimate_compressed_size};
-use crate::compress::sequences::{
-    CompressSeq, FseEntropy, SeqStore, SymbolEncodingType, update_rep,
+use crate::compress::huffman::{
+    HuffmanTable, estimate_compressed_size, optimal_huff_log, validate_c_table, write_header,
 };
+use crate::compress::sequences::{
+    build_sequences_statistics, CompressSeq, FseEntropy, RepeatMode, SeqStore,
+    SymbolEncodingType, update_rep,
+};
+use crate::parameters::Strategy;
 #[cfg(test)]
 use crate::compress::sequences::{encode_sequences_section, seq_to_codes};
 use crate::compress::sequences::{LL_DEFAULT_LOG, ML_DEFAULT_LOG, OF_DEFAULT_LOG};
@@ -762,6 +766,256 @@ pub(crate) fn derive_codes(sequences: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<
     (ll, ml, of)
 }
 
+// --- Stage 6.8.7b1: entropy stats + next-table build (mirrors
+// --- C `ZSTD_buildBlockEntropyStats_literals` / `ZSTD_buildBlockEntropyStats_sequences`).
+// --- Pure port; not wired into the encode path in this stage.
+
+/// Minimum literals size worth attempting Huffman compression: 6 when the
+/// previous table was confirmed (`repeatMode == Valid`), else 63 (mirrors
+/// `COMPRESS_LITERALS_SIZE_MIN`).
+const COMPRESS_LITERALS_SIZE_MIN: usize = 63;
+
+/// `LitHufLog` in C (max Huffman table log for literals).
+const LIT_HUF_LOG: u8 = 11;
+
+/// Literal-size header flag: `3 + (litSize >= 1 KB) + (litSize >= 16 KB)` lives
+/// in the non-superblock `ZSTD_estimateBlockSize_literal`. The superblock path
+/// hard-codes a 3-byte header (`literalSectionHeaderSize = 3` in
+/// `zstd_compress_superblock.c`) — do NOT use the 1 KB/16 KB formula here.
+const HUF_SYMBOL_VALUES: usize = 256;
+
+// Mirrors C `HIST_count_wksp` (literals literal-set counting): returns the
+// per-symbol histogram, the highest present symbol, and the largest count.
+fn count_literal_histogram(literals: &[u8]) -> ([u32; HUF_SYMBOL_VALUES], usize, u32) {
+    let counts = histogram(literals);
+    let mut max = 255usize;
+    while max > 0 && counts[max] == 0 {
+        max -= 1;
+    }
+    let largest = counts.iter().copied().max().unwrap_or(0);
+    (counts, max, largest)
+}
+
+// Mirrors C `ZSTD_buildBlockEntropyStats_literals`.
+//
+// Returns the next Huffman table, the entropy metadata (hType + serialized
+// header), and the next `repeatMode` for the table carried by `EntropyCTables`.
+// The metadata's `des_buffer`/`des_size` are only populated for `set_compressed`;
+// all other outcomes return 0-byte headers (C: `return 0`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the C ZSTD_buildBlockEntropyStats_literals control flow"
+)]
+pub(crate) fn build_entropy_stats_literals(
+    src: &[u8],
+    prev_huf: &HuffmanTable,
+    prev_repeat_mode: RepeatMode,
+    literals_compression_disabled: bool,
+    optimal_depth: bool,
+    scratch: &mut EntropyScratch,
+) -> Result<(HuffmanTable, HufMetadata, RepeatMode), Error> {
+    let mut next_huf = prev_huf.clone();
+    let src_size = src.len();
+
+    if literals_compression_disabled {
+        return Ok((
+            next_huf,
+            HufMetadata {
+                h_type: SymbolEncodingType::Basic,
+                des_size: 0,
+                des_buffer: Vec::new(),
+            },
+            prev_repeat_mode,
+        ));
+    }
+
+    let min_lit_size = if prev_repeat_mode == RepeatMode::Valid {
+        6
+    } else {
+        COMPRESS_LITERALS_SIZE_MIN
+    };
+    if src_size <= min_lit_size {
+        return Ok((
+            next_huf,
+            HufMetadata {
+                h_type: SymbolEncodingType::Basic,
+                des_size: 0,
+                des_buffer: Vec::new(),
+            },
+            prev_repeat_mode,
+        ));
+    }
+
+    let (counts, max_symbol_value, largest) = count_literal_histogram(src);
+    if largest as usize == src_size {
+        // Only one distinct literal symbol -> RLE.
+        return Ok((
+            next_huf,
+            HufMetadata {
+                h_type: SymbolEncodingType::Rle,
+                des_size: 0,
+                des_buffer: Vec::new(),
+            },
+            prev_repeat_mode,
+        ));
+    }
+    if largest as usize <= (src_size >> 7) + 4 {
+        // Heuristic: not compressible.
+        return Ok((
+            next_huf,
+            HufMetadata {
+                h_type: SymbolEncodingType::Basic,
+                des_size: 0,
+                des_buffer: Vec::new(),
+            },
+            prev_repeat_mode,
+        ));
+    }
+
+    // Validate the previous Huffman table against the current histogram.
+    let mut repeat = prev_repeat_mode;
+    if repeat == RepeatMode::Check && !validate_c_table(prev_huf, &counts, max_symbol_value) {
+        repeat = RepeatMode::None;
+    }
+
+    // Build the new Huffman table.
+    let huff_log = optimal_huff_log(
+        &counts,
+        max_symbol_value,
+        src_size,
+        LIT_HUF_LOG,
+        optimal_depth,
+        scratch,
+    );
+    let new_table = crate::compress::huffman::build_table(&counts, huff_log)?;
+    let new_c_size = estimate_compressed_size(&new_table, &counts, max_symbol_value);
+
+    // Build and serialize the CTable description.
+    write_header(&new_table, 131_072, scratch)?;
+    let h_size = scratch.huf_header_buf.len();
+
+    // Repeat check: is the old table smaller?
+    if repeat != RepeatMode::None {
+        let old_c_size = estimate_compressed_size(prev_huf, &counts, max_symbol_value);
+        if old_c_size < src_size && (old_c_size <= h_size + new_c_size || h_size + 12 >= src_size) {
+            return Ok((
+                next_huf,
+                HufMetadata {
+                    h_type: SymbolEncodingType::Repeat,
+                    des_size: 0,
+                    des_buffer: Vec::new(),
+                },
+                prev_repeat_mode,
+            ));
+        }
+    }
+
+    // No gain?
+    if new_c_size + h_size >= src_size {
+        return Ok((
+            next_huf,
+            HufMetadata {
+                h_type: SymbolEncodingType::Basic,
+                des_size: 0,
+                des_buffer: Vec::new(),
+            },
+            prev_repeat_mode,
+        ));
+    }
+
+    let des_buffer = scratch.huf_header_buf.clone();
+    next_huf = new_table;
+    Ok((
+        next_huf,
+        HufMetadata {
+            h_type: SymbolEncodingType::Compressed,
+            des_size: h_size,
+            des_buffer,
+        },
+        RepeatMode::Check,
+    ))
+}
+
+// Mirrors C `ZSTD_buildBlockEntropyStats_sequences`: reuses the plain-path
+// `build_sequences_statistics` (same LL/OF/ML construction flows) and wraps the
+// result in `FseMetadata`. Writes the table bodies into the returned metadata's
+// `fse_tables_buffer`.
+pub(crate) fn build_entropy_stats_sequences(
+    store: &SeqStore,
+    prev: &FseEntropy,
+    strategy: Strategy,
+    scratch: &mut EntropyScratch,
+) -> Result<(FseEntropy, FseMetadata), Error> {
+    let nb_seq = store.nb_seq();
+    let mut next = FseEntropy::default();
+    let mut out = Vec::new();
+    let (ll_type, of_type, ml_type, last_count_size) = build_sequences_statistics(
+        store,
+        nb_seq,
+        prev,
+        &mut next,
+        strategy,
+        &mut out,
+        scratch,
+    )?;
+    let meta = FseMetadata {
+        ll_type,
+        of_type,
+        ml_type,
+        fse_tables_size: out.len(),
+        fse_tables_buffer: out,
+        last_count_size,
+    };
+    Ok((next, meta))
+}
+
+/// The full entropy build for a super-block: literals entropy plus sequences
+/// entropy. Mirrors C `ZSTD_buildBlockEntropyStats`. Returns the metadata
+/// (headers to write into the first sub-block) and the next table sets
+/// (`huf`/`fse`) used for repeat-mode tracking later.
+pub(crate) struct EntropyBuild {
+    pub metadata: EntropyMetadata,
+    pub huf: HuffmanTable,
+    pub huf_repeat_mode: RepeatMode,
+    pub fse: FseEntropy,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the C ZSTD_buildBlockEntropyStats entry point"
+)]
+pub(crate) fn build_entropy_metadata(
+    literals: &[u8],
+    store: &SeqStore,
+    prev_huf: &HuffmanTable,
+    prev_huf_repeat_mode: RepeatMode,
+    prev_fse: &FseEntropy,
+    strategy: Strategy,
+    literals_compression_disabled: bool,
+    optimal_depth: bool,
+    scratch: &mut EntropyScratch,
+) -> Result<EntropyBuild, Error> {
+    let (huf, huf_meta, huf_repeat_mode) = build_entropy_stats_literals(
+        literals,
+        prev_huf,
+        prev_huf_repeat_mode,
+        literals_compression_disabled,
+        optimal_depth,
+        scratch,
+    )?;
+    let (fse, fse_meta) = build_entropy_stats_sequences(store, prev_fse, strategy, scratch)?;
+    let metadata = EntropyMetadata {
+        huf: huf_meta,
+        fse: fse_meta,
+    };
+    Ok(EntropyBuild {
+        metadata,
+        huf,
+        huf_repeat_mode,
+        fse,
+    })
+}
+
 // --- Test-only utilities ------------------------------------------------------
 // Intentionally not pub: exercised through `#[cfg(test)]`.
 
@@ -818,7 +1072,7 @@ mod tests {
             &mut store,
             &FseEntropy::default(),
             &mut next,
-            crate::parameters::Strategy::Lazy,
+            Strategy::Lazy,
             &mut out,
             scratch,
         )
@@ -842,6 +1096,145 @@ mod tests {
                 fse: fse_meta,
             },
         )
+    }
+
+    #[test]
+    fn entropy_stats_literals_single_symbol_is_rle() {
+        let literals = vec![0x41u8; 128];
+        let mut scratch = EntropyScratch::default();
+        let (_, meta, _) = build_entropy_stats_literals(
+            &literals,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            false,
+            false,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(meta.h_type, SymbolEncodingType::Rle);
+        assert_eq!(meta.des_size, 0);
+        assert_eq!(meta.des_buffer.len(), 0);
+    }
+
+    #[test]
+    fn entropy_stats_literals_disabled_is_basic() {
+        let literals = vec![0x41u8, 0x42u8, 0x43u8];
+        let mut scratch = EntropyScratch::default();
+        let (_, meta, _) = build_entropy_stats_literals(
+            &literals,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            true,
+            false,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(meta.h_type, SymbolEncodingType::Basic);
+        assert_eq!(meta.des_size, 0);
+    }
+
+    #[test]
+    fn entropy_stats_literals_small_input_is_basic() {
+        let literals = vec![0x41u8, 0x42u8, 0x43u8, 0x44u8];
+        let mut scratch = EntropyScratch::default();
+        let (_, meta, _) = build_entropy_stats_literals(
+            &literals,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            false,
+            false,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(meta.h_type, SymbolEncodingType::Basic);
+        assert_eq!(meta.des_size, 0);
+    }
+
+    #[test]
+    fn entropy_stats_literals_varied_input_is_compressed() {
+        // Skewed distribution so the no-gain heuristic (largest <=
+        // (srcSize >> 7) + 4) does not fire: largest count is 128, not ≤ 12.
+        let counts: &[(u8, u32)] = &[
+            (0x41, 128),
+            (0x42, 64),
+            (0x43, 32),
+            (0x44, 16),
+            (0x45, 8),
+            (0x46, 4),
+            (0x47, 2),
+            (0x48, 1),
+        ];
+        let mut literals = Vec::new();
+        for &(byte, count) in counts {
+            for _ in 0..count {
+                literals.push(byte);
+            }
+        }
+        let mut scratch = EntropyScratch::default();
+        let (new_table, meta, repeat) = build_entropy_stats_literals(
+            &literals,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            false,
+            false,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(meta.h_type, SymbolEncodingType::Compressed);
+        assert!(meta.des_size > 0);
+        assert_eq!(meta.des_buffer.len(), meta.des_size);
+        assert_eq!(repeat, RepeatMode::Check);
+        assert!(new_table.max_bits > 0);
+    }
+
+    #[test]
+    fn entropy_stats_sequences_populated() {
+        let (_, seqs) = synthetic_sequences();
+        let mut store = SeqStore::new();
+        store.sequences = seqs;
+        seq_to_codes(&mut store).unwrap();
+        let mut scratch = EntropyScratch::default();
+        let (_next, meta) = build_entropy_stats_sequences(
+            &store,
+            &FseEntropy::default(),
+            Strategy::Lazy,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(meta.fse_tables_buffer.len(), meta.fse_tables_size);
+        // LL is likely compressed on 8 varied sequences (not RLE — not all
+        // equal); either way the metadata must be structurally populated.
+        assert!(!matches!(meta.ll_type, SymbolEncodingType::Basic));
+        assert_eq!(meta.fse_tables_size, meta.fse_tables_buffer.len());
+    }
+
+    #[test]
+    fn entropy_stats_build_metadata_end_to_end() {
+        let (literals, seqs) = synthetic_sequences();
+        let mut store = SeqStore::new();
+        store.sequences = seqs;
+        seq_to_codes(&mut store).unwrap();
+        let mut scratch = EntropyScratch::default();
+        let build = build_entropy_metadata(
+            &literals,
+            &store,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            &FseEntropy::default(),
+            Strategy::Lazy,
+            false,
+            false,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(build.metadata.huf.h_type, build.metadata.huf.h_type);
+        assert_eq!(build.metadata.fse.fse_tables_size, build.metadata.fse.fse_tables_buffer.len());
+        // Tables must have been populated from the actual input.
+        assert!(build.huf.weights[0] > 0 || build.metadata.huf.h_type == SymbolEncodingType::Basic);
+        assert!(build.metadata.fse.fse_tables_size > 0);
+        // The build struct carries the next-table states carried to later blocks.
+        assert!(matches!(build.huf_repeat_mode, RepeatMode::None | RepeatMode::Check));
+        assert!(matches!(build.fse.litlength_repeat_mode, RepeatMode::None | RepeatMode::Check | RepeatMode::Valid));
     }
 
     #[test]

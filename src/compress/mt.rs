@@ -716,7 +716,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ours, golden);
-        assert!(!ours.starts_with(&crate::format::magic::MAGIC));
+        assert!(!ours.starts_with(&MAGIC));
     }
 
     #[cfg_attr(miri, ignore = "slow under miri")]
@@ -743,7 +743,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ours, golden);
-        assert!(!ours.starts_with(&crate::format::magic::MAGIC));
+        assert!(!ours.starts_with(&MAGIC));
     }
 
     #[test]
@@ -763,7 +763,7 @@ mod tests {
             NeverCancelled,
         )
         .unwrap();
-        assert!(!ours.starts_with(&crate::format::magic::MAGIC));
+        assert!(!ours.starts_with(&MAGIC));
         let decoded = crate::bulk::decompress(&ours, data.len()).unwrap();
         assert_eq!(decoded, data);
     }
@@ -817,9 +817,11 @@ mod tests {
 
     #[test]
     fn multi_job_target_cblock_size_byte_exact() {
+        // Multi-job fixture: 1536 KiB, generated after the strategy fixture fill
+        // (see target/gen-strategy-fixtures.sh: main runs the strategy fixture first,
+        // then the targetcblock fixture, both input_kind 4 — one 4 KiB block each).
         let mut rng = SplitMix64::seed_from_u64(0x5EED);
-        let _small = fill_deterministic_with(&mut rng, 100 * 1024);
-        let _single = fill_deterministic_with(&mut rng, 512 * 1024);
+        let _strategy = fill_deterministic_with(&mut rng, 1536 * 1024);
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden =
             std::fs::read(mt_fixture_path("mt-multi-job-targetcblock-l3-w17-t1.zst")).unwrap();
@@ -883,7 +885,7 @@ mod tests {
         )
         .unwrap();
         let decoded = crate::bulk::decompress(&ours, 0).unwrap();
-        assert!(decoded.is_empty());
+        assert_eq!(decoded, Vec::<u8>::new());
     }
 
     #[test]

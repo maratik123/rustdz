@@ -14,6 +14,7 @@ use super::huffman::{
 use super::match_finding::longest_match;
 use super::params::CParams;
 use super::sequences::{CompressSeq, FseEntropy, RepeatMode, encode_sequences_section};
+use crate::common::RepStartType;
 use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::btopt_sequences::{
     BtOptShared, btopt_sequences_frame, btultra2_sequences_frame,
@@ -233,6 +234,8 @@ pub(crate) struct FrameShared {
     pub(crate) prev_huf: Option<PrevHufTable>,
     /// Previous-block FSE entropy state (mirrors C `nextCBlock`/`prevCBlock`).
     pub(crate) fse: FseEntropy,
+    /// Previous-block repcodes (mirrors C `nextCBlock`/`prevCBlock` rep).
+    pub(crate) prev_rep: RepStartType,
     pub(crate) prefix_len: usize,
     btopt: Option<BtOptShared>,
     /// Explicit LDM override (`None` = internal default heuristic).
@@ -1049,8 +1052,7 @@ pub(crate) fn encode_block(
     }
 }
 
-// Intentionally unwired into the encode path this stage: functions exist
-// and are unit-tested; Stage 6.8.7b wires them up.
-mod superblock;
+pub(crate) mod superblock;
+pub(crate) use superblock::target_cblock_encode_block;
 #[cfg(test)]
 mod tests;

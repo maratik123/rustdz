@@ -1,17 +1,10 @@
-//! Stage 6.8.7a: pure super-block helper port (no wire-up into `encode_blocks`).
+//! Stage 6.8.7b3: super-block helper port wired into `encode_blocks` (`target_cblock_size` path).
 //!
 //! Mirrors `ZSTD_estimateSubBlockSize` / `sizeBlockSequences` /
 //! `ZSTD_compressSubBlock_literal` / `ZSTD_compressSubBlock_sequences` /
 //! `ZSTD_compressSubBlock` / `ZSTD_compressSubBlock_multi` (and the raw-block
 //! fallback) from `zstd_compress_superblock.c`. Composed from small pieces;
-//! not called by the encode path in this stage.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Stage 6.8.7a: intentionally unwired helper module; Stage 6.8.7b wires the encode path"
-    )
-)]
+//!
 
 use crate::common::RepStartType;
 use crate::compress::block::{
@@ -641,7 +634,7 @@ pub(crate) fn compress_sub_block_multi(
     let nb_seqs = seqs.len();
     let nb_literals = literals.len();
 
-    let (ll_codes, ml_codes, of_codes) = derive_codes(seqs);
+    let (ll_codes, ml_codes, of_codes) = store_codes(store, seqs);
 
     let ostart = dst.len();
     let mut ip = 0usize;
@@ -720,8 +713,9 @@ pub(crate) fn compress_sub_block_multi(
                 }
                 sp += seq_count;
                 block_budget_supp = 0;
+            } else {
+                // else: do not compress yet; coalesce current sub-block with the next one.
             }
-            // else: do not compress yet; coalesce current sub-block with following one.
         }
     }
 
@@ -784,7 +778,46 @@ pub(crate) fn compress_sub_block_multi(
     Ok(dst.len() - ostart)
 }
 
+/// Resolves per-sequence ll/ml/of codes for the store: reuses the store's
+/// pre-derived codes when present, otherwise derives them from the sequence
+/// list (mirrors C `ZSTD_seqToCodes` — long-length adjustment included).
+fn store_codes(store: &SeqStore, seqs: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let n = seqs.len();
+    if store.ll_code.len() == n && store.ml_code.len() == n && store.of_code.len() == n {
+        return (
+            store.ll_code.clone(),
+            store.ml_code.clone(),
+            store.of_code.clone(),
+        );
+    }
+    derive_codes_store(store)
+}
+
+/// Derives ll/ml/of codes from a store (mirrors C `ZSTD_seqToCodes`).
+fn derive_codes_store(store: &SeqStore) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut ll = Vec::with_capacity(store.sequences.len());
+    let mut ml = Vec::with_capacity(store.sequences.len());
+    let mut of = Vec::with_capacity(store.sequences.len());
+    for seq in &store.sequences {
+        ll.push(llcode(seq.literals_length));
+        ml.push(mlcode(
+            seq.match_length
+                .saturating_sub(crate::compress::sequences::MINMATCH),
+        ));
+        of.push(ofcode(seq.off_base));
+    }
+    if store.long_length_type == LongLengthType::LiteralLength && store.long_length_pos < ll.len() {
+        ll[store.long_length_pos] = u8::try_from(MAXLL).unwrap_or(u8::MAX);
+    }
+    if store.long_length_type == LongLengthType::MatchLength && store.long_length_pos < ml.len() {
+        ml[store.long_length_pos] = u8::try_from(MAXML).unwrap_or(u8::MAX);
+    }
+    (ll, ml, of)
+}
+
 // Helper: derive per-sequence ll/ml/of codes for a sequence list.
+// Mirrors C `ZSTD_seqToCodes` (long-length adjustment included).
+#[cfg(test)]
 pub(crate) fn derive_codes(sequences: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut ll = Vec::with_capacity(sequences.len());
     let mut ml = Vec::with_capacity(sequences.len());
@@ -824,6 +857,13 @@ const fn maybe_rle(seqs: &[CompressSeq], nb_lits: usize) -> bool {
 // tables (`huf`/`fse`); on fallback/RLE, `confirmed` is false and the
 // carried state is the caller's previous one (offcode Valid->Check per the
 // C caller).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Stage 6.8.7b3: c_size is asserted by unit tests; the encode path uses dst.len()"
+    )
+)]
 pub(crate) struct TargetCblockOutput {
     pub c_size: usize,
     pub confirmed: bool,
@@ -1580,7 +1620,7 @@ mod tests {
         )
         .unwrap();
         let _ = output.huf.weights[0];
-        assert!(output.fse.offcode_repeat_mode != RepeatMode::Valid);
+        assert_ne!(output.fse.offcode_repeat_mode, RepeatMode::Valid);
         let _ = output.huf_repeat_mode;
         let _ = output.next_rep;
         assert!(output.confirmed);

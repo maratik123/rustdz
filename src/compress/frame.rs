@@ -23,10 +23,14 @@ use core::num::NonZeroUsize;
 use std::borrow::Cow;
 
 use super::block::{
-    DEFAULT_MAX_BLOCK_SIZE, FrameShared, encode_block, encode_raw_block, max_block_size,
+    DEFAULT_MAX_BLOCK_SIZE, FrameShared, MIN_PRESKIP_SIZE, PrevHufTable, build_sequences,
+    encode_block, encode_raw_block, max_block_size, target_cblock_encode_block,
 };
+use super::huffman::HuffmanTable;
 use super::params::{adjust_cparams, clamp_params, params_for_level_with_window};
+use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
+use crate::common::REP_START;
 use crate::workspace::CompressWorkspace;
 
 /// Encodes `data` as a zstd frame.
@@ -172,6 +176,88 @@ struct BlockWork<'a, C: CancelCheck> {
     cancel: C,
 }
 
+/// Target-cblock path: encodes one block through `target_cblock_encode_block`
+/// (mirrors C `ZSTD_compressBlock_targetCBlockSize`). Sequences are built for
+/// the same range as the plain path; the superblock helper writes the sub-block
+/// stream into a fresh buffer and reports which carry-forward state to adopt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the C ZSTD_compressBlock_targetCBlockSize call surface"
+)]
+fn encode_target_cblock_block(
+    window: &[u8],
+    block_start: usize,
+    block_end: usize,
+    is_last_block: bool,
+    first_block: bool,
+    target: usize,
+    params: super::params::CParams,
+    shared: &mut FrameShared,
+    workspace: &mut CompressWorkspace,
+    block_size_max: usize,
+) -> Result<Vec<u8>, Error> {
+    let src = &window[block_start..block_end];
+    if src.is_empty() {
+        return Ok(encode_raw_block(src, is_last_block));
+    }
+    if src.len() < MIN_PRESKIP_SIZE {
+        return Ok(encode_raw_block(src, is_last_block));
+    }
+    build_sequences(
+        window,
+        block_start,
+        block_end,
+        params,
+        shared,
+        workspace,
+        block_size_max,
+    )?;
+    let mut store = SeqStore::new();
+    store.sequences = shared.matcher.seqs.clone();
+    seq_to_codes(&mut store)?;
+    let literals = &shared.matcher.literals_buf;
+    let optimal_depth = params.strategy >= Strategy::BtUltra;
+    let prev_huf_repeat_mode = shared
+        .prev_huf
+        .as_ref()
+        .map_or(RepeatMode::None, |p| p.repeat_mode);
+    let prev_huf = shared
+        .prev_huf
+        .as_ref()
+        .map_or_else(HuffmanTable::default, |p| p.table.clone());
+    let mut dst = Vec::new();
+    let output = target_cblock_encode_block(
+        src,
+        &store,
+        literals,
+        true,
+        first_block,
+        is_last_block,
+        target,
+        &prev_huf,
+        prev_huf_repeat_mode,
+        &shared.fse,
+        shared.prev_rep,
+        params.strategy,
+        false,
+        optimal_depth,
+        &mut dst,
+        usize::MAX,
+        &mut workspace.entropy,
+    )?;
+    if output.confirmed {
+        if output.fresh_huf {
+            shared.prev_huf = Some(PrevHufTable {
+                table: output.huf,
+                repeat_mode: output.huf_repeat_mode,
+            });
+        }
+        shared.fse = output.fse;
+        shared.prev_rep = output.next_rep;
+    }
+    Ok(dst)
+}
+
 fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
     let data = work.data;
     let window = work.window;
@@ -213,20 +299,33 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
                 params.strategy,
                 savings,
             )?;
-            let block_size = target
-                .map_or(optimal, |t| optimal.min(t))
-                .min(remaining_in_sub);
+            let block_size = optimal.min(remaining_in_sub);
             let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
-            let block = encode_block(
-                window,
-                prefix_len + sub_start..prefix_len + sub_start + block_size,
-                is_last_block,
-                first_block,
-                params,
-                shared,
-                workspace,
-                block_size_max,
-            )?;
+            let block = if let Some(t) = target {
+                encode_target_cblock_block(
+                    window,
+                    prefix_len + sub_start,
+                    prefix_len + sub_start + block_size,
+                    is_last_block,
+                    first_block,
+                    t,
+                    params,
+                    shared,
+                    workspace,
+                    block_size_max,
+                )?
+            } else {
+                encode_block(
+                    window,
+                    prefix_len + sub_start..prefix_len + sub_start + block_size,
+                    is_last_block,
+                    first_block,
+                    params,
+                    shared,
+                    workspace,
+                    block_size_max,
+                )?
+            };
             savings += block_size.cast_signed() - block.len().cast_signed();
             sub_block_bytes += block.len().cast_signed();
             first_block = false;
@@ -352,6 +451,7 @@ fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize) -> FrameShared 
     let mut shared = FrameShared::default();
     shared.prefix_len = prefix_len;
     shared.enable_ldm = settings.enable_ldm;
+    shared.prev_rep = REP_START;
     shared
 }
 
@@ -909,7 +1009,11 @@ mod tests {
 
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
-    fn target_cblock_size_splits_into_multiple_blocks() {
+    fn target_cblock_size_single_outer_block() {
+        // The target cblock size budgets sub-blocks inside an outer block; the
+        // outer layout is unchanged (a 100 KB block at level 3 still emits a
+        // single outer block). Sub-block splitting is only visible inside the
+        // compressed body, so this asserts the round-trip plus the outer shape.
         let mut data = vec![0u8; 100_000];
         for (i, b) in data.iter_mut().enumerate() {
             *b = u8::try_from(i % 251).unwrap();
@@ -944,7 +1048,10 @@ mod tests {
                 break;
             }
         }
-        assert!(blocks >= 90, "expected ~100 blocks, got {blocks}");
+        assert_eq!(
+            blocks, 1,
+            "target_cblock_size must not change the outer layout"
+        );
         let mut out = Vec::new();
         decompress_frame_with_dict(
             &frame,

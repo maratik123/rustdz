@@ -202,7 +202,7 @@ fn multithread_accepts_magicless() {
     // no magic prefix
     assert!(!out.starts_with(&rustdz::format::magic::MAGIC));
     // round-trips
-    let expected = rustdz::bulk::decompress(&out, data.len()).unwrap();
+    let expected = decompress(&out, data.len()).unwrap();
     assert_eq!(expected, data);
 }
 

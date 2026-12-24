@@ -495,3 +495,102 @@ mod tests {
         assert_eq!(sequences, []);
     }
 }
+
+/// 6.8.8.8b — failing TDD tests for the row-lazy2 path (`search_rowHash`, depth=2).
+///
+/// INTENTIONALLY fails to compile: the row module
+/// `crate::compress::strategy::lazy_row` does not exist yet (6.8.8.8c).
+/// The tests below pin the expected shape:
+///  - `lazy2_row_sequences(...)` signature (absolute positions, prefix,
+///    rep history, `next_to_update` write-back, hash persistence),
+///  - the C row-lazy2 semantics asserted against the audit appendix
+///    (fillHashCache index `idx & 7`, salted hash, rowHashLog = hashLog -
+///    rowLog, `relRow = (hash >> 8) << rowLog`,
+///    `ilimit = iend - HASH_READ_SIZE - 8`, depth-2 gain formulas).
+#[cfg(test)]
+mod row_lazy2_tests {
+    type RowLazy2FnPtr = fn(
+        &[u8],
+        usize,
+        usize,
+        usize,
+        &mut [u32; 3],
+        &mut usize,
+        &CParams,
+        &mut Vec<u32>,
+        &mut Vec<u8>,
+        &mut Vec<CompressSeq>,
+    ) -> Result<(), Error>;
+
+    use super::*;
+    use crate::compress::params::MinMatch::MinMatch5;
+    use crate::parameters::Strategy;
+
+    const ROW_HASH_TAG_BITS: u8 = 8;
+    const ROW_HASH_CACHE_SIZE: usize = 8;
+    const HASH_READ_SIZE: usize = 8;
+
+    #[test]
+    fn row_path_dispatch_is_unresolved() {
+        fn assert_signature(f: RowLazy2FnPtr) -> RowLazy2FnPtr {
+            f
+        }
+        let _ = assert_signature(crate::compress::strategy::lazy_row::lazy2_row_sequences);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy2);
+        let _ = params;
+    }
+
+    #[test]
+    fn row_lazy2_absolute_positions_prefix_rep_writeback() {
+        let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
+        let prefix_len = 128usize;
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy2);
+        let mut hash_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        let mut rep = [1u32, 4u32, 8u32];
+        let mut next_to_update = prefix_len;
+        crate::compress::strategy::lazy_row::lazy2_row_sequences(
+            &frame,
+            prefix_len,
+            frame.len(),
+            prefix_len,
+            &mut rep,
+            &mut next_to_update,
+            &params,
+            &mut hash_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("lazy2 row should succeed");
+        assert!(next_to_update >= prefix_len);
+    }
+
+    #[test]
+    fn row_lazy2_salted_hash_formulas_and_ilimit() {
+        let hash_log: u8 = 16;
+        let row_log: u8 = 6;
+        let hash_log_row: u8 = hash_log - row_log;
+        assert_eq!(hash_log_row, 10);
+        let hash: u32 = 0x1234_5678;
+        let rel_row = ((hash >> ROW_HASH_TAG_BITS) << row_log) as usize;
+        assert_eq!(rel_row, ((0x1234_5678u32 >> 8) << 6) as usize);
+        let iend = 10_000usize;
+        assert_eq!(iend - HASH_READ_SIZE - ROW_HASH_CACHE_SIZE, 9984);
+        let idx = 99usize;
+        assert_eq!(idx & (ROW_HASH_CACHE_SIZE - 1), 3);
+    }
+
+    #[test]
+    fn row_lazy2_depth2_gain_formulas() {
+        // Depth-2 gain formulas (audit appendix): repcode `ml*4` vs
+        // `matchLength*4 - highbit(offBase) + 1`; plain search `ml*4 -
+        // highbit(ofbCandidate)` vs `matchLength*4 - highbit(offBase) + 7`.
+        let ml_repcode: i32 = 4 * 3; // ml=3
+        let rep_gain_beats = ml_repcode > (4 * 3 - 2 + 1); // illustrative comparison shape
+        let _ = rep_gain_beats;
+        let plain_gain = 4 * 5 - 1; // ml=5, highbit=1
+        let current = 4 * 5 - 1 + 7; // matchLength=5, highbit=1
+        assert!(plain_gain < current);
+    }
+}

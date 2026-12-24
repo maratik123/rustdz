@@ -685,7 +685,7 @@ mod tests {
         }
         let mut buf = Vec::with_capacity(n);
         while buf.len() < n {
-            let want = (256usize).min(n - buf.len());
+            let want = 256usize.min(n - buf.len());
             buf.extend_from_slice(&pattern[..want]);
         }
         buf.truncate(n);
@@ -1289,20 +1289,20 @@ mod tests {
     #[test]
     fn job_size_and_overlap_log_values() {
         assert_eq!(
-            (1usize << target_job_log(17, 16, Strategy::DFast, false)),
+            1usize << target_job_log(17, 16, Strategy::DFast, false),
             1 << 20
         );
         assert_eq!(
-            (1usize << target_job_log(21, 16, Strategy::DFast, false)),
+            1usize << target_job_log(21, 16, Strategy::DFast, false),
             1 << 23
         );
         // LDM: jobLog = max(21, cycleLog(chainLog=16, DFast) + 3) = 21.
         assert_eq!(
-            (1usize << target_job_log(17, 16, Strategy::DFast, true)),
+            1usize << target_job_log(17, 16, Strategy::DFast, true),
             1 << 21
         );
         assert_eq!(
-            (1usize << target_job_log(17, 16, Strategy::DFast, false)),
+            1usize << target_job_log(17, 16, Strategy::DFast, false),
             1 << 20
         );
         assert_eq!(mt_overlap_log_default(Strategy::Fast), 6);

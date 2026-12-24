@@ -58,6 +58,22 @@ impl Decompressor<'static> {
 }
 
 impl<'a> Decompressor<'a> {
+    fn decode_to_scratch(&mut self, source: &[u8]) -> Result<(), Error> {
+        decompress_all_with_dict_into_workspace(
+            DecoderPipeline {
+                data: source,
+                single_frame: false,
+                dict: self.dictionary.as_ref(),
+                window_log_max: self.window_log_max,
+                magicbytes: self.magicbytes,
+                cancel: NeverCancelled,
+            },
+            &mut self.workspace,
+            &mut self.scratch,
+        )?;
+        Ok(())
+    }
+
     /// Creates a new decompressor using an existing `DecoderDictionary`.
     #[must_use]
     pub const fn with_prepared_dictionary<'b>(dictionary: &'a DecoderDictionary<'b>) -> Self
@@ -129,18 +145,7 @@ impl<'a> Decompressor<'a> {
     /// Returns `Error::DestinationTooSmall` if `dst` is too small, or an error
     /// if the data is invalid.
     pub fn decompress_to_slice(&mut self, source: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
-        decompress_all_with_dict_into_workspace(
-            DecoderPipeline {
-                data: source,
-                single_frame: false,
-                dict: self.dictionary.as_ref(),
-                window_log_max: self.window_log_max,
-                magicbytes: self.magicbytes,
-                cancel: NeverCancelled,
-            },
-            &mut self.workspace,
-            &mut self.scratch,
-        )?;
+        self.decode_to_scratch(source)?;
         if dst.len() < self.scratch.len() {
             return Err(Error::DestinationTooSmall);
         }
@@ -172,18 +177,7 @@ impl<'a> Decompressor<'a> {
         {
             return Err(Error::DestinationTooSmall);
         }
-        decompress_all_with_dict_into_workspace(
-            DecoderPipeline {
-                data: source,
-                single_frame: false,
-                dict: self.dictionary.as_ref(),
-                window_log_max: self.window_log_max,
-                magicbytes: self.magicbytes,
-                cancel: NeverCancelled,
-            },
-            &mut self.workspace,
-            &mut self.scratch,
-        )?;
+        self.decode_to_scratch(source)?;
         destination.write_bytes(0, &self.scratch)?;
         Ok(self.scratch.len())
     }
@@ -210,18 +204,7 @@ impl<'a> Decompressor<'a> {
         out_vec
             .try_reserve_exact(needed)
             .map_err(Error::OutOfMemory)?;
-        decompress_all_with_dict_into_workspace(
-            DecoderPipeline {
-                data,
-                single_frame: false,
-                dict: self.dictionary.as_ref(),
-                window_log_max: self.window_log_max,
-                magicbytes: self.magicbytes,
-                cancel: NeverCancelled,
-            },
-            &mut self.workspace,
-            &mut self.scratch,
-        )?;
+        self.decode_to_scratch(data)?;
         if self.scratch.len() > capacity {
             return Err(Error::DestinationTooSmall);
         }

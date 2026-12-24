@@ -160,6 +160,72 @@ struct EstimateSectionCtx<'a> {
     section_size: &'a mut usize,
 }
 
+/// Per-section constants for an LL/OF/ML estimate (the parts that differ
+/// between sections).
+#[derive(Clone, Copy)]
+struct SectionConsts {
+    max_code: usize,
+    fse_log: u32,
+    default_norm: &'static [i16],
+    default_log: u32,
+    bits_table: &'static [u8],
+    default_allowed_limit: Option<usize>,
+}
+
+fn estimate_section_for(
+    consts: SectionConsts,
+    codes: &[u8],
+    strategy: Strategy,
+    nb_seq: usize,
+    fse_tables_size: &mut usize,
+    section_size: &mut usize,
+    entropy: &mut EntropyScratch,
+) -> Result<(), Error> {
+    estimate_section(
+        &mut EstimateSectionCtx {
+            codes,
+            max_code: consts.max_code,
+            fse_log: consts.fse_log,
+            default_norm: consts.default_norm,
+            default_log: consts.default_log,
+            bits_table: consts.bits_table,
+            default_allowed_limit: consts.default_allowed_limit,
+            strategy,
+            nb_seq,
+            fse_tables_size,
+            section_size,
+        },
+        entropy,
+    )
+}
+
+const LL_SECTION_CONSTS: SectionConsts = SectionConsts {
+    max_code: MAXLL,
+    fse_log: LL_FSE_LOG,
+    default_norm: LL_DEFAULT_NORM,
+    default_log: LL_DEFAULT_LOG,
+    bits_table: LL_BITS,
+    default_allowed_limit: None,
+};
+
+const OF_SECTION_CONSTS: SectionConsts = SectionConsts {
+    max_code: DEFAULTMAXOF,
+    fse_log: OF_FSE_LOG,
+    default_norm: OF_DEFAULT_NORM,
+    default_log: OF_DEFAULT_LOG,
+    bits_table: OF_BITS,
+    default_allowed_limit: Some(DEFAULTMAXOF),
+};
+
+const ML_SECTION_CONSTS: SectionConsts = SectionConsts {
+    max_code: MAXML,
+    fse_log: ML_FSE_LOG,
+    default_norm: ML_DEFAULT_NORM,
+    default_log: ML_DEFAULT_LOG,
+    bits_table: ML_BITS,
+    default_allowed_limit: None,
+};
+
 /// Shared LL/ML/OF estimate skeleton: counts codes, selects the encoding
 /// type, builds the FSE table/header and folds in the additional-bit cost.
 fn estimate_section(
@@ -244,56 +310,35 @@ fn estimate_sequences(
     let mut section_size = 0usize;
 
     // LL
-    estimate_section(
-        &mut EstimateSectionCtx {
-            codes: &ll_codes,
-            max_code: MAXLL,
-            fse_log: LL_FSE_LOG,
-            default_norm: LL_DEFAULT_NORM,
-            default_log: LL_DEFAULT_LOG,
-            bits_table: LL_BITS,
-            default_allowed_limit: None,
-            strategy,
-            nb_seq,
-            fse_tables_size: &mut fse_tables_size,
-            section_size: &mut section_size,
-        },
+    estimate_section_for(
+        LL_SECTION_CONSTS,
+        &ll_codes,
+        strategy,
+        nb_seq,
+        &mut fse_tables_size,
+        &mut section_size,
         entropy,
     )?;
 
     // OF (defaultPolicy disallowed when max > DefaultMaxOff)
-    estimate_section(
-        &mut EstimateSectionCtx {
-            codes: &of_codes,
-            max_code: DEFAULTMAXOF,
-            fse_log: OF_FSE_LOG,
-            default_norm: OF_DEFAULT_NORM,
-            default_log: OF_DEFAULT_LOG,
-            bits_table: OF_BITS,
-            default_allowed_limit: Some(DEFAULTMAXOF),
-            strategy,
-            nb_seq,
-            fse_tables_size: &mut fse_tables_size,
-            section_size: &mut section_size,
-        },
+    estimate_section_for(
+        OF_SECTION_CONSTS,
+        &of_codes,
+        strategy,
+        nb_seq,
+        &mut fse_tables_size,
+        &mut section_size,
         entropy,
     )?;
 
     // ML
-    estimate_section(
-        &mut EstimateSectionCtx {
-            codes: &ml_codes,
-            max_code: MAXML,
-            fse_log: ML_FSE_LOG,
-            default_norm: ML_DEFAULT_NORM,
-            default_log: ML_DEFAULT_LOG,
-            bits_table: ML_BITS,
-            default_allowed_limit: None,
-            strategy,
-            nb_seq,
-            fse_tables_size: &mut fse_tables_size,
-            section_size: &mut section_size,
-        },
+    estimate_section_for(
+        ML_SECTION_CONSTS,
+        &ml_codes,
+        strategy,
+        nb_seq,
+        &mut fse_tables_size,
+        &mut section_size,
         entropy,
     )?;
 

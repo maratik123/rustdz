@@ -640,28 +640,20 @@ impl<'a, W: Write> Encoder<'a, W> {
             check_pledged_size(self.pledged_src_size, state.buffered.len())?;
             if let Some(n_workers) = self.nb_workers {
                 let chunk = std::mem::take(&mut state.buffered);
-                let dictionary =
-                    crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-                let opts = crate::compress::mt::mt_opts(crate::compress::mt::MTInputs {
-                    toggles: self.toggles,
-                    window_log: self.window_log,
-                    level: self.level,
-                    target_cblock_size: self.target_cblock_size,
-                    strategy: self.strategy,
-                    pledged_src_size: self.pledged_src_size,
-                    dictionary,
-                    enable_ldm: self.enable_ldm,
-                });
+                let cancel = state.cancel.clone();
+                let opts = self.mt_opts_for()?;
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
                     &opts,
                     n_workers.get(),
                     self.custom_executor.as_ref(),
-                    &state.cancel,
+                    &cancel,
                 ) {
                     Ok(frame) => frame,
                     Err(e) => {
-                        state.buffered = chunk;
+                        if let Some(state) = self.parallel.as_mut() {
+                            state.buffered = chunk;
+                        }
                         return Err(e);
                     }
                 };
@@ -669,7 +661,9 @@ impl<'a, W: Write> Encoder<'a, W> {
                 return match crate::stream::write_frame(&mut self.writer, &frame, &mut offset) {
                     Ok(()) => Ok(()),
                     Err(e) => {
-                        state.pending_frame = Some((frame, offset));
+                        if let Some(state) = self.parallel.as_mut() {
+                            state.pending_frame = Some((frame, offset));
+                        }
                         Err(Error::from(e))
                     }
                 };
@@ -781,11 +775,10 @@ impl<'a, W: Write> Encoder<'a, W> {
         self.window_log = log_distance;
     }
 
-    #[cfg(not(feature = "parallel"))]
-    fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
-        if let Some(n_workers) = self.nb_workers {
-            let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-            let opts = crate::compress::mt::mt_opts(crate::compress::mt::MTInputs {
+    fn mt_opts_for(&self) -> Result<crate::compress::mt::MTOptions, Error> {
+        let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
+        Ok(crate::compress::mt::mt_opts(
+            crate::compress::mt::MTInputs {
                 toggles: self.toggles,
                 window_log: self.window_log,
                 level: self.level,
@@ -794,7 +787,14 @@ impl<'a, W: Write> Encoder<'a, W> {
                 pledged_src_size: self.pledged_src_size,
                 dictionary,
                 enable_ldm: self.enable_ldm,
-            });
+            },
+        ))
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
+        if let Some(n_workers) = self.nb_workers {
+            let opts = self.mt_opts_for()?;
             self.pending =
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
             Ok(())

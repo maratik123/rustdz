@@ -477,6 +477,42 @@ fn row_dispatch(
 }
 
 /// Column-based matchfinder dispatch for the non-opt plain path.
+struct ColumnSegmentCtx<'a> {
+    rep: &'a mut [u32; 3],
+    next_to_update: &'a mut usize,
+    hash_table: &'a mut Vec<u32>,
+    chain_table: &'a mut Vec<u32>,
+    literals_buf: &'a mut Vec<u8>,
+    seqs: &'a mut Vec<CompressSeq>,
+}
+
+fn run_column_segment(
+    strategy: Strategy,
+    block: &[u8],
+    prefix_len: usize,
+    params: &CParams,
+    ctx: &mut ColumnSegmentCtx<'_>,
+) -> Result<(), Error> {
+    let input = crate::compress::strategy::ColumnSegmentInput {
+        frame: block,
+        start: 0,
+        end: block.len(),
+        prefix_len,
+        rep: &mut *ctx.rep,
+        next_to_update: &mut *ctx.next_to_update,
+        params,
+        hash_table: &mut *ctx.hash_table,
+        chain_table: &mut *ctx.chain_table,
+    };
+    match strategy {
+        Strategy::Greedy => greedy_sequences(input, &mut *ctx.literals_buf, &mut *ctx.seqs),
+        Strategy::Lazy => lazy_sequences(input, &mut *ctx.literals_buf, &mut *ctx.seqs),
+        Strategy::Lazy2 => lazy2_sequences(input, &mut *ctx.literals_buf, &mut *ctx.seqs),
+        Strategy::BtLazy2 => btlazy2_sequences(input, &mut *ctx.literals_buf, &mut *ctx.seqs),
+        _ => unreachable!("caller only invokes greedy/lazy/lazy2/btlazy2"),
+    }
+}
+
 fn column_dispatch(
     params: CParams,
     shared: &mut FrameShared,
@@ -488,69 +524,19 @@ fn column_dispatch(
 ) -> Result<(), Error> {
     let prefix_len = shared.prefix_len;
     let block = &frame[block_start..block_end];
-    let block_len = block.len();
     let strategy = params.strategy;
     match strategy {
-        Strategy::Greedy => greedy_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame: block,
-                start: 0,
-                end: block_len,
-                prefix_len,
+        Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
+            let mut ctx = ColumnSegmentCtx {
                 rep: &mut *rep,
                 next_to_update: shared_next_to_update,
-                params: &params,
                 hash_table: &mut shared.matcher.hash_table,
                 chain_table: &mut shared.matcher.chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        ),
-        Strategy::Lazy => lazy_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame: block,
-                start: 0,
-                end: block_len,
-                prefix_len,
-                rep: &mut *rep,
-                next_to_update: shared_next_to_update,
-                params: &params,
-                hash_table: &mut shared.matcher.hash_table,
-                chain_table: &mut shared.matcher.chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        ),
-        Strategy::Lazy2 => lazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame: block,
-                start: 0,
-                end: block_len,
-                prefix_len,
-                rep: &mut *rep,
-                next_to_update: shared_next_to_update,
-                params: &params,
-                hash_table: &mut shared.matcher.hash_table,
-                chain_table: &mut shared.matcher.chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        ),
-        Strategy::BtLazy2 => btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame: block,
-                start: 0,
-                end: block_len,
-                prefix_len,
-                rep: &mut *rep,
-                next_to_update: shared_next_to_update,
-                params: &params,
-                hash_table: &mut shared.matcher.hash_table,
-                chain_table: &mut shared.matcher.chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        ),
+                literals_buf: &mut shared.matcher.literals_buf,
+                seqs: &mut shared.matcher.seqs,
+            };
+            run_column_segment(strategy, block, prefix_len, &params, &mut ctx)
+        }
         _ => {
             let table = shared
                 .fallback_table

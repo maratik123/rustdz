@@ -287,7 +287,7 @@ fn dict_window_sequences(
         &params,
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,
-    )
+                        )
 }
 
 /// BtOpt/BtUltra/BtUltra2 dispatch (frame-persistent finder state).
@@ -413,7 +413,7 @@ pub(crate) fn build_sequences(
                 &mut shared.fast,
                 &mut shared.matcher.literals_buf,
                 &mut shared.matcher.seqs,
-            )
+                        )
         }
         Strategy::DFast => {
             // DFast seeds its own history tables for the prefix (C
@@ -433,7 +433,7 @@ pub(crate) fn build_sequences(
                 &mut workspace.block.probe_body,
                 &mut shared.matcher.literals_buf,
                 &mut shared.matcher.seqs,
-            )
+                        )
         }
         _ => {
             if btopt_branch(
@@ -517,56 +517,64 @@ pub(crate) fn build_sequences(
                 } else {
                     match params.strategy {
                         Strategy::Greedy => greedy_sequences(
-                            block,
-                            0,
-                            block_len,
+                        crate::compress::strategy::ColumnSegmentInput {
+                            frame: block,
+                            start: 0,
+                            end: block_len,
                             prefix_len,
-                            &mut rep,
-                            &mut shared_next_to_update,
-                            &params,
-                            &mut shared.matcher.hash_table,
-                            &mut shared.matcher.chain_table,
-                            &mut shared.matcher.literals_buf,
-                            &mut shared.matcher.seqs,
+                            rep: &mut rep,
+                            next_to_update: &mut shared_next_to_update,
+                            params: &params,
+                            hash_table: &mut shared.matcher.hash_table,
+                            chain_table: &mut shared.matcher.chain_table,
+                        },
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
                         ),
                         Strategy::Lazy => lazy_sequences(
-                            block,
-                            0,
-                            block_len,
+                        crate::compress::strategy::ColumnSegmentInput {
+                            frame: block,
+                            start: 0,
+                            end: block_len,
                             prefix_len,
-                            &mut rep,
-                            &mut shared_next_to_update,
-                            &params,
-                            &mut shared.matcher.hash_table,
-                            &mut shared.matcher.chain_table,
-                            &mut shared.matcher.literals_buf,
-                            &mut shared.matcher.seqs,
+                            rep: &mut rep,
+                            next_to_update: &mut shared_next_to_update,
+                            params: &params,
+                            hash_table: &mut shared.matcher.hash_table,
+                            chain_table: &mut shared.matcher.chain_table,
+                        },
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
                         ),
                         Strategy::Lazy2 => lazy2_sequences(
-                            block,
-                            0,
-                            block_len,
+                        crate::compress::strategy::ColumnSegmentInput {
+                            frame: block,
+                            start: 0,
+                            end: block_len,
                             prefix_len,
-                            &mut rep,
-                            &mut shared_next_to_update,
-                            &params,
-                            &mut shared.matcher.hash_table,
-                            &mut shared.matcher.chain_table,
-                            &mut shared.matcher.literals_buf,
-                            &mut shared.matcher.seqs,
+                            rep: &mut rep,
+                            next_to_update: &mut shared_next_to_update,
+                            params: &params,
+                            hash_table: &mut shared.matcher.hash_table,
+                            chain_table: &mut shared.matcher.chain_table,
+                        },
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
                         ),
                         Strategy::BtLazy2 => btlazy2_sequences(
-                            block,
-                            0,
-                            block_len,
+                        crate::compress::strategy::ColumnSegmentInput {
+                            frame: block,
+                            start: 0,
+                            end: block_len,
                             prefix_len,
-                            &mut rep,
-                            &mut shared_next_to_update,
-                            &params,
-                            &mut shared.matcher.hash_table,
-                            &mut shared.matcher.chain_table,
-                            &mut shared.matcher.literals_buf,
-                            &mut shared.matcher.seqs,
+                            rep: &mut rep,
+                            next_to_update: &mut shared_next_to_update,
+                            params: &params,
+                            hash_table: &mut shared.matcher.hash_table,
+                            chain_table: &mut shared.matcher.chain_table,
+                        },
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
                         ),
                         _ => {
                             let table = shared
@@ -580,7 +588,7 @@ pub(crate) fn build_sequences(
                                 &params,
                                 &mut shared.matcher.literals_buf,
                                 &mut shared.matcher.seqs,
-                            )
+                        )
                         }
                     }
                 }

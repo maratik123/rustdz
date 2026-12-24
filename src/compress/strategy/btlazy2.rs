@@ -16,16 +16,16 @@
 use crate::error::Error;
 
 use crate::common::{
-    RepStartType, count_match, highbit32, offset_to_offbase, try_offbase_to_offset,
+    count_match, highbit32, offset_to_offbase, try_offbase_to_offset,
 };
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
-use crate::compress::params::{CParams, MinMatch};
+use crate::compress::params::MinMatch;
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::K_SEARCH_STRENGTH;
+use crate::compress::strategy::greedy::{K_SEARCH_STRENGTH, write_back};
 
 /// Mirrors C `ZSTD_DUBT_UNSORTED_MARK` (for the btlazy2 strategy, the unsorted
 /// mark is encoded as `1`).
@@ -551,23 +551,25 @@ impl Lazy2Work<'_> {
 /// into the binary tree via the DUBT path — mirrors C
 /// `ZSTD_loadDictionaryContent`'s btlazy2 case (`ZSTD_updateTree`).
 /// Returns `(literals, sequences)` mirroring the greedy port contract.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
+/// Runs the column btlazy2 matchfinder on `frame[start..end]`. The segment
+/// inputs are grouped in `ColumnSegmentInput`; the out-parameters
+/// (literals, sequences) are passed by reference.
 pub(crate) fn btlazy2_sequences(
-    frame: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
-    chain_table: &mut Vec<u32>,
+    input: super::ColumnSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
+    let super::ColumnSegmentInput {
+        frame,
+        start,
+        end,
+        prefix_len,
+        rep,
+        next_to_update,
+        params,
+        hash_table,
+        chain_table,
+    } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = end;
@@ -651,29 +653,15 @@ pub(crate) fn btlazy2_sequences(
         sequences,
     };
     work.run()?;
-    *next_to_update = work.state.next_to_update;
-    // C: rotate the saved offsets when offset_1 became valid again.
-    offset_saved2 = if offset_saved1 != 0 && work.offset[0] != 0 {
-        offset_saved1
-    } else {
-        offset_saved2
-    };
-    rep[0] = if work.offset[0] != 0 {
-        work.offset[0]
-    } else {
-        offset_saved1
-    };
-    rep[1] = if work.offset[1] != 0 {
-        work.offset[1]
-    } else {
-        offset_saved2
-    };
+
+    write_back(rep, next_to_update, work.state.next_to_update, work.offset, offset_saved1, offset_saved2);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compress::params::CParams;
     use crate::common::REP_START;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
@@ -703,15 +691,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         btlazy2_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -734,15 +724,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         btlazy2_sequences(
-            data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -768,15 +760,17 @@ mod tests {
         let mut rep = [0, 0, 0];
         let mut next_to_update = prefix_len;
         btlazy2_sequences(
-            &frame,
-            prefix_len,
-            frame.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &frame,
+                start: prefix_len,
+                end: frame.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -804,15 +798,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         btlazy2_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -841,15 +837,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = prefix_len;
         btlazy2_sequences(
-            &data,
-            prefix_len,
-            data.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: prefix_len,
+                end: data.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -879,15 +877,17 @@ mod tests {
         let mut rep = [10000, 10000, 8];
         let mut next_to_update = 0usize;
         btlazy2_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )

@@ -18,7 +18,6 @@
 //! Sequence store happens once per iteration (via the `_storeSequence` path),
 //! after catch-up; the immediate repcode drain is unchanged.
 
-use crate::common::RepStartType;
 use crate::error::Error;
 
 use super::common::seed_prefix_tables;
@@ -26,12 +25,12 @@ use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
-use crate::compress::params::{CParams, MinMatch};
+use crate::compress::params::MinMatch;
 use crate::compress::sequences::CompressSeq;
 
 use crate::compress::strategy::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
-    lazy_repcode_at,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
+    write_back,
 };
 
 /// Repcodes + search in the depth-2 lazy loop. Returns the updated
@@ -140,27 +139,25 @@ fn lazy_search(
 /// `ZSTD_loadDictionaryContent`'s greedy chain path.
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the greedy port contract.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
-)]
+/// Runs the column lazy2 matchfinder on `frame[start..end]`. The segment
+/// inputs are grouped in `ColumnSegmentInput`; the out-parameters
+/// (literals, sequences) are passed by reference.
 pub(crate) fn lazy2_sequences(
-    frame: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
-    chain_table: &mut Vec<u32>,
+    input: super::ColumnSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
+    let super::ColumnSegmentInput {
+        frame,
+        start,
+        end,
+        prefix_len,
+        rep,
+        next_to_update,
+        params,
+        hash_table,
+        chain_table,
+    } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = end;
@@ -270,32 +267,16 @@ pub(crate) fn lazy2_sequences(
         anchor = ip;
     }
 
-    // write back the wrapper-owned state: save reps for next block
-    *next_to_update = state.next_to_update;
-    // C: rotate the saved offsets when offset_1 became valid again.
-    offset_saved2 = if offset_saved1 != 0 && offset[0] != 0 {
-        offset_saved1
-    } else {
-        offset_saved2
-    };
-    rep[0] = if offset[0] != 0 {
-        offset[0]
-    } else {
-        offset_saved1
-    };
-    rep[1] = if offset[1] != 0 {
-        offset[1]
-    } else {
-        offset_saved2
-    };
-
     literals.extend_from_slice(&frame[anchor..iend]);
+
+    write_back(rep, next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::lazy2_sequences;
+    use crate::compress::params::CParams;
     use crate::common::REP_START;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
@@ -324,15 +305,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         lazy2_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -361,15 +344,17 @@ mod tests {
         let mut rep = [0, 0, 0];
         let mut next_to_update = prefix_len;
         lazy2_sequences(
-            &frame,
-            prefix_len,
-            frame.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &frame,
+                start: prefix_len,
+                end: frame.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -397,15 +382,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         lazy2_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -433,15 +420,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = prefix_len;
         lazy2_sequences(
-            &data,
-            prefix_len,
-            data.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: prefix_len,
+                end: data.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -467,15 +456,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         lazy2_sequences(
-            data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -498,7 +489,7 @@ mod tests {
 ///    `ilimit = iend - HASH_READ_SIZE - 8`, depth-2 gain formulas).
 #[cfg(test)]
 mod row_lazy2_tests {
-    use super::*;
+    use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
 

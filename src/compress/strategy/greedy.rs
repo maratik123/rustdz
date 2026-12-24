@@ -98,6 +98,122 @@ pub(crate) struct StoreCtx<'a> {
     offset: &'a mut [u32; 2],
 }
 
+
+/// Catch-up (offset-based only) and emits the sequence; returns the new anchor
+/// (start of the match). The caller advances past it and drains repcodes.
+fn finish_iteration(ctx: &mut StoreCtx<'_>) -> Result<usize, Error> {
+    backtrack_offset_match(
+        ctx.data,
+        ctx.anchor,
+        ctx.start,
+        ctx.offbase,
+        ctx.match_length,
+        ctx.offset,
+    );
+    emit_sequence(
+        ctx.literals,
+        ctx.sequences,
+        ctx.data,
+        ctx.anchor,
+        *ctx.start,
+        ctx.offbase,
+        *ctx.match_length,
+    )
+}
+
+/// Per-segment init state shared by the column greedy/lazy/lazy2
+/// matchfinders: the clamp range, offset save markers, state cursor and the
+/// hash/chain tables carried across segments.
+pub(crate) struct SegmentInit<'a> {
+    pub frame: &'a [u8],
+    pub mls: MinMatch,
+    pub iend: usize,
+    pub ilimit: usize,
+    pub anchor: usize,
+    pub ip: usize,
+    pub offset: [u32; 2],
+    pub offset_saved1: u32,
+    pub offset_saved2: u32,
+    pub rep: &'a mut RepStartType,
+    pub next_to_update: &'a mut usize,
+    pub state: ColumnState<'a>,
+}
+
+/// Builds the init state: prefix seeding, noDict start fixup, offset window
+/// clamp (saving the pre-clamp offsets) and the column state.
+pub(crate) fn init_segment(
+    input: super::ColumnSegmentInput<'_>,
+) -> SegmentInit<'_> {
+    let super::ColumnSegmentInput {
+        frame,
+        start,
+        end,
+        prefix_len,
+        rep,
+        next_to_update,
+        params,
+        hash_table,
+        chain_table,
+    } = input;
+    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
+    let window_size = 1usize << params.window_log.get();
+    let iend = end;
+    let ilimit = iend.saturating_sub(8);
+    let anchor = start;
+
+    seed_prefix_tables(
+        frame,
+        params,
+        prefix_len,
+        mls,
+        &mut *hash_table,
+        &mut *chain_table,
+        next_to_update,
+    );
+
+    // Initial noDict fixup (before the match loop). C:
+    // `ip = istart + (dictAndPrefixLength == 0)` — only the first segment of a
+    // job (start == prefix_len) skips one byte.
+    let ip = if start == prefix_len {
+        start + 1
+    } else {
+        start
+    };
+    let mut offset = [rep[0], rep[1]];
+
+    // C ZSTD_compressBlock_lazy_generic init clamp (noDict): save the pre-clamp
+    // offsets that fall outside the window, then null them out.
+    let mut offset_saved1 = 0u32;
+    let mut offset_saved2 = 0u32;
+    let window_low = ip.saturating_sub(window_size);
+    let max_rep = ip - window_low;
+    if offset[1] as usize > max_rep {
+        offset_saved2 = offset[1];
+        offset[1] = 0;
+    }
+    if offset[0] as usize > max_rep {
+        offset_saved1 = offset[0];
+        offset[0] = 0;
+    }
+
+    let state = ColumnState::new(frame, params, &mut *hash_table, &mut *chain_table, *next_to_update);
+
+    SegmentInit {
+        frame,
+        mls,
+        iend,
+        ilimit,
+        anchor,
+        ip,
+        offset,
+        offset_saved1,
+        offset_saved2,
+        rep,
+        next_to_update,
+        state,
+    }
+}
+
 /// Column-based chain table matchfinder state, mirroring C `ZSTD_MatchState_t`
 /// fields used by `search_hashChain`.
 pub(crate) struct ColumnState<'a> {
@@ -242,70 +358,25 @@ impl<'a> ColumnState<'a> {
 /// never re-filled.
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the Fast/DoubleFast scaffold contract.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
-)]
+/// Runs the column greedy matchfinder on `frame[start..end]`. The segment
+/// inputs are grouped in `ColumnSegmentInput`; the out-parameters (literals,
+/// sequences) are passed by reference.
 pub(crate) fn greedy_sequences(
-    frame: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
-    chain_table: &mut Vec<u32>,
+    input: crate::compress::strategy::ColumnSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
-    let window_size = 1usize << params.window_log.get();
-    let iend = end;
-    let ilimit = iend.saturating_sub(8);
-    let mut anchor = start;
-
-    seed_prefix_tables(
-        frame,
-        params,
-        prefix_len,
-        mls,
-        hash_table,
-        chain_table,
-        next_to_update,
-    );
-
-    // Initial noDict fixup (before the match loop). C:
-    // `ip = istart + (dictAndPrefixLength == 0)`, where dictAndPrefixLength
-    // is the segment-absolute-position minus the prefix end — i.e. 0 for the
-    // first segment of a job, > 0 for every later segment.
-    let mut ip = if start == prefix_len {
-        start + 1
-    } else {
-        start
-    };
-    let mut offset = [rep[0], rep[1]];
-
-    // C ZSTD_compressBlock_lazy_generic init clamp (noDict): save the pre-clamp
-    // offsets that fall outside the window, then null them out.
-    let mut offset_saved1 = 0u32;
-    let mut offset_saved2 = 0u32;
-    let window_low = ip.saturating_sub(window_size);
-    let max_rep = ip - window_low;
-    if offset[1] as usize > max_rep {
-        offset_saved2 = offset[1];
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset_saved1 = offset[0];
-        offset[0] = 0;
-    }
-
-    let mut state = ColumnState::new(frame, params, hash_table, chain_table, *next_to_update);
+    let init = init_segment(input);
+    let frame = init.frame;
+    let mls = init.mls;
+    let iend = init.iend;
+    let ilimit = init.ilimit;
+    let mut anchor = init.anchor;
+    let mut ip = init.ip;
+    let mut offset = init.offset;
+    let offset_saved1 = init.offset_saved1;
+    let offset_saved2 = init.offset_saved2;
+    let mut state = init.state;
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
@@ -315,12 +386,29 @@ pub(crate) fn greedy_sequences(
         let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
         if match_length > 0 {
             // depth == 0: store immediately
-            anchor = emit_sequence(literals, sequences, frame, anchor, start_, 1, match_length)?;
+            let ctx = StoreCtx {
+                literals,
+                sequences,
+                data: frame,
+                anchor,
+                start: &mut start_,
+                offbase: 1,
+                match_length: &mut match_length,
+                offset: &mut offset,
+            };
+            anchor = emit_sequence(
+                ctx.literals,
+                ctx.sequences,
+                ctx.data,
+                ctx.anchor,
+                *ctx.start,
+                ctx.offbase,
+                *ctx.match_length,
+            )?;
             ip = anchor;
             if state.lazy_skipping {
                 state.lazy_skipping = false;
             }
-            // immediate repcode drain (noDict)
             ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
             anchor = ip;
             continue;
@@ -341,7 +429,7 @@ pub(crate) fn greedy_sequences(
             continue;
         }
 
-        let ctx = &mut StoreCtx {
+        let mut ctx = StoreCtx {
             literals,
             sequences,
             data: frame,
@@ -351,23 +439,7 @@ pub(crate) fn greedy_sequences(
             match_length: &mut match_length,
             offset: &mut offset,
         };
-        backtrack_offset_match(
-            ctx.data,
-            ctx.anchor,
-            ctx.start,
-            ctx.offbase,
-            ctx.match_length,
-            ctx.offset,
-        );
-        anchor = emit_sequence(
-            ctx.literals,
-            ctx.sequences,
-            ctx.data,
-            ctx.anchor,
-            *ctx.start,
-            ctx.offbase,
-            *ctx.match_length,
-        )?;
+        anchor = finish_iteration(&mut ctx)?;
 
         ip = anchor;
         if state.lazy_skipping {
@@ -379,10 +451,25 @@ pub(crate) fn greedy_sequences(
         anchor = ip;
     }
 
-    // write back the wrapper-owned state: save reps for next block
-    *next_to_update = state.next_to_update;
-    // C: rotate the saved offsets when offset_1 became valid again.
-    offset_saved2 = if offset_saved1 != 0 && offset[0] != 0 {
+    // Return the last literals size (pending run) — not stored in seqs.
+    literals.extend_from_slice(&frame[anchor..iend]);
+
+    write_back(init.rep, init.next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
+    Ok(())
+}
+
+/// Write back the wrapper-owned state: save reps for next block and rotate the
+/// saved offsets when `offset_1` became valid again.
+pub(crate) const fn write_back(
+    rep: &mut RepStartType,
+    next_to_update: &mut usize,
+    next_to_update_local: usize,
+    offset: [u32; 2],
+    offset_saved1: u32,
+    offset_saved2: u32,
+) {
+    *next_to_update = next_to_update_local;
+    let offset_saved2 = if offset_saved1 != 0 && offset[0] != 0 {
         offset_saved1
     } else {
         offset_saved2
@@ -397,11 +484,8 @@ pub(crate) fn greedy_sequences(
     } else {
         offset_saved2
     };
-
-    // Return the last literals size (pending run) — not stored in seqs.
-    literals.extend_from_slice(&frame[anchor..iend]);
-    Ok(())
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -435,15 +519,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         greedy_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -468,15 +554,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         greedy_sequences(
-            data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -502,15 +590,17 @@ mod tests {
         let mut rep = [0, 0, 0];
         let mut next_to_update = prefix_len;
         greedy_sequences(
-            &frame,
-            prefix_len,
-            frame.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &frame,
+                start: prefix_len,
+                end: frame.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )
@@ -539,15 +629,17 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         greedy_sequences(
-            &data,
-            0,
-            data.len(),
-            0,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
-            &mut chain_table,
+            crate::compress::strategy::ColumnSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                chain_table: &mut chain_table,
+            },
             &mut literals,
             &mut sequences,
         )

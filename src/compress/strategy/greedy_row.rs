@@ -18,14 +18,6 @@
     clippy::cast_possible_truncation,
     reason = "row positions/tags are bounded by the fixed table dimensions"
 )]
-#![expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C row matchfinder signatures"
-)]
-#![expect(
-    clippy::ptr_arg,
-    reason = "the public signature is pinned by the TDD tests (&mut Vec)"
-)]
 
 use super::common::{row_layout, seed_row_prefix};
 use crate::common::{RepStartType, read_le32};
@@ -34,9 +26,9 @@ use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
 };
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
-use crate::compress::params::{CParams, MinMatch};
+use crate::compress::params::MinMatch;
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::backtrack_offset_match;
+use crate::compress::strategy::greedy::{backtrack_offset_match, write_back};
 use crate::error::Error;
 
 pub(crate) const HASH_READ_SIZE: usize = 8;
@@ -149,289 +141,213 @@ pub(crate) const fn row_next_index(tag_row: &mut [u8], row_mask: usize) -> usize
     next
 }
 
-// ---- hash cache ----------
+// ---- row-match context (tables + layout + search state) ----
 
-/// `ZSTD_row_fillHashCache` — fills `hash_cache` positions [`idx`, `lim`).
-pub(crate) fn fill_hash_cache(
-    data: &[u8],
-    hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
-    idx: usize,
-    i_limit: usize,
-    row_hash_log_plus: u8,
-    mls: MinMatch,
-    hash_salt: u64,
-) {
-    let max_elems = if idx > i_limit { 0 } else { i_limit - idx + 1 };
-    let lim = idx + max_elems.min(ROW_HASH_CACHE_SIZE);
-    let mut i = idx;
-    while i < lim {
-        hash_cache[i & ROW_HASH_CACHE_MASK] =
-            hash_ptr_salted(data, i, row_hash_log_plus, mls, hash_salt);
-        i += 1;
+/// Shared tables/layout/search state for the row-based matchfinders, mirroring
+/// the C row match state. Owns the borrowed tables and current insert cursor.
+pub(crate) struct RowCtx<'a> {
+    pub data: &'a [u8],
+    pub hash_table: &'a mut Vec<u32>,
+    pub tag_table: &'a mut [u8],
+    pub hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
+    pub mls: MinMatch,
+    pub search_log: u8,
+    pub window_log: u8,
+    pub row_log: u8,
+    pub row_hash_log_plus: u8,
+    pub row_mask: usize,
+    pub next_to_update: usize,
+}
+
+impl RowCtx<'_> {
+    pub(crate) fn compute_hash(&self, pos: usize) -> u32 {
+        hash_ptr_salted(self.data, pos, self.row_hash_log_plus, self.mls, 0u64)
     }
-}
 
-/// `ZSTD_row_nextCachedHash` — returns the hash for position `idx`, replacing
-/// the cached entry with the hash for `idx + 8`.
-pub(crate) fn row_next_cached_hash(
-    hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
-    data: &[u8],
-    idx: usize,
-    row_hash_log_plus: u8,
-    mls: MinMatch,
-    hash_salt: u64,
-) -> u32 {
-    let new_hash = hash_ptr_salted(
-        data,
-        idx + ROW_HASH_CACHE_SIZE,
-        row_hash_log_plus,
-        mls,
-        hash_salt,
-    );
-    let hash = hash_cache[idx & ROW_HASH_CACHE_MASK];
-    hash_cache[idx & ROW_HASH_CACHE_MASK] = new_hash;
-    hash
-}
-
-// ---- table insert ----------
-
-pub(crate) fn row_insert(
-    hash_table: &mut [u32],
-    tag_table: &mut [u8],
-    hash: u32,
-    rel_row: usize,
-    idx: usize,
-    row_mask: usize,
-) {
-    let tag_row = &mut tag_table[rel_row..rel_row + (row_mask + 1)];
-    let pos = row_next_index(tag_row, row_mask);
-    tag_row[pos] = (hash & 0xFF) as u8;
-    hash_table[rel_row + pos] = idx as u32;
-}
-
-/// `ZSTD_row_update_internalImpl` — inserts [`idx`, `iend`).
-pub(crate) fn row_update_internal_impl(
-    hash_table: &mut [u32],
-    tag_table: &mut [u8],
-    hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
-    data: &[u8],
-    mls: MinMatch,
-    row_hash_log_plus: u8,
-    row_log: u8,
-    row_mask: usize,
-    idx: usize,
-    iend: usize,
-    use_cache: bool,
-    hash_salt: u64,
-) {
-    let mut i = idx;
-    while i < iend {
-        let hash = if use_cache {
-            row_next_cached_hash(hash_cache, data, i, row_hash_log_plus, mls, hash_salt)
+    /// `ZSTD_row_fillHashCache` — fills `hash_cache` positions [`idx`, `lim`).
+    pub(crate) fn fill_hash_cache(&mut self, idx: usize, i_limit: usize) {
+        let max_elems = if idx > i_limit {
+            0
         } else {
-            hash_ptr_salted(data, i, row_hash_log_plus, mls, hash_salt)
+            i_limit - idx + 1
         };
-        let rel_row = ((hash >> ROW_HASH_TAG_BITS) as usize) << row_log as usize;
-        row_insert(hash_table, tag_table, hash, rel_row, i, row_mask);
-        i += 1;
-    }
-}
-
-/// `ZSTD_row_update_internal` — inserts [`idx`, `target`) into the tables.
-pub(crate) fn row_update_internal(
-    hash_table: &mut [u32],
-    tag_table: &mut [u8],
-    hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
-    data: &[u8],
-    next_to_update: &mut usize,
-    ip: usize,
-    mls: MinMatch,
-    row_hash_log_plus: u8,
-    row_log: u8,
-    row_mask: usize,
-    use_cache: bool,
-    hash_salt: u64,
-) {
-    let mut idx = *next_to_update;
-    let target = ip;
-    if use_cache && target - idx > K_SKIP_THRESHOLD {
-        let bound = idx + K_MAX_START_POSITIONS_TO_UPDATE;
-        row_update_internal_impl(
-            hash_table,
-            tag_table,
-            hash_cache,
-            data,
-            mls,
-            row_hash_log_plus,
-            row_log,
-            row_mask,
-            idx,
-            bound,
-            use_cache,
-            hash_salt,
-        );
-        idx = target - K_MAX_END_POSITIONS_TO_UPDATE;
-        fill_hash_cache(
-            data,
-            hash_cache,
-            idx,
-            ip + 1,
-            row_hash_log_plus,
-            mls,
-            hash_salt,
-        );
-    }
-    row_update_internal_impl(
-        hash_table,
-        tag_table,
-        hash_cache,
-        data,
-        mls,
-        row_hash_log_plus,
-        row_log,
-        row_mask,
-        idx,
-        target,
-        use_cache,
-        hash_salt,
-    );
-    *next_to_update = target;
-}
-
-// ---- search ----------
-
-/// `ZSTD_RowFindBestMatch` (noDict, SWAR row path). Returns `(ml, offbase)`;
-/// `offbase == u32::MAX` when nothing improved the baseline (mirrors the
-/// caller's `999999999` initializer with the `OFFSET_BASE_CANDIDATE` sentinel).
-pub(crate) fn row_find_best_match(
-    data: &[u8],
-    ip: usize,
-    i_limit: usize,
-    hash_table: &mut Vec<u32>,
-    tag_table: &mut Vec<u8>,
-    hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
-    hash_salt: u64,
-    row_log: u8,
-    row_hash_log_plus: u8,
-    mls: MinMatch,
-    search_log: u8,
-    window_log: u8,
-    lazy_skipping: bool,
-    next_to_update: &mut usize,
-) -> (usize, u32) {
-    let row_entries = 1usize << row_log;
-    let row_mask = row_entries - 1;
-    let capped_search_log = search_log.min(row_log);
-    let mut nb_attempts = 1usize << capped_search_log;
-    let curr = ip;
-    let max_distance = 1usize << window_log;
-    let low_limit = curr.saturating_sub(max_distance);
-    let mut ml = 3usize; // 4 - 1
-    let mut offbase_found = OFFSET_BASE_CANDIDATE;
-
-    let hash;
-    if lazy_skipping {
-        hash = hash_ptr_salted(data, ip, row_hash_log_plus, mls, hash_salt);
-        *next_to_update = curr;
-    } else {
-        row_update_internal(
-            hash_table,
-            tag_table,
-            hash_cache,
-            data,
-            next_to_update,
-            curr,
-            mls,
-            row_hash_log_plus,
-            row_log,
-            row_mask,
-            true,
-            hash_salt,
-        );
-        hash = row_next_cached_hash(hash_cache, data, curr, row_hash_log_plus, mls, hash_salt);
-    }
-
-    let rel_row = ((hash >> ROW_HASH_TAG_BITS) as usize) << row_log as usize;
-    let tag = (hash & 0xFF) as u8;
-    let row = &mut hash_table[rel_row..rel_row + row_entries];
-    let tag_row = &mut tag_table[rel_row..rel_row + row_entries];
-    let head_grouped = tag_row[0] as usize & row_mask; // SWAR group width = 1
-    let mut matches = row_get_match_mask(tag_row, tag, head_grouped, row_entries);
-
-    let mut num_matches = 0usize;
-    let mut match_buffer: [u32; 64] = [0; 64];
-    while matches > 0 && nb_attempts > 0 {
-        let match_pos = (head_grouped + matches.trailing_zeros() as usize) & row_mask;
-        let match_index = row[match_pos] as usize;
-        if match_pos == 0 {
-            matches &= matches - 1;
-            continue;
+        let lim = idx + max_elems.min(ROW_HASH_CACHE_SIZE);
+        let mut i = idx;
+        while i < lim {
+            self.hash_cache[i & ROW_HASH_CACHE_MASK] = self.compute_hash(i);
+            i += 1;
         }
-        if match_index < low_limit {
-            break;
+    }
+
+    /// `ZSTD_row_nextCachedHash` — returns the hash for position `idx`, replacing
+    /// the cached entry with the hash for `idx + 8`.
+    pub(crate) fn cached_hash(&mut self, idx: usize) -> u32 {
+        let new_hash = hash_ptr_salted(
+            self.data,
+            idx + ROW_HASH_CACHE_SIZE,
+            self.row_hash_log_plus,
+            self.mls,
+            0u64,
+        );
+        let hash = self.hash_cache[idx & ROW_HASH_CACHE_MASK];
+        self.hash_cache[idx & ROW_HASH_CACHE_MASK] = new_hash;
+        hash
+    }
+
+    /// `ZSTD_row_update_internalImpl` — inserts [`idx`, `target`).
+    pub(crate) fn row_update_impl(&mut self, idx: usize, target: usize, use_cache: bool) {
+        let mut i = idx;
+        while i < target {
+            let hash = if use_cache {
+                self.cached_hash(i)
+            } else {
+                self.compute_hash(i)
+            };
+            let rel_row = ((hash >> ROW_HASH_TAG_BITS) as usize) << self.row_log as usize;
+            let idx_i = i;
+            let rel_row_pos = rel_row;
+            row_insert(
+                self.hash_table,
+                self.tag_table,
+                hash,
+                rel_row_pos,
+                idx_i,
+                self.row_mask,
+            );
+            i += 1;
         }
-        match_buffer[num_matches] = match_index as u32;
-        num_matches += 1;
-        nb_attempts -= 1;
-        matches &= matches - 1;
     }
 
-    // Speed opt: insert the current position.
-    {
-        let pos = row_next_index(tag_row, row_mask);
-        tag_row[pos] = tag;
-        row[pos] = *next_to_update as u32;
-        *next_to_update += 1;
+    /// `ZSTD_row_update_internal` — inserts [`next_to_update`, `target`).
+    pub(crate) fn row_update_internal(&mut self, target: usize, use_cache: bool) {
+        let mut idx = self.next_to_update;
+        if use_cache && target - idx > K_SKIP_THRESHOLD {
+            let bound = idx + K_MAX_START_POSITIONS_TO_UPDATE;
+            self.row_update_impl(idx, bound, use_cache);
+            idx = target - K_MAX_END_POSITIONS_TO_UPDATE;
+            self.fill_hash_cache(idx, target + 1);
+        }
+        self.row_update_impl(idx, target, use_cache);
+        self.next_to_update = target;
     }
 
-    let mut curr_match = 0usize;
-    while curr_match < num_matches {
-        let match_index = match_buffer[curr_match] as usize;
-        let current_ml = if match_index + ml - 3 < data.len()
-            && ip + ml - 3 < data.len()
-            && read_ne32(data, match_index + ml - 3) == read_ne32(data, ip + ml - 3)
-        {
-            count_match(data, ip, match_index, i_limit)
+    /// `ZSTD_RowFindBestMatch` (noDict, SWAR row path). Returns `(ml, offbase)`;
+    /// `offbase == u32::MAX` when nothing improved the baseline.
+    pub(crate) fn find_best_match(&mut self, ip: usize, i_limit: usize, lazy_skipping: bool) -> (usize, u32) {
+        let row_entries = 1usize << self.row_log;
+        let row_mask = row_entries - 1;
+        let capped_search_log = self.search_log.min(self.row_log);
+        let mut nb_attempts = 1usize << capped_search_log;
+        let curr = ip;
+        let max_distance = 1usize << self.window_log;
+        let low_limit = curr.saturating_sub(max_distance);
+        let mut ml = 3usize; // 4 - 1
+        let mut offbase_found = OFFSET_BASE_CANDIDATE;
+
+        let hash;
+        if lazy_skipping {
+            hash = self.compute_hash(ip);
+            self.next_to_update = curr;
         } else {
-            0usize
-        };
-        if current_ml > ml {
-            ml = current_ml;
-            offbase_found = offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(0));
-            if ip + current_ml == i_limit {
-                break; // best possible, avoids read overflow
+            self.row_update_internal(curr, true);
+            hash = self.cached_hash(curr);
+        }
+
+        let rel_row = ((hash >> ROW_HASH_TAG_BITS) as usize) << self.row_log as usize;
+        let tag = (hash & 0xFF) as u8;
+        let row = &mut self.hash_table[rel_row..rel_row + row_entries];
+        let tag_row = &mut self.tag_table[rel_row..rel_row + row_entries];
+        let head_grouped = tag_row[0] as usize & row_mask; // SWAR group width = 1
+        let mut matches = row_get_match_mask(tag_row, tag, head_grouped, row_entries);
+
+        let mut num_matches = 0usize;
+        let mut match_buffer: [u32; 64] = [0; 64];
+        while matches > 0 && nb_attempts > 0 {
+            let match_pos = (head_grouped + matches.trailing_zeros() as usize) & row_mask;
+            let match_index = row[match_pos] as usize;
+            if match_pos == 0 {
+                matches &= matches - 1;
+                continue;
             }
+            if match_index < low_limit {
+                break;
+            }
+            match_buffer[num_matches] = match_index as u32;
+            num_matches += 1;
+            nb_attempts -= 1;
+            matches &= matches - 1;
         }
-        curr_match += 1;
-    }
 
-    (ml, offbase_found)
+        // Speed opt: insert the current position.
+        {
+            let pos = row_next_index(tag_row, row_mask);
+            tag_row[pos] = tag;
+            row[pos] = self.next_to_update as u32;
+            self.next_to_update += 1;
+        }
+
+        let mut curr_match = 0usize;
+        while curr_match < num_matches {
+            let match_index = match_buffer[curr_match] as usize;
+            let current_ml = if match_index + ml - 3 < self.data.len()
+                && ip + ml - 3 < self.data.len()
+                && read_ne32(self.data, match_index + ml - 3) == read_ne32(self.data, ip + ml - 3)
+            {
+                count_match(self.data, ip, match_index, i_limit)
+            } else {
+                0usize
+            };
+            if current_ml > ml {
+                ml = current_ml;
+                offbase_found = offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(0));
+                if ip + current_ml == i_limit {
+                    break; // best possible, avoids read overflow
+                }
+            }
+            curr_match += 1;
+        }
+
+        (ml, offbase_found)
+    }
 }
 
-// ---- entry ----------
+// ---- init: shared per-segment setup (prefix seeding + clamp + cache fill) ----
 
-/// Row-greedy sequences — mirrors column `greedy_sequences` (absolute positions,
-/// prefix seeding, wrapper-owned `rep`/`next_to_update` write-back).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
-)]
-pub(crate) fn greedy_row_sequences(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
-    literals: &mut Vec<u8>,
-    sequences: &mut Vec<CompressSeq>,
-) -> Result<(), Error> {
+/// Initialized row-matchfinder state + loop locals, mirroring the C loadDictionaryContent
+/// sequence. Constructed from the shared `RowSegmentInput`.
+pub(crate) struct RowInit<'a> {
+    pub frame: &'a [u8],
+    pub rep: &'a mut RepStartType,
+    pub next_to_update: &'a mut usize,
+    pub iend: usize,
+    pub ilimit: usize,
+    pub anchor: usize,
+    pub ip: usize,
+    pub offset: [u32; 2],
+    pub offset_saved1: u32,
+    pub offset_saved2: u32,
+    pub lazy_skipping: bool,
+    pub state: RowCtx<'a>,
+}
+
+/// Shared row-matchfinder init: prefix seeding, noDict ip fixup, offset clamp,
+/// initial hash-cache fill. Borrows the caller-owned tag table and hash cache
+/// (stack locals), built by the caller.
+pub(crate) fn init_row_segment<'a>(
+    input: super::RowSegmentInput<'a>,
+    tag_table: &'a mut [u8],
+    hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
+) -> RowInit<'a> {
+    let super::RowSegmentInput {
+        frame,
+        start,
+        end,
+        prefix_len,
+        rep,
+        next_to_update,
+        params,
+        hash_table,
+    } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = end;
@@ -439,27 +355,37 @@ pub(crate) fn greedy_row_sequences(
     let layout = row_layout(params);
     let row_log = layout.log;
     let row_hash_log_plus = layout.hash_log_plus;
-    let mut anchor = start;
-
-    let mut tag_table = vec![0u8; 1usize << params.hash_log.get()];
 
     // Prefix seeding, once per job: mirrors C loadDictionaryContent's row
     // path (memset tagTable + ZSTD_row_update(iend - HASH_READ_SIZE)),
     // useCache=0. Fresh tag table implies the memset.
     seed_row_prefix(
-        hash_table,
-        &mut tag_table,
-        data,
+        &mut *hash_table,
+        tag_table,
+        frame,
         mls,
         &layout,
         prefix_len,
         next_to_update,
     );
-    let mut next_to_update_local = *next_to_update;
+
+    let mut state = RowCtx {
+        data: frame,
+        hash_table,
+        tag_table,
+        hash_cache,
+        mls,
+        search_log: params.search_log.get(),
+        window_log: params.window_log.get(),
+        row_log,
+        row_hash_log_plus,
+        row_mask: layout.mask,
+        next_to_update: *next_to_update,
+    };
 
     // Initial noDict fixup (before the match loop). Mirrors C
     // `ip = istart + (dictAndPrefixLength == 0)`.
-    let mut ip = if start == prefix_len {
+    let ip = if start == prefix_len {
         start + 1
     } else {
         start
@@ -481,31 +407,84 @@ pub(crate) fn greedy_row_sequences(
         offset[0] = 0;
     }
 
-    let mut lazy_skipping = false;
-    let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
+    let anchor = start;
+    let lazy_skipping = false;
 
     // Initial hash-cache fill (C: ZSTD_row_fillHashCache before the loop).
-    fill_hash_cache(
-        data,
-        &mut hash_cache,
-        next_to_update_local,
+    state.fill_hash_cache(state.next_to_update, ilimit);
+
+    RowInit {
+        frame,
+        rep,
+        next_to_update,
+        iend,
         ilimit,
-        row_hash_log_plus,
-        mls,
-        0u64,
-    );
+        anchor,
+        ip,
+        offset,
+        offset_saved1,
+        offset_saved2,
+        lazy_skipping,
+        state,
+    }
+}
+
+// ---- table insert ----------
+
+pub(crate) fn row_insert(
+    hash_table: &mut [u32],
+    tag_table: &mut [u8],
+    hash: u32,
+    rel_row: usize,
+    idx: usize,
+    row_mask: usize,
+) {
+    let tag_row = &mut tag_table[rel_row..rel_row + (row_mask + 1)];
+    let pos = row_next_index(tag_row, row_mask);
+    tag_row[pos] = (hash & 0xFF) as u8;
+    hash_table[rel_row + pos] = idx as u32;
+}
+
+// ---- entry ----------
+
+/// Row-greedy sequences — mirrors column `greedy_sequences` (absolute positions,
+/// prefix seeding, wrapper-owned `rep`/`next_to_update` write-back).
+/// Runs the row greedy matchfinder on `frame[start..end]`. The segment inputs
+/// are grouped in `RowSegmentInput`; the out-parameters (literals, sequences)
+/// are passed by reference.
+pub(crate) fn greedy_row_sequences(
+    input: super::RowSegmentInput<'_>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
+    let mls_hash_log = input.params.hash_log.get();
+    let mut tag_table = vec![0u8; 1usize << mls_hash_log];
+    let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
+    let init = init_row_segment(input, &mut tag_table, &mut hash_cache);
+    let frame = init.frame;
+    let rep = init.rep;
+    let next_to_update = init.next_to_update;
+    let iend = init.iend;
+    let ilimit = init.ilimit;
+    let mut anchor = init.anchor;
+    let mut ip = init.ip;
+    let mut offset = init.offset;
+    let offset_saved1 = init.offset_saved1;
+    let offset_saved2 = init.offset_saved2;
+    let mut lazy_skipping = init.lazy_skipping;
+    let mut state = init.state;
 
     while ip < ilimit {
-        let mut offbase = REPCODE1_TO_OFFBASE;
         let mut start_ = ip + 1;
+        let mut offbase = REPCODE1_TO_OFFBASE;
 
         // check repCode (noDict)
-        let mut match_length = repcode_first_match(data, ip, offset[0], iend);
+        let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
         if match_length > 0 {
             anchor = emit_sequence(
                 literals,
                 sequences,
-                data,
+                frame,
                 anchor,
                 start_,
                 REPCODE1_TO_OFFBASE,
@@ -515,28 +494,13 @@ pub(crate) fn greedy_row_sequences(
             if lazy_skipping {
                 lazy_skipping = false;
             }
-            ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
+            ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
             anchor = ip;
             continue;
         }
 
         // first search (depth 0)
-        let (ml, offbase_found) = row_find_best_match(
-            data,
-            ip,
-            iend,
-            hash_table,
-            &mut tag_table,
-            &mut hash_cache,
-            0u64,
-            row_log,
-            row_hash_log_plus,
-            mls,
-            params.search_log.get(),
-            params.window_log.get(),
-            lazy_skipping,
-            &mut next_to_update_local,
-        );
+        let (ml, offbase_found) = state.find_best_match(ip, iend, lazy_skipping);
         if ml > match_length {
             match_length = ml;
             start_ = ip;
@@ -553,7 +517,7 @@ pub(crate) fn greedy_row_sequences(
         // catch up
         if offbase > REPCODE1_TO_OFFBASE {
             backtrack_offset_match(
-                data,
+                frame,
                 anchor,
                 &mut start_,
                 offbase,
@@ -565,7 +529,7 @@ pub(crate) fn greedy_row_sequences(
         anchor = emit_sequence(
             literals,
             sequences,
-            data,
+            frame,
             anchor,
             start_,
             offbase,
@@ -574,45 +538,19 @@ pub(crate) fn greedy_row_sequences(
         ip = anchor;
         if lazy_skipping {
             // Refill the hash cache (C: ZSTD_row_fillHashCache).
-            fill_hash_cache(
-                data,
-                &mut hash_cache,
-                next_to_update_local,
-                ilimit,
-                row_hash_log_plus,
-                mls,
-                0u64,
-            );
+            state.fill_hash_cache(state.next_to_update, ilimit);
             lazy_skipping = false;
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
+        ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
         anchor = ip;
     }
 
-    // Write back the wrapper-owned state.
-    *next_to_update = next_to_update_local;
-
-    // C: rotate the saved offsets when offset_1 became valid again.
-    let offset_saved2 = if offset_saved1 != 0 && offset[0] != 0 {
-        offset_saved1
-    } else {
-        offset_saved2
-    };
-    rep[0] = if offset[0] != 0 {
-        offset[0]
-    } else {
-        offset_saved1
-    };
-    rep[1] = if offset[1] != 0 {
-        offset[1]
-    } else {
-        offset_saved2
-    };
-
     // Return the last literals size (pending run) — not stored in seqs.
-    literals.extend_from_slice(&data[anchor..iend]);
+    literals.extend_from_slice(&frame[anchor..iend]);
+
+    write_back(rep, next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
     Ok(())
 }
 
@@ -620,6 +558,7 @@ pub(crate) fn greedy_row_sequences(
 mod greedy_row_unit_tests {
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
+    use crate::compress::params::CParams;
     use crate::parameters::Strategy;
 
     #[test]

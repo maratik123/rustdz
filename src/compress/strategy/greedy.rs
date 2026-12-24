@@ -687,16 +687,18 @@ mod row_greedy_tests {
         let mut rep = [1u32, 4u32, 8u32];
         let mut next_to_update = prefix_len;
         crate::compress::strategy::greedy_row::greedy_row_sequences(
-            &frame,
-            prefix_len,
-            frame.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
+            crate::compress::strategy::RowSegmentInput {
+                frame: &frame,
+                start: prefix_len,
+                end: frame.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+            },
             &mut literals,
-            &mut sequences,
+            &mut sequences
         )
         .expect("greedy row should succeed");
         // next_to_update must advance monotonically past prefix_len.

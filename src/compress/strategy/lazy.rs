@@ -424,16 +424,18 @@ mod row_lazy_tests {
         let mut rep = [1u32, 4u32, 8u32];
         let mut next_to_update = prefix_len;
         crate::compress::strategy::lazy_row::lazy_row_sequences(
-            &frame,
-            prefix_len,
-            frame.len(),
-            prefix_len,
-            &mut rep,
-            &mut next_to_update,
-            &params,
-            &mut hash_table,
+            crate::compress::strategy::RowSegmentInput {
+                frame: &frame,
+                start: prefix_len,
+                end: frame.len(),
+                prefix_len,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+            },
             &mut literals,
-            &mut sequences,
+            &mut sequences
         )
         .expect("lazy row should succeed");
         assert!(next_to_update >= prefix_len);

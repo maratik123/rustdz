@@ -10,132 +10,132 @@
 //! tag table and hash cache are created fresh per call (mirrors the greedy
 //! row scaffold limitation). Prefix seeding mirrors C's row path
 //! (`ZSTD_row_update`, useCache=0).
-#![expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C row matchfinder signatures"
-)]
-
-use super::common::{row_layout, seed_row_prefix};
-use crate::common::RepStartType;
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
-use crate::compress::params::CParams;
-use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
-    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
+    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at, write_back,
 };
 use crate::compress::strategy::greedy_row::{
-    HASH_READ_SIZE, REPCODE1_TO_OFFBASE, ROW_HASH_CACHE_SIZE, fill_hash_cache, row_find_best_match,
+    REPCODE1_TO_OFFBASE, ROW_HASH_CACHE_SIZE, RowCtx, init_row_segment,
 };
 use crate::error::Error;
 
-/// Shared row-lazy/lazy2 implementation (depth 1 or 2).
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
-)]
+/// Search depth-1 lazy loop for the row matchfinder: find a better solution
+/// ahead of `ip` (depth==1), or one extra step (depth==2). Returns
+/// (`match_length`, `offbase`, `start_`) times ip at the end.
+struct RowLazyCtx<'a> {
+    frame: &'a [u8],
+    ilimit: usize,
+    iend: usize,
+    offset: [u32; 2],
+}
+
+fn row_depth1_loop(
+    state: &mut RowCtx<'_>,
+    ctx: &RowLazyCtx<'_>,
+    depth: u8,
+    ip: usize,
+    match_length: &mut usize,
+    offbase: &mut u32,
+    start_: &mut usize,
+) -> Result<(), Error> {
+    let mut ip = ip;
+
+    while ip < ctx.ilimit {
+        ip += 1;
+        // repcode search at ip
+        lazy_repcode_at(ctx.frame, ip, ctx.offset[0], ctx.iend, &mut *match_length, &mut *offbase, &mut *start_)?;
+        // search at ip
+        let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, false);
+        let gain2 = gain(
+            ml2,
+            4,
+            if ofb_candidate == u32::MAX {
+                OFFSET_BASE_CANDIDATE
+            } else {
+                ofb_candidate
+            },
+            0,
+        )?;
+        let gain1 = gain(*match_length, 4, *offbase, 4)?;
+        if ml2 >= 4 && gain2 > gain1 {
+            *match_length = ml2;
+            *offbase = ofb_candidate;
+            *start_ = ip;
+            continue;
+        }
+        // depth==2: one extra step inside the same loop
+        if depth >= 2 && ip < ctx.ilimit {
+            ip += 1;
+            // repcode search at ip
+            let ml_rep = repcode_match_at(ctx.frame, ip, ctx.offset[0], ctx.iend);
+            if ml_rep > 0 {
+                let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
+                let gain1 = gain(*match_length, 4, *offbase, 1)?;
+                if ml_rep >= 4 && gain2 > gain1 {
+                    *match_length = ml_rep;
+                    *offbase = 1;
+                    *start_ = ip;
+                }
+            }
+            // search at ip
+            let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, false);
+            let gain2 = gain(
+                ml2,
+                4,
+                if ofb_candidate == u32::MAX {
+                    OFFSET_BASE_CANDIDATE
+                } else {
+                    ofb_candidate
+                },
+                0,
+            )?;
+            let gain1 = gain(*match_length, 4, *offbase, 7)?;
+            if ml2 >= 4 && gain2 > gain1 {
+                *match_length = ml2;
+                *offbase = ofb_candidate;
+                *start_ = ip;
+                continue;
+            }
+        }
+        break;
+    }
+
+    Ok(())
+}
+
 fn lazy_row_generic(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
+    input: super::RowSegmentInput<'_>,
+    depth: u8,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
-    depth: u8,
 ) -> Result<(), Error> {
-    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
-    let window_size = 1usize << params.window_log.get();
-    let iend = end;
-    let ilimit = iend.saturating_sub(HASH_READ_SIZE + ROW_HASH_CACHE_SIZE);
-    let layout = row_layout(params);
-    let row_log = layout.log;
-    let row_hash_log_plus = layout.hash_log_plus;
-    let mut anchor = start;
-
-    let mut tag_table = vec![0u8; 1usize << params.hash_log.get()];
-
-    // Prefix seeding, once per job: mirrors C loadDictionaryContent's row
-    // path (memset tagTable + ZSTD_row_update(iend - HASH_READ_SIZE)),
-    // useCache=0. Fresh tag table implies the memset.
-    seed_row_prefix(
-        hash_table,
-        &mut tag_table,
-        data,
-        mls,
-        &layout,
-        prefix_len,
-        next_to_update,
-    );
-    let mut next_to_update_local = *next_to_update;
-
-    // Initial noDict fixup (before the match loop). Mirrors C
-    // `ip = istart + (dictAndPrefixLength == 0)`.
-    let mut ip = if start == prefix_len {
-        start + 1
-    } else {
-        start
-    };
-    let mut offset = [rep[0], rep[1]];
-
-    // C init clamp (noDict): save pre-clamp offsets that fall outside the
-    // window, then null them out.
-    let mut offset_saved1 = 0u32;
-    let mut offset_saved2 = 0u32;
-    let window_low = ip.saturating_sub(window_size);
-    let max_rep = ip - window_low;
-    if offset[1] as usize > max_rep {
-        offset_saved2 = offset[1];
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset_saved1 = offset[0];
-        offset[0] = 0;
-    }
-
-    let mut lazy_skipping = false;
+    let hash_log = input.params.hash_log.get();
+    let mut tag_table = vec![0u8; 1usize << hash_log];
     let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
-
-    // Initial hash-cache fill (C: ZSTD_row_fillHashCache before the loop).
-    fill_hash_cache(
-        data,
-        &mut hash_cache,
-        next_to_update_local,
-        ilimit,
-        row_hash_log_plus,
-        mls,
-        0u64,
-    );
+    let init = init_row_segment(input, &mut tag_table, &mut hash_cache);
+    let frame = init.frame;
+    let iend = init.iend;
+    let ilimit = init.ilimit;
+    let mut anchor = init.anchor;
+    let mut ip = init.ip;
+    let mut offset = init.offset;
+    let offset_saved1 = init.offset_saved1;
+    let offset_saved2 = init.offset_saved2;
+    let mut lazy_skipping = init.lazy_skipping;
+    let mut state = init.state;
 
     while ip < ilimit {
         let mut offbase = REPCODE1_TO_OFFBASE;
         let mut start_ = ip + 1;
 
         // repcode check (noDict). depth>=1: does NOT store immediately.
-        let mut match_length = repcode_first_match(data, ip, offset[0], iend);
+        let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
 
         // first search (depth 0)
-        let (ml, offbase_found) = row_find_best_match(
-            data,
-            ip,
-            iend,
-            hash_table,
-            &mut tag_table,
-            &mut hash_cache,
-            0u64,
-            row_log,
-            row_hash_log_plus,
-            mls,
-            params.search_log.get(),
-            params.window_log.get(),
-            lazy_skipping,
-            &mut next_to_update_local,
-        );
+        let (ml, offbase_found) = state.find_best_match(ip, iend, lazy_skipping);
         if ml > match_length {
             match_length = ml;
             start_ = ip;
@@ -150,107 +150,17 @@ fn lazy_row_generic(
         }
 
         // depth>=1 lazy loop: find a better solution ahead of ip
-        while ip < ilimit {
-            ip += 1;
-            // repcode search at ip
-            lazy_repcode_at(
-                data,
-                ip,
-                offset[0],
-                iend,
-                &mut match_length,
-                &mut offbase,
-                &mut start_,
-            )?;
-            // search at ip
-            let (ml2, ofb_candidate) = row_find_best_match(
-                data,
-                ip,
-                iend,
-                hash_table,
-                &mut tag_table,
-                &mut hash_cache,
-                0u64,
-                row_log,
-                row_hash_log_plus,
-                mls,
-                params.search_log.get(),
-                params.window_log.get(),
-                false,
-                &mut next_to_update_local,
-            );
-            let gain2 = gain(
-                ml2,
-                4,
-                if ofb_candidate == u32::MAX {
-                    OFFSET_BASE_CANDIDATE
-                } else {
-                    ofb_candidate
-                },
-                0,
-            )?;
-            let gain1 = gain(match_length, 4, offbase, 4)?;
-            if ml2 >= 4 && gain2 > gain1 {
-                match_length = ml2;
-                offbase = ofb_candidate;
-                start_ = ip;
-                continue;
-            }
-            // depth==2: one extra step inside the same loop
-            if depth >= 2 && ip < ilimit {
-                ip += 1;
-                // repcode search at ip
-                let ml_rep = repcode_match_at(data, ip, offset[0], iend);
-                if ml_rep > 0 {
-                    let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
-                    let gain1 = gain(match_length, 4, offbase, 1)?;
-                    if ml_rep >= 4 && gain2 > gain1 {
-                        match_length = ml_rep;
-                        offbase = 1;
-                        start_ = ip;
-                    }
-                }
-                // search at ip
-                let (ml2, ofb_candidate) = row_find_best_match(
-                    data,
-                    ip,
-                    iend,
-                    hash_table,
-                    &mut tag_table,
-                    &mut hash_cache,
-                    0u64,
-                    row_log,
-                    row_hash_log_plus,
-                    mls,
-                    params.search_log.get(),
-                    params.window_log.get(),
-                    false,
-                    &mut next_to_update_local,
-                );
-                let gain2 = gain(
-                    ml2,
-                    4,
-                    if ofb_candidate == u32::MAX {
-                        OFFSET_BASE_CANDIDATE
-                    } else {
-                        ofb_candidate
-                    },
-                    0,
-                )?;
-                let gain1 = gain(match_length, 4, offbase, 7)?;
-                if ml2 >= 4 && gain2 > gain1 {
-                    match_length = ml2;
-                    offbase = ofb_candidate;
-                    start_ = ip;
-                    continue;
-                }
-            }
-            break;
-        }
+        let ctx = RowLazyCtx {
+            frame,
+            ilimit,
+            iend,
+            offset,
+        };
+        row_depth1_loop(&mut state, &ctx, depth, ip, &mut match_length, &mut offbase, &mut start_)?;
 
         // catch up (offset-based only)
         backtrack_offset_match(
-            data,
+            frame,
             anchor,
             &mut start_,
             offbase,
@@ -261,7 +171,7 @@ fn lazy_row_generic(
         anchor = emit_sequence(
             literals,
             sequences,
-            data,
+            frame,
             anchor,
             start_,
             offbase,
@@ -270,108 +180,36 @@ fn lazy_row_generic(
         ip = anchor;
         if lazy_skipping {
             // Refill the hash cache (C: ZSTD_row_fillHashCache).
-            fill_hash_cache(
-                data,
-                &mut hash_cache,
-                next_to_update_local,
-                ilimit,
-                row_hash_log_plus,
-                mls,
-                0u64,
-            );
+            state.fill_hash_cache(state.next_to_update, ilimit);
             lazy_skipping = false;
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
+        ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
         anchor = ip;
     }
 
-    // Write back the wrapper-owned state.
-    *next_to_update = next_to_update_local;
-
-    // C: rotate the saved offsets when offset_1 became valid again.
-    let offset_saved2 = if offset_saved1 != 0 && offset[0] != 0 {
-        offset_saved1
-    } else {
-        offset_saved2
-    };
-    rep[0] = if offset[0] != 0 {
-        offset[0]
-    } else {
-        offset_saved1
-    };
-    rep[1] = if offset[1] != 0 {
-        offset[1]
-    } else {
-        offset_saved2
-    };
+    write_back(init.rep, init.next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
 
     // Return the last literals size (pending run) — not stored in seqs.
-    literals.extend_from_slice(&data[anchor..iend]);
+    literals.extend_from_slice(&frame[anchor..iend]);
     Ok(())
 }
 
 /// Row-lazy sequences (depth=1, `search_rowHash`, noDict).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
 pub(crate) fn lazy_row_sequences(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
+    input: super::RowSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    lazy_row_generic(
-        data,
-        start,
-        end,
-        prefix_len,
-        rep,
-        next_to_update,
-        params,
-        hash_table,
-        literals,
-        sequences,
-        1,
-    )
+    lazy_row_generic(input, 1, literals, sequences)
 }
 
 /// Row-lazy2 sequences (depth=2, `search_rowHash`, noDict).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
 pub(crate) fn lazy2_row_sequences(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    prefix_len: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    params: &CParams,
-    hash_table: &mut Vec<u32>,
+    input: super::RowSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    lazy_row_generic(
-        data,
-        start,
-        end,
-        prefix_len,
-        rep,
-        next_to_update,
-        params,
-        hash_table,
-        literals,
-        sequences,
-        2,
-    )
+    lazy_row_generic(input, 2, literals, sequences)
 }

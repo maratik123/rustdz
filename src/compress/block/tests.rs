@@ -702,17 +702,19 @@ fn plain_path_w17_auto_greedy_dispatches_row_path() {
     let mut lit = Vec::new();
     let mut seq = Vec::new();
     greedy_row_sequences(
-        &data,
-        0,
-        data.len(),
-        0,
-        &mut rep,
-        &mut shared_next_to_update,
-        &params,
-        &mut Vec::new(),
-        &mut lit,
-        &mut seq,
-    )
+        crate::compress::strategy::RowSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut shared_next_to_update,
+                params: &params,
+                hash_table: &mut Vec::new(),
+            },
+            &mut lit,
+            &mut seq
+        )
     .expect("row path must succeed");
 
     assert_eq!(
@@ -748,17 +750,19 @@ fn plain_path_w17_auto_lazy_dispatches_row_path() {
     let mut lit = Vec::new();
     let mut seq = Vec::new();
     lazy_row_sequences(
-        &data,
-        0,
-        data.len(),
-        0,
-        &mut rep,
-        &mut shared_next_to_update,
-        &params,
-        &mut Vec::new(),
-        &mut lit,
-        &mut seq,
-    )
+        crate::compress::strategy::RowSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut shared_next_to_update,
+                params: &params,
+                hash_table: &mut Vec::new(),
+            },
+            &mut lit,
+            &mut seq
+        )
     .expect("row path must succeed");
 
     assert_eq!(
@@ -792,17 +796,19 @@ fn plain_path_w17_auto_lazy2_dispatches_row_path() {
     let mut lit = Vec::new();
     let mut seq = Vec::new();
     lazy2_row_sequences(
-        &data,
-        0,
-        data.len(),
-        0,
-        &mut rep,
-        &mut shared_next_to_update,
-        &params,
-        &mut Vec::new(),
-        &mut lit,
-        &mut seq,
-    )
+        crate::compress::strategy::RowSegmentInput {
+                frame: &data,
+                start: 0,
+                end: data.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut shared_next_to_update,
+                params: &params,
+                hash_table: &mut Vec::new(),
+            },
+            &mut lit,
+            &mut seq
+        )
     .expect("row path must succeed");
 
     assert_eq!(

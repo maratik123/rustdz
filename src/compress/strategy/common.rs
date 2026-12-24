@@ -39,8 +39,7 @@ pub(crate) fn seed_prefix_tables(
 }
 
 use crate::compress::strategy::greedy_row::{
-    HASH_READ_SIZE as ROW_HASH_READ_SIZE, ROW_HASH_CACHE_SIZE, ROW_HASH_TAG_BITS,
-    row_update_internal_impl,
+    HASH_READ_SIZE as ROW_HASH_READ_SIZE, ROW_HASH_CACHE_SIZE, ROW_HASH_TAG_BITS, RowCtx,
 };
 
 /// Row-table layout shared by the greedy/lazy row matchfinders.
@@ -83,20 +82,20 @@ pub(crate) fn seed_row_prefix(
     if was_empty && prefix_len > 0 {
         let fi_end = prefix_len.saturating_sub(ROW_HASH_READ_SIZE);
         let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
-        row_update_internal_impl(
+        let mut state = RowCtx {
+            data,
             hash_table,
             tag_table,
-            &mut hash_cache,
-            data,
+            hash_cache: &mut hash_cache,
             mls,
-            layout.hash_log_plus,
-            layout.log,
-            layout.mask,
-            0,
-            fi_end,
-            false,
-            0u64,
-        );
+            search_log: 0,
+            window_log: 0,
+            row_log: layout.log,
+            row_hash_log_plus: layout.hash_log_plus,
+            row_mask: layout.mask,
+            next_to_update: 0,
+        };
+        state.row_update_impl(0, fi_end, false);
         *next_to_update = prefix_len;
     }
 }

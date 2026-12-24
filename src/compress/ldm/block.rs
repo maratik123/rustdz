@@ -208,11 +208,7 @@ pub(crate) fn ldm_block_compress(
     // Row matchfinder resolution (auto mode). Currently unsupported in the
     // Rust port: call_block_compressor falls back to the column path with an
     // explicit TODO (see below). btlazy2 is column-only in C and in Rust.
-    let row_enabled = resolve_row_match_finder(
-        None,
-        strategy,
-        u32::from(params.window_log.get()),
-    );
+    let row_enabled = resolve_row_match_finder(None, strategy, u32::from(params.window_log.get()));
 
     let mut next_to_update = shared.ldm_next_to_update;
     let mut rep = shared.ldm_rep;
@@ -427,10 +423,12 @@ fn call_block_compressor(
             return Ok((temp_literals.len(), internal_literal_sum));
         }
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
-            if row_enabled && matches!(
-                strategy,
-                Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
-            ) {
+            if row_enabled
+                && matches!(
+                    strategy,
+                    Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
+                )
+            {
                 // Row-based compressors are not implemented yet (6.8.8.7/.8):
                 // fall back to the column path explicitly (see docs/6.8.8.md).
                 // The row-exact semantics are NOT produced here.

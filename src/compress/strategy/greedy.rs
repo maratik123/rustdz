@@ -578,12 +578,25 @@ mod tests {
 /// `crate::compress::strategy::greedy_row` does not exist yet (6.8.8.7c).
 /// The tests below pin the expected shape:
 ///  - `greedy_row_sequences(...)` signature (absolute positions, prefix, rep
-///    history, next_to_update write-back, hash/chain persistence),
+///    history, `next_to_update` write-back, hash/chain persistence),
 ///  - the C row-greedy semantics asserted against the audit appendix
 ///    (fillHashCache index `idx & 7`, salted hash, rowHashLog = hashLog -
 ///    rowLog, `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_greedy_tests {
+    type RowGreedyFnPtr = fn(
+        &[u8],
+        usize,
+        usize,
+        usize,
+        &mut [u32; 3],
+        &mut usize,
+        &CParams,
+        &mut Vec<u32>,
+        &mut Vec<u8>,
+        &mut Vec<CompressSeq>,
+    ) -> Result<(), Error>;
+
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
@@ -597,26 +610,18 @@ mod row_greedy_tests {
     fn row_path_dispatch_is_unresolved() {
         // 6.8.8.7b: assert the row path entry point exists (signature check).
         // The row module is unresolved — this is the failing TDD state.
+        fn assert_signature(f: RowGreedyFnPtr) -> RowGreedyFnPtr {
+            f
+        }
+        let _ = assert_signature(crate::compress::strategy::greedy_row::greedy_row_sequences);
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let _fn_ptr: fn(
-            &[u8],
-            usize,
-            usize,
-            usize,
-            &mut [u32; 3],
-            &mut usize,
-            &CParams,
-            &mut Vec<u32>,
-            &mut Vec<u8>,
-            &mut Vec<CompressSeq>,
-        ) -> Result<(), Error> = crate::compress::strategy::greedy_row::greedy_row_sequences;
         let _ = params;
     }
 
     #[test]
     fn row_greedy_absolute_positions_prefix_rep_writeback() {
         // 6.8.8.7b: inputs with prefix_len > 0 — match positions relative
-        // to the absolute window, rep/next_to_update write-back.
+        // to the absolute window, rep/`next_to_update` write-back.
         let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
         let prefix_len = 128usize;
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);

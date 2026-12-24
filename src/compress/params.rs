@@ -502,14 +502,34 @@ mod tests {
     #[test]
     fn row_match_finder_resolution_auto_mode() {
         for s in [Strategy::Greedy, Strategy::Lazy, Strategy::Lazy2] {
-            assert!(resolve_row_match_finder(None, s, 15), "{s:?} w15 auto -> row");
-            assert!(resolve_row_match_finder(None, s, 17), "{s:?} w17 auto -> row");
-            assert!(!resolve_row_match_finder(None, s, 14), "{s:?} w14 auto -> column");
-            assert!(!resolve_row_match_finder(None, s, 13), "{s:?} w13 auto -> column");
+            assert!(
+                resolve_row_match_finder(None, s, 15),
+                "{s:?} w15 auto -> row"
+            );
+            assert!(
+                resolve_row_match_finder(None, s, 17),
+                "{s:?} w17 auto -> row"
+            );
+            assert!(
+                !resolve_row_match_finder(None, s, 14),
+                "{s:?} w14 auto -> column"
+            );
+            assert!(
+                !resolve_row_match_finder(None, s, 13),
+                "{s:?} w13 auto -> column"
+            );
         }
         // btlazy2 (and Fast/DFast/btopt+) never enable the row match finder.
-        for s in [Strategy::BtLazy2, Strategy::Fast, Strategy::DFast, Strategy::BtOpt] {
-            assert!(!resolve_row_match_finder(None, s, 17), "{s:?} auto -> column");
+        for s in [
+            Strategy::BtLazy2,
+            Strategy::Fast,
+            Strategy::DFast,
+            Strategy::BtOpt,
+        ] {
+            assert!(
+                !resolve_row_match_finder(None, s, 17),
+                "{s:?} auto -> column"
+            );
         }
     }
 

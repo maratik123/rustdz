@@ -2,7 +2,7 @@
 
 use crate::cancel::NeverCancelled;
 use crate::decompress::frame::{
-    decompress_all_with_dict_into_workspace, total_decompressed_size, upper_bound,
+    DecoderPipeline, decompress_all_with_dict_into_workspace, total_decompressed_size, upper_bound,
 };
 use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
@@ -108,12 +108,14 @@ impl<'a> Decompressor<'a> {
     ) -> Result<usize, Error> {
         dst.clear();
         decompress_all_with_dict_into_workspace(
-            source,
-            false,
-            self.dictionary.as_ref(),
-            self.window_log_max,
-            self.magicbytes,
-            NeverCancelled,
+            DecoderPipeline {
+                data: source,
+                single_frame: false,
+                dict: self.dictionary.as_ref(),
+                window_log_max: self.window_log_max,
+                magicbytes: self.magicbytes,
+                cancel: NeverCancelled,
+            },
             &mut self.workspace,
             dst,
         )?;
@@ -128,12 +130,14 @@ impl<'a> Decompressor<'a> {
     /// if the data is invalid.
     pub fn decompress_to_slice(&mut self, source: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
         decompress_all_with_dict_into_workspace(
-            source,
-            false,
-            self.dictionary.as_ref(),
-            self.window_log_max,
-            self.magicbytes,
-            NeverCancelled,
+            DecoderPipeline {
+                data: source,
+                single_frame: false,
+                dict: self.dictionary.as_ref(),
+                window_log_max: self.window_log_max,
+                magicbytes: self.magicbytes,
+                cancel: NeverCancelled,
+            },
             &mut self.workspace,
             &mut self.scratch,
         )?;
@@ -169,12 +173,14 @@ impl<'a> Decompressor<'a> {
             return Err(Error::DestinationTooSmall);
         }
         decompress_all_with_dict_into_workspace(
-            source,
-            false,
-            self.dictionary.as_ref(),
-            self.window_log_max,
-            self.magicbytes,
-            NeverCancelled,
+            DecoderPipeline {
+                data: source,
+                single_frame: false,
+                dict: self.dictionary.as_ref(),
+                window_log_max: self.window_log_max,
+                magicbytes: self.magicbytes,
+                cancel: NeverCancelled,
+            },
             &mut self.workspace,
             &mut self.scratch,
         )?;
@@ -205,12 +211,14 @@ impl<'a> Decompressor<'a> {
             .try_reserve_exact(needed)
             .map_err(Error::OutOfMemory)?;
         decompress_all_with_dict_into_workspace(
-            data,
-            false,
-            self.dictionary.as_ref(),
-            self.window_log_max,
-            self.magicbytes,
-            NeverCancelled,
+            DecoderPipeline {
+                data,
+                single_frame: false,
+                dict: self.dictionary.as_ref(),
+                window_log_max: self.window_log_max,
+                magicbytes: self.magicbytes,
+                cancel: NeverCancelled,
+            },
             &mut self.workspace,
             &mut self.scratch,
         )?;

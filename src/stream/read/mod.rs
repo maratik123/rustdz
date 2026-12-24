@@ -5,7 +5,7 @@ use std::io::{self, BufRead, BufReader, Read};
 
 use crate::cancel::NeverCancelled;
 use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
-use crate::decompress::frame::decompress_all_with_dict_into_workspace;
+use crate::decompress::frame::{DecoderPipeline, decompress_all_with_dict_into_workspace};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
@@ -238,12 +238,14 @@ impl<R: BufRead> Read for Decoder<'_, R> {
             let workspace = &mut self.workspace;
             let output = &mut self.output;
             let result = decompress_all_with_dict_into_workspace(
-                &input,
-                self.single_frame,
-                self.dictionary.as_ref(),
-                self.window_log_max,
-                self.magicbytes,
-                NeverCancelled,
+                DecoderPipeline {
+                    data: &input,
+                    single_frame: self.single_frame,
+                    dict: self.dictionary.as_ref(),
+                    window_log_max: self.window_log_max,
+                    magicbytes: self.magicbytes,
+                    cancel: NeverCancelled,
+                },
                 workspace,
                 output,
             );

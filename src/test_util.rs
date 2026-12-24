@@ -417,17 +417,19 @@ pub(crate) fn header_non_single(
 /// options, returning the decompressed bytes (assertions left to the caller).
 pub(crate) fn decompress_golden(frame: &[u8], expected_dict_id: Option<NonZeroU32>) -> Vec<u8> {
     use crate::cancel::NeverCancelled;
-    use crate::decompress::frame::decompress_frame_with_dict;
+    use crate::decompress::frame::{DecompressInput, decompress_frame_with_dict};
     use crate::workspace::DecompressWorkspace;
     let mut out = Vec::new();
     decompress_frame_with_dict(
-        frame,
-        &mut out,
-        expected_dict_id,
-        None,
-        None,
-        None,
-        NeverCancelled,
+        DecompressInput {
+            data: frame,
+            out: &mut out,
+            expected_dict_id,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
         &mut DecompressWorkspace::new(),
     )
     .unwrap();

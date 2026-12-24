@@ -44,7 +44,7 @@ use crate::parallel::queue::RingBuffer;
 
 use crate::cancel::{CancelFlag, NeverCancelled};
 
-use crate::decompress::frame::decompress_all_with_dict_into_workspace;
+use crate::decompress::frame::{DecoderPipeline, decompress_all_with_dict_into_workspace};
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
@@ -462,7 +462,7 @@ fn dispatch_chunk(
     let dictionary = dictionary.map(|d| (d, None));
     queue.dispatch_pooled(
         idx,
-        crate::stream::encode_chunk_job(
+        crate::stream::encode_chunk_job(crate::stream::ChunkEncodeJobCtx {
             chunk,
             toggles,
             pledged,
@@ -474,7 +474,7 @@ fn dispatch_chunk(
             level,
             window_log,
             cancel,
-        ),
+        }),
     );
     state.dispatched.push_back(idx);
 }
@@ -486,16 +486,18 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
     let chunk = std::mem::take(&mut state.buffered);
     let dictionary = state.dictionary.clone().map(|d| (d, None));
     let result = crate::stream::encode_chunk(
-        &chunk,
-        state.toggles,
-        state.pledged_src_size,
-        state.strategy,
-        state.enable_ldm,
-        state.target_cblock_size,
-        dictionary.as_ref(),
-        state.toggles.checksum,
-        state.level,
-        state.window_log,
+        crate::stream::ChunkEncodeCtx {
+            chunk: &chunk,
+            toggles: state.toggles,
+            pledged: state.pledged_src_size,
+            strategy: state.strategy,
+            enable_ldm: state.enable_ldm,
+            target_cblock_size: state.target_cblock_size,
+            dictionary: dictionary.as_ref(),
+            checksum: state.toggles.checksum,
+            level: state.level,
+            window_log: state.window_log,
+        },
         cancel,
         &mut state.workspace,
         &mut state.blocks,
@@ -857,12 +859,14 @@ impl<R: AsyncRead> AsyncRead for AsyncDecoder<R> {
             let workspace = &mut state.workspace;
             let decoded = &mut state.decoded;
             let result = decompress_all_with_dict_into_workspace(
-                &state.input,
-                state.single_frame,
-                state.dictionary.as_ref(),
-                state.window_log_max,
-                state.magicbytes,
-                NeverCancelled,
+                DecoderPipeline {
+                    data: &state.input,
+                    single_frame: state.single_frame,
+                    dict: state.dictionary.as_ref(),
+                    window_log_max: state.window_log_max,
+                    magicbytes: state.magicbytes,
+                    cancel: NeverCancelled,
+                },
                 workspace,
                 decoded,
             );

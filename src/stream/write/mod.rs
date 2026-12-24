@@ -642,16 +642,16 @@ impl<'a, W: Write> Encoder<'a, W> {
                 let chunk = std::mem::take(&mut state.buffered);
                 let dictionary =
                     crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-                let opts = crate::compress::mt::mt_opts(
-                    self.toggles,
-                    self.window_log,
-                    self.level,
-                    self.target_cblock_size,
-                    self.strategy,
-                    self.pledged_src_size,
+                let opts = crate::compress::mt::mt_opts(crate::compress::mt::MTInputs {
+                    toggles: self.toggles,
+                    window_log: self.window_log,
+                    level: self.level,
+                    target_cblock_size: self.target_cblock_size,
+                    strategy: self.strategy,
+                    pledged_src_size: self.pledged_src_size,
                     dictionary,
-                    self.enable_ldm,
-                );
+                    enable_ldm: self.enable_ldm,
+                });
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
                     &opts,
@@ -785,16 +785,16 @@ impl<'a, W: Write> Encoder<'a, W> {
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
             let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-            let opts = crate::compress::mt::mt_opts(
-                self.toggles,
-                self.window_log,
-                self.level,
-                self.target_cblock_size,
-                self.strategy,
-                self.pledged_src_size,
+            let opts = crate::compress::mt::mt_opts(crate::compress::mt::MTInputs {
+                toggles: self.toggles,
+                window_log: self.window_log,
+                level: self.level,
+                target_cblock_size: self.target_cblock_size,
+                strategy: self.strategy,
+                pledged_src_size: self.pledged_src_size,
                 dictionary,
-                self.enable_ldm,
-            );
+                enable_ldm: self.enable_ldm,
+            });
             self.pending =
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
             Ok(())
@@ -1081,12 +1081,14 @@ impl<W: Write> Write for Decoder<'_, W> {
         self.workspace.clear();
         self.out.clear();
         crate::decompress::frame::decompress_all_with_dict_into_workspace(
-            &self.input,
-            false,
-            self.dictionary.as_ref(),
-            self.window_log_max,
-            self.magicbytes,
-            NeverCancelled,
+            crate::decompress::frame::DecoderPipeline {
+                data: &self.input,
+                single_frame: false,
+                dict: self.dictionary.as_ref(),
+                window_log_max: self.window_log_max,
+                magicbytes: self.magicbytes,
+                cancel: NeverCancelled,
+            },
             &mut self.workspace,
             &mut self.out,
         )

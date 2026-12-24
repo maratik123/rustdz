@@ -101,33 +101,21 @@ pub(crate) fn dispatch_chunk(
         return Err(input);
     };
     let cancel = Arc::clone(cancel);
-    let DispatchInput {
-        chunk,
-        toggles,
-        pledged,
-        enable_ldm,
-        target_cblock_size,
-        strategy,
-        dictionary,
-        checksum,
-        level,
-        window_log,
-    } = input;
     queue.dispatch_pooled(
         idx,
-        crate::stream::encode_chunk_job(
-            chunk,
-            toggles,
-            pledged,
-            strategy,
-            enable_ldm,
-            target_cblock_size,
-            dictionary,
-            checksum,
-            level,
-            window_log,
+        crate::stream::encode_chunk_job(crate::stream::ChunkEncodeJobCtx {
+            chunk: input.chunk,
+            toggles: input.toggles,
+            pledged: input.pledged,
+            strategy: input.strategy,
+            enable_ldm: input.enable_ldm,
+            target_cblock_size: input.target_cblock_size,
+            dictionary: input.dictionary,
+            checksum: input.checksum,
+            level: input.level,
+            window_log: input.window_log,
             cancel,
-        ),
+        }),
     );
     Ok(idx)
 }

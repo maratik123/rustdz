@@ -13,13 +13,15 @@ fn compressed_block_with_trailing_slack_is_rejected() {
     let mut out = Vec::new();
     assert_matches!(
         decompress_frame_with_dict(
-            &synthetic_slack_frame(&[0xFF]),
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
+            DecompressInput {
+                data: &synthetic_slack_frame(&[0xFF]),
+                out: &mut out,
+                expected_dict_id: None,
+                dict: None,
+                window_log_max: None,
+                magicbytes: None,
+                cancel: NeverCancelled,
+            },
             &mut DecompressWorkspace::new(),
         ),
         Err(Error::InvalidBlock)
@@ -72,13 +74,15 @@ fn declared_content_size_above_literals_sum_errors() {
     let mut out = Vec::new();
     assert_matches!(
         decompress_frame_with_dict(
-            &data,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
+            DecompressInput {
+                data: &data,
+                out: &mut out,
+                expected_dict_id: None,
+                dict: None,
+                window_log_max: None,
+                magicbytes: None,
+                cancel: NeverCancelled,
+            },
             &mut DecompressWorkspace::new(),
         ),
         Err(Error::InvalidHeader)
@@ -92,13 +96,15 @@ fn treeless_block_in_second_block_decompresses() {
     let data = treeless_frame(&weights, &[0, 1, 0, 1], &[0, 1, 0, 1, 0, 1]);
     let mut out = Vec::new();
     let len = decompress_frame_with_dict(
-        &data,
-        &mut out,
-        None,
-        None,
-        None,
-        None,
-        NeverCancelled,
+        DecompressInput {
+            data: &data,
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
         &mut DecompressWorkspace::new(),
     )
     .unwrap();
@@ -117,13 +123,15 @@ fn treeless_block_without_previous_compressed_block_errors() {
     let mut out = Vec::new();
     assert_matches!(
         decompress_frame_with_dict(
-            &data,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
+            DecompressInput {
+                data: &data,
+                out: &mut out,
+                expected_dict_id: None,
+                dict: None,
+                window_log_max: None,
+                magicbytes: None,
+                cancel: NeverCancelled,
+            },
             &mut DecompressWorkspace::new(),
         ),
         Err(Error::InvalidBlock)
@@ -155,13 +163,15 @@ fn frame_with_dict_id_matches_and_mismatches() {
 
     let mut out = Vec::new();
     decompress_frame_with_dict(
-        &frame,
-        &mut out,
-        NonZeroU32::new(0xCAFE_BABE),
-        None,
-        None,
-        None,
-        NeverCancelled,
+        DecompressInput {
+            data: &frame,
+            out: &mut out,
+            expected_dict_id: NonZeroU32::new(0xCAFE_BABE),
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
         &mut DecompressWorkspace::new(),
     )
     .unwrap();
@@ -170,13 +180,15 @@ fn frame_with_dict_id_matches_and_mismatches() {
     let mut out2 = Vec::new();
     assert_matches!(
         decompress_frame_with_dict(
-            &frame,
-            &mut out2,
-            NonZeroU32::new(0x1234_5678),
-            None,
-            None,
-            None,
-            NeverCancelled,
+            DecompressInput {
+                data: &frame,
+                out: &mut out2,
+                expected_dict_id: NonZeroU32::new(0x1234_5678),
+                dict: None,
+                window_log_max: None,
+                magicbytes: None,
+                cancel: NeverCancelled,
+            },
             &mut DecompressWorkspace::new(),
         ),
         Err(Error::InvalidHeader)
@@ -290,13 +302,15 @@ fn prepared_dict_with_wrong_dict_id_errors() {
 fn compressed_block_without_slack_decodes() {
     let mut out = Vec::new();
     let len = decompress_frame_with_dict(
-        &synthetic_slack_frame(&[]),
-        &mut out,
-        None,
-        None,
-        None,
-        None,
-        NeverCancelled,
+        DecompressInput {
+            data: &synthetic_slack_frame(&[]),
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
         &mut DecompressWorkspace::new(),
     )
     .unwrap();
@@ -361,13 +375,15 @@ fn cancelled_flag_aborts_multi_block_decode() {
     flag.cancel();
     let mut out = Vec::new();
     let result = decompress_frame_with_dict(
-        &frame,
-        &mut out,
-        None,
-        None,
-        None,
-        None,
-        &flag,
+        DecompressInput {
+            data: &frame,
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: &flag,
+        },
         &mut DecompressWorkspace::new(),
     );
     assert_matches!(result, Err(Error::Cancelled));
@@ -382,13 +398,15 @@ fn never_flag_decodes_multi_block_frame_normally() {
     let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
     let mut out = Vec::new();
     let len = decompress_frame_with_dict(
-        &frame,
-        &mut out,
-        None,
-        None,
-        None,
-        None,
-        NeverCancelled,
+        DecompressInput {
+            data: &frame,
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
         &mut DecompressWorkspace::new(),
     )
     .unwrap();
@@ -401,13 +419,15 @@ fn never_flag_decodes_multi_block_frame_normally() {
 fn treeless_size_format_2_frame_decodes() {
     let mut out = Vec::new();
     decompress_frame_with_dict(
-        GOLDEN,
-        &mut out,
-        None,
-        None,
-        None,
-        None,
-        NeverCancelled,
+        DecompressInput {
+            data: GOLDEN,
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
         &mut DecompressWorkspace::new(),
     )
     .expect("frame with treeless size_format=2 block must decode");
@@ -545,13 +565,15 @@ mod magicless_tests {
         let data = [0x08, 0x00, 0x00];
         assert!(
             decompress_frame_with_dict(
-                &data,
-                &mut out,
-                None,
-                None,
-                None,
-                None,
-                NeverCancelled,
+                DecompressInput {
+                    data: &data,
+                    out: &mut out,
+                    expected_dict_id: None,
+                    dict: None,
+                    window_log_max: None,
+                    magicbytes: None,
+                    cancel: NeverCancelled,
+                },
                 &mut DecompressWorkspace::new(),
             )
             .is_err()
@@ -560,13 +582,15 @@ mod magicless_tests {
         let data = [0x00];
         assert!(
             decompress_frame_with_dict(
-                &data,
-                &mut out,
-                None,
-                None,
-                None,
-                None,
-                NeverCancelled,
+                DecompressInput {
+                    data: &data,
+                    out: &mut out,
+                    expected_dict_id: None,
+                    dict: None,
+                    window_log_max: None,
+                    magicbytes: None,
+                    cancel: NeverCancelled,
+                },
                 &mut DecompressWorkspace::new(),
             )
             .is_err()

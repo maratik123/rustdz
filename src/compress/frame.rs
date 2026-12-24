@@ -730,7 +730,7 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
 mod tests {
     use super::*;
     use crate::cancel::CancelFlag;
-    use crate::decompress::frame::decompress_frame_with_dict;
+    use crate::decompress::frame::{DecompressInput, decompress_frame_with_dict};
     use crate::dict::EncoderDictionary;
     use crate::format::header::parse::parse_header;
     use crate::test_util::{no_dict_settings, prepared_dict_settings, raw_dict_settings};
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn prepared_full_dict_frame_emits_dict_id_and_roundtrips() {
-        use crate::decompress::frame::decompress_frame_with_dict;
+        use crate::decompress::frame::{DecompressInput, decompress_frame_with_dict};
         use crate::dict::{DictState, EncoderDictionary};
         let bytes = crate::dict::valid_full_dict(
             0x1234_5678,
@@ -834,13 +834,15 @@ mod tests {
         let mut out2 = Vec::new();
         assert_matches!(
             decompress_frame_with_dict(
-                &frame,
-                &mut out2,
-                NonZeroU32::new(0x0000_0001),
-                None,
-                None,
-                None,
-                NeverCancelled,
+                DecompressInput {
+                    data: &frame,
+                    out: &mut out2,
+                    expected_dict_id: NonZeroU32::new(0x0000_0001),
+                    dict: None,
+                    window_log_max: None,
+                    magicbytes: None,
+                    cancel: NeverCancelled,
+                },
                 &mut DecompressWorkspace::new(),
             ),
             Err(Error::InvalidHeader)
@@ -848,13 +850,15 @@ mod tests {
 
         let mut out3 = Vec::new();
         decompress_frame_with_dict(
-            &frame,
-            &mut out3,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
+            DecompressInput {
+                data: &frame,
+                out: &mut out3,
+                expected_dict_id: None,
+                dict: None,
+                window_log_max: None,
+                magicbytes: None,
+                cancel: NeverCancelled,
+            },
             &mut DecompressWorkspace::new(),
         )
         .unwrap();
@@ -1171,13 +1175,15 @@ mod tests {
         );
         let mut decompressed = Vec::new();
         decompress_frame_with_dict(
-            &override_frame,
-            &mut decompressed,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
+            DecompressInput {
+                data: &override_frame,
+                out: &mut decompressed,
+                expected_dict_id: None,
+                dict: None,
+                window_log_max: None,
+                magicbytes: None,
+                cancel: NeverCancelled,
+            },
             &mut DecompressWorkspace::new(),
         )
         .unwrap();

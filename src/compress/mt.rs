@@ -214,36 +214,37 @@ fn multi_job_compress(
     run_mt_jobs(chunk, &mut built, opts.level, cancel)
 }
 
+/// Inputs for building an [`MTOptions`]: the toggles/window/level/target-block
+/// size/strategy/pledged size/dictionary/LDM override shared by the bulk
+/// compressor and the stream write-side encoder.
+pub(crate) struct MTInputs {
+    pub toggles: crate::frame_toggles::FrameToggles,
+    pub window_log: Option<NonZeroU8>,
+    pub level: i32,
+    pub target_cblock_size: Option<NonZeroU32>,
+    pub strategy: Option<Strategy>,
+    pub pledged_src_size: Option<u64>,
+    pub dictionary: Option<Vec<u8>>,
+    pub enable_ldm: Option<bool>,
+}
+
 /// Builds an [`MTOptions`] from the common encoder state. Shared by the bulk
 /// compressor path and the stream write-side encoder.
 ///
 /// # Bounds
 ///
 /// `level` is passed through unchanged; the caller has already validated it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Fields of MTOptions map directly to the MT inputs; grouping would duplicate the construction"
-)]
-pub(crate) const fn mt_opts(
-    toggles: crate::frame_toggles::FrameToggles,
-    window_log: Option<NonZeroU8>,
-    level: i32,
-    target_cblock_size: Option<NonZeroU32>,
-    strategy: Option<Strategy>,
-    pledged_src_size: Option<u64>,
-    dictionary: Option<Vec<u8>>,
-    enable_ldm: Option<bool>,
-) -> MTOptions {
+pub(crate) fn mt_opts(input: MTInputs) -> MTOptions {
     MTOptions {
-        window_log,
-        level,
-        checksum: toggles.checksum,
-        magicbytes: toggles.magicbytes,
-        target_cblock_size,
-        strategy,
-        pledged_src_size,
-        dictionary,
-        enable_ldm,
+        window_log: input.window_log,
+        level: input.level,
+        checksum: input.toggles.checksum,
+        magicbytes: input.toggles.magicbytes,
+        target_cblock_size: input.target_cblock_size,
+        strategy: input.strategy,
+        pledged_src_size: input.pledged_src_size,
+        dictionary: input.dictionary,
+        enable_ldm: input.enable_ldm,
     }
 }
 

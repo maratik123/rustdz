@@ -260,29 +260,46 @@ pub use self::read::Decoder;
 pub use self::write::{AutoFinishEncoder, Encoder};
 
 #[cfg(any(feature = "parallel", feature = "async"))]
+/// Everything needed to encode one chunk: frame toggles, pledged size,
+/// strategy, LDM override, target block size, dictionary snapshot, checksum
+/// and level/window-log, plus the chunk bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct ChunkEncodeCtx<'a> {
+    pub chunk: &'a [u8],
+    pub toggles: crate::frame_toggles::FrameToggles,
+    pub pledged: Option<u64>,
+    pub strategy: Option<crate::parameters::Strategy>,
+    pub enable_ldm: Option<bool>,
+    pub target_cblock_size: Option<NonZeroU32>,
+    pub dictionary: Option<&'a (std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
+    pub checksum: bool,
+    pub level: i32,
+    pub window_log: Option<NonZeroU8>,
+}
+
+#[cfg(any(feature = "parallel", feature = "async"))]
 /// Shared chunker job: builds the frame settings inside the job closure,
 /// then encodes `chunk` into `out`. Used by both the sync parallel path and
 /// the async parallel wrapper.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Shared chunk-encoding pipeline; each param is a distinct header/frame input mirroring FrameCoreInput"
-)]
 pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
-    chunk: &[u8],
-    toggles: crate::frame_toggles::FrameToggles,
-    pledged: Option<u64>,
-    strategy: Option<crate::parameters::Strategy>,
-    enable_ldm: Option<bool>,
-    target_cblock_size: Option<NonZeroU32>,
-    dictionary: Option<&(std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
-    checksum: bool,
-    level: i32,
-    window_log: Option<NonZeroU8>,
+    ctx: ChunkEncodeCtx<'_>,
     cancel: &C,
     workspace: &mut crate::workspace::CompressWorkspace,
     blocks: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) -> Result<(), crate::error::Error> {
+    let ChunkEncodeCtx {
+        chunk,
+        toggles,
+        pledged,
+        strategy,
+        enable_ldm,
+        target_cblock_size,
+        dictionary,
+        checksum,
+        level,
+        window_log,
+    } = ctx;
     let chunk_len = chunk.len();
     let (dict_id, dictionary_state) = match dictionary {
         None => (None, None),
@@ -322,25 +339,28 @@ pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
     )
 }
 #[cfg(feature = "parallel")]
+/// Owned chunk context for the parallel dispatch path (chunk and dictionary
+/// shared via `Arc`).
+pub(crate) struct ChunkEncodeJobCtx {
+    pub chunk: std::sync::Arc<[u8]>,
+    pub toggles: crate::frame_toggles::FrameToggles,
+    pub pledged: Option<u64>,
+    pub strategy: Option<crate::parameters::Strategy>,
+    pub enable_ldm: Option<bool>,
+    pub target_cblock_size: Option<NonZeroU32>,
+    pub dictionary: Option<(std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
+    pub checksum: bool,
+    pub level: i32,
+    pub window_log: Option<NonZeroU8>,
+    pub cancel: std::sync::Arc<crate::cancel::CancelFlag>,
+}
+
+#[cfg(feature = "parallel")]
 /// Shared chunk-dispatch job: captures the owned chunk/dictionary/cancel and
 /// runs `encode_chunk` on the claimed slot. Used by the sync parallel path
 /// and the async parallel wrapper.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Shared chunk-dispatch closure; each param is a distinct header/frame input mirroring FrameCoreInput"
-)]
 pub(crate) fn encode_chunk_job(
-    chunk: std::sync::Arc<[u8]>,
-    toggles: crate::frame_toggles::FrameToggles,
-    pledged: Option<u64>,
-    strategy: Option<crate::parameters::Strategy>,
-    enable_ldm: Option<bool>,
-    target_cblock_size: Option<NonZeroU32>,
-    dictionary: Option<(std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
-    checksum: bool,
-    level: i32,
-    window_log: Option<NonZeroU8>,
-    cancel: std::sync::Arc<crate::cancel::CancelFlag>,
+    ctx: ChunkEncodeJobCtx,
 ) -> impl FnOnce(
     &mut crate::workspace::CompressWorkspace,
     &mut Vec<u8>,
@@ -349,18 +369,33 @@ pub(crate) fn encode_chunk_job(
 + Send
 + Sync
 + 'static {
+    let ChunkEncodeJobCtx {
+        chunk,
+        toggles,
+        pledged,
+        strategy,
+        enable_ldm,
+        target_cblock_size,
+        dictionary,
+        checksum,
+        level,
+        window_log,
+        cancel,
+    } = ctx;
     move |workspace, blocks, out| {
         encode_chunk(
-            chunk.as_ref(),
-            toggles,
-            pledged,
-            strategy,
-            enable_ldm,
-            target_cblock_size,
-            dictionary.as_ref(),
-            checksum,
-            level,
-            window_log,
+            ChunkEncodeCtx {
+                chunk: chunk.as_ref(),
+                toggles,
+                pledged,
+                strategy,
+                enable_ldm,
+                target_cblock_size,
+                dictionary: dictionary.as_ref(),
+                checksum,
+                level,
+                window_log,
+            },
             &cancel,
             workspace,
             blocks,

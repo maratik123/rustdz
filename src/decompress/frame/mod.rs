@@ -307,25 +307,36 @@ fn decode_compressed_block<'a>(
     .map_err(|_| Error::InvalidBlock)?;
     Ok(&rest[consumed..])
 }
+/// Inputs for a single-frame decompression pass: the frame bytes, the
+/// caller-owned output buffer, the expected dictId/window bound/magic expectation.
+pub(crate) struct DecompressInput<'a, C> {
+    pub data: &'a [u8],
+    pub out: &'a mut Vec<u8>,
+    pub expected_dict_id: Option<NonZeroU32>,
+    pub dict: Option<&'a DictState<'a>>,
+    pub window_log_max: Option<NonZeroU8>,
+    pub magicbytes: Option<bool>,
+    pub cancel: C,
+}
+
 /// Decompresses `data`, verifying the frame header's dictId (if present)
 /// against `expected_dict_id`. A raw dictionary carries no dictId check.
 /// `dict` supplies the reference window prefix (raw bytes or prepared-dict
 /// content) used for match expansion; entropy tables are not consulted.
 /// `window_log_max` (when set) rejects frames whose window size exceeds the bound.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.5: decoder pipeline threading"
-)]
-pub(crate) fn decompress_frame_with_dict(
-    data: &[u8],
-    out: &mut Vec<u8>,
-    expected_dict_id: Option<NonZeroU32>,
-    dict: Option<&DictState<'_>>,
-    window_log_max: Option<NonZeroU8>,
-    magicbytes: Option<bool>,
-    cancel: impl CancelCheck + Copy,
+pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
+    input: DecompressInput<'_, C>,
     workspace: &mut DecompressWorkspace,
 ) -> Result<usize, Error> {
+    let DecompressInput {
+        data,
+        out,
+        expected_dict_id,
+        dict,
+        window_log_max,
+        magicbytes,
+        cancel,
+    } = input;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -404,34 +415,47 @@ pub(crate) fn decompress_all_with_dict(
     let mut out = Vec::new();
     let mut workspace = DecompressWorkspace::new();
     decompress_all_with_dict_into_workspace(
-        data,
-        single_frame,
-        dict,
-        window_log_max,
-        magicbytes,
-        cancel,
+        DecoderPipeline {
+            data,
+            single_frame,
+            dict,
+            window_log_max,
+            magicbytes,
+            cancel,
+        },
         &mut workspace,
         &mut out,
     )?;
     Ok(out)
 }
 
+/// Everything needed to drive the frame walk: frame bytes, single-frame flag,
+/// dictionary, window bound, magic expectation and cancellation token.
+#[derive(Clone, Copy)]
+pub(crate) struct DecoderPipeline<'a, C> {
+    pub data: &'a [u8],
+    pub single_frame: bool,
+    pub dict: Option<&'a DictState<'a>>,
+    pub window_log_max: Option<NonZeroU8>,
+    pub magicbytes: Option<bool>,
+    pub cancel: C,
+}
+
 /// Same as [`decompress_all_with_dict`], but the caller owns the workspace and
 /// output buffer (reused across frames/calls) and they are cleared here.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.7: decoder pipeline threading"
-)]
-pub(crate) fn decompress_all_with_dict_into_workspace(
-    data: &[u8],
-    single_frame: bool,
-    dict: Option<&DictState<'_>>,
-    window_log_max: Option<NonZeroU8>,
-    magicbytes: Option<bool>,
-    cancel: impl CancelCheck + Copy,
+pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
+    pipeline: DecoderPipeline<'_, C>,
     workspace: &mut DecompressWorkspace,
     out: &mut Vec<u8>,
 ) -> Result<(), Error> {
+    let DecoderPipeline {
+        data,
+        single_frame,
+        dict,
+        window_log_max,
+        magicbytes,
+        cancel,
+    } = pipeline;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -449,13 +473,15 @@ pub(crate) fn decompress_all_with_dict_into_workspace(
         workspace.clear();
         let frame_len = match dict {
             None => decompress_frame_with_dict(
-                rest,
-                out,
-                None,
-                None,
-                window_log_max,
-                magicbytes,
-                cancel,
+                DecompressInput {
+                    data: rest,
+                    out,
+                    expected_dict_id: None,
+                    dict: None,
+                    window_log_max,
+                    magicbytes,
+                    cancel,
+                },
                 workspace,
             )?,
             Some(d) => {
@@ -465,13 +491,15 @@ pub(crate) fn decompress_all_with_dict_into_workspace(
                     _ => None,
                 };
                 decompress_frame_with_dict(
-                    rest,
-                    out,
-                    expected_dict_id,
-                    Some(d),
-                    window_log_max,
-                    magicbytes,
-                    cancel,
+                    DecompressInput {
+                        data: rest,
+                        out,
+                        expected_dict_id,
+                        dict: Some(d),
+                        window_log_max,
+                        magicbytes,
+                        cancel,
+                    },
                     workspace,
                 )?
             }

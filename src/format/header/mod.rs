@@ -27,21 +27,7 @@ mod tests {
     use super::parse::parse_header;
     use super::write::write_header;
     use super::*;
-
-    fn header_non_single(
-        window_size: u64,
-        content_size: Option<u64>,
-        dict_id: Option<NonZeroU32>,
-        checksum: bool,
-    ) -> FrameHeader {
-        FrameHeader {
-            window_size,
-            single_segment: false,
-            checksum,
-            content_size,
-            dict_id,
-        }
-    }
+    use crate::test_util::header_non_single;
 
     #[test]
     fn roundtrip_minimal() {

@@ -5,6 +5,8 @@ use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
 use crate::decompress::fse::Cell;
 use crate::dict::{DictState, EncoderDictionary};
 use crate::format::checksum::{checksum, write_checksum};
+use core::num::NonZeroU32;
+
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
@@ -386,4 +388,27 @@ pub(crate) fn synthetic_slack_frame(slack: &[u8]) -> Vec<u8> {
     data.extend_from_slice(&v.to_le_bytes()[..3]);
     data.extend_from_slice(&body);
     data
+}
+
+/// Single-line repeating printable text (used by bulk roundtrip tests).
+pub(crate) fn repeating_text_data(n: usize) -> Vec<u8> {
+    (0..n)
+        .map(|i| b"the quick brown fox jumps over the lazy dog. "[i % 45])
+        .collect()
+}
+
+/// Non-single-segment header fixture.
+pub(crate) fn header_non_single(
+    window_size: u64,
+    content_size: Option<u64>,
+    dict_id: Option<NonZeroU32>,
+    checksum: bool,
+) -> FrameHeader {
+    FrameHeader {
+        window_size,
+        single_segment: false,
+        checksum,
+        content_size,
+        dict_id,
+    }
 }

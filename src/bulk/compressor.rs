@@ -1085,17 +1085,12 @@ mod tests {
 mod zero_alloc_tests {
     use super::*;
     use crate::bulk::Decompressor;
-
-    fn text_data(len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|i| b"the quick brown fox jumps over the lazy dog. "[i % 45])
-            .collect()
-    }
+    use crate::test_util::repeating_text_data;
 
     #[test]
     fn compress_into_vec_roundtrips_single_and_multi_block() {
-        let data_64k = text_data(64 * 1024);
-        let data_300k = text_data(300 * 1024);
+        let data_64k = repeating_text_data(64 * 1024);
+        let data_300k = repeating_text_data(300 * 1024);
         let mut c = Compressor::new(3).unwrap();
         let mut dst = Vec::new();
         let n = c.compress_into_vec(&data_64k, &mut dst).unwrap();
@@ -1115,7 +1110,7 @@ mod zero_alloc_tests {
 
     #[test]
     fn compress_into_vec_retains_dst_capacity_across_calls() {
-        let data = text_data(64 * 1024);
+        let data = repeating_text_data(64 * 1024);
         let mut c = Compressor::new(3).unwrap();
         let mut dst = Vec::new();
         c.compress_into_vec(&data, &mut dst).unwrap();
@@ -1127,7 +1122,7 @@ mod zero_alloc_tests {
 
     #[test]
     fn compress_to_slice_exact_fit_and_undersized() {
-        let data = text_data(64 * 1024);
+        let data = repeating_text_data(64 * 1024);
         let mut c = Compressor::new(3).unwrap();
         // First exact-fit call to learn the required size.
         let mut scratch = Vec::new();
@@ -1150,7 +1145,7 @@ mod zero_alloc_tests {
 
     #[test]
     fn compress_to_slice_with_checksum() {
-        let data = text_data(1024);
+        let data = repeating_text_data(1024);
         let mut c = Compressor::new(3).unwrap();
         c.include_checksum(true);
         let mut scratch = Vec::new();
@@ -1166,7 +1161,7 @@ mod zero_alloc_tests {
         let mut c = Compressor::new(3).unwrap();
         let mut dst = Vec::new();
         let small = b"tiny".to_vec();
-        let big = text_data(300 * 1024);
+        let big = repeating_text_data(300 * 1024);
         c.compress_into_vec(&small, &mut dst).unwrap();
         let small_n = dst.len();
         c.compress_into_vec(&big, &mut dst).unwrap();

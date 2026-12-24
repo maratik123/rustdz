@@ -298,7 +298,9 @@ mod tests {
     use crate::format::header::FrameHeader;
     use crate::format::header::write::write_header;
     use crate::format::magic::write_magic;
-    use crate::test_util::{block_header, compressed_frame, raw_frame, rle_frame, skippable_frame};
+    use crate::test_util::{
+        block_header, compressed_frame, raw_frame, repeating_text_data, rle_frame, skippable_frame,
+    };
     use std::assert_matches;
 
     #[test]
@@ -562,16 +564,10 @@ mod tests {
         assert_eq!(out, b"hello");
     }
 
-    fn text_data(len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|i| b"the quick brown fox jumps over the lazy dog. "[i % 45])
-            .collect()
-    }
-
     #[test]
     fn decompress_into_vec_roundtrips_single_and_multi_block() {
-        let data_64k = text_data(64 * 1024);
-        let data_300k = text_data(300 * 1024);
+        let data_64k = repeating_text_data(64 * 1024);
+        let data_300k = repeating_text_data(300 * 1024);
         let mut c = crate::bulk::Compressor::new(3).unwrap();
         let frame_small = c.compress_into_vec(&data_64k, &mut Vec::new()).unwrap();
         let mut frame = Vec::new();
@@ -591,7 +587,7 @@ mod tests {
 
     #[test]
     fn decompress_into_vec_retains_dst_capacity_across_calls() {
-        let data = text_data(64 * 1024);
+        let data = repeating_text_data(64 * 1024);
         let mut c = crate::bulk::Compressor::new(3).unwrap();
         let mut frame = Vec::new();
         c.compress_into_vec(&data, &mut frame).unwrap();
@@ -606,7 +602,7 @@ mod tests {
 
     #[test]
     fn decompress_to_slice_exact_fit_and_undersized() {
-        let data = text_data(64 * 1024);
+        let data = repeating_text_data(64 * 1024);
         let mut c = crate::bulk::Compressor::new(3).unwrap();
         let mut frame = Vec::new();
         c.compress_into_vec(&data, &mut frame).unwrap();
@@ -628,7 +624,7 @@ mod tests {
 
     #[test]
     fn decompress_into_vec_clears_dst_before_decode() {
-        let data = text_data(4096);
+        let data = repeating_text_data(4096);
         let mut c = crate::bulk::Compressor::new(3).unwrap();
         let mut frame = Vec::new();
         c.compress_into_vec(&data, &mut frame).unwrap();

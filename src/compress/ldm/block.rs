@@ -1,7 +1,7 @@
 //! Port of the C `ZSTD_ldm_blockCompress` non-opt path — the MT per-job
 //! external-sequence-store consumption.
 //!
-//! Currently verified for Fast and DFast (absolute-position strategies that
+//! Currently verified for Fast and `DFast` (absolute-position strategies that
 //! carry rep/table state across blocks). The column-based strategies
 //! (greedy/lazy/lazy2/btlazy2) remain plain-path only: they take the segment
 //! as a relative slice and do not support absolute prefix/history, so they

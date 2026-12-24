@@ -545,6 +545,7 @@ fn call_block_compressor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::REP_START;
     use crate::compress::block::build_sequences;
     use crate::compress::ldm::generate::RawSeq;
     use crate::compress::params::MinMatch::MinMatch5;
@@ -570,10 +571,10 @@ mod tests {
         });
         store.capacity = 1;
 
-        let mut shared = FrameShared::default();
-        shared.prefix_len = 0;
-        shared.ldm_rep = [1, 4, 8];
-        shared.ldm_next_to_update = 0;
+        let mut shared = FrameShared {
+            ldm_rep: REP_START,
+            ..FrameShared::default()
+        };
 
         let mut workspace = CompressWorkspace::new();
         build_sequences(
@@ -602,6 +603,7 @@ mod tests {
 #[cfg(test)]
 mod row_dispatch_tests {
     use super::*;
+    use crate::common::REP_START;
     use crate::compress::block::build_sequences;
     use crate::compress::ldm::generate::RawSeq;
     use crate::compress::params::MinMatch::MinMatch5;
@@ -622,10 +624,10 @@ mod row_dispatch_tests {
         });
         store.capacity = 1;
 
-        let mut shared = FrameShared::default();
-        shared.prefix_len = 0;
-        shared.ldm_rep = [1, 4, 8];
-        shared.ldm_next_to_update = 0;
+        let mut shared = FrameShared {
+            ldm_rep: REP_START,
+            ..FrameShared::default()
+        };
 
         let mut workspace = CompressWorkspace::new();
         build_sequences(
@@ -670,10 +672,10 @@ mod row_dispatch_tests {
         });
         store.capacity = 1;
 
-        let mut shared = FrameShared::default();
-        shared.prefix_len = 0;
-        shared.ldm_rep = [1, 4, 8];
-        shared.ldm_next_to_update = 0;
+        let mut shared = FrameShared {
+            ldm_rep: REP_START,
+            ..FrameShared::default()
+        };
 
         let mut workspace = CompressWorkspace::new();
         build_sequences(
@@ -716,10 +718,10 @@ mod row_dispatch_tests {
         });
         store.capacity = 1;
 
-        let mut shared = FrameShared::default();
-        shared.prefix_len = 0;
-        shared.ldm_rep = [1, 4, 8];
-        shared.ldm_next_to_update = 0;
+        let mut shared = FrameShared {
+            ldm_rep: REP_START,
+            ..FrameShared::default()
+        };
 
         let mut workspace = CompressWorkspace::new();
         build_sequences(

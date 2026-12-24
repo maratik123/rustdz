@@ -243,7 +243,7 @@ pub(crate) struct FrameShared {
     /// Previous-block repcodes (mirrors C `nextCBlock`/`prevCBlock` rep).
     pub(crate) prev_rep: RepStartType,
     pub(crate) prefix_len: usize,
-    btopt: Option<BtOptShared>,
+    pub(crate) btopt: Option<BtOptShared>,
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
     /// Wrapper-owned rep history for the non-opt LDM path (persisted across blocks).

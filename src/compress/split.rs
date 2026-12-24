@@ -741,10 +741,10 @@ pub(crate) fn encode_split_block(
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU8;
-
     use super::super::params::params_for_level_and_size;
     use super::*;
+    use crate::common::REP_START;
+    use core::num::NonZeroU8;
 
     #[test]
     fn splitter_enabled_for_btopt_window_17() {
@@ -976,7 +976,7 @@ mod tests {
 
     #[test]
     fn resolve_partition_repcodes_rewrites_mismatched_repcodes() {
-        let mut d = [1, 4, 8];
+        let mut d = REP_START;
         let mut c = [2, 3, 4];
         let mut seqs = vec![CompressSeq {
             literals_length: 1,
@@ -991,8 +991,8 @@ mod tests {
 
     #[test]
     fn resolve_partition_repcodes_leaves_plain_offsets_alone() {
-        let mut d = [1, 4, 8];
-        let mut c = [1, 4, 8];
+        let mut d = REP_START;
+        let mut c = REP_START;
         let mut seqs = vec![CompressSeq {
             literals_length: 2,
             off_base: 10,

@@ -478,14 +478,15 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
 
 /// Shared match-finding stage: the frame-level match state passed to workers.
 fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize, job_first: bool) -> FrameShared {
-    let mut shared = FrameShared::default();
-    shared.prefix_len = prefix_len;
-    shared.enable_ldm = settings.enable_ldm;
     // C `ZSTD_invalidateRepCodes`: non-first MT jobs start with zeroed repcodes.
-    shared.prev_rep = if job_first { REP_START } else { [0, 0, 0] };
-    shared.ldm_rep = if job_first { REP_START } else { [0, 0, 0] };
-    shared.ldm_next_to_update = prefix_len;
-    shared
+    FrameShared {
+        prefix_len,
+        enable_ldm: settings.enable_ldm,
+        prev_rep: if job_first { REP_START } else { [0, 0, 0] },
+        ldm_rep: if job_first { REP_START } else { [0, 0, 0] },
+        ldm_next_to_update: prefix_len,
+        ..FrameShared::default()
+    }
 }
 
 /// Execution stage: dispatches the block loop into `out` and appends the

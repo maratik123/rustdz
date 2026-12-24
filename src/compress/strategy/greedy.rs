@@ -404,6 +404,7 @@ pub(crate) fn greedy_sequences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::REP_START;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use crate::test_util::{
@@ -429,7 +430,7 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
-        let mut rep = [1, 4, 8];
+        let mut rep = REP_START;
         let mut next_to_update = 0usize;
         greedy_sequences(
             &data,
@@ -462,7 +463,7 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
-        let mut rep = [1, 4, 8];
+        let mut rep = REP_START;
         let mut next_to_update = 0usize;
         greedy_sequences(
             data,
@@ -533,7 +534,7 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
-        let mut rep = [1, 4, 8];
+        let mut rep = REP_START;
         let mut next_to_update = 0usize;
         greedy_sequences(
             &data,

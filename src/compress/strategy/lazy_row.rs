@@ -11,24 +11,15 @@
 //! row scaffold limitation). Prefix seeding mirrors C's row path
 //! (`ZSTD_row_update`, useCache=0).
 #![expect(
-    clippy::cast_possible_truncation,
-    reason = "row positions/tags are bounded by the fixed table dimensions"
-)]
-#![expect(
     clippy::too_many_arguments,
     reason = "mirrors the C row matchfinder signatures"
 )]
-#![expect(
-    clippy::ptr_arg,
-    reason = "the public signature is pinned by the TDD tests (&mut Vec)"
-)]
 
-use crate::common::offset_to_offbase;
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
+use crate::compress::params::CParams;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
-use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
     K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
@@ -40,6 +31,10 @@ use crate::compress::strategy::greedy_row::{
 use crate::error::Error;
 
 /// Shared row-lazy/lazy2 implementation (depth 1 or 2).
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
+)]
 fn lazy_row_generic(
     data: &[u8],
     start: usize,
@@ -337,10 +332,6 @@ fn lazy_row_generic(
     clippy::too_many_arguments,
     reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
-)]
 pub(crate) fn lazy_row_sequences(
     data: &[u8],
     start: usize,
@@ -372,10 +363,6 @@ pub(crate) fn lazy_row_sequences(
 #[expect(
     clippy::too_many_arguments,
     reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps the C ZSTD_compressBlock_lazy_generic loop body verbatim"
 )]
 pub(crate) fn lazy2_row_sequences(
     data: &[u8],

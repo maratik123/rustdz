@@ -51,7 +51,13 @@ pub(crate) const REPCODE1_TO_OFFBASE: u32 = 1;
 
 // ---- salted hash (C ZSTD_hashPtrSalted, mls ∈ 4..6) ----------
 
-pub(crate) fn hash_ptr_salted(data: &[u8], pos: usize, h_bits: u8, mls: MinMatch, salt: u64) -> u32 {
+pub(crate) fn hash_ptr_salted(
+    data: &[u8],
+    pos: usize,
+    h_bits: u8,
+    mls: MinMatch,
+    salt: u64,
+) -> u32 {
     let bits = u32::from(h_bits).min(32);
     let value: u64 = match mls {
         MinMatch4 => {
@@ -95,7 +101,12 @@ pub(crate) const fn rotate_right_u64(value: u64, count: usize) -> u64 {
 }
 
 /// `ZSTD_row_getMatchMask` (SWAR / little-endian path, group width 1).
-pub(crate) fn row_get_match_mask(tag_row: &[u8], tag: u8, head_grouped: usize, row_entries: usize) -> u64 {
+pub(crate) fn row_get_match_mask(
+    tag_row: &[u8],
+    tag: u8,
+    head_grouped: usize,
+    row_entries: usize,
+) -> u64 {
     let chunk_size = 8usize;
     let shift_amount = chunk_size * 8 - chunk_size;
     let x_ff = u64::MAX;

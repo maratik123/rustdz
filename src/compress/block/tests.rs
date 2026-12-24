@@ -33,7 +33,7 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
     let mut body = Vec::new();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params,
         prev_huf: None,
         prev_fse: &FseEntropy::default(),
@@ -41,7 +41,7 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
         entropy: &mut entropy,
         sequences: &mut seq_scratch,
     };
-    let section = encode_compressed_body(&data, &literals, &sequences, &mut body, &mut ctx)
+    let section = encode_compressed_body(&data, &literals, &sequences, &mut body, ctx)
         .expect("single-symbol literals must encode, not error");
     // flSize=2 for 32..4095 literals; header starts with set_rle (bits 0-1).
     assert!(section.size > 0);
@@ -54,16 +54,16 @@ fn build_sequences_finds_known_match() {
     let data = b"ABCDEFGHABCDEFGHABCDEFGH";
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
-    build_sequences(
-        data,
-        0,
-        data.len(),
-        CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::BtUltra2),
-        &mut shared,
-        &mut workspace,
-        131_072usize,
-        None,
-    )
+    build_sequences(BlockPipelineCtx {
+        frame: data,
+        block_start: 0,
+        block_end: data.len(),
+        params: CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::BtUltra2),
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
     .unwrap();
     let literals = shared.matcher.literals_buf.as_slice();
     let seq = shared.matcher.seqs.as_slice();
@@ -90,29 +90,29 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
     .unwrap();
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
-    let block0 = encode_block(
-        &data,
-        0..5000,
-        false,
-        true,
+    let block0 = encode_block(EncodeBlockCtx {
+        frame: &data,
+        range: 0..5000,
+        last_block: false,
+        first_block: true,
         params,
-        &mut shared,
-        &mut workspace,
-        131_072usize,
-        None,
-    )
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
     .unwrap();
-    let block1 = encode_block(
-        &data,
-        5000..data.len(),
-        false,
-        false,
+    let block1 = encode_block(EncodeBlockCtx {
+        frame: &data,
+        range: 5000..data.len(),
+        last_block: false,
+        first_block: false,
         params,
-        &mut shared,
-        &mut workspace,
-        131_072usize,
-        None,
-    )
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
     .unwrap();
     // Block header: 3 bytes; then literals header (2 bits hType + size bits).
     let h_type = |block: &[u8]| block[3] & 0x3;
@@ -193,17 +193,17 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
     let mut blocks = Vec::new();
     for i in 0..3 {
         let start = i * 5000;
-        let block = encode_block(
-            &data,
-            start..start + 5000,
-            i == 2,
-            i == 0,
+        let block = encode_block(EncodeBlockCtx {
+            frame: &data,
+            range: start..start + 5000,
+            last_block: i == 2,
+            first_block: i == 0,
             params,
-            &mut shared,
-            &mut workspace,
-            131_072usize,
-            None,
-        )
+            shared: &mut shared,
+            workspace: &mut workspace,
+            max_block_size: 131_072usize,
+            external_seqs: None,
+        })
         .unwrap();
         blocks.push(block);
     }
@@ -295,16 +295,16 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
     };
     let params = CParams::new(20, 16, 8, 2, MinMatch4, 0, Strategy::Greedy);
     let mut workspace = CompressWorkspace::default();
-    build_sequences(
-        data,
-        10,
-        data.len(),
+    build_sequences(BlockPipelineCtx {
+        frame: data,
+        block_start: 10,
+        block_end: data.len(),
         params,
-        &mut shared,
-        &mut workspace,
-        131_072usize,
-        None,
-    )
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
     .unwrap();
     assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());
 }
@@ -491,7 +491,7 @@ fn huf_compress_repeat_old_table_reuses_when_smaller() {
 fn encode_raw_empty_section(literals: &[u8], data: &[u8]) -> EncodedLiteralSection {
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params: small_params(Strategy::Greedy),
         prev_huf: None,
         prev_fse: &FseEntropy::default(),
@@ -500,7 +500,7 @@ fn encode_raw_empty_section(literals: &[u8], data: &[u8]) -> EncodedLiteralSecti
         sequences: &mut seq_scratch,
     };
     let mut body = Vec::new();
-    encode_compressed_body(data, literals, &[], &mut body, &mut ctx).unwrap()
+    encode_compressed_body(data, literals, &[], &mut body, ctx).unwrap()
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn encode_body_rejects_empty_data() {
     let mut body = Vec::new();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params: small_params(Strategy::Greedy),
         prev_huf: None,
         prev_fse: &FseEntropy::default(),
@@ -517,7 +517,7 @@ fn encode_body_rejects_empty_data() {
         entropy: &mut entropy,
         sequences: &mut seq_scratch,
     };
-    let err = encode_compressed_body(&[], &literals, &[], &mut body, &mut ctx).unwrap_err();
+    let err = encode_compressed_body(&[], &literals, &[], &mut body, ctx).unwrap_err();
     assert!(matches!(err, Error::InvalidBlock));
 }
 
@@ -548,7 +548,7 @@ fn encode_body_fresh_path_returns_fresh_table() {
     let mut body = Vec::new();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params: small_params(Strategy::Greedy),
         prev_huf: None,
         prev_fse: &FseEntropy::default(),
@@ -561,7 +561,7 @@ fn encode_body_fresh_path_returns_fresh_table() {
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         &mut body,
-        &mut ctx,
+        ctx,
     )
     .unwrap();
     // Fresh literals section emits a table for the next block.
@@ -581,7 +581,7 @@ fn encode_body_repeat_outcome_reuses_prev_table() {
     let mut body = Vec::new();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params: small_params(Strategy::Greedy),
         prev_huf: Some(&prev),
         prev_fse: &FseEntropy::default(),
@@ -594,7 +594,7 @@ fn encode_body_repeat_outcome_reuses_prev_table() {
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         &mut body,
-        &mut ctx,
+        ctx,
     )
     .unwrap();
     // repeat path → fresh_table is None, stream header carries hType=3.
@@ -610,7 +610,7 @@ fn encode_body_exceeding_max_block_size_errors() {
     let mut body = Vec::new();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params: small_params(Strategy::Lazy),
         prev_huf: None,
         prev_fse: &FseEntropy::default(),
@@ -623,7 +623,7 @@ fn encode_body_exceeding_max_block_size_errors() {
         &literals,
         &[CompressSeq::plain(0, 1, 5).unwrap()],
         &mut body,
-        &mut ctx,
+        ctx,
     )
     .unwrap_err();
     assert!(matches!(err, Error::InvalidBlock));
@@ -683,16 +683,16 @@ fn plain_path_w17_auto_greedy_dispatches_row_path() {
 
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
-    build_sequences(
-        &data,
-        0,
-        data.len(),
+    build_sequences(BlockPipelineCtx {
+        frame: &data,
+        block_start: 0,
+        block_end: data.len(),
         params,
-        &mut shared,
-        &mut workspace,
-        1 << 17,
-        None,
-    )
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 1 << 17,
+        external_seqs: None,
+    })
     .expect("plain path W17 greedy must succeed");
 
     // Direct row-path call mirroring the plain path's setup (cleared table,
@@ -733,16 +733,16 @@ fn plain_path_w17_auto_lazy_dispatches_row_path() {
 
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
-    build_sequences(
-        &data,
-        0,
-        data.len(),
+    build_sequences(BlockPipelineCtx {
+        frame: &data,
+        block_start: 0,
+        block_end: data.len(),
         params,
-        &mut shared,
-        &mut workspace,
-        1 << 17,
-        None,
-    )
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 1 << 17,
+        external_seqs: None,
+    })
     .expect("plain path W17 Lazy must succeed");
 
     let mut shared_next_to_update = 0usize;
@@ -779,16 +779,16 @@ fn plain_path_w17_auto_lazy2_dispatches_row_path() {
 
     let mut shared = FrameShared::default();
     let mut workspace = CompressWorkspace::default();
-    build_sequences(
-        &data,
-        0,
-        data.len(),
+    build_sequences(BlockPipelineCtx {
+        frame: &data,
+        block_start: 0,
+        block_end: data.len(),
         params,
-        &mut shared,
-        &mut workspace,
-        1 << 17,
-        None,
-    )
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 1 << 17,
+        external_seqs: None,
+    })
     .expect("plain path W17 Lazy2 must succeed");
 
     let mut shared_next_to_update = 0usize;

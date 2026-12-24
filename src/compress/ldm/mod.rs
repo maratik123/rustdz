@@ -9,7 +9,7 @@ mod generate;
 mod hash;
 mod search;
 
-pub(crate) use block::ldm_block_compress;
+pub(crate) use block::{LdmBlockCtx, ldm_block_compress};
 pub(crate) use generate::{
     OptLdm, RawSeqStore, generate_sequences, opt_get_next_match_and_update_seq_store,
     opt_ldm_process_match_candidate, opt_ldm_skip_raw_seq_store_bytes, window_update,

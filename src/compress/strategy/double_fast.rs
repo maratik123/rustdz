@@ -440,7 +440,7 @@ fn finish_block(
     // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
     // emission). The matcher doesn't know whether the caller will compress this
     // block, so it replays the exact same decision deterministically.
-    let mut body_ctx = EncodeBodyCtx {
+    let body_ctx = EncodeBodyCtx {
         params: ctx.params,
         prev_huf: None,
         prev_fse: &FseEntropy::default(),
@@ -453,7 +453,7 @@ fn finish_block(
         ctx.literals,
         ctx.sequences,
         ctx.probe_body,
-        &mut body_ctx,
+        body_ctx,
     )
     .is_ok();
     if compressed {
@@ -946,7 +946,7 @@ mod tests {
         let mut body = Vec::new();
         let mut entropy = crate::workspace::EntropyScratch::default();
         let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-        let mut body_ctx = EncodeBodyCtx {
+        let body_ctx = EncodeBodyCtx {
             params: ctx.params,
             prev_huf: None,
             prev_fse: &FseEntropy::default(),
@@ -959,7 +959,7 @@ mod tests {
             ctx.literals,
             ctx.sequences,
             &mut body,
-            &mut body_ctx,
+            body_ctx,
         ) {
             Ok(section) => (
                 ctx.block_size.cast_signed() - (section.size.cast_signed() + 3),
@@ -1260,7 +1260,7 @@ mod tests {
             let mut body = Vec::new();
             let mut entropy2 = crate::workspace::EntropyScratch::default();
             let mut sequences_scratch2 = crate::workspace::SequenceScratch::default();
-            let mut body_ctx2 = EncodeBodyCtx {
+            let body_ctx2 = EncodeBodyCtx {
                 params,
                 prev_huf: None,
                 prev_fse: &FseEntropy::default(),
@@ -1273,7 +1273,7 @@ mod tests {
                 &literals,
                 &sequences,
                 &mut body,
-                &mut body_ctx2,
+                body_ctx2,
             )
             .is_ok();
             assert_eq!(

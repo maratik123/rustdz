@@ -78,22 +78,33 @@ pub(crate) struct EstimatedBlockSize {
     pub est_block_size: usize,
 }
 
-// Mirrors C `ZSTD_estimateSubBlockSize_symbolType`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C signature (8.3.3 arg-heavy helper)"
-)]
-fn estimate_symbol_type(
+// Per-section estimate inputs for `ZSTD_estimateSubBlockSize_symbolType`.
+#[derive(Copy, Clone)]
+struct SymbolEstimateInput<'a> {
     h_type: SymbolEncodingType,
-    codes: &[u8],
+    codes: &'a [u8],
     max_code: usize,
-    default_norm: &[i16],
+    default_norm: &'a [i16],
     default_log: u32,
     default_max: usize,
-    ct: &crate::compress::fse::CTable,
-    additional_bits: Option<&[u8]>,
+    ct: &'a crate::compress::fse::CTable,
+    additional_bits: Option<&'a [u8]>,
     nb_seq: usize,
-) -> usize {
+}
+
+// Mirrors C `ZSTD_estimateSubBlockSize_symbolType`.
+fn estimate_symbol_type(input: SymbolEstimateInput<'_>) -> usize {
+    let SymbolEstimateInput {
+        h_type,
+        codes,
+        max_code,
+        default_norm,
+        default_log,
+        default_max,
+        ct,
+        additional_bits,
+        nb_seq,
+    } = input;
     let (counts, max, _) = count_codes(codes, max_code).unwrap_or(([0u32; 256], 0, 0));
     let mut bits: u64 = match h_type {
         SymbolEncodingType::Basic => {
@@ -161,61 +172,82 @@ pub(crate) fn estimate_sub_block_size_sequences(
         return 3;
     }
     let mut est = 0usize;
-    est += estimate_symbol_type(
-        meta.of_type,
-        of_codes,
-        MAXOF,
-        OF_DEFAULT_NORM,
-        OF_DEFAULT_LOG,
-        DEFAULT_MAX_OF,
-        &fse.offcode_c_table,
-        None,
+    est += estimate_symbol_type(SymbolEstimateInput {
+        h_type: meta.of_type,
+        codes: of_codes,
+        max_code: MAXOF,
+        default_norm: OF_DEFAULT_NORM,
+        default_log: OF_DEFAULT_LOG,
+        default_max: DEFAULT_MAX_OF,
+        ct: &fse.offcode_c_table,
+        additional_bits: None,
         nb_seq,
-    );
-    est += estimate_symbol_type(
-        meta.ll_type,
-        ll_codes,
-        MAXLL,
-        LL_DEFAULT_NORM,
-        LL_DEFAULT_LOG,
-        MAXLL,
-        &fse.litlength_c_table,
-        Some(LL_BITS),
+    });
+    est += estimate_symbol_type(SymbolEstimateInput {
+        h_type: meta.ll_type,
+        codes: ll_codes,
+        max_code: MAXLL,
+        default_norm: LL_DEFAULT_NORM,
+        default_log: LL_DEFAULT_LOG,
+        default_max: MAXLL,
+        ct: &fse.litlength_c_table,
+        additional_bits: Some(LL_BITS),
         nb_seq,
-    );
-    est += estimate_symbol_type(
-        meta.ml_type,
-        ml_codes,
-        MAXML,
-        ML_DEFAULT_NORM,
-        ML_DEFAULT_LOG,
-        MAXML,
-        &fse.matchlength_c_table,
-        Some(ML_BITS),
+    });
+    est += estimate_symbol_type(SymbolEstimateInput {
+        h_type: meta.ml_type,
+        codes: ml_codes,
+        max_code: MAXML,
+        default_norm: ML_DEFAULT_NORM,
+        default_log: ML_DEFAULT_LOG,
+        default_max: MAXML,
+        ct: &fse.matchlength_c_table,
+        additional_bits: Some(ML_BITS),
         nb_seq,
-    );
+    });
     if write_entropy {
         est += meta.fse_tables_size;
     }
     est + 3
 }
 
+// Entropy-write flags for one sub-block estimate (`write_lit_entropy` /
+// `write_seq_entropy` mirror C's two booleans).
+#[derive(Clone, Copy)]
+pub(crate) struct EntropyWriteFlags {
+    pub write_lit_entropy: bool,
+    pub write_seq_entropy: bool,
+}
+
+/// Inputs for `ZSTD_estimateSubBlockSize` (codes grouped with the tables).
+#[derive(Copy, Clone)]
+pub(crate) struct SubBlockSizeInput<'a> {
+    pub literals: &'a [u8],
+    pub of_codes: &'a [u8],
+    pub ll_codes: &'a [u8],
+    pub ml_codes: &'a [u8],
+    pub nb_seq: usize,
+    pub tables: &'a EntropyCTables,
+    pub meta: &'a EntropyMetadata,
+    pub flags: EntropyWriteFlags,
+}
+
 // Mirrors C `ZSTD_estimateSubBlockSize`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C signature (8.3.3 arg-heavy helper)"
-)]
-pub(crate) fn estimate_sub_block_size(
-    literals: &[u8],
-    of_codes: &[u8],
-    ll_codes: &[u8],
-    ml_codes: &[u8],
-    nb_seq: usize,
-    tables: &EntropyCTables,
-    meta: &EntropyMetadata,
-    write_lit_entropy: bool,
-    write_seq_entropy: bool,
-) -> EstimatedBlockSize {
+pub(crate) fn estimate_sub_block_size(input: SubBlockSizeInput<'_>) -> EstimatedBlockSize {
+    let SubBlockSizeInput {
+        literals,
+        of_codes,
+        ll_codes,
+        ml_codes,
+        nb_seq,
+        tables,
+        meta,
+        flags,
+    } = input;
+    let EntropyWriteFlags {
+        write_lit_entropy,
+        write_seq_entropy,
+    } = flags;
     let est_lit_size =
         estimate_sub_block_size_literal(literals, &tables.huf, &meta.huf, write_lit_entropy);
     let est_block_size = estimate_sub_block_size_sequences(
@@ -429,24 +461,38 @@ pub(crate) fn compress_sub_block_literal(
     Ok((written, true))
 }
 
+/// Inputs for `ZSTD_compressSubBlock_sequences`: the per-sequence codes plus
+/// the output destination.
+pub(crate) struct SubBlockSequencesInput<'a> {
+    pub sequences: &'a [CompressSeq],
+    pub ll_codes: &'a [u8],
+    pub ml_codes: &'a [u8],
+    pub of_codes: &'a [u8],
+    pub fse: &'a FseEntropy,
+    pub meta: &'a FseMetadata,
+    pub write_entropy: bool,
+    pub dst: &'a mut Vec<u8>,
+    pub dst_cap: usize,
+    pub entropy: &'a mut EntropyScratch,
+}
+
 // Mirrors C `ZSTD_compressSubBlock_sequences`. Returns (bytes_written, entropy_written).
 // bytes_written == 0 means "declined".
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C signature (8.3.3 arg-heavy helper)"
-)]
 pub(crate) fn compress_sub_block_sequences(
-    sequences: &[CompressSeq],
-    ll_codes: &[u8],
-    ml_codes: &[u8],
-    of_codes: &[u8],
-    fse: &FseEntropy,
-    meta: &FseMetadata,
-    write_entropy: bool,
-    dst: &mut Vec<u8>,
-    dst_cap: usize,
-    entropy: &mut EntropyScratch,
+    input: SubBlockSequencesInput<'_>,
 ) -> Result<(usize, bool), Error> {
+    let SubBlockSequencesInput {
+        sequences,
+        ll_codes,
+        ml_codes,
+        of_codes,
+        fse,
+        meta,
+        write_entropy,
+        dst,
+        dst_cap,
+        entropy,
+    } = input;
     let nb_seq = sequences.len();
     let ostart = dst.len();
 
@@ -491,7 +537,7 @@ pub(crate) fn compress_sub_block_sequences(
     store.ll_code = ll_codes.to_vec();
     store.ml_code = ml_codes.to_vec();
     store.of_code = of_codes.to_vec();
-    let bitstream_size = encode_sequences_body(&store, fse, dst, entropy)?;
+    let bitstream_size = encode_sequences_body(&store, fse, &mut *dst, entropy)?;
 
     // zstd <= 1.3.4 corruption check.
     if write_entropy && meta.last_count_size > 0 && meta.last_count_size + bitstream_size < 4 {
@@ -505,27 +551,43 @@ pub(crate) fn compress_sub_block_sequences(
     Ok((dst.len() - ostart, true))
 }
 
+/// Inputs for `ZSTD_compressSubBlock`: one sub-block (sequences + literals +
+/// per-sequence codes), the entropy tables/metadata, write flags, and the
+/// destination.
+pub(crate) struct SubBlockInput<'a> {
+    pub sequences: &'a [CompressSeq],
+    pub literals: &'a [u8],
+    pub ll_codes: &'a [u8],
+    pub ml_codes: &'a [u8],
+    pub of_codes: &'a [u8],
+    pub entropy: &'a EntropyCTables,
+    pub meta: &'a EntropyMetadata,
+    pub write_lit_entropy: bool,
+    pub write_seq_entropy: bool,
+    pub last_block: bool,
+    pub dst: &'a mut Vec<u8>,
+    pub dst_cap: usize,
+    pub entropy_scratch: &'a mut EntropyScratch,
+}
+
 // Mirrors C `ZSTD_compressSubBlock`: assembles one sub-block
 // (header + literals + sequences). Returns (cSize, litEntropyWritten, seqEntropyWritten).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C signature (8.3.3 arg-heavy helper)"
-)]
-pub(crate) fn compress_sub_block(
-    sequences: &[CompressSeq],
-    literals: &[u8],
-    ll_codes: &[u8],
-    ml_codes: &[u8],
-    of_codes: &[u8],
-    entropy: &EntropyCTables,
-    meta: &EntropyMetadata,
-    write_lit_entropy: bool,
-    write_seq_entropy: bool,
-    last_block: bool,
-    dst: &mut Vec<u8>,
-    dst_cap: usize,
-    entropy_scratch: &mut EntropyScratch,
-) -> Result<(usize, bool, bool), Error> {
+pub(crate) fn compress_sub_block(input: SubBlockInput<'_>) -> Result<(usize, bool, bool), Error> {
+    let SubBlockInput {
+        sequences,
+        literals,
+        ll_codes,
+        ml_codes,
+        of_codes,
+        entropy,
+        meta,
+        write_lit_entropy,
+        write_seq_entropy,
+        last_block,
+        dst,
+        dst_cap,
+        entropy_scratch,
+    } = input;
     let ostart = dst.len();
     dst.extend_from_slice(&[0u8; 3]); // block header placeholder
     let (c_lit_size, lit_written) = compress_sub_block_literal(
@@ -533,7 +595,7 @@ pub(crate) fn compress_sub_block(
         &entropy.huf,
         &meta.huf,
         write_lit_entropy,
-        dst,
+        &mut *dst,
         dst_cap,
         entropy_scratch,
     )?;
@@ -541,18 +603,18 @@ pub(crate) fn compress_sub_block(
         dst.truncate(ostart);
         return Ok((0, false, false));
     }
-    let (c_seq_size, seq_written) = compress_sub_block_sequences(
+    let (c_seq_size, seq_written) = compress_sub_block_sequences(SubBlockSequencesInput {
         sequences,
         ll_codes,
         ml_codes,
         of_codes,
-        &entropy.fse,
-        &meta.fse,
-        write_seq_entropy,
-        dst,
+        fse: &entropy.fse,
+        meta: &meta.fse,
+        write_entropy: write_seq_entropy,
+        dst: &mut *dst,
         dst_cap,
-        entropy_scratch,
-    )?;
+        entropy: &mut *entropy_scratch,
+    })?;
     if c_seq_size == 0 {
         dst.truncate(ostart);
         return Ok((0, false, false));
@@ -601,181 +663,236 @@ pub(crate) const fn needs_sequence_entropy_tables(meta: &FseMetadata) -> bool {
     )
 }
 
+/// Inputs for `ZSTD_compressSubBlock_multi`: the store, the source window,
+/// the per-sequence codes (derived once), the entropy tables, the write flags,
+/// the destination and the repcode output.
+pub(crate) struct SubBlockMultiInput<'a> {
+    pub store: &'a SeqStore,
+    pub data: &'a [u8],
+    pub literals: &'a [u8],
+    pub seqs: &'a [CompressSeq],
+    pub entropy: &'a EntropyCTables,
+    pub meta: &'a EntropyMetadata,
+    pub prev_rep: RepStartType,
+    pub last_block: bool,
+    pub target_cblock_size: usize,
+    pub write_lit_entropy_init: bool,
+    pub write_seq_entropy_init: bool,
+    pub dst: &'a mut Vec<u8>,
+    pub dst_cap: usize,
+    pub entropy_scratch: &'a mut EntropyScratch,
+    pub next_rep: &'a mut RepStartType,
+}
+
+/// Mutable cursor/state shared by the budget loop and the last-sub-block tail
+/// of `ZSTD_compressSubBlock_multi`.
+struct MultiState {
+    ip: usize,
+    lp: usize,
+    sp: usize,
+    write_lit_entropy: bool,
+    write_seq_entropy: bool,
+    block_budget_supp: usize,
+}
+
+// Budget loop: emits budgeted sub-blocks while the estimate is compressible.
+// Returns a boolean indicating whether the super-block was declined.
+fn multi_budgeted_loop(
+    input: &mut SubBlockMultiInput<'_>,
+    ll_codes: &[u8],
+    ml_codes: &[u8],
+    of_codes: &[u8],
+    state: &mut MultiState,
+    nb_literals: usize,
+    nb_seqs: usize,
+) -> Result<Option<bool>, Error> {
+    let data = input.data;
+    let literals = input.literals;
+    let seqs = input.seqs;
+    let store = input.store;
+    let entropy = input.entropy;
+    let meta = input.meta;
+    let dst = &mut *input.dst;
+    let dst_cap = input.dst_cap;
+    let entropy_scratch = &mut *input.entropy_scratch;
+
+    let ebs = estimate_sub_block_size(SubBlockSizeInput {
+        literals,
+        of_codes,
+        ll_codes,
+        ml_codes,
+        nb_seq: nb_seqs,
+        tables: entropy,
+        meta,
+        flags: EntropyWriteFlags {
+            write_lit_entropy: state.write_lit_entropy,
+            write_seq_entropy: state.write_seq_entropy,
+        },
+    });
+    let avg_lit_cost = ebs
+        .est_lit_size
+        .checked_mul(BYTESCALE)
+        .and_then(|v| v.checked_div(nb_literals))
+        .unwrap_or(BYTESCALE);
+    let avg_seq_cost = (ebs.est_block_size - ebs.est_lit_size) * BYTESCALE / nb_seqs;
+    let target = input.target_cblock_size.max(TARGET_CBLOCK_SIZE_MIN);
+    let nb_sub_blocks = ((ebs.est_block_size + target / 2) / target).max(1);
+    let avg_block_budget = (ebs.est_block_size * BYTESCALE) / nb_sub_blocks;
+    // Quick estimation: bail out if the full super-block looks uncompressible.
+    if ebs.est_block_size > data.len() {
+        return Ok(Some(true));
+    }
+    for n in 0..nb_sub_blocks.saturating_sub(1) {
+        let sp = state.sp;
+        let seq_count = size_block_sequences(
+            &seqs[sp..],
+            avg_block_budget + state.block_budget_supp,
+            avg_lit_cost,
+            avg_seq_cost,
+            n == 0,
+        );
+        if sp + seq_count == nb_seqs {
+            break;
+        }
+        if seq_count == 0 {
+            break;
+        }
+        let lit_size = count_literals(store, &seqs[sp..sp + seq_count], sp);
+        let decompressed_size =
+            seq_decompressed_size(store, &seqs[sp..sp + seq_count], lit_size, sp);
+        let (c_size, lit_written, seq_written) = compress_sub_block(SubBlockInput {
+            sequences: &seqs[sp..sp + seq_count],
+            literals: &literals[state.lp..state.lp + lit_size],
+            ll_codes: &ll_codes[sp..sp + seq_count],
+            ml_codes: &ml_codes[sp..sp + seq_count],
+            of_codes: &of_codes[sp..sp + seq_count],
+            entropy,
+            meta,
+            write_lit_entropy: state.write_lit_entropy,
+            write_seq_entropy: state.write_seq_entropy,
+            last_block: false,
+            dst: &mut *dst,
+            dst_cap,
+            entropy_scratch,
+        })?;
+        if c_size > 0 && c_size < decompressed_size {
+            state.ip += decompressed_size;
+            state.lp += lit_size;
+            if lit_written {
+                state.write_lit_entropy = false;
+            }
+            if seq_written {
+                state.write_seq_entropy = false;
+            }
+            state.sp += seq_count;
+            state.block_budget_supp = 0;
+        } else {
+            // else: do not compress yet; coalesce current sub-block with the next one.
+        }
+    }
+    Ok(Some(false))
+}
+
 // Mirrors C `ZSTD_compressSubBlock_multi`: budget-loop over sub-blocks with
 // entropy written once, plus the raw-block fallback and the repcode regen.
 // Returns the total compressed byte count across all emitted sub-blocks
 // (0 = caller must emit a single raw super-block).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C signature (8.3.3 arg-heavy helper)"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors ZSTD_compressSubBlock_multi one-to-one"
-)]
-pub(crate) fn compress_sub_block_multi(
-    store: &SeqStore,
-    data: &[u8],
-    literals: &[u8],
-    seqs: &[CompressSeq],
-    entropy: &EntropyCTables,
-    meta: &EntropyMetadata,
-    prev_rep: RepStartType,
-    last_block: bool,
-    target_cblock_size: usize,
-    write_lit_entropy_init: bool,
-    write_seq_entropy_init: bool,
-    dst: &mut Vec<u8>,
-    dst_cap: usize,
-    entropy_scratch: &mut EntropyScratch,
-    next_rep: &mut RepStartType,
-) -> Result<usize, Error> {
-    let src_size = data.len();
-    let nb_seqs = seqs.len();
-    let nb_literals = literals.len();
+pub(crate) fn compress_sub_block_multi(mut input: SubBlockMultiInput<'_>) -> Result<usize, Error> {
+    let src_size = input.data.len();
+    let nb_seqs = input.seqs.len();
+    let nb_literals = input.literals.len();
 
-    let (ll_codes, ml_codes, of_codes) = store_codes(store, seqs);
+    let (ll_codes, ml_codes, of_codes) = store_codes(input.store, input.seqs);
 
-    let ostart = dst.len();
-    let mut ip = 0usize;
-    let mut lp = 0usize;
-    let mut sp = 0usize;
-    let mut write_lit_entropy = write_lit_entropy_init;
-    let mut write_seq_entropy = write_seq_entropy_init;
-    let target = target_cblock_size.max(TARGET_CBLOCK_SIZE_MIN);
+    let ostart = input.dst.len();
+    let mut state = MultiState {
+        ip: 0,
+        lp: 0,
+        sp: 0,
+        write_lit_entropy: input.write_lit_entropy_init,
+        write_seq_entropy: input.write_seq_entropy_init,
+        block_budget_supp: 0,
+    };
 
-    if nb_seqs > 0 {
-        let ebs = estimate_sub_block_size(
-            literals,
-            &of_codes,
+    if nb_seqs > 0
+        && let Some(declined) = multi_budgeted_loop(
+            &mut input,
             &ll_codes,
             &ml_codes,
+            &of_codes,
+            &mut state,
+            nb_literals,
             nb_seqs,
-            entropy,
-            meta,
-            write_lit_entropy,
-            write_seq_entropy,
-        );
-        let avg_lit_cost = ebs
-            .est_lit_size
-            .checked_mul(BYTESCALE)
-            .and_then(|v| v.checked_div(nb_literals))
-            .unwrap_or(BYTESCALE);
-        let avg_seq_cost = (ebs.est_block_size - ebs.est_lit_size) * BYTESCALE / nb_seqs;
-        let nb_sub_blocks = ((ebs.est_block_size + target / 2) / target).max(1);
-        let avg_block_budget = (ebs.est_block_size * BYTESCALE) / nb_sub_blocks;
-        // Quick estimation: bail out if the full super-block looks uncompressible.
-        if ebs.est_block_size > src_size {
-            dst.truncate(ostart);
-            return Ok(0);
-        }
-        let mut block_budget_supp = 0usize;
-        for n in 0..nb_sub_blocks.saturating_sub(1) {
-            let seq_count = size_block_sequences(
-                &seqs[sp..],
-                avg_block_budget + block_budget_supp,
-                avg_lit_cost,
-                avg_seq_cost,
-                n == 0,
-            );
-            if sp + seq_count == nb_seqs {
-                break;
-            }
-            if seq_count == 0 {
-                break;
-            }
-            let lit_size = count_literals(store, &seqs[sp..sp + seq_count], sp);
-            let decompressed_size =
-                seq_decompressed_size(store, &seqs[sp..sp + seq_count], lit_size, sp);
-            let (c_size, lit_written, seq_written) = compress_sub_block(
-                &seqs[sp..sp + seq_count],
-                &literals[lp..lp + lit_size],
-                &ll_codes[sp..sp + seq_count],
-                &ml_codes[sp..sp + seq_count],
-                &of_codes[sp..sp + seq_count],
-                entropy,
-                meta,
-                write_lit_entropy,
-                write_seq_entropy,
-                false,
-                dst,
-                dst_cap,
-                entropy_scratch,
-            )?;
-            if c_size > 0 && c_size < decompressed_size {
-                ip += decompressed_size;
-                lp += lit_size;
-                if lit_written {
-                    write_lit_entropy = false;
-                }
-                if seq_written {
-                    write_seq_entropy = false;
-                }
-                sp += seq_count;
-                block_budget_supp = 0;
-            } else {
-                // else: do not compress yet; coalesce current sub-block with the next one.
-            }
-        }
+        )?
+        && declined
+    {
+        input.dst.truncate(ostart);
+        return Ok(0);
     }
 
     // Write the last sub-block.
     {
-        let lit_size = literals.len() - lp;
-        let seq_count = nb_seqs - sp;
-        let decompressed_size = seq_decompressed_size(store, &seqs[sp..], lit_size, sp);
+        let lit_size = input.literals.len() - state.lp;
+        let seq_count = nb_seqs - state.sp;
+        let decompressed_size =
+            seq_decompressed_size(input.store, &input.seqs[state.sp..], lit_size, state.sp);
         if seq_count > 0 || lit_size > 0 {
-            let (c_size, lit_written, seq_written) = compress_sub_block(
-                &seqs[sp..],
-                &literals[lp..],
-                &ll_codes[sp..],
-                &ml_codes[sp..],
-                &of_codes[sp..],
-                entropy,
-                meta,
-                write_lit_entropy,
-                write_seq_entropy,
-                last_block,
-                dst,
-                dst_cap,
-                entropy_scratch,
-            )?;
+            let (c_size, lit_written, seq_written) = compress_sub_block(SubBlockInput {
+                sequences: &input.seqs[state.sp..],
+                literals: &input.literals[state.lp..],
+                ll_codes: &ll_codes[state.sp..],
+                ml_codes: &ml_codes[state.sp..],
+                of_codes: &of_codes[state.sp..],
+                entropy: input.entropy,
+                meta: input.meta,
+                write_lit_entropy: state.write_lit_entropy,
+                write_seq_entropy: state.write_seq_entropy,
+                last_block: input.last_block,
+                dst: &mut *input.dst,
+                dst_cap: input.dst_cap,
+                entropy_scratch: &mut *input.entropy_scratch,
+            })?;
             if c_size > 0 && c_size < decompressed_size {
-                ip += decompressed_size;
+                state.ip += decompressed_size;
                 if lit_written {
-                    write_lit_entropy = false;
+                    state.write_lit_entropy = false;
                 }
                 if seq_written {
-                    write_seq_entropy = false;
+                    state.write_seq_entropy = false;
                 }
-                sp += seq_count;
+                state.sp += seq_count;
             }
         }
     }
 
-    if write_lit_entropy {
+    if state.write_lit_entropy {
         // Literal entropy tables were never written; caller copies prev state.
     }
-    if write_seq_entropy && needs_sequence_entropy_tables(&meta.fse) {
+    if state.write_seq_entropy && needs_sequence_entropy_tables(&input.meta.fse) {
         // Sequence entropy tables were never written => cancel the whole super-block.
-        dst.truncate(ostart);
+        input.dst.truncate(ostart);
         return Ok(0);
     }
 
-    if ip < src_size {
-        let _ = src_size - ip;
-        no_compress_block(dst, dst_cap, &data[ip..], last_block)?;
-        if sp < nb_seqs {
-            let mut rep = prev_rep;
-            for (i, seq) in seqs[0..sp].iter().enumerate() {
-                let effective_lit = seq_length(store, seq, i).0;
+    if state.ip < src_size {
+        let _ = src_size - state.ip;
+        no_compress_block(
+            &mut *input.dst,
+            input.dst_cap,
+            &input.data[state.ip..],
+            input.last_block,
+        )?;
+        if state.sp < nb_seqs {
+            let mut rep = input.prev_rep;
+            for (i, seq) in input.seqs[0..state.sp].iter().enumerate() {
+                let effective_lit = seq_length(input.store, seq, i).0;
                 update_rep(&mut rep, seq.off_base, u32::from(effective_lit == 0));
             }
-            *next_rep = rep;
+            *input.next_rep = rep;
         }
     }
 
-    Ok(dst.len() - ostart)
+    Ok(input.dst.len() - ostart)
 }
 
 /// Resolves per-sequence ll/ml/of codes for the store: reuses the store's
@@ -881,38 +998,159 @@ pub(crate) struct TargetCblockOutput {
 /// The C caller (`ZSTD_compressBlock_targetCBlockSize`) demotes the carried
 /// offcode repeatMode Valid -> Check after the body returns, so this port
 /// performs the same demotion on the returned `fse` regardless of path.
-#[expect(
-    clippy::too_many_arguments,
-    clippy::fn_params_excessive_bools,
-    reason = "mirrors the C call context; no smaller honest shape"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors C ZSTD_compressBlock_targetCBlockSize_body one-to-one"
-)]
-pub(crate) fn target_cblock_encode_block(
-    src: &[u8],
-    store: &SeqStore,
-    literals: &[u8],
-    bss_compress: bool,
-    is_first_block: bool,
+/// Boolean flags carried by the targetCBlockSize body path.
+#[derive(Clone, Copy)]
+pub(crate) struct TargetCblockFlags {
+    pub bss_compress: bool,
+    pub is_first_block: bool,
+    pub last_block: bool,
+}
+
+/// Inputs for `ZSTD_compressBlock_targetCBlockSize_body`.
+pub(crate) struct TargetCblockCtx<'a> {
+    pub src: &'a [u8],
+    pub store: &'a SeqStore,
+    pub literals: &'a [u8],
+    pub flags: TargetCblockFlags,
+    pub target_cblock_size: usize,
+    pub prev_huf: &'a HuffmanTable,
+    pub prev_huf_repeat_mode: RepeatMode,
+    pub prev_fse: &'a FseEntropy,
+    pub prev_rep: RepStartType,
+    pub strategy: Strategy,
+    pub literals_compression_disabled: bool,
+    pub optimal_depth: bool,
+    pub dst: &'a mut Vec<u8>,
+    pub dst_cap: usize,
+    pub entropy_scratch: &'a mut EntropyScratch,
+}
+
+/// Mutable scratch + destination + repcode plumbing shared by the sub-block
+/// accept path.
+struct BssAcceptInput<'a> {
+    store: &'a SeqStore,
+    src: &'a [u8],
+    literals: &'a [u8],
     last_block: bool,
     target_cblock_size: usize,
-    prev_huf: &HuffmanTable,
+    prev_huf: &'a HuffmanTable,
     prev_huf_repeat_mode: RepeatMode,
-    prev_fse: &FseEntropy,
+    prev_fse: &'a FseEntropy,
     prev_rep: RepStartType,
     strategy: Strategy,
     literals_compression_disabled: bool,
     optimal_depth: bool,
-    dst: &mut Vec<u8>,
+    dst: &'a mut Vec<u8>,
     dst_cap: usize,
-    entropy_scratch: &mut EntropyScratch,
+    scratch: &'a mut EntropyScratch,
+    next_rep: &'a mut RepStartType,
+}
+
+/// The `ZSTD_compressSubBlock_multi` accept path; returns Some only on a
+/// confirmed super-block (caller early-returns). On rejection the dst slice
+/// is truncated back to `ostart` and None is returned (raw fallback).
+fn compress_bss_path(input: &mut BssAcceptInput<'_>) -> Result<Option<TargetCblockOutput>, Error> {
+    let literals = input.literals;
+    let store = input.store;
+    let build = build_entropy_metadata(EntropyBuildInput {
+        literals,
+        store,
+        prev_huf: input.prev_huf,
+        prev_huf_repeat_mode: input.prev_huf_repeat_mode,
+        prev_fse: input.prev_fse,
+        strategy: input.strategy,
+        literals_compression_disabled: input.literals_compression_disabled,
+        optimal_depth: input.optimal_depth,
+        scratch: input.scratch,
+    })?;
+    let write_lit_entropy = matches!(build.metadata.huf.h_type, SymbolEncodingType::Compressed);
+    let tables = EntropyCTables {
+        huf: build.huf.clone(),
+        fse: build.fse.clone(),
+    };
+    let ostart = input.dst.len();
+    let mut next_rep = input.prev_rep;
+    let c_size = compress_sub_block_multi(SubBlockMultiInput {
+        store,
+        data: input.src,
+        literals,
+        seqs: store.sequences.as_slice(),
+        entropy: &tables,
+        meta: &build.metadata,
+        prev_rep: input.prev_rep,
+        last_block: input.last_block,
+        target_cblock_size: input.target_cblock_size,
+        write_lit_entropy_init: write_lit_entropy,
+        write_seq_entropy_init: true,
+        dst: input.dst,
+        dst_cap: input.dst_cap,
+        entropy_scratch: input.scratch,
+        next_rep: &mut next_rep,
+    })?;
+    let src_size = input.src.len();
+    let max_c_size = src_size.saturating_sub(min_gain(src_size, input.strategy));
+    let block_header_size = 3usize; // C `ZSTD_blockHeaderSize`
+    if c_size == 0 || c_size >= max_c_size + block_header_size {
+        // else: superblock rejected -> raw fallback, no confirm.
+        input.dst.truncate(ostart);
+        return Ok(None);
+    }
+    let fresh_huf = matches!(build.metadata.huf.h_type, SymbolEncodingType::Compressed);
+    let mut fse = build.fse.clone();
+    fse.confirm_after_block();
+    // Mirrors C's caller: demote the fresh (now carried) offcode.
+    if fse.offcode_repeat_mode == RepeatMode::Valid {
+        fse.offcode_repeat_mode = RepeatMode::Check;
+    }
+    let c_size_total = input.dst.len() - ostart;
+    *input.next_rep = next_rep;
+    Ok(Some(TargetCblockOutput {
+        c_size: c_size_total,
+        confirmed: true,
+        huf: build.huf.clone(),
+        fresh_huf,
+        huf_repeat_mode: build.huf_repeat_mode,
+        fse,
+        next_rep,
+    }))
+}
+
+/// Port of C `ZSTD_compressBlock_targetCBlockSize_body`. Appends the block
+/// bytes to `dst` (never truncates; callers truncate on accept-failure
+/// themselves) and reports what was written + which state to carry forward.
+/// `flags.bss_compress` mirrors `bss == ZSTDbss_compress`; when false the body
+/// goes straight to the raw fallback.
+///
+/// The C caller (`ZSTD_compressBlock_targetCBlockSize`) demotes the carried
+/// offcode repeatMode Valid -> Check after the body returns, so this port
+/// performs the same demotion on the returned `fse` regardless of path.
+pub(crate) fn target_cblock_encode_block(
+    ctx: TargetCblockCtx<'_>,
 ) -> Result<TargetCblockOutput, Error> {
+    let TargetCblockCtx {
+        src,
+        store,
+        literals,
+        flags,
+        target_cblock_size,
+        prev_huf,
+        prev_huf_repeat_mode,
+        prev_fse,
+        prev_rep,
+        strategy,
+        literals_compression_disabled,
+        optimal_depth,
+        dst,
+        dst_cap,
+        entropy_scratch,
+    } = ctx;
+    let dst = &mut *dst;
+
     // RLE first, mirrors the body (suppressed for the first frame block).
-    if !is_first_block && maybe_rle(store.sequences.as_slice(), literals.len()) && is_rle(src) {
+    if !flags.is_first_block && maybe_rle(store.sequences.as_slice(), literals.len()) && is_rle(src)
+    {
         let count = u32::try_from(src.len()).map_err(|_| Error::InvalidBlock)?;
-        let bytes = encode_rle_block(src[0], count, last_block);
+        let bytes = encode_rle_block(src[0], count, flags.last_block);
         dst.extend_from_slice(&bytes);
         let mut fse = prev_fse.clone();
         if fse.offcode_repeat_mode == RepeatMode::Valid {
@@ -929,89 +1167,46 @@ pub(crate) fn target_cblock_encode_block(
         });
     }
 
-    let src_size = src.len();
-    let mut confirmed = false;
-    let mut out_huf = prev_huf.clone();
-    let mut fresh_huf = false;
-    let mut out_huf_repeat_mode = prev_huf_repeat_mode;
+    let out_huf = prev_huf.clone();
+    let fresh_huf = false;
+    let out_huf_repeat_mode = prev_huf_repeat_mode;
     let mut out_fse = prev_fse.clone();
-    let mut out_rep = prev_rep;
+    let out_rep = prev_rep;
 
-    if bss_compress {
-        let build = build_entropy_metadata(
-            literals,
-            store,
-            prev_huf,
-            prev_huf_repeat_mode,
-            prev_fse,
-            strategy,
-            literals_compression_disabled,
-            optimal_depth,
-            entropy_scratch,
-        )?;
-        let write_lit_entropy = matches!(build.metadata.huf.h_type, SymbolEncodingType::Compressed);
-        let tables = EntropyCTables {
-            huf: build.huf.clone(),
-            fse: build.fse.clone(),
-        };
-        let ostart = dst.len();
+    if flags.bss_compress {
         let mut next_rep = prev_rep;
-        let c_size = compress_sub_block_multi(
+        let mut input = BssAcceptInput {
             store,
             src,
             literals,
-            store.sequences.as_slice(),
-            &tables,
-            &build.metadata,
-            prev_rep,
-            last_block,
+            last_block: flags.last_block,
             target_cblock_size,
-            write_lit_entropy,
-            true,
+            prev_huf,
+            prev_huf_repeat_mode,
+            prev_fse,
+            prev_rep,
+            strategy,
+            literals_compression_disabled,
+            optimal_depth,
             dst,
             dst_cap,
-            entropy_scratch,
-            &mut next_rep,
-        )?;
-        let max_c_size = src_size.saturating_sub(min_gain(src_size, strategy));
-        let block_header_size = 3usize; // C `ZSTD_blockHeaderSize`
-        if c_size != 0 && c_size < max_c_size + block_header_size {
-            confirmed = true;
-            fresh_huf = matches!(build.metadata.huf.h_type, SymbolEncodingType::Compressed);
-            out_huf = build.huf.clone();
-            out_huf_repeat_mode = build.huf_repeat_mode;
-            out_fse = build.fse.clone();
-            out_fse.confirm_after_block();
-            out_rep = next_rep;
-            // Mirrors C's caller: demote the fresh (now carried) offcode.
-            if out_fse.offcode_repeat_mode == RepeatMode::Valid {
-                out_fse.offcode_repeat_mode = RepeatMode::Check;
-            }
-            let c_size_total = dst.len() - ostart;
-            return Ok(TargetCblockOutput {
-                c_size: c_size_total,
-                confirmed,
-                huf: out_huf,
-                fresh_huf,
-                huf_repeat_mode: out_huf_repeat_mode,
-                fse: out_fse,
-                next_rep: out_rep,
-            });
+            scratch: entropy_scratch,
+            next_rep: &mut next_rep,
+        };
+        if let Some(out) = compress_bss_path(&mut input)? {
+            return Ok(out);
         }
-        // else: superblock rejected -> raw fallback, no confirm.
-        dst.truncate(ostart);
-        out_rep = prev_rep;
     }
 
     let before = dst.len();
-    no_compress_block(dst, dst_cap, src, last_block)?;
+    no_compress_block(dst, dst_cap, src, flags.last_block)?;
     let c_size_raw = dst.len() - before;
     if out_fse.offcode_repeat_mode == RepeatMode::Valid {
         out_fse.offcode_repeat_mode = RepeatMode::Check;
     }
     Ok(TargetCblockOutput {
         c_size: c_size_raw,
-        confirmed,
+        confirmed: false,
         huf: out_huf,
         fresh_huf,
         huf_repeat_mode: out_huf_repeat_mode,
@@ -1212,21 +1407,32 @@ pub(crate) struct EntropyBuild {
     pub fse: FseEntropy,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C ZSTD_buildBlockEntropyStats entry point"
-)]
-pub(crate) fn build_entropy_metadata(
-    literals: &[u8],
-    store: &SeqStore,
-    prev_huf: &HuffmanTable,
-    prev_huf_repeat_mode: RepeatMode,
-    prev_fse: &FseEntropy,
-    strategy: Strategy,
-    literals_compression_disabled: bool,
-    optimal_depth: bool,
-    scratch: &mut EntropyScratch,
-) -> Result<EntropyBuild, Error> {
+/// Inputs for `ZSTD_buildBlockEntropyStats`.
+pub(crate) struct EntropyBuildInput<'a> {
+    pub literals: &'a [u8],
+    pub store: &'a SeqStore,
+    pub prev_huf: &'a HuffmanTable,
+    pub prev_huf_repeat_mode: RepeatMode,
+    pub prev_fse: &'a FseEntropy,
+    pub strategy: Strategy,
+    pub literals_compression_disabled: bool,
+    pub optimal_depth: bool,
+    pub scratch: &'a mut EntropyScratch,
+}
+
+// Mirrors C `ZSTD_buildBlockEntropyStats`.
+pub(crate) fn build_entropy_metadata(input: EntropyBuildInput<'_>) -> Result<EntropyBuild, Error> {
+    let EntropyBuildInput {
+        literals,
+        store,
+        prev_huf,
+        prev_huf_repeat_mode,
+        prev_fse,
+        strategy,
+        literals_compression_disabled,
+        optimal_depth,
+        scratch,
+    } = input;
     let (huf, huf_meta, huf_repeat_mode) = build_entropy_stats_literals(
         literals,
         prev_huf,
@@ -1287,25 +1493,27 @@ mod tests {
     ) -> (TargetCblockOutput, Vec<u8>) {
         let mut scratch = EntropyScratch::default();
         let mut out = Vec::new();
-        let output = target_cblock_encode_block(
-            data,
+        let output = target_cblock_encode_block(TargetCblockCtx {
+            src: data,
             store,
             literals,
-            true,
-            false,
-            true,
-            4096,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            &FseEntropy::default(),
-            RepStartType::default(),
-            Strategy::Lazy,
-            false,
-            false,
-            &mut out,
-            131_072,
-            &mut scratch,
-        )
+            flags: TargetCblockFlags {
+                bss_compress: true,
+                is_first_block: false,
+                last_block: true,
+            },
+            target_cblock_size: 4096,
+            prev_huf: &HuffmanTable::default(),
+            prev_huf_repeat_mode: RepeatMode::None,
+            prev_fse: &FseEntropy::default(),
+            prev_rep: RepStartType::default(),
+            strategy: Strategy::Lazy,
+            literals_compression_disabled: false,
+            optimal_depth: false,
+            dst: &mut out,
+            dst_cap: 131_072,
+            entropy_scratch: &mut scratch,
+        })
         .unwrap();
         (output, out)
     }
@@ -1472,17 +1680,17 @@ mod tests {
         store.sequences = seqs;
         seq_to_codes(&mut store).unwrap();
         let mut scratch = EntropyScratch::default();
-        let build = build_entropy_metadata(
-            &literals,
-            &store,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            &FseEntropy::default(),
-            Strategy::Lazy,
-            false,
-            false,
-            &mut scratch,
-        )
+        let build = build_entropy_metadata(EntropyBuildInput {
+            literals: &literals,
+            store: &store,
+            prev_huf: &HuffmanTable::default(),
+            prev_huf_repeat_mode: RepeatMode::None,
+            prev_fse: &FseEntropy::default(),
+            strategy: Strategy::Lazy,
+            literals_compression_disabled: false,
+            optimal_depth: false,
+            scratch: &mut scratch,
+        })
         .unwrap();
         assert_eq!(build.metadata.huf.h_type, build.metadata.huf.h_type);
         assert_eq!(
@@ -1510,17 +1718,19 @@ mod tests {
         let (tables, meta) = build_entropy_tables(&literals, &seqs, &mut scratch);
         let (ll, ml, of) = derive_codes(&seqs);
         // FseEntropy::default() has empty tables; the sequences estimate must not crash.
-        let est = estimate_sub_block_size(
-            &literals,
-            &of,
-            &ll,
-            &ml,
-            seqs.len(),
-            &tables,
-            &meta,
-            true,
-            true,
-        );
+        let est = estimate_sub_block_size(SubBlockSizeInput {
+            literals: &literals,
+            of_codes: &of,
+            ll_codes: &ll,
+            ml_codes: &ml,
+            nb_seq: seqs.len(),
+            tables: &tables,
+            meta: &meta,
+            flags: EntropyWriteFlags {
+                write_lit_entropy: true,
+                write_seq_entropy: true,
+            },
+        });
         assert!(est.est_lit_size > 0);
         assert!(est.est_block_size >= est.est_lit_size);
     }
@@ -1552,23 +1762,23 @@ mod tests {
         let mut out = Vec::new();
         let mut next_rep = RepStartType::default();
         let store = make_store(seqs.clone());
-        let size = compress_sub_block_multi(
-            &store,
-            &data,
-            &literals,
-            &seqs,
-            &tables,
-            &meta,
-            RepStartType::default(),
-            true,
-            TARGET_CBLOCK_SIZE_MIN.max(65_536),
-            true,
-            true,
-            &mut out,
-            131_072,
-            &mut scratch,
-            &mut next_rep,
-        )
+        let size = compress_sub_block_multi(SubBlockMultiInput {
+            store: &store,
+            data: &data,
+            literals: &literals,
+            seqs: &seqs,
+            entropy: &tables,
+            meta: &meta,
+            prev_rep: RepStartType::default(),
+            last_block: true,
+            target_cblock_size: TARGET_CBLOCK_SIZE_MIN.max(65_536),
+            write_lit_entropy_init: true,
+            write_seq_entropy_init: true,
+            dst: &mut out,
+            dst_cap: 131_072,
+            entropy_scratch: &mut scratch,
+            next_rep: &mut next_rep,
+        })
         .unwrap();
         assert!(size > 0 || out.is_empty());
         assert_eq!(size, out.len());

@@ -154,43 +154,58 @@ fn dfast_fill_tables(
     Ok(())
 }
 
-/// C `ZSTD_ldm_fillFastTables` (Fast/DFast only; other strategies fill
-/// internally). Fills the history tables from `next_to_update` to `end -
-/// HASH_READ_SIZE`. Positions are absolute (frame-relative).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the C fill signature literal"
-)]
+/// History tables filled by the Fast/DFast pre-pass (`ZSTD_ldm_fillFastTables`).
+struct FillTablesTables<'a> {
+    long: &'a mut Vec<u32>,
+    small: &'a mut Vec<u32>,
+    fast: &'a mut Vec<u32>,
+}
+
+// C `ZSTD_ldm_fillFastTables` (Fast/DFast only; other strategies fill
+// internally). Fills the history tables from `next_to_update` to `end -
+// HASH_READ_SIZE`. Positions are absolute (frame-relative).
 fn fill_fast_tables(
     strategy: Strategy,
     frame: &[u8],
     next_to_update: usize,
     end: usize,
     params: &CParams,
-    long_table: &mut Vec<u32>,
-    small_table: &mut Vec<u32>,
-    fast_table: &mut Vec<u32>,
+    tables: FillTablesTables<'_>,
 ) -> Result<(), Error> {
+    let FillTablesTables { long, small, fast } = tables;
     let iend = end.saturating_sub(HASH_READ_SIZE);
     match strategy {
         Strategy::Fast => {
             let hlog = params.hash_log.get();
-            if fast_table.is_empty() {
-                fast_table.resize(1usize << hlog, 0);
+            if fast.is_empty() {
+                fast.resize(1usize << hlog, 0);
             }
             let mut ip = next_to_update;
             while ip + 3 < iend + 2 {
                 let h = hash_ptr(&frame[ip..], hlog, params.min_match);
-                fast_table[h as usize] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+                fast[h as usize] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
                 ip += 3;
             }
         }
         Strategy::DFast => {
-            dfast_fill_tables(frame, next_to_update, iend, params, long_table, small_table)?;
+            dfast_fill_tables(frame, next_to_update, iend, params, long, small)?;
         }
         _ => {}
     }
     Ok(())
+}
+
+/// Inputs for one block's non-opt LDM compression: the frame window, the
+/// block range, per-job shared state and the external sequence store.
+pub(crate) struct LdmBlockCtx<'a> {
+    pub(crate) frame: &'a [u8],
+    pub(crate) block_start: usize,
+    pub(crate) block_end: usize,
+    pub(crate) params: &'a CParams,
+    pub(crate) shared: &'a mut FrameShared,
+    pub(crate) workspace: &'a mut CompressWorkspace,
+    pub(crate) max_block_size: usize,
+    pub(crate) external_seqs: &'a mut RawSeqStore,
 }
 
 /// Runs the non-opt LDM path for the block `frame[block_start..block_end]`.
@@ -198,20 +213,17 @@ fn fill_fast_tables(
 /// `shared.matcher.seqs` (accumulated across the whole block, like the plain
 /// path); the wrapper-owned `shared.ldm_rep` / `shared.ldm_next_to_update`
 /// persist across blocks of the job.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "4.1-plan: threads the job-persistent wrapper state through the per-block LDM pipeline"
-)]
-pub(crate) fn ldm_block_compress(
-    frame: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: &CParams,
-    shared: &mut FrameShared,
-    workspace: &mut CompressWorkspace,
-    max_block_size: usize,
-    external_seqs: &mut RawSeqStore,
-) -> Result<(), Error> {
+pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
+    let LdmBlockCtx {
+        frame,
+        block_start,
+        block_end,
+        params,
+        shared,
+        workspace,
+        max_block_size,
+        external_seqs,
+    } = ctx;
     let strategy = params.strategy;
     let iend = block_end;
     let min_match = params.min_match as u32;
@@ -255,35 +267,20 @@ pub(crate) fn ldm_block_compress(
         if ip + sequence.lit_length as usize + sequence.match_length as usize > iend {
             return Err(Error::InvalidBlock);
         }
-
-        // Fill tables for the block compressor.
-        limit_table_update(&mut next_to_update, ip);
-        fill_fast_tables(
+        let (appended, internal_literal_sum) = fill_tables_and_compress_segment(&mut SegmentCtx {
             strategy,
             frame,
-            next_to_update,
-            ip,
-            params,
-            &mut shared.matcher.hash_long,
-            &mut shared.matcher.hash_small,
-            &mut shared.matcher.hash_fast,
-        )?;
-
-        // Run the block compressor on the literal segment.
-        let (appended, internal_literal_sum) = call_block_compressor(
-            strategy,
-            frame,
-            ip,
-            ip + sequence.lit_length as usize,
+            seg_start: ip,
+            seg_end: ip + sequence.lit_length as usize,
             params,
             shared,
             workspace,
             max_block_size,
-            &mut rep,
-            &mut next_to_update,
+            rep: &mut rep,
+            next_to_update: &mut next_to_update,
             prefix_len,
             row_enabled,
-        )?;
+        })?;
         ip += sequence.lit_length as usize;
 
         // Rotate the wrapper rep (now holding the strategy write-back).
@@ -304,37 +301,305 @@ pub(crate) fn ldm_block_compress(
     }
 
     // Fill the tables for the block compressor and compress the last literals.
-    limit_table_update(&mut next_to_update, ip);
-    fill_fast_tables(
+    fill_tables_and_compress_segment(&mut SegmentCtx {
         strategy,
         frame,
-        next_to_update,
-        ip,
+        seg_start: ip,
+        seg_end: iend,
         params,
-        &mut shared.matcher.hash_long,
-        &mut shared.matcher.hash_small,
-        &mut shared.matcher.hash_fast,
-    )?;
-    if ip < iend {
-        call_block_compressor(
-            strategy,
-            frame,
-            ip,
-            iend,
-            params,
-            shared,
-            workspace,
-            max_block_size,
-            &mut rep,
-            &mut next_to_update,
-            prefix_len,
-            row_enabled,
-        )?;
-    }
+        shared,
+        workspace,
+        max_block_size,
+        rep: &mut rep,
+        next_to_update: &mut next_to_update,
+        prefix_len,
+        row_enabled,
+    })?;
 
     shared.ldm_next_to_update = next_to_update;
     shared.ldm_rep = rep;
 
+    Ok(())
+}
+
+/// Pre-fills the history tables for `[next_to_update, seg_start)` and runs the
+/// strategy's block compressor over the segment `[seg_start, seg_end)`.
+fn fill_tables_and_compress_segment(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
+    limit_table_update(ctx.next_to_update, ctx.seg_start);
+    fill_fast_tables(
+        ctx.strategy,
+        ctx.frame,
+        *ctx.next_to_update,
+        ctx.seg_start,
+        ctx.params,
+        FillTablesTables {
+            long: &mut ctx.shared.matcher.hash_long,
+            small: &mut ctx.shared.matcher.hash_small,
+            fast: &mut ctx.shared.matcher.hash_fast,
+        },
+    )?;
+    call_block_compressor(ctx)
+}
+
+/// Per-segment plumbing for the non-opt LDM block compressor.
+struct SegmentCtx<'a> {
+    strategy: Strategy,
+    frame: &'a [u8],
+    seg_start: usize,
+    seg_end: usize,
+    params: &'a CParams,
+    shared: &'a mut FrameShared,
+    workspace: &'a mut CompressWorkspace,
+    max_block_size: usize,
+    rep: &'a mut RepStartType,
+    next_to_update: &'a mut usize,
+    prefix_len: usize,
+    row_enabled: bool,
+}
+
+/// Runs the strategy for one segment. Returns `(bytes_appended,
+/// internal_literal_sum)`: the total literal bytes the segment call added to
+/// `shared.matcher.literals_buf` and the sum of the internal sequences'
+/// `literals_length` (the difference is the trailing literal run).
+///
+/// Fast/DFast/greedy/lazy/lazy2/btlazy2 strategies write directly into
+/// `shared.matcher.literals_buf` / `shared.matcher.seqs`. `DFast` clears the
+/// output buffers at the start of the call, so it is handed per-segment temp
+/// buffers and the results are appended by the wrapper afterwards.
+fn fast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
+    let SegmentCtx {
+        frame,
+        seg_start,
+        seg_end,
+        prefix_len,
+        params,
+        shared,
+        rep,
+        ..
+    } = ctx;
+    let frame = *frame;
+    let seg_start = *seg_start;
+    let seg_end = *seg_end;
+    let prefix_len = *prefix_len;
+    let params = *params;
+    shared.fast.rep_offset = [rep[0], rep[1]];
+    fast_sequences(
+        crate::compress::strategy::fast::FastSegmentInput {
+            frame,
+            block_start: seg_start,
+            block_end: seg_end,
+            prefix_len,
+            params,
+            table: &mut shared.matcher.hash_fast,
+            state: &mut shared.fast,
+        },
+        &mut shared.matcher.literals_buf,
+        &mut shared.matcher.seqs,
+    )?;
+    rep[0] = shared.fast.rep_offset[0];
+    rep[1] = shared.fast.rep_offset[1];
+    Ok(())
+}
+
+fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
+    let SegmentCtx {
+        frame,
+        seg_start,
+        seg_end,
+        prefix_len,
+        params,
+        shared,
+        workspace,
+        max_block_size,
+        rep,
+        ..
+    } = ctx;
+    let frame = *frame;
+    let params = *params;
+    let seg_start = *seg_start;
+    let seg_end = *seg_end;
+    let prefix_len = *prefix_len;
+    let max_block_size = *max_block_size;
+    shared.dfast.offset = [rep[0], rep[1], rep[2]];
+    let mut temp_literals = Vec::new();
+    let mut temp_seqs = Vec::new();
+    double_fast_sequences(
+        crate::compress::strategy::double_fast::DoubleFastSegmentInput {
+            data: frame,
+            block_start: seg_start,
+            block_end: seg_end,
+            prefix_len,
+            params,
+            long_table: &mut shared.matcher.hash_long,
+            small_table: &mut shared.matcher.hash_small,
+            shared: &mut shared.dfast,
+            max_block_size,
+            entropy: &mut workspace.entropy,
+            seq_scratch: &mut workspace.sequences,
+            probe_body: &mut workspace.block.probe_body,
+        },
+        &mut temp_literals,
+        &mut temp_seqs,
+    )?;
+    let internal_literal_sum: usize = temp_seqs.iter().map(|s| s.literals_length as usize).sum();
+    shared
+        .matcher
+        .literals_buf
+        .extend_from_slice(&temp_literals);
+    rep[0] = shared.dfast.offset[0];
+    rep[1] = shared.dfast.offset[1];
+    shared.matcher.seqs.extend(temp_seqs);
+    Ok((temp_literals.len(), internal_literal_sum))
+}
+
+fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
+    let SegmentCtx {
+        strategy,
+        frame,
+        seg_start,
+        seg_end,
+        prefix_len,
+        params,
+        shared,
+        rep,
+        next_to_update,
+        ..
+    } = ctx;
+    let frame = *frame;
+    let params = *params;
+    let seg_start = *seg_start;
+    let seg_end = *seg_end;
+    let prefix_len = *prefix_len;
+    match strategy {
+        Strategy::Greedy => greedy_row_sequences(
+            crate::compress::strategy::RowSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table: &mut shared.matcher.hash_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+        Strategy::Lazy => lazy_row_sequences(
+            crate::compress::strategy::RowSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table: &mut shared.matcher.hash_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+        Strategy::Lazy2 => lazy2_row_sequences(
+            crate::compress::strategy::RowSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table: &mut shared.matcher.hash_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+        _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
+    }
+    Ok(())
+}
+
+fn column_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
+    let SegmentCtx {
+        strategy,
+        frame,
+        seg_start,
+        seg_end,
+        prefix_len,
+        params,
+        shared,
+        rep,
+        next_to_update,
+        ..
+    } = ctx;
+    let frame = *frame;
+    let params = *params;
+    let seg_start = *seg_start;
+    let seg_end = *seg_end;
+    let prefix_len = *prefix_len;
+    let hash_table = &mut shared.matcher.hash_table;
+    let chain_table = &mut shared.matcher.chain_table;
+    match strategy {
+        Strategy::Greedy => greedy_sequences(
+            crate::compress::strategy::ColumnSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table,
+                chain_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+        Strategy::Lazy => lazy_sequences(
+            crate::compress::strategy::ColumnSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table,
+                chain_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+        Strategy::Lazy2 => lazy2_sequences(
+            crate::compress::strategy::ColumnSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table,
+                chain_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+        _ => btlazy2_sequences(
+            crate::compress::strategy::ColumnSegmentInput {
+                frame,
+                start: seg_start,
+                end: seg_end,
+                prefix_len,
+                rep,
+                next_to_update,
+                params,
+                hash_table,
+                chain_table,
+            },
+            &mut shared.matcher.literals_buf,
+            &mut shared.matcher.seqs,
+        )?,
+    }
     Ok(())
 }
 
@@ -347,85 +612,19 @@ pub(crate) fn ldm_block_compress(
 /// `shared.matcher.literals_buf` / `shared.matcher.seqs`. `DFast` clears the
 /// output buffers at the start of the call, so it is handed per-segment temp
 /// buffers and the results are appended by the wrapper afterwards.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the per-segment block-compressor plumbing"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "per-strategy dispatch kept inline to mirror C's ZSTD_selectBlockCompressor"
-)]
-fn call_block_compressor(
-    strategy: Strategy,
-    frame: &[u8],
-    seg_start: usize,
-    seg_end: usize,
-    params: &CParams,
-    shared: &mut FrameShared,
-    workspace: &mut CompressWorkspace,
-    max_block_size: usize,
-    rep: &mut RepStartType,
-    next_to_update: &mut usize,
-    prefix_len: usize,
-    row_enabled: bool,
-) -> Result<(usize, usize), Error> {
+fn call_block_compressor(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
+    let strategy = ctx.strategy;
+    let seg_start = ctx.seg_start;
+    let seg_end = ctx.seg_end;
+    let row_enabled = ctx.row_enabled;
     if seg_start >= seg_end {
         return Ok((0, 0));
     }
-    let literals_before = shared.matcher.literals_buf.len();
-    let seqs_before = shared.matcher.seqs.len();
+    let literals_before = ctx.shared.matcher.literals_buf.len();
+    let seqs_before = ctx.shared.matcher.seqs.len();
     match strategy {
-        Strategy::Fast => {
-            shared.fast.rep_offset = [rep[0], rep[1]];
-            fast_sequences(
-                crate::compress::strategy::fast::FastSegmentInput {
-                    frame,
-                    block_start: seg_start,
-                    block_end: seg_end,
-                    prefix_len,
-                    params,
-                    table: &mut shared.matcher.hash_fast,
-                    state: &mut shared.fast,
-                },
-                &mut shared.matcher.literals_buf,
-                &mut shared.matcher.seqs,
-            )?;
-            rep[0] = shared.fast.rep_offset[0];
-            rep[1] = shared.fast.rep_offset[1];
-        }
-        Strategy::DFast => {
-            shared.dfast.offset = [rep[0], rep[1], rep[2]];
-            let mut temp_literals = Vec::new();
-            let mut temp_seqs = Vec::new();
-            double_fast_sequences(
-                crate::compress::strategy::double_fast::DoubleFastSegmentInput {
-                    data: frame,
-                    block_start: seg_start,
-                    block_end: seg_end,
-                    prefix_len,
-                    params,
-                    long_table: &mut shared.matcher.hash_long,
-                    small_table: &mut shared.matcher.hash_small,
-                    shared: &mut shared.dfast,
-                    max_block_size,
-                    entropy: &mut workspace.entropy,
-                    seq_scratch: &mut workspace.sequences,
-                    probe_body: &mut workspace.block.probe_body,
-                },
-                &mut temp_literals,
-                &mut temp_seqs,
-            )?;
-            let internal_literal_sum: usize =
-                temp_seqs.iter().map(|s| s.literals_length as usize).sum();
-            shared
-                .matcher
-                .literals_buf
-                .extend_from_slice(&temp_literals);
-            rep[0] = shared.dfast.offset[0];
-            rep[1] = shared.dfast.offset[1];
-            shared.matcher.seqs.extend(temp_seqs);
-            return Ok((temp_literals.len(), internal_literal_sum));
-        }
+        Strategy::Fast => fast_arm(ctx)?,
+        Strategy::DFast => return dfast_arm(ctx),
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
             if row_enabled
                 && matches!(
@@ -435,122 +634,16 @@ fn call_block_compressor(
             {
                 // Row-based matchfinder (6.8.8.7d/8d): absolute positions,
                 // persisted hash_table, wrapper-owned rep/next_to_update.
-                match strategy {
-                    Strategy::Greedy => greedy_row_sequences(
-                        crate::compress::strategy::RowSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table: &mut shared.matcher.hash_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                    Strategy::Lazy => lazy_row_sequences(
-                        crate::compress::strategy::RowSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table: &mut shared.matcher.hash_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                    Strategy::Lazy2 => lazy2_row_sequences(
-                        crate::compress::strategy::RowSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table: &mut shared.matcher.hash_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                    _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
-                }
+                row_arm(ctx)?;
             } else {
-                let hash_table = &mut shared.matcher.hash_table;
-                let chain_table = &mut shared.matcher.chain_table;
-                match strategy {
-                    Strategy::Greedy => greedy_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table,
-                            chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                    Strategy::Lazy => lazy_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table,
-                            chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                    Strategy::Lazy2 => lazy2_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table,
-                            chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                    _ => btlazy2_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame,
-                            start: seg_start,
-                            end: seg_end,
-                            prefix_len,
-                            rep,
-                            next_to_update,
-                            params,
-                            hash_table,
-                            chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    )?,
-                }
+                column_arm(ctx)?;
             }
         }
         _ => return Err(Error::InvalidBlock),
     }
-    let appended = shared.matcher.literals_buf.len() - literals_before;
-    let internal_literal_sum: usize = shared
+    let appended = ctx.shared.matcher.literals_buf.len() - literals_before;
+    let internal_literal_sum: usize = ctx
+        .shared
         .matcher
         .seqs
         .iter()
@@ -564,7 +657,7 @@ fn call_block_compressor(
 mod tests {
     use super::*;
     use crate::common::REP_START;
-    use crate::compress::block::build_sequences;
+    use crate::compress::block::{BlockPipelineCtx, build_sequences};
     use crate::compress::ldm::generate::RawSeq;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::workspace::CompressWorkspace;
@@ -595,16 +688,16 @@ mod tests {
         };
 
         let mut workspace = CompressWorkspace::new();
-        build_sequences(
-            &frame,
-            0,
-            frame.len(),
+        build_sequences(BlockPipelineCtx {
+            frame: &frame,
+            block_start: 0,
+            block_end: frame.len(),
             params,
-            &mut shared,
-            &mut workspace,
-            1 << 17,
-            Some(&mut store),
-        )
+            shared: &mut shared,
+            workspace: &mut workspace,
+            max_block_size: 1 << 17,
+            external_seqs: Some(&mut store),
+        })
         .expect("greedy + external seqs must succeed");
 
         assert!(
@@ -622,7 +715,7 @@ mod tests {
 mod row_dispatch_tests {
     use super::*;
     use crate::common::REP_START;
-    use crate::compress::block::build_sequences;
+    use crate::compress::block::{BlockPipelineCtx, build_sequences};
     use crate::compress::ldm::generate::RawSeq;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::workspace::CompressWorkspace;
@@ -648,16 +741,16 @@ mod row_dispatch_tests {
         };
 
         let mut workspace = CompressWorkspace::new();
-        build_sequences(
-            &frame,
-            0,
-            frame.len(),
+        build_sequences(BlockPipelineCtx {
+            frame: &frame,
+            block_start: 0,
+            block_end: frame.len(),
             params,
-            &mut shared,
-            &mut workspace,
-            1 << 17,
-            Some(&mut store),
-        )
+            shared: &mut shared,
+            workspace: &mut workspace,
+            max_block_size: 1 << 17,
+            external_seqs: Some(&mut store),
+        })
         .expect("LDM W17 auto-mode greedy must succeed");
 
         assert!(store.pos > 0, "external sequence store must be consumed");
@@ -696,16 +789,16 @@ mod row_dispatch_tests {
         };
 
         let mut workspace = CompressWorkspace::new();
-        build_sequences(
-            &frame,
-            0,
-            frame.len(),
+        build_sequences(BlockPipelineCtx {
+            frame: &frame,
+            block_start: 0,
+            block_end: frame.len(),
             params,
-            &mut shared,
-            &mut workspace,
-            1 << 17,
-            Some(&mut store),
-        )
+            shared: &mut shared,
+            workspace: &mut workspace,
+            max_block_size: 1 << 17,
+            external_seqs: Some(&mut store),
+        })
         .expect("LDM W17 auto-mode Lazy must succeed");
 
         assert!(store.pos > 0, "external sequence store must be consumed");
@@ -742,16 +835,16 @@ mod row_dispatch_tests {
         };
 
         let mut workspace = CompressWorkspace::new();
-        build_sequences(
-            &frame,
-            0,
-            frame.len(),
+        build_sequences(BlockPipelineCtx {
+            frame: &frame,
+            block_start: 0,
+            block_end: frame.len(),
             params,
-            &mut shared,
-            &mut workspace,
-            1 << 17,
-            Some(&mut store),
-        )
+            shared: &mut shared,
+            workspace: &mut workspace,
+            max_block_size: 1 << 17,
+            external_seqs: Some(&mut store),
+        })
         .expect("LDM W17 auto-mode Lazy2 must succeed");
 
         assert!(store.pos > 0, "external sequence store must be consumed");

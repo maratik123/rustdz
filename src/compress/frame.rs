@@ -23,8 +23,9 @@ use core::num::NonZeroUsize;
 use std::borrow::Cow;
 
 use super::block::{
-    DEFAULT_MAX_BLOCK_SIZE, FrameShared, MIN_PRESKIP_SIZE, PrevHufTable, build_sequences,
-    encode_block, encode_raw_block, max_block_size, target_cblock_encode_block,
+    BlockPipelineCtx, DEFAULT_MAX_BLOCK_SIZE, EncodeBlockCtx, FrameShared, MIN_PRESKIP_SIZE,
+    PrevHufTable, TargetCblockCtx, TargetCblockFlags, build_sequences, encode_block,
+    encode_raw_block, max_block_size, target_cblock_encode_block,
 };
 use super::huffman::HuffmanTable;
 use super::params::{adjust_cparams, clamp_params, params_for_level_and_size};
@@ -189,23 +190,39 @@ struct BlockWork<'a, C: CancelCheck> {
 /// (mirrors C `ZSTD_compressBlock_targetCBlockSize`). Sequences are built for
 /// the same range as the plain path; the superblock helper writes the sub-block
 /// stream into a fresh buffer and reports which carry-forward state to adopt.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C ZSTD_compressBlock_targetCBlockSize call surface"
-)]
-fn encode_target_cblock_block(
-    window: &[u8],
+/// Inputs for the targetCBlockSize path (mirrors C `ZSTD_compressBlock_targetCBlockSize`).
+struct TargetBlockInput<'a> {
+    window: &'a [u8],
     block_start: usize,
     block_end: usize,
     is_last_block: bool,
     first_block: bool,
     target: usize,
     params: super::params::CParams,
-    shared: &mut FrameShared,
-    workspace: &mut CompressWorkspace,
+    shared: &'a mut FrameShared,
+    workspace: &'a mut CompressWorkspace,
     block_size_max: usize,
-    external_seqs: Option<&mut RawSeqStore>,
-) -> Result<Vec<u8>, Error> {
+    external_seqs: Option<&'a mut RawSeqStore>,
+}
+
+// Target-cblock path: encodes one block through `target_cblock_encode_block`
+// (mirrors C `ZSTD_compressBlock_targetCBlockSize`). Sequences are built for
+// the same range as the plain path; the superblock helper writes the sub-block
+// stream into a fresh buffer and reports which carry-forward state to adopt.
+fn encode_target_cblock_block(input: TargetBlockInput<'_>) -> Result<Vec<u8>, Error> {
+    let TargetBlockInput {
+        window,
+        block_start,
+        block_end,
+        is_last_block,
+        first_block,
+        target,
+        params,
+        shared,
+        workspace,
+        block_size_max,
+        external_seqs,
+    } = input;
     let src = &window[block_start..block_end];
     if src.is_empty() {
         return Ok(encode_raw_block(src, is_last_block));
@@ -213,18 +230,18 @@ fn encode_target_cblock_block(
     if src.len() < MIN_PRESKIP_SIZE {
         return Ok(encode_raw_block(src, is_last_block));
     }
-    build_sequences(
-        window,
+    build_sequences(BlockPipelineCtx {
+        frame: window,
         block_start,
         block_end,
         params,
         shared,
         workspace,
-        block_size_max,
+        max_block_size: block_size_max,
         external_seqs,
-    )?;
+    })?;
     let mut store = SeqStore::new();
-    store.sequences = shared.matcher.seqs.clone();
+    store.sequences.clone_from(&shared.matcher.seqs);
     seq_to_codes(&mut store)?;
     let literals = &shared.matcher.literals_buf;
     let optimal_depth = params.strategy >= Strategy::BtUltra;
@@ -237,25 +254,27 @@ fn encode_target_cblock_block(
         .as_ref()
         .map_or_else(HuffmanTable::default, |p| p.table.clone());
     let mut dst = Vec::new();
-    let output = target_cblock_encode_block(
+    let output = target_cblock_encode_block(TargetCblockCtx {
         src,
-        &store,
+        store: &store,
         literals,
-        true,
-        first_block,
-        is_last_block,
-        target,
-        &prev_huf,
+        flags: TargetCblockFlags {
+            bss_compress: true,
+            is_first_block: first_block,
+            last_block: is_last_block,
+        },
+        target_cblock_size: target,
+        prev_huf: &prev_huf,
         prev_huf_repeat_mode,
-        &shared.fse,
-        shared.prev_rep,
-        params.strategy,
-        false,
+        prev_fse: &shared.fse,
+        prev_rep: shared.prev_rep,
+        strategy: params.strategy,
+        literals_compression_disabled: false,
         optimal_depth,
-        &mut dst,
-        usize::MAX,
-        &mut workspace.entropy,
-    )?;
+        dst: &mut dst,
+        dst_cap: usize::MAX,
+        entropy_scratch: &mut workspace.entropy,
+    })?;
     if output.confirmed {
         if output.fresh_huf {
             shared.prev_huf = Some(PrevHufTable {
@@ -317,37 +336,37 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
             let block_size = optimal.min(remaining_in_sub);
             let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
             let block = if let Some(t) = target {
-                encode_target_cblock_block(
+                encode_target_cblock_block(TargetBlockInput {
                     window,
-                    prefix_len + sub_start,
-                    prefix_len + sub_start + block_size,
+                    block_start: prefix_len + sub_start,
+                    block_end: prefix_len + sub_start + block_size,
                     is_last_block,
                     first_block,
-                    t,
+                    target: t,
                     params,
                     shared,
                     workspace,
                     block_size_max,
-                    match work.external_seqs {
+                    external_seqs: match work.external_seqs {
                         Some(ref mut s) => Some(s),
                         None => None,
                     },
-                )?
+                })?
             } else {
-                encode_block(
-                    window,
-                    prefix_len + sub_start..prefix_len + sub_start + block_size,
-                    is_last_block,
+                encode_block(EncodeBlockCtx {
+                    frame: window,
+                    range: prefix_len + sub_start..prefix_len + sub_start + block_size,
+                    last_block: is_last_block,
                     first_block,
                     params,
                     shared,
                     workspace,
-                    block_size_max,
-                    match work.external_seqs {
+                    max_block_size: block_size_max,
+                    external_seqs: match work.external_seqs {
                         Some(ref mut s) => Some(s),
                         None => None,
                     },
-                )?
+                })?
             };
             savings += block_size.cast_signed() - block.len().cast_signed();
             sub_block_bytes += block.len().cast_signed();

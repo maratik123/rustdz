@@ -160,37 +160,6 @@ struct EstimateSectionCtx<'a> {
     section_size: &'a mut usize,
 }
 
-impl<'a> EstimateSectionCtx<'a> {
-    #[expect(clippy::too_many_arguments, reason = "mirrors the section fields 1:1")]
-    const fn new(
-        codes: &'a [u8],
-        max_code: usize,
-        fse_log: u32,
-        default_norm: &'a [i16],
-        default_log: u32,
-        bits_table: &'a [u8],
-        default_allowed_limit: Option<usize>,
-        strategy: Strategy,
-        nb_seq: usize,
-        fse_tables_size: &'a mut usize,
-        section_size: &'a mut usize,
-    ) -> Self {
-        Self {
-            codes,
-            max_code,
-            fse_log,
-            default_norm,
-            default_log,
-            bits_table,
-            default_allowed_limit,
-            strategy,
-            nb_seq,
-            fse_tables_size,
-            section_size,
-        }
-    }
-}
-
 /// Shared LL/ML/OF estimate skeleton: counts codes, selects the encoding
 /// type, builds the FSE table/header and folds in the additional-bit cost.
 fn estimate_section(
@@ -276,55 +245,55 @@ fn estimate_sequences(
 
     // LL
     estimate_section(
-        &mut EstimateSectionCtx::new(
-            &ll_codes,
-            MAXLL,
-            LL_FSE_LOG,
-            LL_DEFAULT_NORM,
-            LL_DEFAULT_LOG,
-            LL_BITS,
-            None,
+        &mut EstimateSectionCtx {
+            codes: &ll_codes,
+            max_code: MAXLL,
+            fse_log: LL_FSE_LOG,
+            default_norm: LL_DEFAULT_NORM,
+            default_log: LL_DEFAULT_LOG,
+            bits_table: LL_BITS,
+            default_allowed_limit: None,
             strategy,
             nb_seq,
-            &mut fse_tables_size,
-            &mut section_size,
-        ),
+            fse_tables_size: &mut fse_tables_size,
+            section_size: &mut section_size,
+        },
         entropy,
     )?;
 
     // OF (defaultPolicy disallowed when max > DefaultMaxOff)
     estimate_section(
-        &mut EstimateSectionCtx::new(
-            &of_codes,
-            DEFAULTMAXOF,
-            OF_FSE_LOG,
-            OF_DEFAULT_NORM,
-            OF_DEFAULT_LOG,
-            OF_BITS,
-            Some(DEFAULTMAXOF),
+        &mut EstimateSectionCtx {
+            codes: &of_codes,
+            max_code: DEFAULTMAXOF,
+            fse_log: OF_FSE_LOG,
+            default_norm: OF_DEFAULT_NORM,
+            default_log: OF_DEFAULT_LOG,
+            bits_table: OF_BITS,
+            default_allowed_limit: Some(DEFAULTMAXOF),
             strategy,
             nb_seq,
-            &mut fse_tables_size,
-            &mut section_size,
-        ),
+            fse_tables_size: &mut fse_tables_size,
+            section_size: &mut section_size,
+        },
         entropy,
     )?;
 
     // ML
     estimate_section(
-        &mut EstimateSectionCtx::new(
-            &ml_codes,
-            MAXML,
-            ML_FSE_LOG,
-            ML_DEFAULT_NORM,
-            ML_DEFAULT_LOG,
-            ML_BITS,
-            None,
+        &mut EstimateSectionCtx {
+            codes: &ml_codes,
+            max_code: MAXML,
+            fse_log: ML_FSE_LOG,
+            default_norm: ML_DEFAULT_NORM,
+            default_log: ML_DEFAULT_LOG,
+            bits_table: ML_BITS,
+            default_allowed_limit: None,
             strategy,
             nb_seq,
-            &mut fse_tables_size,
-            &mut section_size,
-        ),
+            fse_tables_size: &mut fse_tables_size,
+            section_size: &mut section_size,
+        },
         entropy,
     )?;
 
@@ -520,7 +489,7 @@ fn encode_single_block(
     block.block_body.clear();
     let literals = shared.matcher.literals_buf.as_slice();
     let sequences = shared.matcher.seqs.as_slice();
-    let mut ctx = EncodeBodyCtx {
+    let ctx = EncodeBodyCtx {
         params: input.params,
         prev_huf: shared.prev_huf.as_ref(),
         prev_fse: &shared.fse,
@@ -528,8 +497,7 @@ fn encode_single_block(
         entropy,
         sequences: seq_scratch,
     };
-    let section =
-        encode_compressed_body(data, literals, sequences, &mut block.block_body, &mut ctx)?;
+    let section = encode_compressed_body(data, literals, sequences, &mut block.block_body, ctx)?;
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
             table,
@@ -576,28 +544,32 @@ fn resolve_partition_repcodes(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.3: threads entropy/sequence scratch through partition encoding"
-)]
-fn encode_partition(
-    input: &SplitBlockInput,
-    state: &mut PartitionState,
+/// Everything `encode_partition` needs beyond the block input: the running
+/// partition state, scratch/refs, and the boundary it closes (the last
+/// partition additionally wraps the trailing literals).
+struct PartitionCtx<'a> {
+    input: &'a SplitBlockInput<'a>,
+    state: &'a mut PartitionState<'a>,
     boundary: usize,
     last_partition: bool,
-    shared: &mut FrameShared,
-    block: &mut BlockScratch,
+    shared: &'a mut FrameShared,
+    block: &'a mut BlockScratch,
     max_block_size: usize,
-    entropy: &mut EntropyScratch,
-    seq_scratch: &mut SequenceScratch,
-) -> Result<(), Error> {
-    let partition_start = state.partition_start;
-    let sequences = shared.matcher.seqs.as_slice();
+    entropy: &'a mut EntropyScratch,
+    seq_scratch: &'a mut SequenceScratch,
+}
+
+fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
+    let boundary = ctx.boundary;
+    let last_partition = ctx.last_partition;
+    let input = ctx.input;
+    let partition_start = ctx.state.partition_start;
+    let sequences = ctx.shared.matcher.seqs.as_slice();
     let partition_seqs = &sequences[partition_start..boundary];
-    literal_offsets(sequences, &mut shared.matcher.literal_offsets);
-    let lit_prefix = shared.matcher.literal_offsets.as_slice();
+    literal_offsets(sequences, &mut ctx.shared.matcher.literal_offsets);
+    let lit_prefix = ctx.shared.matcher.literal_offsets.as_slice();
     let partition_literals = literals_slice(
-        shared.matcher.literals_buf.as_slice(),
+        ctx.shared.matcher.literals_buf.as_slice(),
         lit_prefix,
         partition_start,
         boundary,
@@ -605,8 +577,8 @@ fn encode_partition(
     let lit_bytes = count_seq_store_literals_bytes(partition_seqs);
     let match_bytes = count_seq_store_match_bytes(partition_seqs);
     let src_bytes_partition = lit_bytes + match_bytes;
-    let partition_start_src = input.block_start + state.src_bytes_total;
-    state.src_bytes_total += src_bytes_partition;
+    let partition_start_src = input.block_start + ctx.state.src_bytes_total;
+    ctx.state.src_bytes_total += src_bytes_partition;
     // The final partition also covers any trailing literals not covered by
     // sequences (blockSize - srcBytesTotal).
     let partition_data_len = if last_partition {
@@ -617,64 +589,70 @@ fn encode_partition(
     let partition_end_src = (partition_start_src + partition_data_len).min(input.block_end);
     let data = &input.frame[partition_start_src..partition_end_src];
 
-    let d_rep_original = state.d_rep;
-    block.repaired_seqs.clear();
-    block.repaired_seqs.extend_from_slice(partition_seqs);
-    resolve_partition_repcodes(&mut block.repaired_seqs, &mut state.d_rep, &mut state.c_rep);
+    let d_rep_original = ctx.state.d_rep;
+    ctx.block.repaired_seqs.clear();
+    ctx.block.repaired_seqs.extend_from_slice(partition_seqs);
+    resolve_partition_repcodes(
+        &mut ctx.block.repaired_seqs,
+        &mut ctx.state.d_rep,
+        &mut ctx.state.c_rep,
+    );
 
     let last_block_flag = last_partition && input.last_block;
-    block.block_body.clear();
-    let mut ctx = EncodeBodyCtx {
+    ctx.block.block_body.clear();
+    let enc_ctx = EncodeBodyCtx {
         params: input.params,
-        prev_huf: shared.prev_huf.as_ref(),
-        prev_fse: &shared.fse,
-        max_block_size,
-        entropy,
-        sequences: seq_scratch,
+        prev_huf: ctx.shared.prev_huf.as_ref(),
+        prev_fse: &ctx.shared.fse,
+        max_block_size: ctx.max_block_size,
+        entropy: ctx.entropy,
+        sequences: ctx.seq_scratch,
     };
     let section = encode_compressed_body(
         data,
         partition_literals,
-        block.repaired_seqs.as_slice(),
-        &mut block.block_body,
-        &mut ctx,
+        ctx.block.repaired_seqs.as_slice(),
+        &mut ctx.block.block_body,
+        enc_ctx,
     );
     match section {
         Ok(section) => {
             let all_identical = data.iter().all(|&b| b == data[0]);
             if !input.first_block && section.size < RLE_MAX_LENGTH && all_identical {
                 let rle_bytes = u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?;
-                state.d_rep = d_rep_original;
-                state
-                    .out
-                    .extend_from_slice(&encode_rle_block(data[0], rle_bytes, last_block_flag));
+                ctx.state.d_rep = d_rep_original;
+                ctx.state.out.extend_from_slice(&encode_rle_block(
+                    data[0],
+                    rle_bytes,
+                    last_block_flag,
+                ));
             } else {
                 if let Some(table) = section.fresh_table.clone() {
-                    shared.prev_huf = Some(PrevHufTable {
+                    ctx.shared.prev_huf = Some(PrevHufTable {
                         table,
                         repeat_mode: RepeatMode::Check,
                     });
                 }
                 carry_forward_fse(
                     &section,
-                    block.block_body.len(),
+                    ctx.block.block_body.len(),
                     data.len(),
                     &input.params,
-                    shared,
+                    ctx.shared,
                 );
                 let block =
-                    make_partition_block(data, &section, &block.block_body, last_block_flag)?;
-                state.out.extend_from_slice(&block);
+                    make_partition_block(data, &section, &ctx.block.block_body, last_block_flag)?;
+                ctx.state.out.extend_from_slice(&block);
             }
         }
         Err(_) => {
-            state.d_rep = d_rep_original;
-            state
+            ctx.state.d_rep = d_rep_original;
+            ctx.state
                 .out
                 .extend_from_slice(&encode_raw_block(data, last_block_flag));
         }
     }
-    state.partition_start = boundary;
+    ctx.state.partition_start = boundary;
     Ok(())
 }
 
@@ -711,31 +689,27 @@ pub(crate) fn encode_split_block(
         d_rep: [0, 0, 0],
         c_rep: [0, 0, 0],
     };
-    for i in 0..splits_len {
-        let boundary = shared.matcher.splits[i];
-        encode_partition(
-            input,
-            &mut state,
-            boundary,
-            false,
-            shared,
-            block,
-            max_block_size,
-            entropy,
-            seq_scratch,
-        )?;
-    }
-    encode_partition(
+    let splits = shared.matcher.splits.clone();
+    let mut ctx = PartitionCtx {
         input,
-        &mut state,
-        nb_seq,
-        true,
+        state: &mut state,
+        boundary: 0,
+        last_partition: false,
         shared,
         block,
         max_block_size,
         entropy,
         seq_scratch,
-    )?;
+    };
+    let splits_iter = splits.iter().copied();
+    for boundary in splits_iter {
+        ctx.boundary = boundary;
+        ctx.last_partition = false;
+        encode_partition(&mut ctx)?;
+    }
+    ctx.boundary = nb_seq;
+    ctx.last_partition = true;
+    encode_partition(&mut ctx)?;
     Ok(out)
 }
 
@@ -1189,18 +1163,18 @@ mod tests {
             d_rep: [0, 0, 0],
             c_rep: [0, 0, 0],
         };
-        encode_partition(
-            &input,
-            &mut state,
-            1,
-            true,
-            &mut shared,
-            &mut block,
-            128 * 1024,
-            &mut EntropyScratch::default(),
-            &mut SequenceScratch::default(),
-        )
-        .unwrap();
+        let mut ctx = PartitionCtx {
+            input: &input,
+            state: &mut state,
+            boundary: 1,
+            last_partition: true,
+            shared: &mut shared,
+            block: &mut block,
+            max_block_size: 128 * 1024,
+            entropy: &mut EntropyScratch::default(),
+            seq_scratch: &mut SequenceScratch::default(),
+        };
+        encode_partition(&mut ctx).unwrap();
         assert_ne!(out, []);
         // First byte is an RLE marker in the raw literals section
         assert!(out[0] & 0xF0 != 0x00 || out.len() == 3 + 100);
@@ -1241,18 +1215,18 @@ mod tests {
             d_rep: [0, 0, 0],
             c_rep: [0, 0, 0],
         };
-        encode_partition(
-            &input,
-            &mut state,
-            1,
-            true,
-            &mut shared,
-            &mut block,
-            128 * 1024,
-            &mut EntropyScratch::default(),
-            &mut SequenceScratch::default(),
-        )
-        .unwrap();
+        let mut ctx = PartitionCtx {
+            input: &input,
+            state: &mut state,
+            boundary: 1,
+            last_partition: true,
+            shared: &mut shared,
+            block: &mut block,
+            max_block_size: 128 * 1024,
+            entropy: &mut EntropyScratch::default(),
+            seq_scratch: &mut SequenceScratch::default(),
+        };
+        encode_partition(&mut ctx).unwrap();
         assert_ne!(out, []);
     }
 }

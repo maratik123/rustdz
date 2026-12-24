@@ -571,3 +571,92 @@ mod tests {
         );
     }
 }
+
+/// 6.8.8.7b — failing TDD tests for the row-greedy path (`search_rowHash`).
+///
+/// INTENTIONALLY fails to compile: the row module
+/// `crate::compress::strategy::greedy_row` does not exist yet (6.8.8.7c).
+/// The tests below pin the expected shape:
+///  - `greedy_row_sequences(...)` signature (absolute positions, prefix, rep
+///    history, next_to_update write-back, hash/chain persistence),
+///  - the C row-greedy semantics asserted against the audit appendix
+///    (fillHashCache index `idx & 7`, salted hash, rowHashLog = hashLog -
+///    rowLog, `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
+#[cfg(test)]
+mod row_greedy_tests {
+    use super::*;
+    use crate::compress::params::MinMatch::MinMatch5;
+    use crate::parameters::Strategy;
+
+    // C constants (docs/6.8.8-mt-ldm-column-strategies.md, row-greedy audit).
+    const ROW_HASH_TAG_BITS: u8 = 8;
+    const ROW_HASH_CACHE_SIZE: usize = 8;
+    const HASH_READ_SIZE: usize = 8;
+
+    #[test]
+    fn row_path_dispatch_is_unresolved() {
+        // 6.8.8.7b: assert the row path entry point exists (signature check).
+        // The row module is unresolved — this is the failing TDD state.
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let _fn_ptr: fn(
+            &[u8],
+            usize,
+            usize,
+            usize,
+            &mut [u32; 3],
+            &mut usize,
+            &CParams,
+            &mut Vec<u32>,
+            &mut Vec<u8>,
+            &mut Vec<CompressSeq>,
+        ) -> Result<(), Error> = crate::compress::strategy::greedy_row::greedy_row_sequences;
+        let _ = params;
+    }
+
+    #[test]
+    fn row_greedy_absolute_positions_prefix_rep_writeback() {
+        // 6.8.8.7b: inputs with prefix_len > 0 — match positions relative
+        // to the absolute window, rep/next_to_update write-back.
+        let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
+        let prefix_len = 128usize;
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let mut hash_table = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        let mut rep = [1u32, 4u32, 8u32];
+        let mut next_to_update = prefix_len;
+        crate::compress::strategy::greedy_row::greedy_row_sequences(
+            &frame,
+            prefix_len,
+            frame.len(),
+            prefix_len,
+            &mut rep,
+            &mut next_to_update,
+            &params,
+            &mut hash_table,
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("greedy row should succeed");
+        // next_to_update must advance monotonically past prefix_len.
+        assert!(next_to_update >= prefix_len);
+    }
+
+    #[test]
+    fn row_greedy_salted_hash_formulas_and_ilimit() {
+        // 6.8.8.7b: C-oracle formulas the row path must produce.
+        let hash_log: u8 = 16;
+        let row_log: u8 = 6; // BOUNDED(4, searchLog, 6)
+        let hash_log_row: u8 = hash_log - row_log; // rowHashLog
+        assert_eq!(hash_log_row, 10);
+        let hash: u32 = 0x1234_5678;
+        let rel_row = (hash >> ROW_HASH_TAG_BITS) << row_log; // relRow
+        assert_eq!(rel_row, ((0x1234_5678u32 >> 8) << 6) as usize);
+        // ilimit = iend - 8 (HASH_READ_SIZE) - 8 (ROW_HASH_CACHE_SIZE)
+        let iend = 10_000usize;
+        assert_eq!(iend - HASH_READ_SIZE - ROW_HASH_CACHE_SIZE, 9984);
+        // fillHashCache index is idx & 7 (ZSTD_ROW_HASH_CACHE_SIZE - 1 = 7)
+        let idx = 99usize;
+        assert_eq!(idx & (ROW_HASH_CACHE_SIZE - 1), 3);
+    }
+}

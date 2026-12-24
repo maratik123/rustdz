@@ -17,11 +17,8 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use crate::cancel::CancelFlag;
-use crate::compress::FrameSettings;
-use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 use crate::dict::DictState;
 use crate::parallel::queue::RingBuffer;
-use crate::stream::make_frame_settings;
 
 /// Input bytes dispatched per job.
 pub(crate) const JOB_SIZE: usize = 128 * 1024;
@@ -92,37 +89,6 @@ impl ParallelState {
     }
 }
 
-/// Builds the frame settings inside the job closure, borrowing the shared
-/// dictionary bytes (never cloning).
-fn settings_for(
-    toggles: crate::frame_toggles::FrameToggles,
-    pledged: Option<u64>,
-    strategy: Option<crate::parameters::Strategy>,
-    enable_ldm: Option<bool>,
-    target_cblock_size: Option<core::num::NonZeroU32>,
-    dictionary: Option<&(Arc<[u8]>, Option<core::num::NonZeroU32>)>,
-    chunk_len: usize,
-) -> FrameSettings<'_> {
-    let (dict_id, dictionary_state) = match dictionary {
-        None => (None, None),
-        Some((bytes, dict_id)) => (
-            *dict_id,
-            Some(DictState::Raw(std::borrow::Cow::Borrowed(bytes))),
-        ),
-    };
-    let mut settings = make_frame_settings(
-        toggles,
-        pledged,
-        chunk_len,
-        dictionary_state,
-        enable_ldm,
-        target_cblock_size,
-        strategy,
-    );
-    settings.dict_id = dict_id;
-    settings
-}
-
 /// Dispatch `input.chunk` through the ring buffer on a claimed slot; returns
 /// the slot index (caller pushes it to `dispatched`). Blocks until a free slot
 /// is claimed — the fast path (`SequentialExecutor`) claims inline.
@@ -148,29 +114,18 @@ pub(crate) fn dispatch_chunk(
         window_log,
     } = input;
     queue.dispatch_pooled(idx, move |workspace, blocks, out| {
-        let chunk_len = chunk.len();
-        let settings = settings_for(
+        crate::stream::encode_chunk(
+            &chunk,
             toggles,
             pledged,
             strategy,
             enable_ldm,
             target_cblock_size,
             dictionary.as_ref(),
-            chunk_len,
-        );
-        encode_frame_into_out(
-            FrameCoreInput {
-                data: &chunk,
-                with_checksum: checksum,
-                level,
-                window_log,
-                settings: &settings,
-                dict_size: dict_content_size(&settings),
-                cancel: &cancel,
-                sub_chunk_size: None,
-                job_last: true,
-                job_first: true,
-            },
+            checksum,
+            level,
+            window_log,
+            &cancel,
             workspace,
             blocks,
             out,

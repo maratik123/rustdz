@@ -259,6 +259,64 @@ pub use self::functions::{
 pub use self::read::Decoder;
 pub use self::write::{AutoFinishEncoder, Encoder};
 
+#[cfg(any(feature = "parallel", feature = "async"))]
+/// Shared chunker job: builds the frame settings inside the job closure,
+/// then encodes `chunk` into `out`. Used by both the sync parallel path and
+/// the async parallel wrapper.
+pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
+    chunk: &[u8],
+    toggles: crate::frame_toggles::FrameToggles,
+    pledged: Option<u64>,
+    strategy: Option<crate::parameters::Strategy>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<NonZeroU32>,
+    dictionary: Option<&(std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
+    checksum: bool,
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    cancel: &C,
+    workspace: &mut crate::workspace::CompressWorkspace,
+    blocks: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<(), crate::error::Error> {
+    let chunk_len = chunk.len();
+    let (dict_id, dictionary_state) = match dictionary {
+        None => (None, None),
+        Some((bytes, dict_id)) => (
+            *dict_id,
+            Some(crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(
+                bytes,
+            ))),
+        ),
+    };
+    let mut settings = make_frame_settings(
+        toggles,
+        pledged,
+        chunk_len,
+        dictionary_state,
+        enable_ldm,
+        target_cblock_size,
+        strategy,
+    );
+    settings.dict_id = dict_id;
+    crate::compress::encode_frame_into_out(
+        crate::compress::FrameCoreInput {
+            data: chunk,
+            with_checksum: checksum,
+            level,
+            window_log,
+            settings: &settings,
+            dict_size: crate::compress::dict_content_size(&settings),
+            cancel,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        },
+        workspace,
+        blocks,
+        out,
+    )
+}
 macro_rules! encoder_set_parameter_method {
     () => {
         /// Sets the given zstd compression parameter.

@@ -43,16 +43,12 @@ use crate::parallel::SequentialExecutor;
 use crate::parallel::queue::RingBuffer;
 
 use crate::cancel::{CancelFlag, NeverCancelled};
-#[cfg(not(feature = "parallel"))]
-use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
-#[cfg(feature = "parallel")]
-use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
+
 use crate::decompress::frame::decompress_all_with_dict_into_workspace;
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::Strategy;
-use crate::stream::make_frame_settings;
 #[cfg(not(feature = "parallel"))]
 use crate::workspace::CompressWorkspace;
 use crate::workspace::DecompressWorkspace;
@@ -463,31 +459,20 @@ fn dispatch_chunk(
     let level = state.level;
     let window_log = state.window_log;
     let cancel = Arc::clone(cancel);
+    let dictionary = dictionary.map(|d| (d, None));
     queue.dispatch_pooled(idx, move |workspace, blocks, out| {
-        let settings = make_frame_settings(
+        crate::stream::encode_chunk(
+            &chunk,
             toggles,
             pledged,
-            chunk.len(),
-            dictionary
-                .as_ref()
-                .map(|d| DictState::Raw(std::borrow::Cow::Borrowed(&**d))),
+            strategy,
             enable_ldm,
             target_cblock_size,
-            strategy,
-        );
-        encode_frame_into_out(
-            FrameCoreInput {
-                data: &chunk,
-                with_checksum: checksum,
-                level,
-                window_log,
-                settings: &settings,
-                dict_size: dict_content_size(&settings),
-                cancel: &cancel,
-                sub_chunk_size: None,
-                job_last: true,
-                job_first: true,
-            },
+            dictionary.as_ref(),
+            checksum,
+            level,
+            window_log,
+            &cancel,
             workspace,
             blocks,
             out,
@@ -501,31 +486,19 @@ fn dispatch_chunk(
 #[cfg(not(feature = "parallel"))]
 fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<(), Error> {
     let chunk = std::mem::take(&mut state.buffered);
-    let settings = make_frame_settings(
+    let dictionary = state.dictionary.clone().map(|d| (d, None));
+    let result = crate::stream::encode_chunk(
+        &chunk,
         state.toggles,
         state.pledged_src_size,
-        chunk.len(),
-        state
-            .dictionary
-            .as_ref()
-            .map(|d| DictState::Raw(std::borrow::Cow::Borrowed(&**d))),
+        state.strategy,
         state.enable_ldm,
         state.target_cblock_size,
-        state.strategy,
-    );
-    let result = encode_frame_into_out(
-        FrameCoreInput {
-            data: &chunk,
-            with_checksum: state.toggles.checksum,
-            level: state.level,
-            window_log: state.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        },
+        dictionary.as_ref(),
+        state.toggles.checksum,
+        state.level,
+        state.window_log,
+        cancel,
         &mut state.workspace,
         &mut state.blocks,
         &mut state.output_pending,

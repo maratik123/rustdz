@@ -31,6 +31,7 @@ use super::params::{adjust_cparams, clamp_params, params_for_level_and_size};
 use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
 use crate::common::REP_START;
+use crate::compress::ldm::RawSeqStore;
 use crate::workspace::CompressWorkspace;
 
 /// Encodes `data` as a zstd frame.
@@ -181,7 +182,7 @@ struct BlockWork<'a, C: CancelCheck> {
     workspace: &'a mut CompressWorkspace,
     out: &'a mut Vec<u8>,
     cancel: C,
-    external_seqs: Option<&'a mut crate::compress::ldm::RawSeqStore>,
+    external_seqs: Option<&'a mut RawSeqStore>,
 }
 
 /// Target-cblock path: encodes one block through `target_cblock_encode_block`
@@ -203,7 +204,7 @@ fn encode_target_cblock_block(
     shared: &mut FrameShared,
     workspace: &mut CompressWorkspace,
     block_size_max: usize,
-    external_seqs: Option<&mut crate::compress::ldm::RawSeqStore>,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<Vec<u8>, Error> {
     let src = &window[block_start..block_end];
     if src.is_empty() {
@@ -476,19 +477,6 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
     })
 }
 
-/// Shared match-finding stage: the frame-level match state passed to workers.
-fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize, job_first: bool) -> FrameShared {
-    // C `ZSTD_invalidateRepCodes`: non-first MT jobs start with zeroed repcodes.
-    FrameShared {
-        prefix_len,
-        enable_ldm: settings.enable_ldm,
-        prev_rep: if job_first { REP_START } else { [0, 0, 0] },
-        ldm_rep: if job_first { REP_START } else { [0, 0, 0] },
-        ldm_next_to_update: prefix_len,
-        ..FrameShared::default()
-    }
-}
-
 /// Execution stage: dispatches the block loop into `out` and appends the
 /// trailing empty raw block for empty frames. `out` is cleared by the caller.
 fn run<C: CancelCheck>(
@@ -496,7 +484,7 @@ fn run<C: CancelCheck>(
     resolved: &ResolvedFrame,
     workspace: &mut CompressWorkspace,
     out: &mut Vec<u8>,
-    external_seqs: Option<&mut crate::compress::ldm::RawSeqStore>,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<(), Error> {
     let FrameCoreInput {
         data,
@@ -512,7 +500,16 @@ fn run<C: CancelCheck>(
     } else {
         &resolved.full
     };
-    let mut shared = build_shared(settings, resolved.prefix_len, job_first);
+    let prefix_len = resolved.prefix_len;
+    let rep = if job_first { REP_START } else { [0, 0, 0] };
+    let mut shared = FrameShared {
+        prefix_len,
+        enable_ldm: settings.enable_ldm,
+        prev_rep: rep,
+        ldm_rep: rep,
+        ldm_next_to_update: prefix_len,
+        ..FrameShared::default()
+    };
     let mut work = BlockWork {
         data,
         window,
@@ -545,7 +542,7 @@ fn encode_frame_core<C: CancelCheck>(
     input: FrameCoreInput<'_, C>,
     workspace: &mut CompressWorkspace,
     out: &mut Vec<u8>,
-    external_seqs: Option<&mut crate::compress::ldm::RawSeqStore>,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<FrameHeader, Error> {
     if input.cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -634,7 +631,7 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub target_cblock_size: Option<NonZeroU32>,
     /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
     /// consumes this store instead of generating sequences internally.
-    pub external_seqs: Option<&'a mut crate::compress::ldm::RawSeqStore>,
+    pub external_seqs: Option<&'a mut RawSeqStore>,
 }
 
 /// Encodes the blocks/frame of `data` into `out` (cleared by the caller).

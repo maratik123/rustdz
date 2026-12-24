@@ -246,6 +246,52 @@ pub(crate) fn generate_sequences(
 }
 const HASH_READ_SIZE: usize = 8;
 
+/// Mirrors C `ZSTD_window_update` (`zstd_compress_internal.h`), noDict.
+///
+/// `new_input_segment` emulates the C `src != nextSrc` pointer-inequality
+/// that holds between differently-allocated input segments (virtual-frame
+/// positions are contiguous, so callers pass this for the very first update
+/// after window init and for the job 0 chunk when a dictionary is present).
+/// Returns non-zero (true) when the segment is contiguous.
+pub(crate) fn window_update(
+    state: &mut LdState,
+    src_raw: i64,
+    src_size: usize,
+    force_non_contiguous: bool,
+    new_input_segment: bool,
+) -> bool {
+    if src_size == 0 {
+        return true;
+    }
+    let ip = src_raw;
+    let contiguous = !(state.next_src != ip || force_non_contiguous || new_input_segment);
+    if !contiguous {
+        let distance_from_base = state.next_src - state.base;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "window-relative offsets are fit in u32"
+        )]
+        let distance_u32 = distance_from_base as u32;
+        state.low_limit = state.dict_limit;
+        state.dict_limit = distance_u32;
+        state.dict_base_raw = state.base;
+        state.base = ip - distance_from_base;
+        if state.dict_limit - state.low_limit < HASH_READ_SIZE as u32 {
+            state.low_limit = state.dict_limit;
+        }
+    }
+    state.next_src = ip + src_size as i64;
+    let ip_end = ip + src_size as i64;
+    if (ip_end > state.dict_base_raw + state.low_limit as i64)
+        && (ip < state.dict_base_raw + state.dict_limit as i64)
+    {
+        let high_input_idx = ip_end - state.dict_base_raw;
+        let low_limit_max = high_input_idx.min(state.dict_limit as i64) as u32;
+        state.low_limit = low_limit_max;
+    }
+    contiguous
+}
+
 // Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
 // default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
 const ZSTD_CURRENT_MAX: u64 = 3500 * (1 << 20); // ZSTD_CURRENT_MAX = 3500 MiB

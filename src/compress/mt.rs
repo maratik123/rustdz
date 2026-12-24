@@ -8,14 +8,16 @@
 //!
 //! Larger inputs are encoded as a multi-job MT stream (in-memory, sequential —
 //! parallel dispatch is 6.8.4): the input is split into jobs of
-//! `jobSize = 2^max(20, windowLog + 2)` (capped by `ZSTDMT_JOBLOG_MAX`, floored
-//! at the overlap size — `ZSTDMT_computeTargetJobLog` + `targetSectionSize >=
-//! targetPrefixSize`, non-LDM), each job re-encodes its chunk with the tail
-//! `overlapSize = windowSize >> (9 - overlapLog_default)` bytes of the
-//! previous job as the prefix window, and every job emits a flush block
-//! (`Last_Block = 0`) except the last one, which emits a frame-ending block
-//! (`Last_Block = 1`). The frame header is written once for the full chunk;
-//! checksum disabled by default (checksumFlag default is 0).
+//! `jobSize = 2^jobLog` where jobLog is `MAX(21, cycleLog(chainLog, strategy) + 3)`
+//! under LDM (`ZSTDMT_computeTargetJobLog`) or `MAX(20, windowLog + 2)` otherwise
+//! (capped by `ZSTDMT_JOBLOG_MAX`, floored at the overlap size —
+//! `targetSectionSize >= targetPrefixSize`), each job re-encodes its chunk with
+//! the tail `overlapSize = 2^ovLog` bytes of the previous job as the prefix
+//! window (ovLog = `min(windowLog, jobLog - 2) - (9 - overlapLog_default)`
+//! under LDM, else `windowLog - (9 - overlapLog_default)`), and every job emits
+//! a flush block (`Last_Block = 0`) except the last one, which emits a
+//! frame-ending block (`Last_Block = 1`). The frame header is written once for
+//! the full chunk; checksum disabled by default (checksumFlag default is 0).
 //!
 //! Each job's chunk is encoded in 512 KiB sub-chunks (C reference worker:
 //! 4 * `ZSTD_BLOCKSIZE_MAX`), producing a flush block at each sub-chunk boundary.
@@ -60,21 +62,21 @@ const JOBLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
     28
 };
 
-/// C reference `ZSTDMT_computeTargetJobLog` (non-LDM): `MAX(20, windowLog + 2)`,
-/// capped by `ZSTDMT_JOBLOG_MAX`.
-const fn target_job_log(window_log: i32) -> u32 {
-    let log = window_log.saturating_add(2);
-    let log = if log < 20 { 20 } else { log };
-    if log.cast_unsigned() > JOBLOG_MAX {
-        JOBLOG_MAX
-    } else {
-        log.cast_unsigned()
-    }
+/// C reference `ZSTD_cycleLog`: hashLog - {1 if strategy >= BtLazy2, else 0}.
+fn cycle_log(hash_log: u8, strategy: Strategy) -> u32 {
+    let bt_scale = u32::from(strategy >= Strategy::BtLazy2);
+    u32::from(hash_log) - bt_scale
 }
 
-/// C reference `ZSTDMT_computeTargetJobSize`: 2^jobLog (non-LDM, no LDM).
-pub(crate) const fn mt_job_size(window_log: i32) -> usize {
-    1usize << target_job_log(window_log)
+/// C reference `ZSTDMT_computeTargetJobLog`. LDM: `MAX(21, cycleLog(chainLog, strategy) + 3)`;
+/// non-LDM: `MAX(20, windowLog + 2)`. Capped by `ZSTDMT_JOBLOG_MAX`.
+fn target_job_log(window_log: i32, chain_log: u8, strategy: Strategy, ldm_enabled: bool) -> u32 {
+    let log = if ldm_enabled {
+        (cycle_log(chain_log, strategy) + 3).max(21)
+    } else {
+        window_log.saturating_add(2).max(20).cast_unsigned()
+    };
+    log.min(JOBLOG_MAX)
 }
 
 /// C reference `ZSTDMT_overlapLog_default` (strategy-dependent, no explicit override).
@@ -87,15 +89,27 @@ const fn mt_overlap_log_default(strategy: Strategy) -> i32 {
     }
 }
 
-/// C reference `ZSTDMT_computeOverlapSize` (non-LDM): `windowSize >> (9 - overlapLog)`.
-/// Returns 0 when overlapRLog >= 8 (C: ovLog = 0) or windowLog - overlapRLog <= 0.
-pub(crate) const fn mt_overlap_size(window_log: i32, strategy: Strategy) -> usize {
+/// C reference `ZSTDMT_computeOverlapSize`: `1 << ovLog`, where `ovLog =
+/// windowLog - overlapRLog` (non-LDM) or `MIN(windowLog, targetJobLog - 2) -
+/// overlapRLog` (LDM). Returns 0 when overlapRLog >= 8 (C: ovLog = 0) or
+/// ovLog <= 0.
+pub(crate) fn mt_overlap_size(
+    window_log: i32,
+    strategy: Strategy,
+    ldm_enabled: bool,
+    target_job_log_value: u32,
+) -> usize {
     let overlap_log = mt_overlap_log_default(strategy);
     let overlap_r_log = 9 - overlap_log;
     if overlap_r_log >= 8 {
         return 0;
     }
-    let ov_log = window_log - overlap_r_log;
+    let max_window = if ldm_enabled {
+        window_log.min(target_job_log_value.cast_signed() - 2)
+    } else {
+        window_log
+    };
+    let ov_log = max_window - overlap_r_log;
     if ov_log <= 0 {
         return 0;
     }
@@ -211,8 +225,8 @@ fn multi_job_compress(
     opts: &MTOptions,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
-    let built = build_mt_jobs(chunk, opts)?;
-    run_mt_jobs(chunk, &built, opts.level, cancel)
+    let mut built = build_mt_jobs(chunk, opts)?;
+    run_mt_jobs(chunk, &mut built, opts.level, cancel)
 }
 
 /// Extracts raw dictionary bytes from a `DictState` for the MT path (only
@@ -247,15 +261,8 @@ struct BuiltJobs<'a> {
     target_cblock_size: Option<NonZeroU32>,
     /// Raw dictionary bytes passed to job 0 verbatim (no dictID in the header).
     dictionary: Option<&'a [u8]>,
-    /// Per-job LDM sequence stores (Stage 6.8.6 5a). Populated only when LDM
-    /// is enabled; empty otherwise. Not wired into the worker dispatch yet (5b).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "5a computes the per-job LDM stores; 5b wires them into the worker dispatch"
-        )
-    )]
+    /// Per-job LDM sequence stores (Stage 6.8.6 5a/5b). Populated only when LDM
+    /// is enabled; empty otherwise. Consumed by the worker dispatch.
     serial_ldm: Vec<crate::compress::ldm::RawSeqStore>,
 }
 
@@ -267,8 +274,22 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         params_for_level_and_size(opts.level, total as u64, opts.window_log, opts.strategy, 0)?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;
-    let overlap_size = mt_overlap_size(i32::from(window_log_eff.get()), strategy);
-    let job_size = mt_job_size(i32::from(window_log_eff.get())).max(overlap_size);
+    let ldm_enabled = opts.enable_ldm.unwrap_or_else(|| {
+        crate::compress::ldm::resolve_enable_ldm(strategy, u32::from(window_log_eff.get()))
+    });
+    let job_log = target_job_log(
+        i32::from(window_log_eff.get()),
+        params.chain_log.get(),
+        strategy,
+        ldm_enabled,
+    );
+    let overlap_size = mt_overlap_size(
+        i32::from(window_log_eff.get()),
+        strategy,
+        ldm_enabled,
+        job_log,
+    );
+    let job_size = (1usize << job_log).max(overlap_size);
     let mut jobs: Vec<(usize, usize)> = Vec::new();
     let mut offset = 0usize;
     while offset < total {
@@ -294,7 +315,7 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         header_bytes.extend_from_slice(&MAGIC);
     }
     write_header(&header, &mut header_bytes)?;
-    let serial_ldm = build_serial_ldm_state(chunk, &jobs, opts, &params)?;
+    let serial_ldm = build_serial_ldm_state(chunk, &jobs, opts, &params, job_size)?;
     Ok(BuiltJobs {
         header_bytes,
         jobs,
@@ -316,14 +337,17 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
 /// prefix is the dict, exactly as the C reference). Generating sequentially in
 /// job order with one persistent [`LdState`] is byte-identical to the C lazy
 /// per-job pass, because jobs are contiguous. The result is only stored in
-/// `BuiltJobs::serial_ldm`; the worker dispatch does not consume it yet (5b).
+/// `BuiltJobs::serial_ldm` is consumed by the worker dispatch (5b).
 fn build_serial_ldm_state(
     chunk: &[u8],
     jobs: &[(usize, usize)],
     opts: &MTOptions,
     params: &crate::compress::params::CParams,
+    job_size: usize,
 ) -> Result<Vec<crate::compress::ldm::RawSeqStore>, Error> {
-    use crate::compress::ldm::{LdState, LdmParams, generate_sequences, resolve_enable_ldm};
+    use crate::compress::ldm::{
+        LdState, LdmParams, generate_sequences, resolve_enable_ldm, window_update,
+    };
 
     let enabled = opts
         .enable_ldm
@@ -349,26 +373,25 @@ fn build_serial_ldm_state(
 
     let mut state = LdState::new(-2, &ldm_params);
     if let Some(d) = dict {
-        // Mirror ZSTDMT_serialState_reset's dict fill: hash table primed with
-        // the dictionary bytes; loadedDictEnd = dictEnd - base (window-relative).
-        // The dict occupies virtual positions 0..dictSize (prefix), so splits
-        // are local dict offsets.
+        // Mirror ZSTDMT_serialState_reset: window_update + fillHashTable, then
+        // loadedDictEnd = dictEnd - window.base (window-relative). The dict
+        // occupies virtual positions 0..dictSize (prefix), so local splits
+        // are dict offsets.
+        window_update(&mut state, 0, d.len(), false, true);
         fill_dict_hash_table(&mut state, d, &ldm_params);
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "window-relative offsets are fit in u32"
-        )]
-        let loaded_end: u32 = dict_offset as u32 + 2;
-        state.loaded_dict_end = loaded_end;
+        // C: loadedDictEnd = dictEnd - window.base (window-relative).
+        state.loaded_dict_end = (dict_offset as i64 - state.base) as u32;
     }
 
     let mut stores = Vec::with_capacity(jobs.len());
-    // Mirror ZSTD_ldm_getMaxNbSeq (C): capacity = jobSize / minMatchLength.
-    let max_job_size = jobs.iter().map(|&(_, len)| len).max().unwrap_or(0);
-    let capacity = max_job_size / ldm_params.min_match_length as usize;
-    for &(job_offset, job_len) in jobs {
+    // Mirror ZSTD_ldm_getMaxNbSeq (C): capacity = targetSectionSize / minMatchLength.
+    let capacity = job_size / ldm_params.min_match_length as usize;
+    for (i, &(job_offset, job_len)) in jobs.iter().enumerate() {
         let start = dict_offset + job_offset;
         let end = start + job_len;
+        // First update: marker case (or the dict-then-chunk segment boundary when
+        // a dictionary is present) — emulate C's src != nextSrc pointer inequality.
+        window_update(&mut state, start as i64, job_len, false, i == 0);
         let mut store = crate::compress::ldm::RawSeqStore::new(capacity.max(1));
         generate_sequences(&mut state, &mut store, &ldm_params, frame, start, end)?;
         stores.push(store);
@@ -427,7 +450,7 @@ fn fill_dict_hash_table(
 /// Encodes jobs inline (sequential) and returns the frame bytes.
 fn run_mt_jobs(
     chunk: &[u8],
-    jobs: &BuiltJobs,
+    jobs: &mut BuiltJobs,
     level: i32,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
@@ -445,6 +468,11 @@ fn run_mt_jobs(
         } else {
             &chunk[offset.saturating_sub(jobs.overlap_size)..offset]
         };
+        let external_seqs = if jobs.serial_ldm.is_empty() {
+            None
+        } else {
+            Some(&mut jobs.serial_ldm[i])
+        };
         encode_job_blocks_into_out(
             JobBlocksInput {
                 data: job_chunk,
@@ -457,6 +485,7 @@ fn run_mt_jobs(
                 cancel,
                 strategy: jobs.strategy,
                 target_cblock_size: jobs.target_cblock_size,
+                external_seqs,
             },
             &mut workspace,
             &mut blocks,
@@ -477,7 +506,7 @@ fn run_mt_jobs(
 fn compress_mt_parallel(
     chunk: &[u8],
     level: i32,
-    built: &BuiltJobs,
+    built: &mut BuiltJobs,
     cancel: &Arc<CancelFlag>,
     executor: Arc<dyn BlockExecutor>,
     custom_executor: bool,
@@ -514,6 +543,7 @@ fn compress_mt_parallel(
             let prefix_len = if i == 0 { 0 } else { overlap_size.min(offset) };
             let owned_chunk = Arc::clone(owned_chunk);
             let owned_dict_inner = owned_dict.as_ref().map(Arc::clone);
+            let owned_seqs = built.serial_ldm.get(i).cloned();
             ring.dispatch_pooled(handle, move |workspace, _, out| {
                 let job_chunk = &owned_chunk[offset..offset + len];
                 let prefix = if i == 0 {
@@ -521,6 +551,7 @@ fn compress_mt_parallel(
                 } else {
                     &owned_chunk[offset - prefix_len..offset]
                 };
+                let mut owned_seqs = owned_seqs;
                 encode_job_blocks_into_out(
                     JobBlocksInput {
                         data: job_chunk,
@@ -533,6 +564,7 @@ fn compress_mt_parallel(
                         cancel: &cancel_arc,
                         strategy: job_strategy,
                         target_cblock_size: job_target_cblock,
+                        external_seqs: owned_seqs.as_mut(),
                     },
                     workspace,
                     out,
@@ -544,6 +576,11 @@ fn compress_mt_parallel(
                 built.dictionary.unwrap_or(&[][..])
             } else {
                 &chunk[offset.saturating_sub(overlap_size)..offset]
+            };
+            let scoped_seqs = if built.serial_ldm.is_empty() {
+                None
+            } else {
+                Some(&mut built.serial_ldm[i])
             };
             ring.dispatch_pooled_scoped(handle, move |workspace, _, out| {
                 encode_job_blocks_into_out(
@@ -558,6 +595,7 @@ fn compress_mt_parallel(
                         cancel: &cancel_arc,
                         strategy: job_strategy,
                         target_cblock_size: job_target_cblock,
+                        external_seqs: scoped_seqs,
                     },
                     workspace,
                     out,
@@ -617,8 +655,15 @@ pub(crate) fn mt_encode(
     }
     let custom_executor = custom.is_some();
     let executor = custom.map_or_else(default_executor, Clone::clone);
-    let built = build_mt_jobs(chunk, opts)?;
-    compress_mt_parallel(chunk, opts.level, &built, cancel, executor, custom_executor)
+    let mut built = build_mt_jobs(chunk, opts)?;
+    compress_mt_parallel(
+        chunk,
+        opts.level,
+        &mut built,
+        cancel,
+        executor,
+        custom_executor,
+    )
 }
 
 #[cfg(test)]
@@ -1250,8 +1295,23 @@ mod tests {
 
     #[test]
     fn job_size_and_overlap_log_values() {
-        assert_eq!(mt_job_size(17), 1 << 20);
-        assert_eq!(mt_job_size(21), 1 << 23);
+        assert_eq!(
+            (1usize << target_job_log(17, 16, Strategy::DFast, false)),
+            1 << 20
+        );
+        assert_eq!(
+            (1usize << target_job_log(21, 16, Strategy::DFast, false)),
+            1 << 23
+        );
+        // LDM: jobLog = max(21, cycleLog(chainLog=16, DFast) + 3) = 21.
+        assert_eq!(
+            (1usize << target_job_log(17, 16, Strategy::DFast, true)),
+            1 << 21
+        );
+        assert_eq!(
+            (1usize << target_job_log(17, 16, Strategy::DFast, false)),
+            1 << 20
+        );
         assert_eq!(mt_overlap_log_default(Strategy::Fast), 6);
         assert_eq!(mt_overlap_log_default(Strategy::DFast), 6);
         assert_eq!(mt_overlap_log_default(Strategy::Lazy), 6);
@@ -1260,7 +1320,12 @@ mod tests {
         assert_eq!(mt_overlap_log_default(Strategy::BtOpt), 8);
         assert_eq!(mt_overlap_log_default(Strategy::BtUltra), 8);
         assert_eq!(mt_overlap_log_default(Strategy::BtUltra2), 9);
-        assert_eq!(mt_overlap_size(17, Strategy::Fast), 1 << (17 - 3));
-        assert_eq!(mt_overlap_size(17, Strategy::BtUltra2), 1 << 17);
+        assert_eq!(
+            mt_overlap_size(17, Strategy::Fast, false, 20),
+            1 << (17 - 3)
+        );
+        assert_eq!(mt_overlap_size(17, Strategy::BtUltra2, false, 26), 1 << 17);
+        // LDM overlap: ovLog = min(17, 21 - 2) - 3 = 14.
+        assert_eq!(mt_overlap_size(17, Strategy::DFast, true, 21), 1 << 14);
     }
 }

@@ -284,6 +284,8 @@ pub(crate) struct LdState {
     // in the same referential as `src` (raw data positions). Window-relative
     // offsets = raw position - base (= raw + 2 for frame_start == 0).
     pub(crate) base: i64,
+    // Raw position one past the last byte appended to the window (mirrors C `nextSrc`).
+    pub(crate) next_src: i64,
     // Raw position of the dictionary base (mirrors the C window's dictBase;
     // unused on the noDict path, but tracked for parity).
     pub(crate) dict_base_raw: i64,
@@ -387,6 +389,7 @@ impl LdState {
     pub(crate) fn new(base: i64, params: &LdmParams) -> Self {
         Self {
             base,
+            next_src: base + i64::from(WINDOW_START_INDEX),
             dict_base_raw: base,
             dict_limit: WINDOW_START_INDEX,
             low_limit: WINDOW_START_INDEX,

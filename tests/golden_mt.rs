@@ -383,3 +383,100 @@ fn fixtures_parallel_dispatch_matches_sequential_stream() {
         );
     }
 }
+
+#[cfg(feature = "rayon")]
+const LDM_FIXTURE: &[(&str, i32, Option<u8>)] = &[("mt-multi-job-ldm-l3-w17-t1.zst", 3, Some(17))];
+
+fn fixture_ldm(name: &str) -> Vec<u8> {
+    match name {
+        "mt-multi-job-ldm-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        _ => panic!("unknown fixture {name}"),
+    }
+}
+
+fn bulk_encode_mt_ldm(data: &[u8], level: i32, window_log: Option<u8>, workers: u32) -> Vec<u8> {
+    let mut c = Compressor::new(level).unwrap();
+    if let Some(wl) = window_log {
+        c.window_log(NonZeroU8::new(wl)).unwrap();
+    }
+    c.long_distance_matching(true);
+    c.multithread(Some(workers));
+    c.compress(data).unwrap()
+}
+
+fn stream_encode_mt_ldm(data: &[u8], level: i32, window_log: Option<u8>, workers: u32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    {
+        let mut enc = Encoder::new(&mut buf, level).unwrap();
+        if let Some(wl) = window_log {
+            enc.window_log(NonZeroU8::new(wl));
+        }
+        enc.long_distance_matching(true);
+        enc.multithread(Some(workers));
+        enc.write_all(data).unwrap();
+        enc.flush().unwrap();
+    }
+    buf
+}
+
+fn decompress_ldm_fixture(name: &str) -> Vec<u8> {
+    let golden = fixture_ldm(name);
+    let capacity = Decompressor::upper_bound(&golden).unwrap_or(usize::MAX);
+    decompress(&golden, capacity).unwrap()
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn ldm_fixture_byte_exact_bulk_t1() {
+    for &(name, level, window_log) in LDM_FIXTURE {
+        let golden = fixture_ldm(name);
+        let original = decompress_ldm_fixture(name);
+        let ours = bulk_encode_mt_ldm(&original, level, window_log, 1);
+        assert_eq!(ours, golden, "bulk multithread(1) LDM mismatch for {name}");
+    }
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn ldm_fixture_byte_exact_stream_t1() {
+    for &(name, level, window_log) in LDM_FIXTURE {
+        let golden = fixture_ldm(name);
+        let original = decompress_ldm_fixture(name);
+        let ours = stream_encode_mt_ldm(&original, level, window_log, 1);
+        assert_eq!(
+            ours, golden,
+            "stream multithread(1) LDM mismatch for {name}"
+        );
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn ldm_fixture_parallel_dispatch_matches_sequential_bulk() {
+    for &(name, level, window_log) in LDM_FIXTURE {
+        let original = decompress_ldm_fixture(name);
+        let seq = bulk_encode_mt_ldm(&original, level, window_log, 1);
+        let par = bulk_encode_mt_ldm(&original, level, window_log, 4);
+        assert_eq!(seq, par, "parallel vs sequential bulk mismatch for {name}");
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn ldm_fixture_parallel_dispatch_matches_sequential_stream() {
+    for &(name, level, window_log) in LDM_FIXTURE {
+        let original = decompress_ldm_fixture(name);
+        let seq = stream_encode_mt_ldm(&original, level, window_log, 1);
+        let par = stream_encode_mt_ldm(&original, level, window_log, 4);
+        assert_eq!(
+            seq, par,
+            "parallel vs sequential stream mismatch for {name}"
+        );
+    }
+}

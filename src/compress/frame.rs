@@ -181,6 +181,7 @@ struct BlockWork<'a, C: CancelCheck> {
     workspace: &'a mut CompressWorkspace,
     out: &'a mut Vec<u8>,
     cancel: C,
+    external_seqs: Option<&'a mut crate::compress::ldm::RawSeqStore>,
 }
 
 /// Target-cblock path: encodes one block through `target_cblock_encode_block`
@@ -202,6 +203,7 @@ fn encode_target_cblock_block(
     shared: &mut FrameShared,
     workspace: &mut CompressWorkspace,
     block_size_max: usize,
+    external_seqs: Option<&mut crate::compress::ldm::RawSeqStore>,
 ) -> Result<Vec<u8>, Error> {
     let src = &window[block_start..block_end];
     if src.is_empty() {
@@ -218,6 +220,7 @@ fn encode_target_cblock_block(
         shared,
         workspace,
         block_size_max,
+        external_seqs,
     )?;
     let mut store = SeqStore::new();
     store.sequences = shared.matcher.seqs.clone();
@@ -320,6 +323,10 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
                     shared,
                     workspace,
                     block_size_max,
+                    match work.external_seqs {
+                        Some(ref mut s) => Some(s),
+                        None => None,
+                    },
                 )?
             } else {
                 encode_block(
@@ -331,6 +338,10 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
                     shared,
                     workspace,
                     block_size_max,
+                    match work.external_seqs {
+                        Some(ref mut s) => Some(s),
+                        None => None,
+                    },
                 )?
             };
             savings += block_size.cast_signed() - block.len().cast_signed();
@@ -477,6 +488,7 @@ fn run<C: CancelCheck>(
     resolved: &ResolvedFrame,
     workspace: &mut CompressWorkspace,
     out: &mut Vec<u8>,
+    external_seqs: Option<&mut crate::compress::ldm::RawSeqStore>,
 ) -> Result<(), Error> {
     let FrameCoreInput {
         data,
@@ -508,6 +520,7 @@ fn run<C: CancelCheck>(
         workspace,
         out: &mut *out,
         cancel,
+        external_seqs,
     };
     encode_blocks(&mut work)?;
     if out.is_empty() {
@@ -524,12 +537,13 @@ fn encode_frame_core<C: CancelCheck>(
     input: FrameCoreInput<'_, C>,
     workspace: &mut CompressWorkspace,
     out: &mut Vec<u8>,
+    external_seqs: Option<&mut crate::compress::ldm::RawSeqStore>,
 ) -> Result<FrameHeader, Error> {
     if input.cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
     let resolved = resolve_header(&input)?;
-    run(input, &resolved, workspace, out)?;
+    run(input, &resolved, workspace, out, external_seqs)?;
     Ok(resolved.header)
 }
 
@@ -588,6 +602,7 @@ pub(crate) fn encode_frame_with_settings(
         },
         &mut workspace,
         &mut blocks,
+        None,
     )?;
     let mut buf = vec![0u8; crate::compress_bound(data.len())?];
     let n = assemble_frame(&header, &blocks, settings, data, &mut buf)?;
@@ -609,6 +624,9 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub cancel: C,
     pub strategy: Option<Strategy>,
     pub target_cblock_size: Option<NonZeroU32>,
+    /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
+    /// consumes this store instead of generating sequences internally.
+    pub external_seqs: Option<&'a mut crate::compress::ldm::RawSeqStore>,
 }
 
 /// Encodes the blocks/frame of `data` into `out` (cleared by the caller).
@@ -623,7 +641,7 @@ pub(crate) fn encode_frame_into_out<C: CancelCheck>(
     blocks_scratch.clear();
     let settings = input.settings;
     let data = input.data;
-    let header = encode_frame_core(input, workspace, blocks_scratch)?;
+    let header = encode_frame_core(input, workspace, blocks_scratch, None)?;
     out.clear();
     let n = assemble_frame(&header, blocks_scratch, settings, data, out)?;
     out.truncate(n);
@@ -647,6 +665,7 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         cancel,
         strategy,
         target_cblock_size,
+        external_seqs,
     } = input;
     let settings = FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
@@ -678,6 +697,7 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         },
         workspace,
         out,
+        external_seqs,
     )?;
     Ok(())
 }

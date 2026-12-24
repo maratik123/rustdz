@@ -15,6 +15,7 @@ use super::match_finding::longest_match;
 use super::params::CParams;
 use super::sequences::{CompressSeq, FseEntropy, RepeatMode, encode_sequences_section};
 use crate::common::RepStartType;
+use crate::compress::ldm::RawSeqStore;
 use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::btopt_sequences::{
     BtOptShared, btopt_sequences_frame, btultra2_sequences_frame,
@@ -230,6 +231,8 @@ pub(crate) struct EncodedLiteralSection {
 pub(crate) struct FrameShared {
     /// Matchfinder-owned tables, literals, sequences and scratch buffers.
     pub(crate) matcher: MatchFinderScratch,
+    /// External per-job LDM sequence store (MT path): when set, LDM generation
+    /// is skipped inside btopt/btultra2 and this store is consumed instead.
     pub(crate) fallback_table: Option<HashTable>,
     pub(crate) prev_huf: Option<PrevHufTable>,
     /// Previous-block FSE entropy state (mirrors C `nextCBlock`/`prevCBlock`).
@@ -288,6 +291,7 @@ fn btopt_branch(
     frame: &[u8],
     block_start: usize,
     block_end: usize,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<bool, Error> {
     let prefix_len = shared.prefix_len;
     let strategy = params.strategy;
@@ -317,6 +321,7 @@ fn btopt_branch(
             shared_btopt,
             &mut shared.matcher,
             enable_ldm,
+            external_seqs,
         )?;
         return Ok(true);
     }
@@ -331,6 +336,7 @@ fn btopt_branch(
             shared_btopt,
             &mut shared.matcher,
             enable_ldm,
+            external_seqs,
         )?;
         return Ok(true);
     }
@@ -340,6 +346,10 @@ fn btopt_branch(
 /// Builds the matching-finding sequences and literals for the block
 /// `frame[block_start..block_end]`. Matches may point back into earlier blocks
 /// of the same frame (absolute positions).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads frame scratch and external seq store through the per-block pipeline"
+)]
 pub(crate) fn build_sequences(
     frame: &[u8],
     block_start: usize,
@@ -348,6 +358,7 @@ pub(crate) fn build_sequences(
     shared: &mut FrameShared,
     workspace: &mut CompressWorkspace,
     max_block_size: usize,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<(), Error> {
     shared.matcher.clear_outputs();
     let prefix_len = shared.prefix_len;
@@ -389,7 +400,14 @@ pub(crate) fn build_sequences(
             )
         }
         _ => {
-            if btopt_branch(&params, shared, frame, block_start, block_end)? {
+            if btopt_branch(
+                &params,
+                shared,
+                frame,
+                block_start,
+                block_end,
+                external_seqs,
+            )? {
                 Ok(())
             } else if prefix_len > 0 {
                 // With a dictionary prefix, the scaffold matcher seeds prefix positions into
@@ -959,6 +977,7 @@ pub(crate) fn encode_block(
     shared: &mut FrameShared,
     workspace: &mut CompressWorkspace,
     max_block_size: usize,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<Vec<u8>, Error> {
     let data = &frame[range.clone()];
     if data.is_empty() {
@@ -977,6 +996,7 @@ pub(crate) fn encode_block(
         shared,
         workspace,
         max_block_size,
+        external_seqs,
     )?;
 
     if super::split::splitter_enabled(&params) && shared.matcher.seqs.len() > 4 {

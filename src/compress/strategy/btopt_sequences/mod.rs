@@ -19,7 +19,8 @@
 use crate::common::{REP_START, RepStartType};
 use crate::compress::ldm::{
     LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
-    opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate, resolve_enable_ldm,
+    opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
+    opt_ldm_skip_raw_seq_store_bytes, resolve_enable_ldm,
 };
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch6};
 use crate::compress::params::{CParams, MinMatch};
@@ -130,6 +131,7 @@ pub(crate) fn btopt_sequences(
         shared,
         scratch,
         None,
+        None,
     )
 }
 
@@ -139,7 +141,7 @@ pub(crate) fn btopt_sequences(
 /// is the full window slice; `block_start`/`block_end` are window-relative.
 #[expect(
     clippy::too_many_arguments,
-    reason = "8.3.3: frame-persistent variant threads scratch and shared through one call"
+    reason = "threads frame scratch and external seq store through the frame-persistent variant"
 )]
 pub(crate) fn btopt_sequences_frame(
     data: &[u8],
@@ -150,20 +152,25 @@ pub(crate) fn btopt_sequences_frame(
     shared: &mut BtOptShared,
     scratch: &mut MatchFinderScratch,
     enable_ldm: Option<bool>,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<(), Error> {
     scratch.literals_buf.clear();
     scratch.seqs.clear();
     scratch.matches.clear();
     let mut opt = PriceTable::new(&mut scratch.stretches);
-    ldm_store_for(
-        data,
-        block_start,
-        block_end,
-        params,
-        &mut shared.ldm_state,
-        &mut scratch.raw_seq_store,
-        enable_ldm,
-    )?;
+    let mut external_seqs = external_seqs;
+    if external_seqs.is_none() {
+        ldm_store_for(
+            data,
+            block_start,
+            block_end,
+            params,
+            &mut shared.ldm_state,
+            &mut scratch.raw_seq_store,
+            enable_ldm,
+        )?;
+    }
+    let external_opt = external_seqs.take();
     let mut run = RunOptCtx {
         data,
         block_start,
@@ -174,7 +181,7 @@ pub(crate) fn btopt_sequences_frame(
         state: &mut shared.state,
         finder: &mut shared.finder,
         rep: &mut shared.rep,
-        ldm_store: &mut scratch.raw_seq_store,
+        ldm_store: external_opt.unwrap_or(&mut scratch.raw_seq_store),
         matches: &mut scratch.matches,
         literals: &mut scratch.literals_buf,
         sequences: &mut scratch.seqs,
@@ -196,12 +203,16 @@ pub(crate) fn btultra2_sequences(
     shared: &mut BtOptShared,
     scratch: &mut MatchFinderScratch,
 ) -> Result<(), Error> {
-    btultra2_sequences_frame(data, 0, data.len(), params, shared, scratch, None)
+    btultra2_sequences_frame(data, 0, data.len(), params, shared, scratch, None, None)
 }
 
 /// Frame-persistent `BtUltra2` variant. The stats-seeding pass runs only when
 /// the frame is fresh (no data processed yet, no LDM) and the block is larger
 /// than 8 bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads frame scratch and external seq store through the frame-persistent variant"
+)]
 pub(crate) fn btultra2_sequences_frame(
     data: &[u8],
     block_start: usize,
@@ -210,6 +221,7 @@ pub(crate) fn btultra2_sequences_frame(
     shared: &mut BtOptShared,
     scratch: &mut MatchFinderScratch,
     enable_ldm: Option<bool>,
+    external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<(), Error> {
     const PREDEF_THRESHOLD: usize = 8;
     let curr = block_start + 2 + shared.finder.base_shift();
@@ -218,15 +230,21 @@ pub(crate) fn btultra2_sequences_frame(
         let skip = curr.saturating_sub(next + 384).min(192);
         shared.finder.set_next_to_update_c_referential(curr - skip);
     }
-    let ldm_enabled = ldm_store_for(
-        data,
-        block_start,
-        block_end,
-        params,
-        &mut shared.ldm_state,
-        &mut scratch.raw_seq_store,
-        enable_ldm,
-    )?;
+    let mut external_seqs = external_seqs;
+    let ldm_enabled = if let Some(store) = external_seqs.as_ref() {
+        // External sequence store: consume it instead of generating internally.
+        !store.seq.is_empty()
+    } else {
+        ldm_store_for(
+            data,
+            block_start,
+            block_end,
+            params,
+            &mut shared.ldm_state,
+            &mut scratch.raw_seq_store,
+            enable_ldm,
+        )?
+    };
     // Mirror C ZSTD_compressBlock_btultra2: first block, no ldm, no dictionary,
     // start of frame (curr == window.dictLimit), and a srcSize large enough to
     // employ default stats. `curr == dictLimit` ⟺ block_start == 0 && base_shift == 0;
@@ -272,6 +290,7 @@ pub(crate) fn btultra2_sequences_frame(
     scratch.seqs.clear();
     scratch.matches.clear();
     let mut opt = PriceTable::new(&mut scratch.stretches);
+    let external_opt = external_seqs.take();
     let mut run = RunOptCtx {
         data,
         block_start,
@@ -282,7 +301,7 @@ pub(crate) fn btultra2_sequences_frame(
         state: &mut shared.state,
         finder: &mut shared.finder,
         rep: &mut shared.rep,
-        ldm_store: &mut scratch.raw_seq_store,
+        ldm_store: external_opt.unwrap_or(&mut scratch.raw_seq_store),
         matches: &mut scratch.matches,
         literals: &mut scratch.literals_buf,
         sequences: &mut scratch.seqs,
@@ -853,6 +872,9 @@ fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
         opt_level,
     };
     ctx2.run()?;
+    // Mirror C `ZSTD_ldm_blockCompress`: advance raw sequence store past the
+    // whole block, whatever the parser reserved.
+    opt_ldm_skip_raw_seq_store_bytes(ldm_store, iend - block_start);
     Ok(())
 }
 

@@ -162,8 +162,18 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
     let mut scratch = MatchFinderScratch::default();
-    btopt_sequences_frame(&data, 0, 1024, &params, 0, &mut shared, &mut scratch, None)
-        .expect("block 0 should succeed");
+    btopt_sequences_frame(
+        &data,
+        0,
+        1024,
+        &params,
+        0,
+        &mut shared,
+        &mut scratch,
+        None,
+        None,
+    )
+    .expect("block 0 should succeed");
     btopt_sequences_frame(
         &data,
         1024,
@@ -172,6 +182,7 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
         0,
         &mut shared,
         &mut scratch,
+        None,
         None,
     )
     .expect("block 1 should succeed");
@@ -193,8 +204,18 @@ fn btultra_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
     let mut scratch = MatchFinderScratch::default();
-    btopt_sequences_frame(&data, 0, 1024, &params, 2, &mut shared, &mut scratch, None)
-        .expect("block 0 should succeed");
+    btopt_sequences_frame(
+        &data,
+        0,
+        1024,
+        &params,
+        2,
+        &mut shared,
+        &mut scratch,
+        None,
+        None,
+    )
+    .expect("block 0 should succeed");
     btopt_sequences_frame(
         &data,
         1024,
@@ -203,6 +224,7 @@ fn btultra_block1_first_sequence_has_zero_litlen() {
         2,
         &mut shared,
         &mut scratch,
+        None,
         None,
     )
     .expect("block 1 should succeed");
@@ -224,10 +246,28 @@ fn btultra2_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
     let mut scratch = MatchFinderScratch::default();
-    btultra2_sequences_frame(&data, 0, 1024, &params, &mut shared, &mut scratch, None)
-        .expect("block 0 should succeed");
-    btultra2_sequences_frame(&data, 1024, 2048, &params, &mut shared, &mut scratch, None)
-        .expect("block 1 should succeed");
+    btultra2_sequences_frame(
+        &data,
+        0,
+        1024,
+        &params,
+        &mut shared,
+        &mut scratch,
+        None,
+        None,
+    )
+    .expect("block 0 should succeed");
+    btultra2_sequences_frame(
+        &data,
+        1024,
+        2048,
+        &params,
+        &mut shared,
+        &mut scratch,
+        None,
+        None,
+    )
+    .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
     assert!(
         !sequences.is_empty(),
@@ -260,8 +300,18 @@ fn ldm_block256_final_stretch_matches_golden_split() {
     for b in 0..256 {
         let s = b * block_size;
         let e = (s + block_size).min(data.len());
-        btopt_sequences_frame(&data, s, e, &params, 0, &mut shared, &mut scratch, None)
-            .expect("replay block");
+        btopt_sequences_frame(
+            &data,
+            s,
+            e,
+            &params,
+            0,
+            &mut shared,
+            &mut scratch,
+            None,
+            None,
+        )
+        .expect("replay block");
     }
     btopt_sequences_frame(
         &data,
@@ -271,6 +321,7 @@ fn ldm_block256_final_stretch_matches_golden_split() {
         0,
         &mut shared,
         &mut scratch,
+        None,
         None,
     )
     .expect("block 256");

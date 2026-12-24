@@ -60,6 +60,7 @@ fn build_sequences_finds_known_match() {
         &mut shared,
         &mut workspace,
         131_072usize,
+        None,
     )
     .unwrap();
     let literals = shared.matcher.literals_buf.as_slice();
@@ -96,6 +97,7 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         &mut shared,
         &mut workspace,
         131_072usize,
+        None,
     )
     .unwrap();
     let block1 = encode_block(
@@ -107,6 +109,7 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         &mut shared,
         &mut workspace,
         131_072usize,
+        None,
     )
     .unwrap();
     // Block header: 3 bytes; then literals header (2 bits hType + size bits).
@@ -197,6 +200,7 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
             &mut shared,
             &mut workspace,
             131_072usize,
+            None,
         )
         .unwrap();
         blocks.push(block);
@@ -297,6 +301,7 @@ fn build_sequences_uses_dict_window_path_with_prefix_len() {
         &mut shared,
         &mut workspace,
         131_072usize,
+        None,
     )
     .unwrap();
     assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());

@@ -317,6 +317,27 @@ pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
         out,
     )
 }
+/// Shared writer loop: writes `frame[*offset..]` into `writer`, advancing the
+/// offset; errors if `writer.write` returns zero bytes. Used by the sync
+/// parallel path and the serial flush (paired with the write-offset guards).
+pub(crate) fn write_frame<W: std::io::Write>(
+    writer: &mut W,
+    frame: &[u8],
+    offset: &mut usize,
+) -> std::io::Result<()> {
+    while *offset < frame.len() {
+        let n = writer.write(&frame[*offset..])?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "writer returned zero bytes",
+            ));
+        }
+        *offset += n;
+    }
+    Ok(())
+}
+
 macro_rules! encoder_set_parameter_method {
     () => {
         /// Sets the given zstd compression parameter.
@@ -395,6 +416,25 @@ macro_rules! encoder_toggle_methods {
 }
 
 pub(crate) use encoder_toggle_methods;
+macro_rules! encoder_window_log_max_method {
+    () => {
+        /// Sets the maximum back-reference distance.
+        ///
+        /// Stored; enforcement happens at decompress time.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the log distance is out of range.
+        pub const fn window_log_max(
+            &mut self,
+            log_distance: Option<NonZeroU8>,
+        ) -> std::result::Result<(), crate::error::Error> {
+            crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
+        }
+    };
+}
+
+pub(crate) use encoder_window_log_max_method;
 
 #[cfg(test)]
 mod tests {

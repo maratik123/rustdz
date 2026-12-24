@@ -626,7 +626,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             // Retry of an earlier failed write: resume from the kept offset.
             if let Some((ref frame, mut offset)) = state.pending_frame {
                 let frame = frame.clone();
-                match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                match crate::stream::write_frame(&mut self.writer, &frame, &mut offset) {
                     Ok(()) => {
                         state.pending_frame = None;
                         return Ok(());
@@ -642,17 +642,16 @@ impl<'a, W: Write> Encoder<'a, W> {
                 let chunk = std::mem::take(&mut state.buffered);
                 let dictionary =
                     crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-                let opts = crate::compress::mt::MTOptions {
-                    window_log: self.window_log,
-                    level: self.level,
-                    checksum: self.toggles.checksum,
-                    magicbytes: self.toggles.magicbytes,
-                    target_cblock_size: self.target_cblock_size,
-                    strategy: self.strategy,
-                    pledged_src_size: self.pledged_src_size,
+                let opts = crate::compress::mt::mt_opts(
+                    self.toggles,
+                    self.window_log,
+                    self.level,
+                    self.target_cblock_size,
+                    self.strategy,
+                    self.pledged_src_size,
                     dictionary,
-                    enable_ldm: self.enable_ldm,
-                };
+                    self.enable_ldm,
+                );
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
                     &opts,
@@ -667,7 +666,7 @@ impl<'a, W: Write> Encoder<'a, W> {
                     }
                 };
                 let mut offset = 0usize;
-                return match sync_parallel::write_frame(&mut self.writer, &frame, &mut offset) {
+                return match crate::stream::write_frame(&mut self.writer, &frame, &mut offset) {
                     Ok(()) => Ok(()),
                     Err(e) => {
                         state.pending_frame = Some((frame, offset));
@@ -774,17 +773,16 @@ impl<'a, W: Write> Encoder<'a, W> {
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
             let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-            let opts = crate::compress::mt::MTOptions {
-                window_log: self.window_log,
-                level: self.level,
-                checksum: self.toggles.checksum,
-                magicbytes: self.toggles.magicbytes,
-                target_cblock_size: self.target_cblock_size,
-                strategy: self.strategy,
-                pledged_src_size: self.pledged_src_size,
+            let opts = crate::compress::mt::mt_opts(
+                self.toggles,
+                self.window_log,
+                self.level,
+                self.target_cblock_size,
+                self.strategy,
+                self.pledged_src_size,
                 dictionary,
-                enable_ldm: self.enable_ldm,
-            };
+                self.enable_ldm,
+            );
             self.pending =
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
             Ok(())
@@ -832,16 +830,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             }
             self.pending_offset = 0;
         }
-        while self.pending_offset < self.pending.len() {
-            let n = self.writer.write(&self.pending[self.pending_offset..])?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "writer returned zero bytes",
-                ));
-            }
-            self.pending_offset += n;
-        }
+        crate::stream::write_frame(&mut self.writer, &self.pending, &mut self.pending_offset)?;
         self.pending.clear();
         self.pending_offset = 0;
         Ok(())
@@ -968,16 +957,7 @@ impl<'a, W: Write> Decoder<'a, W> {
         self.pledged_src_size = size;
     }
 
-    /// Sets the maximum back-reference distance.
-    ///
-    /// Stored; eager decompression enforces the bound at decompress time.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the log distance is out of range.
-    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
-        crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
-    }
+    crate::stream::encoder_window_log_max_method!();
 
     /// Enables or disables expecting the 4-byte magic header.
     ///

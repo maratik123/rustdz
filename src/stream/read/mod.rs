@@ -182,16 +182,7 @@ impl<'a, R: BufRead> Decoder<'a, R> {
         crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
     }
 
-    /// Sets the maximum back-reference distance.
-    ///
-    /// Stored; eager decompression enforces the bound at decompress time.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the log distance is out of range.
-    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
-        crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
-    }
+    crate::stream::encoder_window_log_max_method!();
 
     /// Enables or disables expecting the 4-byte magic header.
     ///

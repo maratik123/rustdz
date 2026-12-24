@@ -311,17 +311,16 @@ impl<'a> Compressor<'a> {
 
     fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
         let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-        let opts = crate::compress::mt::MTOptions {
-            window_log: self.window_log,
-            level: self.level,
-            checksum: self.toggles.checksum,
-            magicbytes: self.toggles.magicbytes,
-            target_cblock_size: self.target_cblock_size,
-            strategy: self.strategy,
-            pledged_src_size: self.pledged_src_size,
+        let opts = crate::compress::mt::mt_opts(
+            self.toggles,
+            self.window_log,
+            self.level,
+            self.target_cblock_size,
+            self.strategy,
+            self.pledged_src_size,
             dictionary,
-            enable_ldm: self.enable_ldm,
-        };
+            self.enable_ldm,
+        );
         #[cfg(feature = "parallel")]
         let frame = {
             let cancel = Arc::default();

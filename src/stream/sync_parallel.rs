@@ -134,26 +134,6 @@ pub(crate) fn dispatch_chunk(
     Ok(idx)
 }
 
-/// Write `frame` (from `offset`) into `writer`; on error, return the error and
-/// keep the offset so a retry continues from the written point.
-pub(crate) fn write_frame<W: Write>(
-    writer: &mut W,
-    frame: &[u8],
-    offset: &mut usize,
-) -> io::Result<()> {
-    while *offset < frame.len() {
-        let n = writer.write(&frame[*offset..])?;
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "writer returned zero bytes",
-            ));
-        }
-        *offset += n;
-    }
-    Ok(())
-}
-
 /// Drain all dispatched slots (oldest first) into the inner writer, releasing
 /// each slot afterwards. Blocks on the first dispatched slot until it is
 /// READY — the fast path is inline. On a mid-frame write failure the frame
@@ -177,7 +157,7 @@ pub(crate) fn drain_ready<W: Write>(
             }
         };
         let mut offset = 0usize;
-        let write_result = write_frame(writer, &frame, &mut offset);
+        let write_result = crate::stream::write_frame(writer, &frame, &mut offset);
         if write_result.is_err() {
             // Keep the frame bytes for a retry: clone only on the rare failure
             // path.

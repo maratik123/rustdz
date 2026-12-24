@@ -214,6 +214,31 @@ fn multi_job_compress(
     run_mt_jobs(chunk, &mut built, opts.level, cancel)
 }
 
+/// Builds an [`MTOptions`] from the common encoder state. Shared by the bulk
+/// compressor path and the stream write-side encoder.
+pub(crate) fn mt_opts(
+    toggles: crate::frame_toggles::FrameToggles,
+    window_log: Option<NonZeroU8>,
+    level: i32,
+    target_cblock_size: Option<NonZeroU32>,
+    strategy: Option<Strategy>,
+    pledged_src_size: Option<u64>,
+    dictionary: Option<Vec<u8>>,
+    enable_ldm: Option<bool>,
+) -> MTOptions {
+    MTOptions {
+        window_log,
+        level,
+        checksum: toggles.checksum,
+        magicbytes: toggles.magicbytes,
+        target_cblock_size,
+        strategy,
+        pledged_src_size,
+        dictionary,
+        enable_ldm,
+    }
+}
+
 /// Extracts raw dictionary bytes from a `DictState` for the MT path (only
 /// a raw dictionary is supported; prepared dictionaries are rejected).
 pub(crate) fn raw_dictionary_bytes(

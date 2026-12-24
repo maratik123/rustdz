@@ -15,7 +15,8 @@ use crate::compress::match_common::{
 };
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{
-    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at, write_back,
+    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
+    write_back,
 };
 use crate::compress::strategy::greedy_row::{
     REPCODE1_TO_OFFBASE, ROW_HASH_CACHE_SIZE, RowCtx, init_row_segment,
@@ -46,7 +47,15 @@ fn row_depth1_loop(
     while ip < ctx.ilimit {
         ip += 1;
         // repcode search at ip
-        lazy_repcode_at(ctx.frame, ip, ctx.offset[0], ctx.iend, &mut *match_length, &mut *offbase, &mut *start_)?;
+        lazy_repcode_at(
+            ctx.frame,
+            ip,
+            ctx.offset[0],
+            ctx.iend,
+            &mut *match_length,
+            &mut *offbase,
+            &mut *start_,
+        )?;
         // search at ip
         let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, false);
         let gain2 = gain(
@@ -156,7 +165,15 @@ fn lazy_row_generic(
             iend,
             offset,
         };
-        row_depth1_loop(&mut state, &ctx, depth, ip, &mut match_length, &mut offbase, &mut start_)?;
+        row_depth1_loop(
+            &mut state,
+            &ctx,
+            depth,
+            ip,
+            &mut match_length,
+            &mut offbase,
+            &mut start_,
+        )?;
 
         // catch up (offset-based only)
         backtrack_offset_match(
@@ -189,7 +206,14 @@ fn lazy_row_generic(
         anchor = ip;
     }
 
-    write_back(init.rep, init.next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
+    write_back(
+        init.rep,
+        init.next_to_update,
+        state.next_to_update,
+        offset,
+        offset_saved1,
+        offset_saved2,
+    );
 
     // Return the last literals size (pending run) — not stored in seqs.
     literals.extend_from_slice(&frame[anchor..iend]);

@@ -98,7 +98,6 @@ pub(crate) struct StoreCtx<'a> {
     offset: &'a mut [u32; 2],
 }
 
-
 /// Catch-up (offset-based only) and emits the sequence; returns the new anchor
 /// (start of the match). The caller advances past it and drains repcodes.
 fn finish_iteration(ctx: &mut StoreCtx<'_>) -> Result<usize, Error> {
@@ -141,9 +140,7 @@ pub(crate) struct SegmentInit<'a> {
 
 /// Builds the init state: prefix seeding, noDict start fixup, offset window
 /// clamp (saving the pre-clamp offsets) and the column state.
-pub(crate) fn init_segment(
-    input: super::ColumnSegmentInput<'_>,
-) -> SegmentInit<'_> {
+pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<'_> {
     let super::ColumnSegmentInput {
         frame,
         start,
@@ -196,7 +193,13 @@ pub(crate) fn init_segment(
         offset[0] = 0;
     }
 
-    let state = ColumnState::new(frame, params, &mut *hash_table, &mut *chain_table, *next_to_update);
+    let state = ColumnState::new(
+        frame,
+        params,
+        &mut *hash_table,
+        &mut *chain_table,
+        *next_to_update,
+    );
 
     SegmentInit {
         frame,
@@ -454,7 +457,14 @@ pub(crate) fn greedy_sequences(
     // Return the last literals size (pending run) — not stored in seqs.
     literals.extend_from_slice(&frame[anchor..iend]);
 
-    write_back(init.rep, init.next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
+    write_back(
+        init.rep,
+        init.next_to_update,
+        state.next_to_update,
+        offset,
+        offset_saved1,
+        offset_saved2,
+    );
     Ok(())
 }
 
@@ -485,7 +495,6 @@ pub(crate) const fn write_back(
         offset_saved2
     };
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -698,7 +707,7 @@ mod row_greedy_tests {
                 hash_table: &mut hash_table,
             },
             &mut literals,
-            &mut sequences
+            &mut sequences,
         )
         .expect("greedy row should succeed");
         // next_to_update must advance monotonically past prefix_len.

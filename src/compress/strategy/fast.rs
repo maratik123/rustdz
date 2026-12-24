@@ -34,6 +34,18 @@ pub(crate) struct FastState {
     seeded: bool,
 }
 
+/// Shared segment inputs for a fast-matchfinder pass (frame range + per-job
+/// persistent state), grouping the per-segment threading arguments.
+pub(crate) struct FastSegmentInput<'a> {
+    pub frame: &'a [u8],
+    pub block_start: usize,
+    pub block_end: usize,
+    pub prefix_len: usize,
+    pub params: &'a CParams,
+    pub table: &'a mut Vec<u32>,
+    pub state: &'a mut FastState,
+}
+
 /// Runs the fast matchfinder over `frame[block_start..block_end]` (absolute
 /// indices, `frame` may carry a prefix that serves as history). With
 /// `prefix_len > 0` the prefix positions are seeded into the hash table as
@@ -355,21 +367,20 @@ const fn cleanup_job_state(offset_saved: [u32; 2], rep_offset: [u32; 2]) -> [u32
 /// invalidated (`rep=[0,0]`). Literal content is returned as the byte slice
 /// `frame[anchor..block_end]` (relative content; absolute positions are used
 /// internally for offsets).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.4: threads shared state and tables"
-)]
 pub(crate) fn fast_sequences(
-    frame: &[u8],
-    block_start: usize,
-    block_end: usize,
-    prefix_len: usize,
-    params: &CParams,
-    table: &mut Vec<u32>,
-    state: &mut FastState,
+    input: FastSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
+    let FastSegmentInput {
+        frame,
+        block_start,
+        block_end,
+        prefix_len,
+        params,
+        table,
+        state,
+    } = input;
     let data = frame;
 
     let hlog = params.hash_log.get();

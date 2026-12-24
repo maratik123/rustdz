@@ -25,8 +25,8 @@ use crate::common::{count_match, offset_to_offbase, read_ne32};
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
 };
-use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::params::MinMatch;
+use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::{backtrack_offset_match, write_back};
 use crate::error::Error;
@@ -166,11 +166,7 @@ impl RowCtx<'_> {
 
     /// `ZSTD_row_fillHashCache` — fills `hash_cache` positions [`idx`, `lim`).
     pub(crate) fn fill_hash_cache(&mut self, idx: usize, i_limit: usize) {
-        let max_elems = if idx > i_limit {
-            0
-        } else {
-            i_limit - idx + 1
-        };
+        let max_elems = if idx > i_limit { 0 } else { i_limit - idx + 1 };
         let lim = idx + max_elems.min(ROW_HASH_CACHE_SIZE);
         let mut i = idx;
         while i < lim {
@@ -233,7 +229,12 @@ impl RowCtx<'_> {
 
     /// `ZSTD_RowFindBestMatch` (noDict, SWAR row path). Returns `(ml, offbase)`;
     /// `offbase == u32::MAX` when nothing improved the baseline.
-    pub(crate) fn find_best_match(&mut self, ip: usize, i_limit: usize, lazy_skipping: bool) -> (usize, u32) {
+    pub(crate) fn find_best_match(
+        &mut self,
+        ip: usize,
+        i_limit: usize,
+        lazy_skipping: bool,
+    ) -> (usize, u32) {
         let row_entries = 1usize << self.row_log;
         let row_mask = row_entries - 1;
         let capped_search_log = self.search_log.min(self.row_log);
@@ -550,15 +551,22 @@ pub(crate) fn greedy_row_sequences(
     // Return the last literals size (pending run) — not stored in seqs.
     literals.extend_from_slice(&frame[anchor..iend]);
 
-    write_back(rep, next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
+    write_back(
+        rep,
+        next_to_update,
+        state.next_to_update,
+        offset,
+        offset_saved1,
+        offset_saved2,
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod greedy_row_unit_tests {
     use super::*;
-    use crate::compress::params::MinMatch::MinMatch5;
     use crate::compress::params::CParams;
+    use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
 
     #[test]

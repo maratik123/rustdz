@@ -25,7 +25,7 @@ use crate::compress::ldm::{
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch6};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, update_rep};
-use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx};
+use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx, MatchSearchInput};
 use crate::compress::strategy::btopt_price::{
     Match, OptPriceState, PriceTable, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
 };
@@ -122,38 +122,63 @@ pub(crate) fn btopt_sequences(
     shared: &mut BtOptShared,
     scratch: &mut MatchFinderScratch,
 ) -> Result<(), Error> {
-    btopt_sequences_frame(
+    btopt_sequences_frame(BtoptFrameInput {
         data,
-        0,
-        data.len(),
+        block_start: 0,
+        block_end: data.len(),
         params,
         opt_level,
         shared,
         scratch,
-        None,
-        None,
-    )
+        enable_ldm: None,
+        external_seqs: None,
+    })
+}
+
+/// Shared segment inputs for a `BtOpt`/`BtUltra2` frame pass: frame slice,
+/// block window bounds and per-job scratch (finder state, price state, rep
+/// history, LDM assets, external seq store).
+pub(crate) struct BtoptFrameInput<'a> {
+    pub data: &'a [u8],
+    pub block_start: usize,
+    pub block_end: usize,
+    pub params: &'a CParams,
+    pub opt_level: i32,
+    pub shared: &'a mut BtOptShared,
+    pub scratch: &'a mut MatchFinderScratch,
+    pub enable_ldm: Option<bool>,
+    pub external_seqs: Option<&'a mut RawSeqStore>,
+}
+
+/// Shared segment inputs for a `BtUltra2` frame pass (no `opt_level` — the
+/// stats-seeding contract is fixed at 2).
+pub(crate) struct BtUltra2FrameInput<'a> {
+    pub data: &'a [u8],
+    pub block_start: usize,
+    pub block_end: usize,
+    pub params: &'a CParams,
+    pub shared: &'a mut BtOptShared,
+    pub scratch: &'a mut MatchFinderScratch,
+    pub enable_ldm: Option<bool>,
+    pub external_seqs: Option<&'a mut RawSeqStore>,
 }
 
 /// Frame-persistent BtOpt/BtUltra variant: the finder (hash/chain tables,
 /// nextToUpdate), entropy stats and rep history persist across blocks of a
 /// frame; only the per-block LDM store and price table are rebuilt. `data`
 /// is the full window slice; `block_start`/`block_end` are window-relative.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads frame scratch and external seq store through the frame-persistent variant"
-)]
-pub(crate) fn btopt_sequences_frame(
-    data: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: &CParams,
-    opt_level: i32,
-    shared: &mut BtOptShared,
-    scratch: &mut MatchFinderScratch,
-    enable_ldm: Option<bool>,
-    external_seqs: Option<&mut RawSeqStore>,
-) -> Result<(), Error> {
+pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Error> {
+    let BtoptFrameInput {
+        data,
+        block_start,
+        block_end,
+        params,
+        opt_level,
+        shared,
+        scratch,
+        enable_ldm,
+        external_seqs,
+    } = input;
     scratch.literals_buf.clear();
     scratch.seqs.clear();
     scratch.matches.clear();
@@ -203,27 +228,33 @@ pub(crate) fn btultra2_sequences(
     shared: &mut BtOptShared,
     scratch: &mut MatchFinderScratch,
 ) -> Result<(), Error> {
-    btultra2_sequences_frame(data, 0, data.len(), params, shared, scratch, None, None)
+    btultra2_sequences_frame(BtUltra2FrameInput {
+        data,
+        block_start: 0,
+        block_end: data.len(),
+        params,
+        shared,
+        scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
 }
 
 /// Frame-persistent `BtUltra2` variant. The stats-seeding pass runs only when
 /// the frame is fresh (no data processed yet, no LDM) and the block is larger
 /// than 8 bytes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "threads frame scratch and external seq store through the frame-persistent variant"
-)]
-pub(crate) fn btultra2_sequences_frame(
-    data: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: &CParams,
-    shared: &mut BtOptShared,
-    scratch: &mut MatchFinderScratch,
-    enable_ldm: Option<bool>,
-    external_seqs: Option<&mut RawSeqStore>,
-) -> Result<(), Error> {
+pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<(), Error> {
     const PREDEF_THRESHOLD: usize = 8;
+    let BtUltra2FrameInput {
+        data,
+        block_start,
+        block_end,
+        params,
+        shared,
+        scratch,
+        enable_ldm,
+        external_seqs,
+    } = input;
     let curr = block_start + 2 + shared.finder.base_shift();
     let next = shared.finder.next_to_update();
     if curr > next + 384 {
@@ -339,20 +370,14 @@ fn ldm_store_for(
 
 /// Mirrors the `fix current position with one literal` improvement block.
 /// Returns the possibly-extended `last_pos`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the C fix-one-literal step"
-)]
-fn fix_with_one_literal(
-    opt: &mut PriceTable<'_>,
-    data: &[u8],
-    state: &OptPriceState,
-    opt_level: i32,
-    cur: usize,
-    inr: usize,
-    iend: usize,
-    last_pos: u32,
-) -> u32 {
+/// Mirrors the `fix current position with one literal` improvement block.
+/// Returns the possibly-extended `last_pos`.
+fn fix_with_one_literal(ctx: &mut OptCtx<'_, '_>, cur: usize, inr: usize, last_pos: u32) -> u32 {
+    let opt = &mut *ctx.opt;
+    let data = ctx.data;
+    let state = &*ctx.state;
+    let opt_level = ctx.opt_level;
+    let iend = ctx.iend;
     let prev_match = opt.literal_step(cur, data[inr - 1], state, opt_level);
     if opt_level < 1 {
         return last_pos;
@@ -418,28 +443,28 @@ struct ForwardOutcome {
     cur: usize,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.3: threads finder/opt/ldm/matches out to the match search"
-)]
-fn search_matches(
-    opt: &mut PriceTable,
-    finder: &mut BtOptFinder,
-    opt_ldm: &mut OptLdm,
-    matches: &mut Vec<Match>,
-    data: &[u8],
-    inr: usize,
-    iend: usize,
-    block_start: usize,
-    min_match: u32,
-    mls: MinMatch,
-    cur: usize,
-) {
+fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) {
+    let opt = &mut *ctx.opt;
+    let finder = &mut *ctx.finder;
+    let opt_ldm = &mut ctx.opt_ldm;
+    let matches = &mut *ctx.matches;
+    let data = ctx.data;
+    let iend = ctx.iend;
+    let block_start = ctx.block_start;
+    let min_match = ctx.min_match;
+    let mls = ctx.mls;
     let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
     let cur_rep = opt.stretch(cur).rep;
-    finder.get_all_matches(&mut MatchSearchCtx::new(
-        data, inr, iend, cur_rep, ll0_cur, min_match, mls, matches,
-    ));
+    finder.get_all_matches(&mut MatchSearchCtx::new(MatchSearchInput {
+        data,
+        ip_idx: inr,
+        i_limit: iend,
+        rep: cur_rep,
+        ll0: ll0_cur,
+        length_to_beat: min_match,
+        mls,
+        matches,
+    }));
     #[expect(
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -484,37 +509,19 @@ const fn maybe_goto_last(
 
 /// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
 /// updating prices and rep history for each current position.
-#[expect(clippy::too_many_arguments, reason = "8.3.3: forward-pass step")]
-fn forward_pass(
-    opt: &mut PriceTable<'_>,
-    state: &OptPriceState,
-    data: &[u8],
-    finder: &mut BtOptFinder,
-    opt_ldm: &mut OptLdm<'_>,
-    matches: &mut Vec<Match>,
-    block_start: usize,
-    ip: usize,
-    iend: usize,
-    ilimit: usize,
-    sufficient_len: u32,
-    min_match: u32,
-    mls: MinMatch,
-    opt_level: i32,
-    last_pos: u32,
-) -> ForwardOutcome {
-    let mut last_pos = last_pos;
+fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> ForwardOutcome {
     let mut cur = 1usize;
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
     let mut goto_last_pos = 0u32;
     while cur <= last_pos as usize {
-        let inr = ip + cur;
+        let inr = ctx.ip + cur;
 
-        last_pos = fix_with_one_literal(opt, data, state, opt_level, cur, inr, iend, last_pos);
-        update_rep_for_confirmed_stretch(opt, cur);
+        last_pos = fix_with_one_literal(&mut *ctx, cur, inr, last_pos);
+        update_rep_for_confirmed_stretch(ctx.opt, cur);
 
         // last match must start at a minimum distance of 8 from the end
-        if inr > ilimit {
+        if inr > ctx.ilimit {
             cur += 1;
             continue;
         }
@@ -522,46 +529,38 @@ fn forward_pass(
             break;
         }
         // early update abort (optLevel 0 only)
-        if opt_level == 0
-            && opt.stretch(cur + 1).price <= opt.stretch(cur).price + BITCOST_MULTIPLIER / 2
+        if ctx.opt_level == 0
+            && ctx.opt.stretch(cur + 1).price <= ctx.opt.stretch(cur).price + BITCOST_MULTIPLIER / 2
         {
             cur += 1;
             continue;
         }
 
-        search_matches(
-            opt,
-            finder,
-            opt_ldm,
-            matches,
-            data,
-            inr,
-            iend,
-            block_start,
-            min_match,
-            mls,
+        search_matches(&mut *ctx, inr, cur);
+        if ctx.matches.is_empty() {
+            cur += 1;
+            continue;
+        }
+
+        if let Some((stretch, goto_pos)) = maybe_goto_last(
+            ctx.matches.as_slice(),
             cur,
-        );
-        if matches.is_empty() {
-            cur += 1;
-            continue;
-        }
-
-        if let Some((stretch, goto_pos)) =
-            maybe_goto_last(matches.as_slice(), cur, ip, iend, sufficient_len)
-        {
+            ctx.ip,
+            ctx.iend,
+            ctx.sufficient_len,
+        ) {
             goto_last_stretch = Some(stretch);
             goto_last_pos = goto_pos;
             goto_shortest_path = true;
             break;
         }
 
-        last_pos = opt.set_match_prices(
+        last_pos = ctx.opt.set_match_prices(
             cur,
-            matches.as_slice(),
-            min_match,
-            state,
-            opt_level,
+            ctx.matches.as_slice(),
+            ctx.min_match,
+            &*ctx.state,
+            ctx.opt_level,
             last_pos,
         );
         cur += 1;
@@ -611,16 +610,17 @@ impl OptCtx<'_, '_> {
         let ll0 = u32::from(litlen == 0);
         let rep_cur = *self.rep;
         self.matches.clear();
-        self.finder.get_all_matches(&mut MatchSearchCtx::new(
-            self.data,
-            self.ip,
-            self.iend,
-            rep_cur,
-            ll0,
-            self.min_match,
-            self.mls,
-            self.matches,
-        ));
+        self.finder
+            .get_all_matches(&mut MatchSearchCtx::new(MatchSearchInput {
+                data: self.data,
+                ip_idx: self.ip,
+                i_limit: self.iend,
+                rep: rep_cur,
+                ll0,
+                length_to_beat: self.min_match,
+                mls: self.mls,
+                matches: self.matches,
+            }));
         #[expect(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -714,23 +714,7 @@ impl OptCtx<'_, '_> {
             self.opt_level,
         );
 
-        let outcome = forward_pass(
-            &mut *self.opt,
-            &*self.state,
-            self.data,
-            &mut *self.finder,
-            &mut self.opt_ldm,
-            &mut *self.matches,
-            self.block_start,
-            self.ip,
-            self.iend,
-            self.ilimit,
-            self.sufficient_len,
-            self.min_match,
-            self.mls,
-            self.opt_level,
-            last_pos,
-        );
+        let outcome = forward_pass(&mut *self, last_pos);
 
         if outcome.goto_shortest_path {
             let last_stretch = outcome.goto_last_stretch.unwrap_or(Stretch {

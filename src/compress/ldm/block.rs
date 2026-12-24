@@ -378,16 +378,18 @@ fn call_block_compressor(
         Strategy::Fast => {
             shared.fast.rep_offset = [rep[0], rep[1]];
             fast_sequences(
-                frame,
-                seg_start,
-                seg_end,
-                prefix_len,
-                params,
-                &mut shared.matcher.hash_fast,
-                &mut shared.fast,
+                crate::compress::strategy::fast::FastSegmentInput {
+                    frame,
+                    block_start: seg_start,
+                    block_end: seg_end,
+                    prefix_len,
+                    params,
+                    table: &mut shared.matcher.hash_fast,
+                    state: &mut shared.fast,
+                },
                 &mut shared.matcher.literals_buf,
                 &mut shared.matcher.seqs,
-                        )?;
+            )?;
             rep[0] = shared.fast.rep_offset[0];
             rep[1] = shared.fast.rep_offset[1];
         }
@@ -396,18 +398,20 @@ fn call_block_compressor(
             let mut temp_literals = Vec::new();
             let mut temp_seqs = Vec::new();
             double_fast_sequences(
-                frame,
-                seg_start,
-                seg_end,
-                params,
-                &mut shared.matcher.hash_long,
-                &mut shared.matcher.hash_small,
-                &mut shared.dfast,
-                max_block_size,
-                prefix_len,
-                &mut workspace.entropy,
-                &mut workspace.sequences,
-                &mut workspace.block.probe_body,
+                crate::compress::strategy::double_fast::DoubleFastSegmentInput {
+                    data: frame,
+                    block_start: seg_start,
+                    block_end: seg_end,
+                    prefix_len,
+                    params,
+                    long_table: &mut shared.matcher.hash_long,
+                    small_table: &mut shared.matcher.hash_small,
+                    shared: &mut shared.dfast,
+                    max_block_size,
+                    entropy: &mut workspace.entropy,
+                    seq_scratch: &mut workspace.sequences,
+                    probe_body: &mut workspace.block.probe_body,
+                },
                 &mut temp_literals,
                 &mut temp_seqs,
             )?;
@@ -445,7 +449,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                     Strategy::Lazy => lazy_row_sequences(
                         crate::compress::strategy::RowSegmentInput {
                             frame,
@@ -459,7 +463,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                     Strategy::Lazy2 => lazy2_row_sequences(
                         crate::compress::strategy::RowSegmentInput {
                             frame,
@@ -473,7 +477,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                     _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
                 }
             } else {
@@ -494,7 +498,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                     Strategy::Lazy => lazy_sequences(
                         crate::compress::strategy::ColumnSegmentInput {
                             frame,
@@ -509,7 +513,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                     Strategy::Lazy2 => lazy2_sequences(
                         crate::compress::strategy::ColumnSegmentInput {
                             frame,
@@ -524,7 +528,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                     _ => btlazy2_sequences(
                         crate::compress::strategy::ColumnSegmentInput {
                             frame,
@@ -539,7 +543,7 @@ fn call_block_compressor(
                         },
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                        )?,
+                    )?,
                 }
             }
         }

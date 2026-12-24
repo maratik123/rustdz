@@ -24,8 +24,8 @@ use crate::compress::params::MinMatch;
 use crate::compress::sequences::CompressSeq;
 
 use crate::compress::strategy::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, init_segment, lazy_repcode_at,
-    write_back,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
+    init_segment, lazy_repcode_at, write_back,
 };
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
@@ -128,10 +128,16 @@ pub(crate) fn lazy_sequences(
 
     literals.extend_from_slice(&frame[anchor..iend]);
 
-    write_back(init.rep, init.next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
+    write_back(
+        init.rep,
+        init.next_to_update,
+        state.next_to_update,
+        offset,
+        offset_saved1,
+        offset_saved2,
+    );
     Ok(())
 }
-
 
 /// Depth-1 lazy-loop context: the per-probe mutable outcome plus the
 /// values the loop reads (limits, rep offset, match length).
@@ -192,8 +198,8 @@ fn depth1_lazy_loop(
 #[cfg(test)]
 mod tests {
     use super::lazy_sequences;
-    use crate::compress::params::CParams;
     use crate::common::REP_START;
+    use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use crate::test_util::{
@@ -435,7 +441,7 @@ mod row_lazy_tests {
                 hash_table: &mut hash_table,
             },
             &mut literals,
-            &mut sequences
+            &mut sequences,
         )
         .expect("lazy row should succeed");
         assert!(next_to_update >= prefix_len);

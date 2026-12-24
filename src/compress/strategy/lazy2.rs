@@ -21,17 +21,89 @@
 use crate::error::Error;
 
 use super::common::seed_prefix_tables;
+use crate::common::RepStartType;
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
-use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
+use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
+use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
 
 use crate::compress::strategy::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
-    write_back,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
+    lazy_repcode_at, write_back,
 };
+
+/// Seed the prefix tables, compute the initial `ip` and clamp the repcode
+/// `lazy2_prepare` inputs: segment start, prefix length and the tables to seed.
+struct Lazy2PrepareInput<'a, 'b> {
+    frame: &'a [u8],
+    start: usize,
+    prefix_len: usize,
+    params: &'a CParams,
+    hash_table: &'a mut Vec<u32>,
+    chain_table: &'a mut Vec<u32>,
+    next_to_update: &'b mut usize,
+    rep: &'a RepStartType,
+}
+
+/// offsets against the window (C init fixup, noDict). Returns
+/// `(ip, offset, offset_saved1, offset_saved2, ColumnState)`.
+fn lazy2_prepare<'a>(
+    input: Lazy2PrepareInput<'a, '_>,
+) -> (usize, [u32; 2], u32, u32, ColumnState<'a>) {
+    let Lazy2PrepareInput {
+        frame,
+        start,
+        prefix_len,
+        params,
+        hash_table,
+        chain_table,
+        next_to_update,
+        rep,
+    } = input;
+    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
+    let window_size = 1usize << params.window_log.get();
+
+    seed_prefix_tables(
+        frame,
+        params,
+        prefix_len,
+        mls,
+        hash_table,
+        chain_table,
+        next_to_update,
+    );
+
+    // Initial noDict fixup (before the match loop). C:
+    // `ip = istart + (dictAndPrefixLength == 0)` — only the first segment of a
+    // job (start == prefix_len) skips one byte.
+    let ip = if start == prefix_len {
+        start + 1
+    } else {
+        start
+    };
+    let mut offset = [rep[0], rep[1]];
+
+    // C init clamp (noDict): save the pre-clamp offsets that fall outside the
+    // window, then null them out.
+    let mut offset_saved1 = 0u32;
+    let mut offset_saved2 = 0u32;
+    let window_low = ip.saturating_sub(window_size);
+    let max_rep = ip - window_low;
+    if offset[1] as usize > max_rep {
+        offset_saved2 = offset[1];
+        offset[1] = 0;
+    }
+    if offset[0] as usize > max_rep {
+        offset_saved1 = offset[0];
+        offset[0] = 0;
+    }
+
+    let state = ColumnState::new(frame, params, hash_table, chain_table, *next_to_update);
+    (ip, offset, offset_saved1, offset_saved2, state)
+}
 
 /// Repcodes + search in the depth-2 lazy loop. Returns the updated
 /// `(match_length, offbase, start)`.
@@ -159,47 +231,20 @@ pub(crate) fn lazy2_sequences(
         chain_table,
     } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
-    let window_size = 1usize << params.window_log.get();
     let iend = end;
     let ilimit = iend.saturating_sub(8);
     let mut anchor = start;
-
-    seed_prefix_tables(
-        frame,
-        params,
-        prefix_len,
-        mls,
-        hash_table,
-        chain_table,
-        next_to_update,
-    );
-
-    // Initial noDict fixup (before the match loop). C:
-    // `ip = istart + (dictAndPrefixLength == 0)` — only the first segment of a
-    // job (start == prefix_len) skips one byte.
-    let mut ip = if start == prefix_len {
-        start + 1
-    } else {
-        start
-    };
-    let mut offset = [rep[0], rep[1]];
-
-    // C init clamp (noDict): save the pre-clamp offsets that fall outside the
-    // window, then null them out.
-    let mut offset_saved1 = 0u32;
-    let mut offset_saved2 = 0u32;
-    let window_low = ip.saturating_sub(window_size);
-    let max_rep = ip - window_low;
-    if offset[1] as usize > max_rep {
-        offset_saved2 = offset[1];
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset_saved1 = offset[0];
-        offset[0] = 0;
-    }
-
-    let mut state = ColumnState::new(frame, params, hash_table, chain_table, *next_to_update);
+    let (mut ip, mut offset, offset_saved1, offset_saved2, mut state) =
+        lazy2_prepare(Lazy2PrepareInput {
+            frame,
+            start,
+            prefix_len,
+            params,
+            hash_table,
+            chain_table,
+            next_to_update: &mut *next_to_update,
+            rep: &*rep,
+        });
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
@@ -269,15 +314,22 @@ pub(crate) fn lazy2_sequences(
 
     literals.extend_from_slice(&frame[anchor..iend]);
 
-    write_back(rep, next_to_update, state.next_to_update, offset, offset_saved1, offset_saved2);
+    write_back(
+        rep,
+        next_to_update,
+        state.next_to_update,
+        offset,
+        offset_saved1,
+        offset_saved2,
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::lazy2_sequences;
-    use crate::compress::params::CParams;
     use crate::common::REP_START;
+    use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use crate::test_util::{
@@ -519,7 +571,7 @@ mod row_lazy2_tests {
                 hash_table: &mut hash_table,
             },
             &mut literals,
-            &mut sequences
+            &mut sequences,
         )
         .expect("lazy2 row should succeed");
         assert!(next_to_update >= prefix_len);

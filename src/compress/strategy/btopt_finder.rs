@@ -183,21 +183,31 @@ pub(crate) struct MatchSearchCtx<'a> {
     mnum: usize,
 }
 
+/// Inputs to construct a [`MatchSearchCtx`]: the frame slice and position/
+/// search parameters plus the scratch `matches` vector to fill.
+pub(crate) struct MatchSearchInput<'a> {
+    pub data: &'a [u8],
+    pub ip_idx: usize,
+    pub i_limit: usize,
+    pub rep: RepStartType,
+    pub ll0: u32,
+    pub length_to_beat: u32,
+    pub mls: MinMatch,
+    pub matches: &'a mut Vec<Match>,
+}
+
 impl<'a> MatchSearchCtx<'a> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors the C match-search context"
-    )]
-    pub(crate) const fn new(
-        data: &'a [u8],
-        ip_idx: usize,
-        i_limit: usize,
-        rep: RepStartType,
-        ll0: u32,
-        length_to_beat: u32,
-        mls: MinMatch,
-        matches: &'a mut Vec<Match>,
-    ) -> Self {
+    pub(crate) const fn new(input: MatchSearchInput<'a>) -> Self {
+        let MatchSearchInput {
+            data,
+            ip_idx,
+            i_limit,
+            rep,
+            ll0,
+            length_to_beat,
+            mls,
+            matches,
+        } = input;
         Self {
             data,
             ip_idx,
@@ -848,16 +858,16 @@ mod tests {
 
         for (i, blk) in expected.iter().enumerate() {
             let mut matches = Vec::new();
-            let mut ctx = MatchSearchCtx::new(
-                &data,
-                blk.pos,
-                BLOCK_BYTES,
-                blk.rep,
-                blk.ll0,
-                blk.length_to_beat,
+            let mut ctx = MatchSearchCtx::new(MatchSearchInput {
+                data: &data,
+                ip_idx: blk.pos,
+                i_limit: BLOCK_BYTES,
+                rep: blk.rep,
+                ll0: blk.ll0,
+                length_to_beat: blk.length_to_beat,
                 mls,
-                &mut matches,
-            );
+                matches: &mut matches,
+            });
             finder.get_all_matches(&mut ctx);
             assert_eq!(
                 matches.len(),

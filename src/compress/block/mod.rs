@@ -287,7 +287,7 @@ fn dict_window_sequences(
         &params,
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,
-                        )
+    )
 }
 
 /// BtOpt/BtUltra/BtUltra2 dispatch (frame-persistent finder state).
@@ -320,15 +320,17 @@ fn btopt_branch(
         let enable_ldm = shared.enable_ldm;
         let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
         btopt_sequences_frame(
-            frame,
-            block_start,
-            block_end,
-            params,
-            opt_level,
-            shared_btopt,
-            &mut shared.matcher,
-            enable_ldm,
-            external_seqs,
+            crate::compress::strategy::btopt_sequences::BtoptFrameInput {
+                data: frame,
+                block_start,
+                block_end,
+                params,
+                opt_level,
+                shared: shared_btopt,
+                scratch: &mut shared.matcher,
+                enable_ldm,
+                external_seqs,
+            },
         )?;
         return Ok(true);
     }
@@ -336,14 +338,16 @@ fn btopt_branch(
         let enable_ldm = shared.enable_ldm;
         let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
         btultra2_sequences_frame(
-            frame,
-            block_start,
-            block_end,
-            params,
-            shared_btopt,
-            &mut shared.matcher,
-            enable_ldm,
-            external_seqs,
+            crate::compress::strategy::btopt_sequences::BtUltra2FrameInput {
+                data: frame,
+                block_start,
+                block_end,
+                params,
+                shared: shared_btopt,
+                scratch: &mut shared.matcher,
+                enable_ldm,
+                external_seqs,
+            },
         )?;
         return Ok(true);
     }
@@ -404,36 +408,40 @@ pub(crate) fn build_sequences(
             // ZSTD_fillHashTableForCCtx) when `prefix_len > 0`; other strategies
             // fall back to the scaffold matcher.
             fast_sequences(
-                frame,
-                block_start,
-                block_end,
-                prefix_len,
-                &params,
-                &mut shared.matcher.hash_fast,
-                &mut shared.fast,
+                crate::compress::strategy::fast::FastSegmentInput {
+                    frame,
+                    block_start,
+                    block_end,
+                    prefix_len,
+                    params: &params,
+                    table: &mut shared.matcher.hash_fast,
+                    state: &mut shared.fast,
+                },
                 &mut shared.matcher.literals_buf,
                 &mut shared.matcher.seqs,
-                        )
+            )
         }
         Strategy::DFast => {
             // DFast seeds its own history tables for the prefix (C
             // ZSTD_fillDoubleHashTableForCCtx) when `prefix_len > 0`.
             double_fast_sequences(
-                frame,
-                block_start,
-                block_end,
-                &params,
-                &mut shared.matcher.hash_long,
-                &mut shared.matcher.hash_small,
-                &mut shared.dfast,
-                max_block_size,
-                prefix_len,
-                &mut workspace.entropy,
-                &mut workspace.sequences,
-                &mut workspace.block.probe_body,
+                crate::compress::strategy::double_fast::DoubleFastSegmentInput {
+                    data: frame,
+                    block_start,
+                    block_end,
+                    prefix_len,
+                    params: &params,
+                    long_table: &mut shared.matcher.hash_long,
+                    small_table: &mut shared.matcher.hash_small,
+                    shared: &mut shared.dfast,
+                    max_block_size,
+                    entropy: &mut workspace.entropy,
+                    seq_scratch: &mut workspace.sequences,
+                    probe_body: &mut workspace.block.probe_body,
+                },
                 &mut shared.matcher.literals_buf,
                 &mut shared.matcher.seqs,
-                        )
+            )
         }
         _ => {
             if btopt_branch(
@@ -523,64 +531,64 @@ pub(crate) fn build_sequences(
                 } else {
                     match params.strategy {
                         Strategy::Greedy => greedy_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame: block,
-                            start: 0,
-                            end: block_len,
-                            prefix_len,
-                            rep: &mut rep,
-                            next_to_update: &mut shared_next_to_update,
-                            params: &params,
-                            hash_table: &mut shared.matcher.hash_table,
-                            chain_table: &mut shared.matcher.chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
+                            crate::compress::strategy::ColumnSegmentInput {
+                                frame: block,
+                                start: 0,
+                                end: block_len,
+                                prefix_len,
+                                rep: &mut rep,
+                                next_to_update: &mut shared_next_to_update,
+                                params: &params,
+                                hash_table: &mut shared.matcher.hash_table,
+                                chain_table: &mut shared.matcher.chain_table,
+                            },
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
                         ),
                         Strategy::Lazy => lazy_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame: block,
-                            start: 0,
-                            end: block_len,
-                            prefix_len,
-                            rep: &mut rep,
-                            next_to_update: &mut shared_next_to_update,
-                            params: &params,
-                            hash_table: &mut shared.matcher.hash_table,
-                            chain_table: &mut shared.matcher.chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
+                            crate::compress::strategy::ColumnSegmentInput {
+                                frame: block,
+                                start: 0,
+                                end: block_len,
+                                prefix_len,
+                                rep: &mut rep,
+                                next_to_update: &mut shared_next_to_update,
+                                params: &params,
+                                hash_table: &mut shared.matcher.hash_table,
+                                chain_table: &mut shared.matcher.chain_table,
+                            },
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
                         ),
                         Strategy::Lazy2 => lazy2_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame: block,
-                            start: 0,
-                            end: block_len,
-                            prefix_len,
-                            rep: &mut rep,
-                            next_to_update: &mut shared_next_to_update,
-                            params: &params,
-                            hash_table: &mut shared.matcher.hash_table,
-                            chain_table: &mut shared.matcher.chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
+                            crate::compress::strategy::ColumnSegmentInput {
+                                frame: block,
+                                start: 0,
+                                end: block_len,
+                                prefix_len,
+                                rep: &mut rep,
+                                next_to_update: &mut shared_next_to_update,
+                                params: &params,
+                                hash_table: &mut shared.matcher.hash_table,
+                                chain_table: &mut shared.matcher.chain_table,
+                            },
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
                         ),
                         Strategy::BtLazy2 => btlazy2_sequences(
-                        crate::compress::strategy::ColumnSegmentInput {
-                            frame: block,
-                            start: 0,
-                            end: block_len,
-                            prefix_len,
-                            rep: &mut rep,
-                            next_to_update: &mut shared_next_to_update,
-                            params: &params,
-                            hash_table: &mut shared.matcher.hash_table,
-                            chain_table: &mut shared.matcher.chain_table,
-                        },
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
+                            crate::compress::strategy::ColumnSegmentInput {
+                                frame: block,
+                                start: 0,
+                                end: block_len,
+                                prefix_len,
+                                rep: &mut rep,
+                                next_to_update: &mut shared_next_to_update,
+                                params: &params,
+                                hash_table: &mut shared.matcher.hash_table,
+                                chain_table: &mut shared.matcher.chain_table,
+                            },
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
                         ),
                         _ => {
                             let table = shared
@@ -594,7 +602,7 @@ pub(crate) fn build_sequences(
                                 &params,
                                 &mut shared.matcher.literals_buf,
                                 &mut shared.matcher.seqs,
-                        )
+                            )
                         }
                     }
                 }

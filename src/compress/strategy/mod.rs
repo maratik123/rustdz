@@ -73,4 +73,3 @@ pub(crate) struct RowSegmentInput<'a> {
     pub params: &'a CParams,
     pub hash_table: &'a mut Vec<u32>,
 }
-

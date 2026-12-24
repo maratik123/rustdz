@@ -71,6 +71,23 @@ impl DoubleFastShared {
     }
 }
 
+/// Shared segment inputs for a double-fast pass (frame range + per-job tables
+/// + scratch buffers), grouping the per-segment threading arguments.
+pub(crate) struct DoubleFastSegmentInput<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) block_start: usize,
+    pub(crate) block_end: usize,
+    pub(crate) prefix_len: usize,
+    pub(crate) params: &'a CParams,
+    pub(crate) long_table: &'a mut Vec<u32>,
+    pub(crate) small_table: &'a mut Vec<u32>,
+    pub(crate) shared: &'a mut DoubleFastShared,
+    pub(crate) max_block_size: usize,
+    pub(crate) entropy: &'a mut EntropyScratch,
+    pub(crate) seq_scratch: &'a mut SequenceScratch,
+    pub(crate) probe_body: &'a mut Vec<u8>,
+}
+
 /// Shared match-search context for the `check_*_match` arms: the mutable
 /// output vectors plus the search position/bookkeeping.
 struct MatchSearchCtx<'a> {
@@ -369,53 +386,6 @@ impl DoubleFastState<'_> {
     }
 }
 
-/// Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
-/// mirror the C reference worker path: rep=[0,0,0] (`ZSTD_invalidateRepCodes`),
-/// forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
-/// deterministicRefPrefix=0 (prefix treated as raw content). Only the
-/// no-prefix case keeps the repStartValue seeding from `new`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.4: lazy-init threads shared state and tables"
-)]
-fn init_job_state(
-    shared: &mut DoubleFastShared,
-    long_table: &mut Vec<u32>,
-    small_table: &mut Vec<u32>,
-    data: &[u8],
-    hlog_long: u8,
-    hlog_small: u8,
-    mls: MinMatch,
-    prefix_len: usize,
-) -> Result<(), Error> {
-    if long_table.is_empty() {
-        long_table.resize(1usize << hlog_long, 0);
-    }
-    if small_table.is_empty() {
-        small_table.resize(1usize << hlog_small, 0);
-    }
-    if shared.initialized {
-        return Ok(());
-    }
-    if prefix_len > 0 {
-        shared.offset = [0; REP_START_LEN as usize];
-        // Seed the hash tables with prefix positions (C fill loop,
-        // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
-        // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
-        let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        let mut ip = 0usize;
-        while ip + 2 <= fi_end {
-            let lg = hash_long(&data[ip..], hlog_long);
-            let ls = hash_small(&data[ip..], hlog_small, mls);
-            long_table[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-            small_table[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-            ip += 3;
-        }
-    }
-    shared.initialized = true;
-    Ok(())
-}
-
 /// C `_cleanup` rotation on offsets (saved offsets move forward).
 const fn cleanup_offsets(state: &mut DoubleFastState<'_>) {
     state.offset_saved[1] = if state.offset_saved[0] != 0 && state.offset[0] != 0 {
@@ -627,26 +597,25 @@ fn run_outer(
 }
 
 /// Runs the double-fast matchfinder on one block and returns `(literals, sequences)`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "8.3.3: threads entropy/sequence scratch through match encoding"
-)]
 pub(crate) fn double_fast_sequences(
-    data: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: &CParams,
-    long_table: &mut Vec<u32>,
-    small_table: &mut Vec<u32>,
-    shared: &mut DoubleFastShared,
-    max_block_size: usize,
-    prefix_len: usize,
-    entropy: &mut EntropyScratch,
-    seq_scratch: &mut SequenceScratch,
-    probe_body: &mut Vec<u8>,
+    input: DoubleFastSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
+    let DoubleFastSegmentInput {
+        data,
+        block_start,
+        block_end,
+        prefix_len,
+        params,
+        long_table,
+        small_table,
+        shared,
+        max_block_size,
+        entropy,
+        seq_scratch,
+        probe_body,
+    } = input;
     if block_end <= block_start {
         return Ok(());
     }
@@ -656,16 +625,35 @@ pub(crate) fn double_fast_sequences(
     let mls = params.min_match;
     let window_size = 1usize << params.window_log.get();
 
-    init_job_state(
-        shared,
-        long_table,
-        small_table,
-        data,
-        hlog_long,
-        hlog_small,
-        mls,
-        prefix_len,
-    )?;
+    // Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
+    // mirror the C reference worker path: rep=[0,0,0] (`ZSTD_invalidateRepCodes`),
+    // forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
+    // deterministicRefPrefix=0 (prefix treated as raw content). Only the
+    // no-prefix case keeps the repStartValue seeding from `new`.
+    if long_table.is_empty() {
+        long_table.resize(1usize << hlog_long, 0);
+    }
+    if small_table.is_empty() {
+        small_table.resize(1usize << hlog_small, 0);
+    }
+    if !shared.initialized {
+        if prefix_len > 0 {
+            shared.offset = [0; REP_START_LEN as usize];
+            // Seed the hash tables with prefix positions (C fill loop,
+            // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
+            // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
+            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+            let mut ip = 0usize;
+            while ip + 2 <= fi_end {
+                let lg = hash_long(&data[ip..], hlog_long);
+                let ls = hash_small(&data[ip..], hlog_small, mls);
+                long_table[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+                small_table[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+                ip += 3;
+            }
+        }
+        shared.initialized = true;
+    }
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
@@ -728,40 +716,12 @@ pub(crate) fn double_fast_sequences(
 /// Test helper: run `double_fast_sequences` with the standard test block
 /// bounds (full block, no prefix), collapsing the 13-argument call.
 #[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test helper that mirrors the production call signature"
-)]
 fn double_fast_run(
-    data: &[u8],
-    base: usize,
-    block_end: usize,
-    params: &CParams,
-    shared: &mut DoubleFastShared,
-    entropy: &mut EntropyScratch,
-    seq_scratch: &mut SequenceScratch,
-    long_table: &mut Vec<u32>,
-    small_table: &mut Vec<u32>,
-    probe_body: &mut Vec<u8>,
+    input: DoubleFastSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    double_fast_sequences(
-        data,
-        base,
-        block_end,
-        params,
-        long_table,
-        small_table,
-        shared,
-        131_072usize,
-        0usize,
-        entropy,
-        seq_scratch,
-        probe_body,
-        literals,
-        sequences,
-    )
+    double_fast_sequences(input, literals, sequences)
 }
 
 #[cfg(test)]
@@ -813,16 +773,31 @@ mod tests {
         let mut out_literals = Vec::new();
         let mut out_sequences = Vec::new();
         super::double_fast_run(
-            &data,
-            0,
-            data.len(),
-            &params,
-            &mut shared,
-            &mut entropy,
-            &mut sequences,
-            &mut long_table,
-            &mut small_table,
-            &mut probe_body,
+            super::DoubleFastSegmentInput {
+                data: &data,
+
+                block_start: 0,
+
+                block_end: data.len(),
+
+                prefix_len: 0usize,
+
+                params: &params,
+
+                long_table: &mut long_table,
+
+                small_table: &mut small_table,
+
+                shared: &mut shared,
+
+                max_block_size: 131_072usize,
+
+                entropy: &mut entropy,
+
+                seq_scratch: &mut sequences,
+
+                probe_body: &mut probe_body,
+            },
             &mut out_literals,
             &mut out_sequences,
         )
@@ -858,18 +833,31 @@ mod tests {
         let mut out_literals = Vec::new();
         let mut out_sequences = Vec::new();
         super::double_fast_sequences(
-            &data,
-            0,
-            4096,
-            &params,
-            &mut long_table,
-            &mut small_table,
-            &mut shared,
-            131_072usize,
-            0usize,
-            &mut entropy,
-            &mut sequences,
-            &mut probe_body,
+            super::DoubleFastSegmentInput {
+                data: &data,
+
+                block_start: 0,
+
+                block_end: 4096,
+
+                prefix_len: 0usize,
+
+                params: &params,
+
+                long_table: &mut long_table,
+
+                small_table: &mut small_table,
+
+                shared: &mut shared,
+
+                max_block_size: 131_072usize,
+
+                entropy: &mut entropy,
+
+                seq_scratch: &mut sequences,
+
+                probe_body: &mut probe_body,
+            },
             &mut out_literals,
             &mut out_sequences,
         )
@@ -889,18 +877,31 @@ mod tests {
         let mut out_literals = Vec::new();
         let mut out_sequences = Vec::new();
         super::double_fast_sequences(
-            &data,
-            4096,
-            8192,
-            &params,
-            &mut long_table,
-            &mut small_table,
-            &mut block2_shared,
-            131_072usize,
-            0usize,
-            &mut entropy,
-            &mut sequences,
-            &mut probe_body,
+            super::DoubleFastSegmentInput {
+                data: &data,
+
+                block_start: 4096,
+
+                block_end: 8192,
+
+                prefix_len: 0usize,
+
+                params: &params,
+
+                long_table: &mut long_table,
+
+                small_table: &mut small_table,
+
+                shared: &mut block2_shared,
+
+                max_block_size: 131_072usize,
+
+                entropy: &mut entropy,
+
+                seq_scratch: &mut sequences,
+
+                probe_body: &mut probe_body,
+            },
             &mut out_literals,
             &mut out_sequences,
         )
@@ -1002,18 +1003,31 @@ mod tests {
             let mut literals = Vec::new();
             let mut sequences = Vec::new();
             super::double_fast_sequences(
-                &data,
-                base,
-                block_end,
-                &params,
-                &mut long_table,
-                &mut small_table,
-                &mut shared,
-                block_size_max,
-                0usize,
-                &mut entropy,
-                &mut sequences_scratch,
-                &mut probe_body,
+                super::DoubleFastSegmentInput {
+                    data: &data,
+
+                    block_start: base,
+
+                    block_end,
+
+                    prefix_len: 0usize,
+
+                    params: &params,
+
+                    long_table: &mut long_table,
+
+                    small_table: &mut small_table,
+
+                    shared: &mut shared,
+
+                    max_block_size: block_size_max,
+
+                    entropy: &mut entropy,
+
+                    seq_scratch: &mut sequences_scratch,
+
+                    probe_body: &mut probe_body,
+                },
                 &mut literals,
                 &mut sequences,
             )
@@ -1103,18 +1117,31 @@ mod tests {
             let mut literals = Vec::new();
             let mut sequences = Vec::new();
             super::double_fast_sequences(
-                &data,
-                base,
-                block_end,
-                &params,
-                &mut long_table,
-                &mut small_table,
-                &mut shared,
-                block_size_max,
-                0usize,
-                &mut entropy,
-                &mut sequences_scratch,
-                &mut probe_body,
+                super::DoubleFastSegmentInput {
+                    data: &data,
+
+                    block_start: base,
+
+                    block_end,
+
+                    prefix_len: 0usize,
+
+                    params: &params,
+
+                    long_table: &mut long_table,
+
+                    small_table: &mut small_table,
+
+                    shared: &mut shared,
+
+                    max_block_size: block_size_max,
+
+                    entropy: &mut entropy,
+
+                    seq_scratch: &mut sequences_scratch,
+
+                    probe_body: &mut probe_body,
+                },
                 &mut literals,
                 &mut sequences,
             )
@@ -1201,18 +1228,31 @@ mod tests {
             let mut literals = Vec::new();
             let mut sequences = Vec::new();
             super::double_fast_sequences(
-                &data,
-                base,
-                block_end,
-                &params,
-                &mut long_table,
-                &mut small_table,
-                &mut shared,
-                block_size_max,
-                0usize,
-                &mut entropy,
-                &mut sequences_scratch,
-                &mut probe_body,
+                super::DoubleFastSegmentInput {
+                    data: &data,
+
+                    block_start: base,
+
+                    block_end,
+
+                    prefix_len: 0usize,
+
+                    params: &params,
+
+                    long_table: &mut long_table,
+
+                    small_table: &mut small_table,
+
+                    shared: &mut shared,
+
+                    max_block_size: block_size_max,
+
+                    entropy: &mut entropy,
+
+                    seq_scratch: &mut sequences_scratch,
+
+                    probe_body: &mut probe_body,
+                },
                 &mut literals,
                 &mut sequences,
             )
@@ -1275,16 +1315,31 @@ mod tests_orig {
         let mut lit = Vec::new();
         let mut seq = Vec::new();
         super::double_fast_run(
-            &buf,
-            0,
-            buf.len(),
-            &params,
-            &mut shared,
-            &mut entropy3,
-            &mut sequences_scratch3,
-            &mut long_table,
-            &mut small_table,
-            &mut probe_body,
+            super::DoubleFastSegmentInput {
+                data: &buf,
+
+                block_start: 0,
+
+                block_end: buf.len(),
+
+                prefix_len: 0usize,
+
+                params: &params,
+
+                long_table: &mut long_table,
+
+                small_table: &mut small_table,
+
+                shared: &mut shared,
+
+                max_block_size: 131_072usize,
+
+                entropy: &mut entropy3,
+
+                seq_scratch: &mut sequences_scratch3,
+
+                probe_body: &mut probe_body,
+            },
             &mut lit,
             &mut seq,
         )

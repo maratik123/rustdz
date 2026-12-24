@@ -1,4 +1,5 @@
 use super::*;
+use super::{BtUltra2FrameInput, BtoptFrameInput};
 use crate::compress::params::MinMatch::MinMatch5;
 use crate::compress::params::nz;
 use crate::compress::parity_fixtures::fill_deterministic;
@@ -162,29 +163,29 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
     let mut scratch = MatchFinderScratch::default();
-    btopt_sequences_frame(
-        &data,
-        0,
-        1024,
-        &params,
-        0,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: 0,
+        block_end: 1024,
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 0 should succeed");
-    btopt_sequences_frame(
-        &data,
-        1024,
-        2048,
-        &params,
-        0,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: 1024,
+        block_end: 2048,
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
     assert!(
@@ -204,29 +205,29 @@ fn btultra_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
     let mut scratch = MatchFinderScratch::default();
-    btopt_sequences_frame(
-        &data,
-        0,
-        1024,
-        &params,
-        2,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: 0,
+        block_end: 1024,
+        params: &params,
+        opt_level: 2,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 0 should succeed");
-    btopt_sequences_frame(
-        &data,
-        1024,
-        2048,
-        &params,
-        2,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: 1024,
+        block_end: 2048,
+        params: &params,
+        opt_level: 2,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
     assert!(
@@ -246,27 +247,27 @@ fn btultra2_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params);
     let mut scratch = MatchFinderScratch::default();
-    btultra2_sequences_frame(
-        &data,
-        0,
-        1024,
-        &params,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btultra2_sequences_frame(BtUltra2FrameInput {
+        data: &data,
+        block_start: 0,
+        block_end: 1024,
+        params: &params,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 0 should succeed");
-    btultra2_sequences_frame(
-        &data,
-        1024,
-        2048,
-        &params,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btultra2_sequences_frame(BtUltra2FrameInput {
+        data: &data,
+        block_start: 1024,
+        block_end: 2048,
+        params: &params,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
     assert!(
@@ -300,30 +301,30 @@ fn ldm_block256_final_stretch_matches_golden_split() {
     for b in 0..256 {
         let s = b * block_size;
         let e = (s + block_size).min(data.len());
-        btopt_sequences_frame(
-            &data,
-            s,
-            e,
-            &params,
-            0,
-            &mut shared,
-            &mut scratch,
-            None,
-            None,
-        )
+        btopt_sequences_frame(BtoptFrameInput {
+            data: &data,
+            block_start: s,
+            block_end: e,
+            params: &params,
+            opt_level: 0,
+            shared: &mut shared,
+            scratch: &mut scratch,
+            enable_ldm: None,
+            external_seqs: None,
+        })
         .expect("replay block");
     }
-    btopt_sequences_frame(
-        &data,
-        start,
-        end,
-        &params,
-        0,
-        &mut shared,
-        &mut scratch,
-        None,
-        None,
-    )
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: start,
+        block_end: end,
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: None,
+        external_seqs: None,
+    })
     .expect("block 256");
     let sequences = scratch.seqs.as_slice();
     let stored: u32 = sequences.iter().map(|s| s.literals_length).sum();

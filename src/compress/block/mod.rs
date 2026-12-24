@@ -243,9 +243,13 @@ pub(crate) struct FrameShared {
     btopt: Option<BtOptShared>,
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
+    /// Wrapper-owned rep history for the non-opt LDM path (persisted across blocks).
+    pub(crate) ldm_rep: [u32; 3],
+    /// Wrapper-owned next-table-update position for the non-opt LDM path.
+    pub(crate) ldm_next_to_update: usize,
     /// Flags-only fast/dfast state (tables live in `matcher`).
-    fast: FastState,
-    dfast: DoubleFastShared,
+    pub(crate) fast: FastState,
+    pub(crate) dfast: DoubleFastShared,
 }
 
 /// Window-aware scaffold match-finder used when a dictionary prefix is present
@@ -350,6 +354,10 @@ fn btopt_branch(
     clippy::too_many_arguments,
     reason = "threads frame scratch and external seq store through the per-block pipeline"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "non-opt LDM dispatch added to the per-strategy dispatcher; per-arm helpers are kept inline"
+)]
 pub(crate) fn build_sequences(
     frame: &[u8],
     block_start: usize,
@@ -358,10 +366,27 @@ pub(crate) fn build_sequences(
     shared: &mut FrameShared,
     workspace: &mut CompressWorkspace,
     max_block_size: usize,
-    external_seqs: Option<&mut RawSeqStore>,
+    mut external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<(), Error> {
     shared.matcher.clear_outputs();
     let prefix_len = shared.prefix_len;
+    // Non-opt LDM path: when the worker is handed a per-job external sequence
+    // store (MT multi-job path), consume it instead of re-generating sequences.
+    if let Some(seqs) = &mut external_seqs
+        && matches!(params.strategy, Strategy::Fast | Strategy::DFast)
+    {
+        crate::compress::ldm::ldm_block_compress(
+            frame,
+            block_start,
+            block_end,
+            &params,
+            shared,
+            workspace,
+            max_block_size,
+            seqs,
+        )?;
+        return Ok(());
+    }
     match params.strategy {
         Strategy::Fast => {
             // Fast path seeds its own history table for the prefix (C

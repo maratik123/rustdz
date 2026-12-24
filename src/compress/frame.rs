@@ -268,6 +268,10 @@ fn encode_target_cblock_block(
     Ok(dst)
 }
 
+#[expect(
+    clippy::match_as_ref,
+    reason = "Option<&mut RawSeqStore> is non-Copy; the ref-mut match is the correct borrow"
+)]
 fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
     let data = work.data;
     let window = work.window;
@@ -473,11 +477,14 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
 }
 
 /// Shared match-finding stage: the frame-level match state passed to workers.
-fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize) -> FrameShared {
+fn build_shared(settings: &FrameSettings<'_>, prefix_len: usize, job_first: bool) -> FrameShared {
     let mut shared = FrameShared::default();
     shared.prefix_len = prefix_len;
     shared.enable_ldm = settings.enable_ldm;
-    shared.prev_rep = REP_START;
+    // C `ZSTD_invalidateRepCodes`: non-first MT jobs start with zeroed repcodes.
+    shared.prev_rep = if job_first { REP_START } else { [0, 0, 0] };
+    shared.ldm_rep = if job_first { REP_START } else { [0, 0, 0] };
+    shared.ldm_next_to_update = prefix_len;
     shared
 }
 
@@ -504,7 +511,7 @@ fn run<C: CancelCheck>(
     } else {
         &resolved.full
     };
-    let mut shared = build_shared(settings, resolved.prefix_len);
+    let mut shared = build_shared(settings, resolved.prefix_len, job_first);
     let mut work = BlockWork {
         data,
         window,

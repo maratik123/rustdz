@@ -384,7 +384,6 @@ fn fixtures_parallel_dispatch_matches_sequential_stream() {
     }
 }
 
-#[cfg(feature = "rayon")]
 const LDM_FIXTURE: &[(&str, i32, Option<u8>)] = &[("mt-multi-job-ldm-l3-w17-t1.zst", 3, Some(17))];
 
 fn fixture_ldm(name: &str) -> Vec<u8> {

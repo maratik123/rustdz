@@ -62,7 +62,7 @@ const JOBLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
     28
 };
 
-/// C reference `ZSTD_cycleLog`: hashLog - {1 if strategy >= BtLazy2, else 0}.
+/// C reference `ZSTD_cycleLog`: hashLog - {1 if strategy >= `BtLazy2`, else 0}.
 fn cycle_log(hash_log: u8, strategy: Strategy) -> u32 {
     let bt_scale = u32::from(strategy >= Strategy::BtLazy2);
     u32::from(hash_log) - bt_scale
@@ -380,7 +380,9 @@ fn build_serial_ldm_state(
         window_update(&mut state, 0, d.len(), false, true);
         fill_dict_hash_table(&mut state, d, &ldm_params);
         // C: loadedDictEnd = dictEnd - window.base (window-relative).
-        state.loaded_dict_end = (dict_offset as i64 - state.base) as u32;
+        let dict_offset_i64 = i64::try_from(dict_offset).map_err(|_| Error::InvalidBlock)?;
+        state.loaded_dict_end =
+            u32::try_from(dict_offset_i64 - state.base).map_err(|_| Error::InvalidBlock)?;
     }
 
     let mut stores = Vec::with_capacity(jobs.len());
@@ -391,7 +393,13 @@ fn build_serial_ldm_state(
         let end = start + job_len;
         // First update: marker case (or the dict-then-chunk segment boundary when
         // a dictionary is present) — emulate C's src != nextSrc pointer inequality.
-        window_update(&mut state, start as i64, job_len, false, i == 0);
+        window_update(
+            &mut state,
+            i64::try_from(start).map_err(|_| Error::InvalidBlock)?,
+            job_len,
+            false,
+            i == 0,
+        );
         let mut store = crate::compress::ldm::RawSeqStore::new(capacity.max(1));
         generate_sequences(&mut state, &mut store, &ldm_params, frame, start, end)?;
         stores.push(store);

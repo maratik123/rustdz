@@ -253,6 +253,13 @@ const HASH_READ_SIZE: usize = 8;
 /// positions are contiguous, so callers pass this for the very first update
 /// after window init and for the job 0 chunk when a dictionary is present).
 /// Returns non-zero (true) when the segment is contiguous.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless,
+    reason = "C window-relative index arithmetic keeps u32 chains of i64"
+)]
 pub(crate) fn window_update(
     state: &mut LdState,
     src_raw: i64,

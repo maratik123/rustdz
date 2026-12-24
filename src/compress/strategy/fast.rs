@@ -29,8 +29,8 @@ fn match_found(data: &[u8], current: usize, match_idx: usize, prefix_start: usiz
 /// matches may point back into the prefix or into previous blocks of the job.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct FastState {
-    rep_offset: [u32; 2],
-    initialized: bool,
+    pub(crate) rep_offset: [u32; 2],
+    pub(crate) initialized: bool,
     seeded: bool,
 }
 

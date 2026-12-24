@@ -48,9 +48,9 @@ fn ne64(data: &[u8], index: usize) -> u64 {
 /// match may point back into a previous block of the same frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DoubleFastShared {
-    offset: RepStartType,
+    pub(crate) offset: RepStartType,
     offset_saved: [u32; 2],
-    initialized: bool,
+    pub(crate) initialized: bool,
 }
 
 impl Default for DoubleFastShared {

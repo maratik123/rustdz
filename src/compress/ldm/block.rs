@@ -124,6 +124,36 @@ fn limit_table_update(next_to_update: &mut usize, anchor: usize) {
     }
 }
 
+/// DFast double-hash fill: insert [`ip_start`, `ip_end`) — `ip_start..ip_end` inclusive step 3.
+/// `long_table`/`small_table` are resized if fresh.
+fn dfast_fill_tables(
+    frame: &[u8],
+    ip_start: usize,
+    ip_end: usize,
+    params: &CParams,
+    long_table: &mut Vec<u32>,
+    small_table: &mut Vec<u32>,
+) -> Result<(), Error> {
+    let hlog_long = params.hash_log.get();
+    let hlog_small = params.chain_log.get();
+    if long_table.is_empty() {
+        long_table.resize(1usize << hlog_long, 0);
+    }
+    if small_table.is_empty() {
+        small_table.resize(1usize << hlog_small, 0);
+    }
+    let mut ip = ip_start;
+    while ip + 2 <= ip_end {
+        let curr = ip;
+        let lg = hash_ptr(&frame[ip..], hlog_long, MinMatch::MinMatch8);
+        let ls = hash_ptr(&frame[ip..], hlog_small, params.min_match);
+        long_table[lg as usize] = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
+        small_table[ls as usize] = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
+        ip += 3;
+    }
+    Ok(())
+}
+
 /// C `ZSTD_ldm_fillFastTables` (Fast/DFast only; other strategies fill
 /// internally). Fills the history tables from `next_to_update` to `end -
 /// HASH_READ_SIZE`. Positions are absolute (frame-relative).
@@ -156,23 +186,7 @@ fn fill_fast_tables(
             }
         }
         Strategy::DFast => {
-            let hlog_long = params.hash_log.get();
-            let hlog_small = params.chain_log.get();
-            if long_table.is_empty() {
-                long_table.resize(1usize << hlog_long, 0);
-            }
-            if small_table.is_empty() {
-                small_table.resize(1usize << hlog_small, 0);
-            }
-            let mut ip = next_to_update;
-            while ip + 2 <= iend {
-                let curr = ip;
-                let lg = hash_ptr(&frame[ip..], hlog_long, MinMatch::MinMatch8);
-                let ls = hash_ptr(&frame[ip..], hlog_small, params.min_match);
-                long_table[lg as usize] = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
-                small_table[ls as usize] = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
-                ip += 3;
-            }
+            dfast_fill_tables(frame, next_to_update, iend, params, long_table, small_table)?;
         }
         _ => {}
     }
@@ -220,26 +234,15 @@ pub(crate) fn ldm_block_compress(
     // initialized so the strategy's init returns early without clobbering
     // the wrapper-owned rep history.
     if strategy == Strategy::DFast && !shared.dfast.initialized && prefix_len > 0 {
-        let hlog_long = params.hash_log.get();
-        let hlog_small = params.chain_log.get();
-        let long_table = &mut shared.matcher.hash_long;
-        let small_table = &mut shared.matcher.hash_small;
-        if long_table.is_empty() {
-            long_table.resize(1usize << hlog_long, 0);
-        }
-        if small_table.is_empty() {
-            small_table.resize(1usize << hlog_small, 0);
-        }
         let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        let mut ip = 0usize;
-        while ip + 2 <= fi_end {
-            let curr = ip;
-            let lg = hash_ptr(&frame[ip..], hlog_long, MinMatch::MinMatch8);
-            let ls = hash_ptr(&frame[ip..], hlog_small, params.min_match);
-            long_table[lg as usize] = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
-            small_table[ls as usize] = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
-            ip += 3;
-        }
+        dfast_fill_tables(
+            frame,
+            0,
+            fi_end,
+            params,
+            &mut shared.matcher.hash_long,
+            &mut shared.matcher.hash_small,
+        )?;
         shared.dfast.initialized = true;
     }
 

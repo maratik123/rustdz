@@ -9,20 +9,6 @@ use crate::common::{count_match, read_ne32};
 pub(crate) const OFFSET_BASE_CANDIDATE: u32 = 999_999_999;
 use crate::error::Error;
 
-/// Clamps repcode offsets to the current window: `offset_1`/`offset_2` larger
-/// than `max_rep = curr - window_low` are zeroed.
-pub(crate) const fn clamp_rep_offsets(window_size: usize, ip: usize, offset: &mut [u32; 2]) {
-    let curr = ip;
-    let window_low = curr.saturating_sub(window_size);
-    let max_rep = curr - window_low;
-    if offset[1] as usize > max_rep {
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset[0] = 0;
-    }
-}
-
 /// Repcode check at `ip + 1` (depth != 0: does NOT store immediately).
 pub(crate) fn repcode_first_match(data: &[u8], ip: usize, offset_1: u32, iend: usize) -> usize {
     if offset_1 == 0 || ip + 1 < offset_1 as usize {

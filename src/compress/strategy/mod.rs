@@ -8,6 +8,7 @@ pub(crate) mod greedy;
 pub(crate) mod greedy_row;
 pub(crate) mod lazy;
 pub(crate) mod lazy2;
+pub(crate) mod lazy_row;
 
 /// Compression strategies, matching the C reference `ZSTD_strategy`. In zstd-rs this is
 /// exposed as the C FFI enum and gated behind `experimental`; rustdz exposes it

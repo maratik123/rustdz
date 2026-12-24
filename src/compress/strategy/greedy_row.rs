@@ -38,20 +38,20 @@ use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy::backtrack_offset_match;
 use crate::error::Error;
 
-const HASH_READ_SIZE: usize = 8;
-const ROW_HASH_CACHE_SIZE: usize = 8;
-const ROW_HASH_TAG_BITS: u8 = 8;
-const ROW_HASH_CACHE_MASK: usize = ROW_HASH_CACHE_SIZE - 1;
-const K_SEARCH_STRENGTH: usize = 8;
-const K_LAZY_SKIPPING_STEP: usize = 8;
-const K_SKIP_THRESHOLD: usize = 384;
-const K_MAX_START_POSITIONS_TO_UPDATE: usize = 96;
-const K_MAX_END_POSITIONS_TO_UPDATE: usize = 32;
-const REPCODE1_TO_OFFBASE: u32 = 1;
+pub(crate) const HASH_READ_SIZE: usize = 8;
+pub(crate) const ROW_HASH_CACHE_SIZE: usize = 8;
+pub(crate) const ROW_HASH_TAG_BITS: u8 = 8;
+pub(crate) const ROW_HASH_CACHE_MASK: usize = ROW_HASH_CACHE_SIZE - 1;
+pub(crate) const K_SEARCH_STRENGTH: usize = 8;
+pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;
+pub(crate) const K_SKIP_THRESHOLD: usize = 384;
+pub(crate) const K_MAX_START_POSITIONS_TO_UPDATE: usize = 96;
+pub(crate) const K_MAX_END_POSITIONS_TO_UPDATE: usize = 32;
+pub(crate) const REPCODE1_TO_OFFBASE: u32 = 1;
 
 // ---- salted hash (C ZSTD_hashPtrSalted, mls ∈ 4..6) ----------
 
-fn hash_ptr_salted(data: &[u8], pos: usize, h_bits: u8, mls: MinMatch, salt: u64) -> u32 {
+pub(crate) fn hash_ptr_salted(data: &[u8], pos: usize, h_bits: u8, mls: MinMatch, salt: u64) -> u32 {
     let bits = u32::from(h_bits).min(32);
     let value: u64 = match mls {
         MinMatch4 => {
@@ -82,20 +82,20 @@ fn hash_ptr_salted(data: &[u8], pos: usize, h_bits: u8, mls: MinMatch, salt: u64
 
 // ---- SWAR getMatchMask ----------
 
-const fn rotate_right_u16(value: u16, count: usize) -> u16 {
+pub(crate) const fn rotate_right_u16(value: u16, count: usize) -> u16 {
     value.rotate_right((count & 0x0F) as u32)
 }
 
-const fn rotate_right_u32(value: u32, count: usize) -> u32 {
+pub(crate) const fn rotate_right_u32(value: u32, count: usize) -> u32 {
     value.rotate_right((count & 0x1F) as u32)
 }
 
-const fn rotate_right_u64(value: u64, count: usize) -> u64 {
+pub(crate) const fn rotate_right_u64(value: u64, count: usize) -> u64 {
     value.rotate_right((count & 0x3F) as u32)
 }
 
 /// `ZSTD_row_getMatchMask` (SWAR / little-endian path, group width 1).
-fn row_get_match_mask(tag_row: &[u8], tag: u8, head_grouped: usize, row_entries: usize) -> u64 {
+pub(crate) fn row_get_match_mask(tag_row: &[u8], tag: u8, head_grouped: usize, row_entries: usize) -> u64 {
     let chunk_size = 8usize;
     let shift_amount = chunk_size * 8 - chunk_size;
     let x_ff = u64::MAX;
@@ -128,7 +128,7 @@ fn row_get_match_mask(tag_row: &[u8], tag: u8, head_grouped: usize, row_entries:
 
 /// `ZSTD_row_nextIndex` — returns the next circular row position (index 0 is
 /// skipped, mirroring C).
-const fn row_next_index(tag_row: &mut [u8], row_mask: usize) -> usize {
+pub(crate) const fn row_next_index(tag_row: &mut [u8], row_mask: usize) -> usize {
     let mut next = (tag_row[0] as usize).wrapping_sub(1) & row_mask;
     if next == 0 {
         next = row_mask;
@@ -140,7 +140,7 @@ const fn row_next_index(tag_row: &mut [u8], row_mask: usize) -> usize {
 // ---- hash cache ----------
 
 /// `ZSTD_row_fillHashCache` — fills `hash_cache` positions [`idx`, `lim`).
-fn fill_hash_cache(
+pub(crate) fn fill_hash_cache(
     data: &[u8],
     hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
     idx: usize,
@@ -161,7 +161,7 @@ fn fill_hash_cache(
 
 /// `ZSTD_row_nextCachedHash` — returns the hash for position `idx`, replacing
 /// the cached entry with the hash for `idx + 8`.
-fn row_next_cached_hash(
+pub(crate) fn row_next_cached_hash(
     hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
     data: &[u8],
     idx: usize,
@@ -183,7 +183,7 @@ fn row_next_cached_hash(
 
 // ---- table insert ----------
 
-fn row_insert(
+pub(crate) fn row_insert(
     hash_table: &mut [u32],
     tag_table: &mut [u8],
     hash: u32,
@@ -198,7 +198,7 @@ fn row_insert(
 }
 
 /// `ZSTD_row_update_internalImpl` — inserts [`idx`, `iend`).
-fn row_update_internal_impl(
+pub(crate) fn row_update_internal_impl(
     hash_table: &mut [u32],
     tag_table: &mut [u8],
     hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
@@ -226,7 +226,7 @@ fn row_update_internal_impl(
 }
 
 /// `ZSTD_row_update_internal` — inserts [`idx`, `target`) into the tables.
-fn row_update_internal(
+pub(crate) fn row_update_internal(
     hash_table: &mut [u32],
     tag_table: &mut [u8],
     hash_cache: &mut [u32; ROW_HASH_CACHE_SIZE],
@@ -291,7 +291,7 @@ fn row_update_internal(
 /// `ZSTD_RowFindBestMatch` (noDict, SWAR row path). Returns `(ml, offbase)`;
 /// `offbase == u32::MAX` when nothing improved the baseline (mirrors the
 /// caller's `999999999` initializer with the `OFFSET_BASE_CANDIDATE` sentinel).
-fn row_find_best_match(
+pub(crate) fn row_find_best_match(
     data: &[u8],
     ip: usize,
     i_limit: usize,

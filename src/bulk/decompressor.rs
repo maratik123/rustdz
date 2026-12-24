@@ -303,6 +303,76 @@ mod tests {
     };
     use std::assert_matches;
 
+    use crate::decompress::fse::FseDecoder;
+
+    fn default_decoders() -> (FseDecoder, FseDecoder, FseDecoder) {
+        use crate::decompress::sequences::{LITERALS_CONFIG, MATCH_CONFIG, OFFSETS_CONFIG};
+
+        let literals_decoder = FseDecoder::new_with_base(
+            LITERALS_CONFIG.default_log,
+            35,
+            LITERALS_CONFIG.default_norm,
+            LITERALS_CONFIG.base,
+            LITERALS_CONFIG.bits,
+        )
+        .unwrap();
+        let offsets_decoder = FseDecoder::new_with_base(
+            OFFSETS_CONFIG.default_log,
+            28,
+            OFFSETS_CONFIG.default_norm,
+            &OFFSETS_CONFIG.base[..29],
+            &OFFSETS_CONFIG.bits[..29],
+        )
+        .unwrap();
+        let match_decoder = FseDecoder::new_with_base(
+            MATCH_CONFIG.default_log,
+            52,
+            MATCH_CONFIG.default_norm,
+            MATCH_CONFIG.base,
+            MATCH_CONFIG.bits,
+        )
+        .unwrap();
+        (literals_decoder, offsets_decoder, match_decoder)
+    }
+
+    fn state_for(decoder: &FseDecoder, symbol: u8) -> usize {
+        decoder
+            .table
+            .iter()
+            .position(|c| c.symbol == symbol)
+            .unwrap()
+    }
+
+    // Packs `extra` (bits, value) inserted below the match state into the
+    // bitstream layout: offset extras, match (6), offset (5), literals (6),
+    // end mark (1). Returns the packed bytes.
+    fn packed_bitstream(
+        lit_state: usize,
+        off_state: usize,
+        match_state: usize,
+        extra: Option<(u32, u32)>,
+    ) -> Vec<u8> {
+        let mut container: u64 = 0;
+        let mut bit_pos = 0u32;
+        if let Some((bits, val)) = extra {
+            container |= u64::from(val) << bit_pos;
+            bit_pos += bits;
+        }
+        container |= u64::from(u32::try_from(match_state).unwrap()) << bit_pos;
+        bit_pos += 6;
+        container |= u64::from(u32::try_from(off_state).unwrap()) << bit_pos;
+        bit_pos += 5;
+        container |= u64::from(u32::try_from(lit_state).unwrap()) << bit_pos;
+        bit_pos += 6;
+        container |= 1u64 << bit_pos;
+        bit_pos += 1;
+        let mut bytes = Vec::new();
+        for i in 0..bit_pos.div_ceil(8) {
+            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
+        }
+        bytes
+    }
+
     #[test]
     fn empty_frame_decompresses_to_empty() {
         let frame = raw_frame(&[], false);
@@ -668,69 +738,16 @@ mod tests {
 
     #[test]
     fn compressed_frame_with_sequences_decompresses() {
-        use crate::decompress::fse::FseDecoder;
-        use crate::decompress::sequences::{LITERALS_CONFIG, MATCH_CONFIG, OFFSETS_CONFIG};
-
-        let literals_decoder = FseDecoder::new_with_base(
-            LITERALS_CONFIG.default_log,
-            35,
-            LITERALS_CONFIG.default_norm,
-            LITERALS_CONFIG.base,
-            LITERALS_CONFIG.bits,
-        )
-        .unwrap();
-        let offsets_decoder = FseDecoder::new_with_base(
-            OFFSETS_CONFIG.default_log,
-            28,
-            OFFSETS_CONFIG.default_norm,
-            &OFFSETS_CONFIG.base[..29],
-            &OFFSETS_CONFIG.bits[..29],
-        )
-        .unwrap();
-        let match_decoder = FseDecoder::new_with_base(
-            MATCH_CONFIG.default_log,
-            52,
-            MATCH_CONFIG.default_norm,
-            MATCH_CONFIG.base,
-            MATCH_CONFIG.bits,
-        )
-        .unwrap();
+        let (literals_decoder, offsets_decoder, match_decoder) = default_decoders();
         // literals_length=2 (code 2), offset=1 (symbol 2, base 1 + 0 extra), match_length=3 (code 0)
-        let lit_state = literals_decoder
-            .table
-            .iter()
-            .position(|c| c.symbol == 2)
-            .unwrap();
-        let off_state = offsets_decoder
-            .table
-            .iter()
-            .position(|c| c.symbol == 2)
-            .unwrap();
-        let match_state = match_decoder
-            .table
-            .iter()
-            .position(|c| c.symbol == 0)
-            .unwrap();
+        let lit_state = state_for(&literals_decoder, 2);
+        let off_state = state_for(&offsets_decoder, 2);
+        let match_state = state_for(&match_decoder, 0);
 
         // 1 sequence: literals_length=2 (code 2), offset=1 (symbol 2, base 1 + 0 extra), match_length=3 (code 0).
         // Bitstream layout (low address -> high): offset extras (2), match state (6),
         // offset state (5), literals state (6), end mark (1).
-        let mut container: u64 = 0;
-        let mut bit_pos = 0u32;
-        container |= 0u64 << bit_pos; // offset extras (2 bits, value 0)
-        bit_pos += 2;
-        container |= u64::from(u32::try_from(match_state).unwrap()) << bit_pos;
-        bit_pos += 6;
-        container |= u64::from(u32::try_from(off_state).unwrap()) << bit_pos;
-        bit_pos += 5;
-        container |= u64::from(u32::try_from(lit_state).unwrap()) << bit_pos;
-        bit_pos += 6;
-        container |= 1u64 << bit_pos;
-        bit_pos += 1;
-        let mut bytes = Vec::new();
-        for i in 0..bit_pos.div_ceil(8) {
-            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
-        }
+        let bytes = packed_bitstream(lit_state, off_state, match_state, Some((2, 0)));
 
         // literals "ab", sequence copies 3 bytes from offset 1 -> "abbbb"
         let frame = compressed_frame_with_sequences(b"abbbb", b"ab", &bytes);
@@ -741,66 +758,15 @@ mod tests {
 
     #[test]
     fn compressed_frame_with_repeat_code_sequence_decompresses() {
-        use crate::decompress::fse::FseDecoder;
-        use crate::decompress::sequences::{LITERALS_CONFIG, MATCH_CONFIG, OFFSETS_CONFIG};
-
-        let literals_decoder = FseDecoder::new_with_base(
-            LITERALS_CONFIG.default_log,
-            35,
-            LITERALS_CONFIG.default_norm,
-            LITERALS_CONFIG.base,
-            LITERALS_CONFIG.bits,
-        )
-        .unwrap();
-        let offsets_decoder = FseDecoder::new_with_base(
-            OFFSETS_CONFIG.default_log,
-            28,
-            OFFSETS_CONFIG.default_norm,
-            &OFFSETS_CONFIG.base[..29],
-            &OFFSETS_CONFIG.bits[..29],
-        )
-        .unwrap();
-        let match_decoder = FseDecoder::new_with_base(
-            MATCH_CONFIG.default_log,
-            52,
-            MATCH_CONFIG.default_norm,
-            MATCH_CONFIG.base,
-            MATCH_CONFIG.bits,
-        )
-        .unwrap();
+        let (literals_decoder, offsets_decoder, match_decoder) = default_decoders();
         // literals_length=2 (code 2), offset=RO1=1 (repeat code 1), match_length=3 (code 0)
-        let lit_state = literals_decoder
-            .table
-            .iter()
-            .position(|c| c.symbol == 2)
-            .unwrap();
-        let off_state = offsets_decoder
-            .table
-            .iter()
-            .position(|c| c.symbol == 0)
-            .unwrap();
-        let match_state = match_decoder
-            .table
-            .iter()
-            .position(|c| c.symbol == 0)
-            .unwrap();
+        let lit_state = state_for(&literals_decoder, 2);
+        let off_state = state_for(&offsets_decoder, 0);
+        let match_state = state_for(&match_decoder, 0);
 
         // Bitstream layout (low address -> high): offset extras (0), match state (6),
         // offset state (5), literals state (6), end mark (1).
-        let mut container: u64 = 0;
-        let mut bit_pos = 0u32;
-        container |= u64::from(u32::try_from(match_state).unwrap()) << bit_pos;
-        bit_pos += 6;
-        container |= u64::from(u32::try_from(off_state).unwrap()) << bit_pos;
-        bit_pos += 5;
-        container |= u64::from(u32::try_from(lit_state).unwrap()) << bit_pos;
-        bit_pos += 6;
-        container |= 1u64 << bit_pos;
-        bit_pos += 1;
-        let mut bytes = Vec::new();
-        for i in 0..bit_pos.div_ceil(8) {
-            bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
-        }
+        let bytes = packed_bitstream(lit_state, off_state, match_state, None);
 
         // literals "ab", repeat code 1 -> offset 1, match 3 -> "abbbb"
         let frame = compressed_frame_with_sequences(b"abbbb", b"ab", &bytes);

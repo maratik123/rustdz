@@ -1,5 +1,6 @@
 use super::*;
-use crate::compress::params::MinMatch::{MinMatch3, MinMatch4};
+use crate::compress::params::MinMatch::{MinMatch3, MinMatch4, MinMatch5};
+use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
 use core::num::NonZeroU8;
@@ -669,4 +670,53 @@ fn scan_block_sequences_matches_and_tail_literals() {
     .unwrap();
     assert_ne!(sequences, []);
     assert_eq!(&literals[..2], b"zz");
+}
+
+#[test]
+fn plain_path_w17_auto_greedy_dispatches_row_path() {
+    // 6.8.8.7d: W17 auto-mode → row-based greedy compressor (resolve_row_match_finder).
+    // The plain path must produce byte-identical output to a direct
+    // `greedy_row_sequences` call (same params, absolute positions).
+    let data = crate::compress::parity_fixtures::fill_deterministic(4096);
+    let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+
+    let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
+    build_sequences(
+        &data,
+        0,
+        data.len(),
+        params,
+        &mut shared,
+        &mut workspace,
+        1 << 17,
+        None,
+    )
+    .expect("plain path W17 greedy must succeed");
+
+    // Direct row-path call mirroring the plain path's setup (cleared table,
+    // rep reset, absolute positions, next_to_update = block_start).
+    let mut shared_next_to_update = 0usize;
+    let mut rep = [1u32, 4, 8];
+    let mut lit = Vec::new();
+    let mut seq = Vec::new();
+    greedy_row_sequences(
+        &data,
+        0,
+        data.len(),
+        0,
+        &mut rep,
+        &mut shared_next_to_update,
+        &params,
+        &mut Vec::new(),
+        &mut lit,
+        &mut seq,
+    )
+    .expect("row path must succeed");
+
+    assert_eq!(
+        seq, shared.matcher.seqs,
+        "plain path must produce row-greedy output"
+    );
+    assert_eq!(lit, shared.matcher.literals_buf);
 }

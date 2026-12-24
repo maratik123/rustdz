@@ -16,6 +16,7 @@ use super::params::CParams;
 use super::sequences::{CompressSeq, FseEntropy, RepeatMode, encode_sequences_section};
 use crate::common::RepStartType;
 use crate::compress::ldm::RawSeqStore;
+use crate::compress::params::resolve_row_match_finder;
 use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::btopt_sequences::{
     BtOptShared, btopt_sequences_frame, btultra2_sequences_frame,
@@ -23,6 +24,7 @@ use crate::compress::strategy::btopt_sequences::{
 use crate::compress::strategy::double_fast::{DoubleFastShared, double_fast_sequences};
 use crate::compress::strategy::fast::{FastState, fast_sequences};
 use crate::compress::strategy::greedy::greedy_sequences;
+use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::compress::strategy::lazy::lazy_sequences;
 use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
@@ -456,77 +458,96 @@ pub(crate) fn build_sequences(
                 let mut rep = [1u32, 4, 8];
                 shared.matcher.hash_table.clear();
                 shared.matcher.chain_table.clear();
-                // Row matchfinder is unsupported here (6.8.8.7/.8): for
-                // greedy/lazy/lazy2 with windowLog > 14 the C reference would
-                // select the row-based compressor; the column path is used as an
-                // explicit documented fallback.
-                // TODO(6.8.8.7/.8) — replace with the row-based dispatch.
-                match params.strategy {
-                    Strategy::Greedy => greedy_sequences(
-                        block,
-                        0,
-                        block_len,
+                // Row-based greedy matchfinder (6.8.8.7d): absolute frame,
+                // absolute seg_start/seg_end, persisted hash_table (cleared
+                // per call). Lazy/Lazy2 stay on the column path (6.8.8.8).
+                let row_enabled = resolve_row_match_finder(
+                    None,
+                    params.strategy,
+                    u32::from(params.window_log.get()),
+                );
+                if row_enabled && params.strategy == Strategy::Greedy {
+                    let mut shared_next_to_update = block_start;
+                    greedy_row_sequences(
+                        frame,
+                        block_start,
+                        block_end,
                         prefix_len,
                         &mut rep,
                         &mut shared_next_to_update,
                         &params,
                         &mut shared.matcher.hash_table,
-                        &mut shared.matcher.chain_table,
                         &mut shared.matcher.literals_buf,
                         &mut shared.matcher.seqs,
-                    ),
-                    Strategy::Lazy => lazy_sequences(
-                        block,
-                        0,
-                        block_len,
-                        prefix_len,
-                        &mut rep,
-                        &mut shared_next_to_update,
-                        &params,
-                        &mut shared.matcher.hash_table,
-                        &mut shared.matcher.chain_table,
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    ),
-                    Strategy::Lazy2 => lazy2_sequences(
-                        block,
-                        0,
-                        block_len,
-                        prefix_len,
-                        &mut rep,
-                        &mut shared_next_to_update,
-                        &params,
-                        &mut shared.matcher.hash_table,
-                        &mut shared.matcher.chain_table,
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    ),
-                    Strategy::BtLazy2 => btlazy2_sequences(
-                        block,
-                        0,
-                        block_len,
-                        prefix_len,
-                        &mut rep,
-                        &mut shared_next_to_update,
-                        &params,
-                        &mut shared.matcher.hash_table,
-                        &mut shared.matcher.chain_table,
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
-                    ),
-                    _ => {
-                        let table = shared
-                            .fallback_table
-                            .get_or_insert_with(|| HashTable::new(params.hash_log.get()));
-                        scan_block_sequences(
-                            frame,
-                            block_start,
-                            block_end,
-                            table,
+                    )
+                } else {
+                    match params.strategy {
+                        Strategy::Greedy => greedy_sequences(
+                            block,
+                            0,
+                            block_len,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
                             &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.chain_table,
                             &mut shared.matcher.literals_buf,
                             &mut shared.matcher.seqs,
-                        )
+                        ),
+                        Strategy::Lazy => lazy_sequences(
+                            block,
+                            0,
+                            block_len,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
+                            &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.chain_table,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        ),
+                        Strategy::Lazy2 => lazy2_sequences(
+                            block,
+                            0,
+                            block_len,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
+                            &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.chain_table,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        ),
+                        Strategy::BtLazy2 => btlazy2_sequences(
+                            block,
+                            0,
+                            block_len,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
+                            &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.chain_table,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        ),
+                        _ => {
+                            let table = shared
+                                .fallback_table
+                                .get_or_insert_with(|| HashTable::new(params.hash_log.get()));
+                            scan_block_sequences(
+                                frame,
+                                block_start,
+                                block_end,
+                                table,
+                                &params,
+                                &mut shared.matcher.literals_buf,
+                                &mut shared.matcher.seqs,
+                            )
+                        }
                     }
                 }
             }

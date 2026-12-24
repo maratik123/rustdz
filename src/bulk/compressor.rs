@@ -450,16 +450,7 @@ impl<'a> Compressor<'a> {
         Ok(())
     }
 
-    /// Sets the expected size of the input.
-    ///
-    /// The pledged size is stored; if it does not match the actual size of
-    /// the data being compressed, an error is returned (bulk analog of the
-    /// stream-side mismatch error).
-    ///
-    /// Giving a `None` size means the size is unknown (this is the default).
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
-        self.pledged_src_size = size;
-    }
+    crate::stream::encoder_toggle_methods!();
 
     /// Errors if a pledged size was set and the actual size differs
     /// (bulk analog of the stream-side size mismatch error).
@@ -472,12 +463,6 @@ impl<'a> Compressor<'a> {
             ));
         }
         Ok(())
-    }
-
-    /// Controls whether zstd should include a content checksum at the end
-    /// of each frame.
-    pub const fn include_checksum(&mut self, include_checksum: bool) {
-        self.toggles.checksum = include_checksum;
     }
 
     /// Enables multithreaded compression.
@@ -496,38 +481,6 @@ impl<'a> Compressor<'a> {
             Some(0) => Some(resolve_worker_count()),
             Some(n) => NonZeroU32::new(n),
         };
-    }
-
-    /// Enables or disables storing of the dict id.
-    pub const fn include_dictid(&mut self, include_dictid: bool) {
-        self.toggles.include_dictid = include_dictid;
-    }
-
-    /// Enables or disables storing of the contentsize.
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.toggles.include_contentsize = include_contentsize;
-    }
-
-    /// Enables or disables long-distance matching.
-    ///
-    /// This overrides the internal default heuristic (which enables LDM for
-    /// BtOpt-and-stronger strategies with window log >= 27).
-    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) {
-        self.enable_ldm = Some(long_distance_matching);
-    }
-
-    /// Sets the target size for compressed blocks.
-    ///
-    /// A lower block size may result in slightly lower speed (~2%) and compression ratio
-    /// (~0.1%), but may decrease end-to-end latency in low-bandwidth environments.
-    /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
-        self.target_cblock_size = target_size;
-    }
-
-    /// Enables or disables the magic bytes at the beginning of each frame.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
-        self.toggles.magicbytes = include_magicbytes;
     }
 }
 

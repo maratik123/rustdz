@@ -739,18 +739,7 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     crate::stream::encoder_set_parameter_method!();
 
-    /// Sets the expected size of the input.
-    ///
-    /// The pledged size is stored and used to record the content size in the
-    /// frame header (when `include_contentsize` is enabled).
-    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
-        self.pledged_src_size = size;
-    }
-
-    /// Controls whether zstd should include a content checksum at the end of each frame.
-    pub const fn include_checksum(&mut self, include_checksum: bool) {
-        self.toggles.checksum = include_checksum;
-    }
+    crate::stream::encoder_toggle_methods!();
 
     /// Enables multithreaded compression.
     ///
@@ -773,55 +762,12 @@ impl<'a, W: Write> Encoder<'a, W> {
         };
     }
 
-    /// Enables or disables storing of the dict id.
-    pub const fn include_dictid(&mut self, include_dictid: bool) {
-        self.toggles.include_dictid = include_dictid;
-    }
-
-    /// Enables or disables storing of the contentsize.
-    ///
-    /// Has no effect on single-segment frames, which always encode the content
-    /// size (it doubles as the window size).
-    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
-        self.toggles.include_contentsize = include_contentsize;
-    }
-
-    /// Enables or disables long-distance matching.
-    ///
-    /// This overrides the internal default heuristic (which enables LDM for
-    /// BtOpt-and-stronger strategies with window log >= 27).
-    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) {
-        self.enable_ldm = Some(long_distance_matching);
-    }
-
-    /// Sets the target size for compressed blocks.
-    ///
-    /// No value, or a value of zero, results in no constraint for the block sizes.
-    pub const fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
-        self.target_cblock_size = target_size;
-    }
-
     /// Sets the maximum back-reference distance.
     ///
     /// The window size is capped at `1 << log_distance`; `0` selects the level's
     /// default.
     pub const fn window_log(&mut self, log_distance: Option<NonZeroU8>) {
         self.window_log = log_distance;
-    }
-
-    /// Enables or disables the magic bytes at the beginning of each frame.
-    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
-        self.toggles.magicbytes = include_magicbytes;
-    }
-}
-
-impl<W: Write> Encoder<'_, W> {
-    #[cfg(feature = "parallel")]
-    fn flush_parallel(&mut self) -> io::Result<()> {
-        if self.parallel.is_none() {
-            return Ok(());
-        }
-        self.emit_final_frame().map_err(io::Error::from)
     }
 
     #[cfg(not(feature = "parallel"))]

@@ -2,6 +2,7 @@ pub(crate) mod btlazy2;
 mod btopt_finder;
 pub(crate) mod btopt_price;
 pub(crate) mod btopt_sequences;
+mod common;
 pub(crate) mod double_fast;
 pub(crate) mod fast;
 pub(crate) mod greedy;

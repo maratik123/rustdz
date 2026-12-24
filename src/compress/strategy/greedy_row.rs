@@ -27,6 +27,7 @@
     reason = "the public signature is pinned by the TDD tests (&mut Vec)"
 )]
 
+use super::common::{row_layout, seed_row_prefix};
 use crate::common::read_le32;
 use crate::common::{count_match, offset_to_offbase, read_ne32};
 use crate::compress::match_common::{
@@ -435,41 +436,26 @@ pub(crate) fn greedy_row_sequences(
     let window_size = 1usize << params.window_log.get();
     let iend = end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE + ROW_HASH_CACHE_SIZE);
-    let row_log = params.search_log.get().clamp(4, 6);
-    let row_entries = 1usize << row_log;
-    let row_mask = row_entries - 1;
-    let row_hash_log = params.hash_log.get().saturating_sub(row_log);
-    let row_hash_log_plus = row_hash_log + ROW_HASH_TAG_BITS;
+    let layout = row_layout(params);
+    let row_log = layout.row_log;
+    let row_hash_log_plus = layout.row_hash_log_plus;
     let mut anchor = start;
 
-    let was_empty = hash_table.is_empty();
-    if was_empty {
-        hash_table.resize(1usize << params.hash_log.get(), 0);
-    }
     let mut tag_table = vec![0u8; 1usize << params.hash_log.get()];
 
     // Prefix seeding, once per job: mirrors C loadDictionaryContent's row
     // path (memset tagTable + ZSTD_row_update(iend - HASH_READ_SIZE)),
     // useCache=0. Fresh tag table implies the memset.
-    if was_empty && prefix_len > 0 {
-        let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
-        row_update_internal_impl(
-            hash_table,
-            &mut tag_table,
-            &mut hash_cache,
-            data,
-            mls,
-            row_hash_log_plus,
-            row_log,
-            row_mask,
-            0,
-            fi_end,
-            false,
-            0u64,
-        );
-        *next_to_update = prefix_len;
-    }
+    seed_row_prefix(
+        hash_table,
+        &mut tag_table,
+        data,
+        mls,
+        &layout,
+        prefix_len,
+        next_to_update,
+        params.hash_log.get(),
+    );
     let mut next_to_update_local = *next_to_update;
 
     // Initial noDict fixup (before the match loop). Mirrors C

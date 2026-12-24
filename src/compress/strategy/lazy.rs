@@ -16,7 +16,7 @@
 
 use crate::error::Error;
 
-use crate::compress::hash_table::hash_ptr;
+use super::common::seed_prefix_tables;
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
 };
@@ -24,7 +24,6 @@ use crate::compress::params::CParams;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
 
-const HASH_READ_SIZE: usize = 8;
 use crate::compress::strategy::greedy::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
     lazy_repcode_at,
@@ -67,27 +66,15 @@ pub(crate) fn lazy_sequences(
     let ilimit = iend.saturating_sub(8);
     let mut anchor = start;
 
-    // Prefix seeding, once per job: mirrors C `ZSTD_loadDictionaryContent`'s
-    // greedy chain path. Positions [0, prefix_len - HASH_READ_SIZE) are inserted
-    // into the tables, then nextToUpdate is set to prefix_len.
-    if hash_table.is_empty() && prefix_len > 0 {
-        if chain_table.is_empty() {
-            chain_table.resize(1usize << params.chain_log.get(), 0);
-        }
-        if hash_table.is_empty() {
-            hash_table.resize(1usize << params.hash_log.get(), 0);
-        }
-        let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        let mask = (1usize << params.chain_log.get()) - 1;
-        let mut idx = 0usize;
-        while idx < fi_end {
-            let h = hash_ptr(&frame[idx..], params.hash_log.get(), mls);
-            chain_table[idx & mask] = hash_table[h as usize];
-            hash_table[h as usize] = u32::try_from(idx).unwrap_or(u32::MAX);
-            idx += 1;
-        }
-        *next_to_update = prefix_len;
-    }
+    seed_prefix_tables(
+        frame,
+        params,
+        prefix_len,
+        mls,
+        hash_table,
+        chain_table,
+        next_to_update,
+    );
 
     // Initial noDict fixup (before the match loop). C:
     // `ip = istart + (dictAndPrefixLength == 0)` — only the first segment of a
@@ -430,18 +417,7 @@ mod tests {
 ///    `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_lazy_tests {
-    type RowLazyFnPtr = fn(
-        &[u8],
-        usize,
-        usize,
-        usize,
-        &mut [u32; 3],
-        &mut usize,
-        &CParams,
-        &mut Vec<u32>,
-        &mut Vec<u8>,
-        &mut Vec<CompressSeq>,
-    ) -> Result<(), Error>;
+    use crate::compress::strategy::common::assert_row_signature;
 
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
@@ -453,10 +429,7 @@ mod row_lazy_tests {
 
     #[test]
     fn row_path_dispatch_is_unresolved() {
-        fn assert_signature(f: RowLazyFnPtr) -> RowLazyFnPtr {
-            f
-        }
-        let _ = assert_signature(crate::compress::strategy::lazy_row::lazy_row_sequences);
+        let _ = assert_row_signature(crate::compress::strategy::lazy_row::lazy_row_sequences);
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
         let _ = params;
     }

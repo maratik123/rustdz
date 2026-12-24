@@ -793,12 +793,11 @@ fn store_codes(store: &SeqStore, seqs: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec
     derive_codes_store(store)
 }
 
-/// Derives ll/ml/of codes from a store (mirrors C `ZSTD_seqToCodes`).
-fn derive_codes_store(store: &SeqStore) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut ll = Vec::with_capacity(store.sequences.len());
-    let mut ml = Vec::with_capacity(store.sequences.len());
-    let mut of = Vec::with_capacity(store.sequences.len());
-    for seq in &store.sequences {
+fn codes_from_seqs(sequences: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut ll = Vec::with_capacity(sequences.len());
+    let mut ml = Vec::with_capacity(sequences.len());
+    let mut of = Vec::with_capacity(sequences.len());
+    for seq in sequences {
         ll.push(llcode(seq.literals_length));
         ml.push(mlcode(
             seq.match_length
@@ -806,6 +805,12 @@ fn derive_codes_store(store: &SeqStore) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         ));
         of.push(ofcode(seq.off_base));
     }
+    (ll, ml, of)
+}
+
+/// Derives ll/ml/of codes from a store (mirrors C `ZSTD_seqToCodes`).
+fn derive_codes_store(store: &SeqStore) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (mut ll, mut ml, of) = codes_from_seqs(&store.sequences);
     if store.long_length_type == LongLengthType::LiteralLength && store.long_length_pos < ll.len() {
         ll[store.long_length_pos] = u8::try_from(MAXLL).unwrap_or(u8::MAX);
     }
@@ -819,18 +824,7 @@ fn derive_codes_store(store: &SeqStore) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 // Mirrors C `ZSTD_seqToCodes` (long-length adjustment included).
 #[cfg(test)]
 pub(crate) fn derive_codes(sequences: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut ll = Vec::with_capacity(sequences.len());
-    let mut ml = Vec::with_capacity(sequences.len());
-    let mut of = Vec::with_capacity(sequences.len());
-    for seq in sequences {
-        ll.push(llcode(seq.literals_length));
-        ml.push(mlcode(
-            seq.match_length
-                .saturating_sub(crate::compress::sequences::MINMATCH),
-        ));
-        of.push(ofcode(seq.off_base));
-    }
-    (ll, ml, of)
+    codes_from_seqs(sequences)
 }
 
 // Mirrors C `ZSTD_isRLE`; simple loop, no SIMD.
@@ -1066,6 +1060,15 @@ fn count_literal_histogram(literals: &[u8]) -> ([u32; HUF_SYMBOL_VALUES], usize,
     clippy::too_many_lines,
     reason = "mirrors the C ZSTD_buildBlockEntropyStats_literals control flow"
 )]
+/// Metadata with no serialized header (basic/RLE/repeat outcomes).
+fn no_des_metadata(h_type: SymbolEncodingType) -> HufMetadata {
+    HufMetadata {
+        h_type,
+        des_size: 0,
+        des_buffer: Vec::new(),
+    }
+}
+
 pub(crate) fn build_entropy_stats_literals(
     src: &[u8],
     prev_huf: &HuffmanTable,
@@ -1080,11 +1083,7 @@ pub(crate) fn build_entropy_stats_literals(
     if literals_compression_disabled {
         return Ok((
             next_huf,
-            HufMetadata {
-                h_type: SymbolEncodingType::Basic,
-                des_size: 0,
-                des_buffer: Vec::new(),
-            },
+            no_des_metadata(SymbolEncodingType::Basic),
             prev_repeat_mode,
         ));
     }
@@ -1097,11 +1096,7 @@ pub(crate) fn build_entropy_stats_literals(
     if src_size <= min_lit_size {
         return Ok((
             next_huf,
-            HufMetadata {
-                h_type: SymbolEncodingType::Basic,
-                des_size: 0,
-                des_buffer: Vec::new(),
-            },
+            no_des_metadata(SymbolEncodingType::Basic),
             prev_repeat_mode,
         ));
     }
@@ -1111,11 +1106,7 @@ pub(crate) fn build_entropy_stats_literals(
         // Only one distinct literal symbol -> RLE.
         return Ok((
             next_huf,
-            HufMetadata {
-                h_type: SymbolEncodingType::Rle,
-                des_size: 0,
-                des_buffer: Vec::new(),
-            },
+            no_des_metadata(SymbolEncodingType::Rle),
             prev_repeat_mode,
         ));
     }
@@ -1123,11 +1114,7 @@ pub(crate) fn build_entropy_stats_literals(
         // Heuristic: not compressible.
         return Ok((
             next_huf,
-            HufMetadata {
-                h_type: SymbolEncodingType::Basic,
-                des_size: 0,
-                des_buffer: Vec::new(),
-            },
+            no_des_metadata(SymbolEncodingType::Basic),
             prev_repeat_mode,
         ));
     }
@@ -1174,11 +1161,7 @@ pub(crate) fn build_entropy_stats_literals(
     if new_c_size + h_size >= src_size {
         return Ok((
             next_huf,
-            HufMetadata {
-                h_type: SymbolEncodingType::Basic,
-                des_size: 0,
-                des_buffer: Vec::new(),
-            },
+            no_des_metadata(SymbolEncodingType::Basic),
             prev_repeat_mode,
         ));
     }
@@ -1274,6 +1257,33 @@ pub(crate) fn build_entropy_metadata(
 
 #[cfg(test)]
 mod tests {
+    fn literals_stats(
+        literals: &[u8],
+        disabled: bool,
+        scratch: &mut EntropyScratch,
+    ) -> (HuffmanTable, HufMetadata, RepeatMode) {
+        build_entropy_stats_literals(
+            literals,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            disabled,
+            false,
+            scratch,
+        )
+        .unwrap()
+    }
+
+    fn make_store(seqs: Vec<CompressSeq>) -> SeqStore {
+        SeqStore {
+            sequences: seqs,
+            ll_code: Vec::new(),
+            of_code: Vec::new(),
+            ml_code: Vec::new(),
+            long_length_type: LongLengthType::None,
+            long_length_pos: 0,
+        }
+    }
+
     use super::*;
     use crate::common::RepStartType;
     use crate::compress::huffman::{build_table, optimal_huff_log, write_header};
@@ -1355,15 +1365,7 @@ mod tests {
     fn entropy_stats_literals_single_symbol_is_rle() {
         let literals = vec![0x41u8; 128];
         let mut scratch = EntropyScratch::default();
-        let (_, meta, _) = build_entropy_stats_literals(
-            &literals,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            false,
-            false,
-            &mut scratch,
-        )
-        .unwrap();
+        let (_, meta, _) = literals_stats(&literals, false, &mut scratch);
         assert_eq!(meta.h_type, SymbolEncodingType::Rle);
         assert_eq!(meta.des_size, 0);
         assert_eq!(meta.des_buffer.len(), 0);
@@ -1373,15 +1375,7 @@ mod tests {
     fn entropy_stats_literals_disabled_is_basic() {
         let literals = vec![0x41u8, 0x42u8, 0x43u8];
         let mut scratch = EntropyScratch::default();
-        let (_, meta, _) = build_entropy_stats_literals(
-            &literals,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            true,
-            false,
-            &mut scratch,
-        )
-        .unwrap();
+        let (_, meta, _) = literals_stats(&literals, true, &mut scratch);
         assert_eq!(meta.h_type, SymbolEncodingType::Basic);
         assert_eq!(meta.des_size, 0);
     }
@@ -1390,15 +1384,7 @@ mod tests {
     fn entropy_stats_literals_small_input_is_basic() {
         let literals = vec![0x41u8, 0x42u8, 0x43u8, 0x44u8];
         let mut scratch = EntropyScratch::default();
-        let (_, meta, _) = build_entropy_stats_literals(
-            &literals,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            false,
-            false,
-            &mut scratch,
-        )
-        .unwrap();
+        let (_, meta, _) = literals_stats(&literals, false, &mut scratch);
         assert_eq!(meta.h_type, SymbolEncodingType::Basic);
         assert_eq!(meta.des_size, 0);
     }
@@ -1424,15 +1410,7 @@ mod tests {
             }
         }
         let mut scratch = EntropyScratch::default();
-        let (new_table, meta, repeat) = build_entropy_stats_literals(
-            &literals,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            false,
-            false,
-            &mut scratch,
-        )
-        .unwrap();
+        let (new_table, meta, repeat) = literals_stats(&literals, false, &mut scratch);
         assert_eq!(meta.h_type, SymbolEncodingType::Compressed);
         assert!(meta.des_size > 0);
         assert_eq!(meta.des_buffer.len(), meta.des_size);
@@ -1547,14 +1525,7 @@ mod tests {
         let (tables, meta) = build_entropy_tables(&literals, &seqs, &mut scratch);
         let mut out = Vec::new();
         let mut next_rep = RepStartType::default();
-        let store = SeqStore {
-            sequences: seqs.clone(),
-            ll_code: Vec::new(),
-            of_code: Vec::new(),
-            ml_code: Vec::new(),
-            long_length_type: LongLengthType::None,
-            long_length_pos: 0,
-        };
+        let store = make_store(seqs.clone());
         let size = compress_sub_block_multi(
             &store,
             &data,
@@ -1589,14 +1560,7 @@ mod tests {
         let seqs: Vec<CompressSeq> = (0..nb_seqs)
             .map(|_| CompressSeq::plain(0, 4, 8).unwrap())
             .collect();
-        let store = SeqStore {
-            sequences: seqs,
-            ll_code: Vec::new(),
-            of_code: Vec::new(),
-            ml_code: Vec::new(),
-            long_length_type: LongLengthType::None,
-            long_length_pos: 0,
-        };
+        let store = make_store(seqs);
         let mut scratch = EntropyScratch::default();
         let mut out = Vec::new();
         let output = target_cblock_encode_block(
@@ -1636,14 +1600,7 @@ mod tests {
     fn target_cblock_encode_block_rle_first_path() {
         let data = vec![0xAB; 5];
         let literals = vec![0xAB; 5];
-        let store = SeqStore {
-            sequences: Vec::new(),
-            ll_code: Vec::new(),
-            of_code: Vec::new(),
-            ml_code: Vec::new(),
-            long_length_type: LongLengthType::None,
-            long_length_pos: 0,
-        };
+        let store = make_store(Vec::new());
         let mut scratch = EntropyScratch::default();
         let mut out = Vec::new();
         let output = target_cblock_encode_block(

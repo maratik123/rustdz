@@ -28,7 +28,7 @@
 )]
 
 use super::common::{row_layout, seed_row_prefix};
-use crate::common::read_le32;
+use crate::common::{RepStartType, read_le32};
 use crate::common::{count_match, offset_to_offbase, read_ne32};
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
@@ -425,7 +425,7 @@ pub(crate) fn greedy_row_sequences(
     start: usize,
     end: usize,
     prefix_len: usize,
-    rep: &mut [u32; 3],
+    rep: &mut RepStartType,
     next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,

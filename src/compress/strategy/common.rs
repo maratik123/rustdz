@@ -2,10 +2,6 @@
 
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::{CParams, MinMatch};
-#[cfg(test)]
-use crate::compress::sequences::CompressSeq;
-#[cfg(test)]
-use crate::error::Error;
 
 pub(crate) const HASH_READ_SIZE: usize = 8;
 
@@ -103,31 +99,4 @@ pub(crate) fn seed_row_prefix(
         );
         *next_to_update = prefix_len;
     }
-}
-
-#[cfg(test)]
-pub(crate) type RowFnPtr = fn(
-    &[u8],
-    usize,
-    usize,
-    usize,
-    &mut [u32; 3],
-    &mut usize,
-    &CParams,
-    &mut Vec<u32>,
-    &mut Vec<u8>,
-    &mut Vec<CompressSeq>,
-) -> Result<(), Error>;
-
-#[cfg(test)]
-pub(crate) fn assert_row_signature(f: RowFnPtr) -> RowFnPtr {
-    f
-}
-
-#[cfg(test)]
-pub(crate) fn assert_row_dispatch_unresolved(f: RowFnPtr, strategy: crate::parameters::Strategy) {
-    use crate::compress::params::MinMatch::MinMatch5;
-    let _ = assert_row_signature(f);
-    let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, strategy);
-    let _ = params;
 }

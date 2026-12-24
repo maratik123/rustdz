@@ -15,7 +15,9 @@
 //! Sequences carry raw C `offBase` values (1..3 for repcodes, `offset + 3`
 //! for plain offsets).
 
-use crate::common::{count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset};
+use crate::common::{
+    RepStartType, count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset,
+};
 use crate::error::Error;
 
 use super::common::seed_prefix_tables;
@@ -253,7 +255,7 @@ pub(crate) fn greedy_sequences(
     start: usize,
     end: usize,
     prefix_len: usize,
-    rep: &mut [u32; 3],
+    rep: &mut RepStartType,
     next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,
@@ -571,8 +573,6 @@ mod tests {
 ///    rowLog, `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_greedy_tests {
-    use crate::compress::strategy::common::assert_row_signature;
-
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
@@ -581,15 +581,6 @@ mod row_greedy_tests {
     const ROW_HASH_TAG_BITS: u8 = 8;
     const ROW_HASH_CACHE_SIZE: usize = 8;
     const HASH_READ_SIZE: usize = 8;
-
-    #[test]
-    fn row_path_dispatch_is_unresolved() {
-        // 6.8.8.7b: assert the row path entry point exists (signature check).
-        // The row module is unresolved — this is the failing TDD state.
-        let _ = assert_row_signature(crate::compress::strategy::greedy_row::greedy_row_sequences);
-        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let _ = params;
-    }
 
     #[test]
     fn row_greedy_absolute_positions_prefix_rep_writeback() {

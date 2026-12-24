@@ -15,7 +15,9 @@
 
 use crate::error::Error;
 
-use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
+use crate::common::{
+    RepStartType, count_match, highbit32, offset_to_offbase, try_offbase_to_offset,
+};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
@@ -558,7 +560,7 @@ pub(crate) fn btlazy2_sequences(
     start: usize,
     end: usize,
     prefix_len: usize,
-    rep: &mut [u32; 3],
+    rep: &mut RepStartType,
     next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,

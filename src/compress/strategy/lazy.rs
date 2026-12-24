@@ -14,6 +14,7 @@
 //! Sequence store happens once per iteration (via the `_storeSequence` path),
 //! after catch-up; the immediate repcode drain is unchanged.
 
+use crate::common::RepStartType;
 use crate::error::Error;
 
 use super::common::seed_prefix_tables;
@@ -52,7 +53,7 @@ pub(crate) fn lazy_sequences(
     start: usize,
     end: usize,
     prefix_len: usize,
-    rep: &mut [u32; 3],
+    rep: &mut RepStartType,
     next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,
@@ -418,8 +419,6 @@ mod tests {
 ///    `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_lazy_tests {
-    use crate::compress::strategy::common::assert_row_dispatch_unresolved;
-
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
@@ -427,14 +426,6 @@ mod row_lazy_tests {
     const ROW_HASH_TAG_BITS: u8 = 8;
     const ROW_HASH_CACHE_SIZE: usize = 8;
     const HASH_READ_SIZE: usize = 8;
-
-    #[test]
-    fn row_path_dispatch_is_unresolved() {
-        assert_row_dispatch_unresolved(
-            crate::compress::strategy::lazy_row::lazy_row_sequences,
-            Strategy::Lazy,
-        );
-    }
 
     #[test]
     fn row_lazy_absolute_positions_prefix_rep_writeback() {

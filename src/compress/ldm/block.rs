@@ -19,7 +19,7 @@
 //! literal run and match verbatim (offsets and lengths are not re-derived
 //! from the block-compressor output), exactly as C does.
 
-use crate::common::offset_to_offbase;
+use crate::common::{RepStartType, offset_to_offbase};
 use crate::compress::block::FrameShared;
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
@@ -364,7 +364,7 @@ fn call_block_compressor(
     shared: &mut FrameShared,
     workspace: &mut CompressWorkspace,
     max_block_size: usize,
-    rep: &mut [u32; 3],
+    rep: &mut RepStartType,
     next_to_update: &mut usize,
     prefix_len: usize,
     row_enabled: bool,

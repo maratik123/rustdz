@@ -247,7 +247,7 @@ pub(crate) struct FrameShared {
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
     /// Wrapper-owned rep history for the non-opt LDM path (persisted across blocks).
-    pub(crate) ldm_rep: [u32; 3],
+    pub(crate) ldm_rep: RepStartType,
     /// Wrapper-owned next-table-update position for the non-opt LDM path.
     pub(crate) ldm_next_to_update: usize,
     /// Flags-only fast/dfast state (tables live in `matcher`).

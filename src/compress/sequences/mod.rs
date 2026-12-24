@@ -369,7 +369,7 @@ struct EntropyLocals<'a> {
     default_log: u32,
 }
 
-fn entropy_locals<'a>(ctx: &'a EntropyContext<'a>) -> EntropyLocals<'a> {
+const fn entropy_locals<'a>(ctx: &'a EntropyContext<'a>) -> EntropyLocals<'a> {
     EntropyLocals {
         count: ctx.count,
         max: ctx.max,

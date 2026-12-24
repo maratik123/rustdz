@@ -263,6 +263,10 @@ pub use self::write::{AutoFinishEncoder, Encoder};
 /// Shared chunker job: builds the frame settings inside the job closure,
 /// then encodes `chunk` into `out`. Used by both the sync parallel path and
 /// the async parallel wrapper.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shared chunk-encoding pipeline; each param is a distinct header/frame input mirroring FrameCoreInput"
+)]
 pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
     chunk: &[u8],
     toggles: crate::frame_toggles::FrameToggles,

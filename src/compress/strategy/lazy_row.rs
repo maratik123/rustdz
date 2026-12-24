@@ -53,8 +53,8 @@ fn lazy_row_generic(
     let iend = end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE + ROW_HASH_CACHE_SIZE);
     let layout = row_layout(params);
-    let row_log = layout.row_log;
-    let row_hash_log_plus = layout.row_hash_log_plus;
+    let row_log = layout.log;
+    let row_hash_log_plus = layout.hash_log_plus;
     let mut anchor = start;
 
     let mut tag_table = vec![0u8; 1usize << params.hash_log.get()];
@@ -70,7 +70,6 @@ fn lazy_row_generic(
         &layout,
         prefix_len,
         next_to_update,
-        params.hash_log.get(),
     );
     let mut next_to_update_local = *next_to_update;
 

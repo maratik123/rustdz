@@ -216,7 +216,15 @@ fn multi_job_compress(
 
 /// Builds an [`MTOptions`] from the common encoder state. Shared by the bulk
 /// compressor path and the stream write-side encoder.
-pub(crate) fn mt_opts(
+///
+/// # Bounds
+///
+/// `level` is passed through unchanged; the caller has already validated it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fields of MTOptions map directly to the MT inputs; grouping would duplicate the construction"
+)]
+pub(crate) const fn mt_opts(
     toggles: crate::frame_toggles::FrameToggles,
     window_log: Option<NonZeroU8>,
     level: i32,

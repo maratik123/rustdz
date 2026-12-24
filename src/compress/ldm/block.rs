@@ -124,7 +124,7 @@ fn limit_table_update(next_to_update: &mut usize, anchor: usize) {
     }
 }
 
-/// DFast double-hash fill: insert [`ip_start`, `ip_end`) — `ip_start..ip_end` inclusive step 3.
+/// `DFast` double-hash fill: insert [`ip_start`, `ip_end`) — `ip_start..ip_end` inclusive step 3.
 /// `long_table`/`small_table` are resized if fresh.
 fn dfast_fill_tables(
     frame: &[u8],
@@ -201,10 +201,6 @@ fn fill_fast_tables(
 #[expect(
     clippy::too_many_arguments,
     reason = "4.1-plan: threads the job-persistent wrapper state through the per-block LDM pipeline"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "C ZSTD_ldm_blockCompress wrapper: kept verbatim as one loop body"
 )]
 pub(crate) fn ldm_block_compress(
     frame: &[u8],

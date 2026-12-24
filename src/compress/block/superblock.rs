@@ -1056,12 +1056,8 @@ fn count_literal_histogram(literals: &[u8]) -> ([u32; HUF_SYMBOL_VALUES], usize,
 // header), and the next `repeatMode` for the table carried by `EntropyCTables`.
 // The metadata's `des_buffer`/`des_size` are only populated for `set_compressed`;
 // all other outcomes return 0-byte headers (C: `return 0`).
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C ZSTD_buildBlockEntropyStats_literals control flow"
-)]
 /// Metadata with no serialized header (basic/RLE/repeat outcomes).
-fn no_des_metadata(h_type: SymbolEncodingType) -> HufMetadata {
+const fn no_des_metadata(h_type: SymbolEncodingType) -> HufMetadata {
     HufMetadata {
         h_type,
         des_size: 0,

@@ -10,9 +10,9 @@ use crate::error::Error;
 pub(crate) const HASH_READ_SIZE: usize = 8;
 
 /// Prefix seeding, once per job: mirrors C `ZSTD_loadDictionaryContent`'s
-/// greedy chain path. Positions [0, prefix_len - HASH_READ_SIZE) are inserted
+/// greedy chain path. Positions [0, `prefix_len` - `HASH_READ_SIZE`) are inserted
 /// into the tables (idx += 1, no lazy-skipping break), then nextToUpdate is
-/// set to prefix_len (C: nextToUpdate = iend - base).
+/// set to `prefix_len` (C: nextToUpdate = iend - base).
 pub(crate) fn seed_prefix_tables(
     frame: &[u8],
     params: &CParams,
@@ -49,9 +49,10 @@ use crate::compress::strategy::greedy_row::{
 
 /// Row-table layout shared by the greedy/lazy row matchfinders.
 pub(crate) struct RowLayout {
-    pub row_log: u8,
-    pub row_mask: usize,
-    pub row_hash_log_plus: u8,
+    pub log: u8,
+    pub mask: usize,
+    pub hash_log_plus: u8,
+    pub hash_log: u8,
 }
 
 pub(crate) fn row_layout(params: &CParams) -> RowLayout {
@@ -60,14 +61,15 @@ pub(crate) fn row_layout(params: &CParams) -> RowLayout {
     let row_hash_log = params.hash_log.get().saturating_sub(row_log);
     let row_hash_log_plus = row_hash_log + ROW_HASH_TAG_BITS;
     RowLayout {
-        row_log,
-        row_mask,
-        row_hash_log_plus,
+        log: row_log,
+        mask: row_mask,
+        hash_log_plus: row_hash_log_plus,
+        hash_log: params.hash_log.get(),
     }
 }
 
 /// Prefix seeding for the row path, mirroring C `loadDictionaryContent`'s
-/// `ZSTD_row_update` path (memset tagTable + insert [0, prefix_len - HASH_READ_SIZE)),
+/// `ZSTD_row_update` path (memset tagTable + insert [0, `prefix_len` - `HASH_READ_SIZE`)),
 /// useCache=0. The tag table is fresh per call, so the memset is implicit.
 pub(crate) fn seed_row_prefix(
     hash_table: &mut Vec<u32>,
@@ -77,11 +79,10 @@ pub(crate) fn seed_row_prefix(
     layout: &RowLayout,
     prefix_len: usize,
     next_to_update: &mut usize,
-    hash_log: u8,
 ) {
     let was_empty = hash_table.is_empty();
     if was_empty {
-        hash_table.resize(1usize << hash_log, 0);
+        hash_table.resize(1usize << layout.hash_log, 0);
     }
     if was_empty && prefix_len > 0 {
         let fi_end = prefix_len.saturating_sub(ROW_HASH_READ_SIZE);
@@ -92,9 +93,9 @@ pub(crate) fn seed_row_prefix(
             &mut hash_cache,
             data,
             mls,
-            layout.row_hash_log_plus,
-            layout.row_log,
-            layout.row_mask,
+            layout.hash_log_plus,
+            layout.log,
+            layout.mask,
             0,
             fi_end,
             false,

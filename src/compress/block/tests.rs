@@ -1,6 +1,7 @@
 use super::*;
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch4, MinMatch5};
 use crate::compress::strategy::greedy_row::greedy_row_sequences;
+use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
 use core::num::NonZeroU8;
@@ -717,6 +718,96 @@ fn plain_path_w17_auto_greedy_dispatches_row_path() {
     assert_eq!(
         seq, shared.matcher.seqs,
         "plain path must produce row-greedy output"
+    );
+    assert_eq!(lit, shared.matcher.literals_buf);
+}
+
+#[test]
+fn plain_path_w17_auto_lazy_dispatches_row_path() {
+    // 6.8.8.8d: W17 auto-mode Lazy → row-based compressor; plain path must
+    // produce byte-identical output to a direct lazy_row_sequences call.
+    let data = crate::compress::parity_fixtures::fill_deterministic(4096);
+    let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
+
+    let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
+    build_sequences(
+        &data,
+        0,
+        data.len(),
+        params,
+        &mut shared,
+        &mut workspace,
+        1 << 17,
+        None,
+    )
+    .expect("plain path W17 Lazy must succeed");
+
+    let mut shared_next_to_update = 0usize;
+    let mut rep = [1u32, 4, 8];
+    let mut lit = Vec::new();
+    let mut seq = Vec::new();
+    lazy_row_sequences(
+        &data,
+        0,
+        data.len(),
+        0,
+        &mut rep,
+        &mut shared_next_to_update,
+        &params,
+        &mut Vec::new(),
+        &mut lit,
+        &mut seq,
+    )
+    .expect("row path must succeed");
+
+    assert_eq!(
+        seq, shared.matcher.seqs,
+        "plain path must produce row-Lazy output"
+    );
+    assert_eq!(lit, shared.matcher.literals_buf);
+}
+
+#[test]
+fn plain_path_w17_auto_lazy2_dispatches_row_path() {
+    let data = crate::compress::parity_fixtures::fill_deterministic(4096);
+    let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy2);
+
+    let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
+    build_sequences(
+        &data,
+        0,
+        data.len(),
+        params,
+        &mut shared,
+        &mut workspace,
+        1 << 17,
+        None,
+    )
+    .expect("plain path W17 Lazy2 must succeed");
+
+    let mut shared_next_to_update = 0usize;
+    let mut rep = [1u32, 4, 8];
+    let mut lit = Vec::new();
+    let mut seq = Vec::new();
+    lazy2_row_sequences(
+        &data,
+        0,
+        data.len(),
+        0,
+        &mut rep,
+        &mut shared_next_to_update,
+        &params,
+        &mut Vec::new(),
+        &mut lit,
+        &mut seq,
+    )
+    .expect("row path must succeed");
+
+    assert_eq!(
+        seq, shared.matcher.seqs,
+        "plain path must produce row-Lazy2 output"
     );
     assert_eq!(lit, shared.matcher.literals_buf);
 }

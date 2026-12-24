@@ -2,10 +2,9 @@
 //! external-sequence-store consumption.
 //!
 //! Fast and `DFast` (absolute-position strategies that carry rep/table state
-//! across blocks) plus the row-based Greedy matchfinder (6.8.8.7d) are
-//! dispatched into this wrapper. Column-based Lazy/Lazy2/BtLazy2 remain
-//! plain-path only (6.8.8.8): they take the segment as a relative slice and do
-//! not support absolute prefix/history.
+//! across blocks) plus the row-based Greedy/Lazy/Lazy2 matchfinders
+//! (6.8.8.7d/8d) are dispatched into this wrapper. Column-based
+//! Greedy/Lazy/Lazy2/BtLazy2 fall back to the column path.
 //!
 //! The wrapper owns the rep history and the table-update position across
 //! blocks of a job:
@@ -34,6 +33,7 @@ use crate::compress::strategy::fast::fast_sequences;
 use crate::compress::strategy::greedy::greedy_sequences;
 use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::compress::strategy::lazy::lazy_sequences;
+use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
 use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
@@ -424,21 +424,53 @@ fn call_block_compressor(
             return Ok((temp_literals.len(), internal_literal_sum));
         }
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
-            if row_enabled && strategy == Strategy::Greedy {
-                // Row-based greedy matchfinder (6.8.8.7d): absolute positions,
+            if row_enabled
+                && matches!(
+                    strategy,
+                    Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
+                )
+            {
+                // Row-based matchfinder (6.8.8.7d/8d): absolute positions,
                 // persisted hash_table, wrapper-owned rep/next_to_update.
-                greedy_row_sequences(
-                    frame,
-                    seg_start,
-                    seg_end,
-                    prefix_len,
-                    rep,
-                    next_to_update,
-                    params,
-                    &mut shared.matcher.hash_table,
-                    &mut shared.matcher.literals_buf,
-                    &mut shared.matcher.seqs,
-                )?;
+                match strategy {
+                    Strategy::Greedy => greedy_row_sequences(
+                        frame,
+                        seg_start,
+                        seg_end,
+                        prefix_len,
+                        rep,
+                        next_to_update,
+                        params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    )?,
+                    Strategy::Lazy => lazy_row_sequences(
+                        frame,
+                        seg_start,
+                        seg_end,
+                        prefix_len,
+                        rep,
+                        next_to_update,
+                        params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    )?,
+                    Strategy::Lazy2 => lazy2_row_sequences(
+                        frame,
+                        seg_start,
+                        seg_end,
+                        prefix_len,
+                        rep,
+                        next_to_update,
+                        params,
+                        &mut shared.matcher.hash_table,
+                        &mut shared.matcher.literals_buf,
+                        &mut shared.matcher.seqs,
+                    )?,
+                    _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
+                }
             } else {
                 let hash_table = &mut shared.matcher.hash_table;
                 let chain_table = &mut shared.matcher.chain_table;
@@ -608,6 +640,100 @@ mod row_dispatch_tests {
             Some(&mut store),
         )
         .expect("LDM W17 auto-mode greedy must succeed");
+
+        assert!(store.pos > 0, "external sequence store must be consumed");
+        let lit_bytes: usize = shared.matcher.literals_buf.len();
+        let match_bytes: usize = shared
+            .matcher
+            .seqs
+            .iter()
+            .map(|s| s.match_length as usize)
+            .sum();
+        assert!(
+            lit_bytes + match_bytes >= frame.len() - 8,
+            "row output must cover the segment (lit {lit_bytes} + match {match_bytes} vs {len})",
+            len = frame.len()
+        );
+    }
+
+    // 6.8.8.8d: W17 auto-mode Lazy and Lazy2 in the LDM wrapper must dispatch
+    // the row-based compressors and produce output covering the segment.
+    #[test]
+    fn ldm_w17_auto_dispatches_row_lazy_and_covers_segment() {
+        let frame: Vec<u8> = crate::compress::parity_fixtures::fill_deterministic(4096);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
+
+        let mut store = RawSeqStore::default();
+        store.seq.push(RawSeq {
+            offset: 1000,
+            lit_length: 8,
+            match_length: 32,
+        });
+        store.capacity = 1;
+
+        let mut shared = FrameShared::default();
+        shared.prefix_len = 0;
+        shared.ldm_rep = [1, 4, 8];
+        shared.ldm_next_to_update = 0;
+
+        let mut workspace = CompressWorkspace::new();
+        build_sequences(
+            &frame,
+            0,
+            frame.len(),
+            params,
+            &mut shared,
+            &mut workspace,
+            1 << 17,
+            Some(&mut store),
+        )
+        .expect("LDM W17 auto-mode Lazy must succeed");
+
+        assert!(store.pos > 0, "external sequence store must be consumed");
+        let lit_bytes: usize = shared.matcher.literals_buf.len();
+        let match_bytes: usize = shared
+            .matcher
+            .seqs
+            .iter()
+            .map(|s| s.match_length as usize)
+            .sum();
+        assert!(
+            lit_bytes + match_bytes >= frame.len() - 8,
+            "row output must cover the segment (lit {lit_bytes} + match {match_bytes} vs {len})",
+            len = frame.len()
+        );
+    }
+
+    #[test]
+    fn ldm_w17_auto_dispatches_row_lazy2_and_covers_segment() {
+        let frame: Vec<u8> = crate::compress::parity_fixtures::fill_deterministic(4096);
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy2);
+
+        let mut store = RawSeqStore::default();
+        store.seq.push(RawSeq {
+            offset: 1000,
+            lit_length: 8,
+            match_length: 32,
+        });
+        store.capacity = 1;
+
+        let mut shared = FrameShared::default();
+        shared.prefix_len = 0;
+        shared.ldm_rep = [1, 4, 8];
+        shared.ldm_next_to_update = 0;
+
+        let mut workspace = CompressWorkspace::new();
+        build_sequences(
+            &frame,
+            0,
+            frame.len(),
+            params,
+            &mut shared,
+            &mut workspace,
+            1 << 17,
+            Some(&mut store),
+        )
+        .expect("LDM W17 auto-mode Lazy2 must succeed");
 
         assert!(store.pos > 0, "external sequence store must be consumed");
         let lit_bytes: usize = shared.matcher.literals_buf.len();

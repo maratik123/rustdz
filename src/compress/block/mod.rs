@@ -26,6 +26,7 @@ use crate::compress::strategy::fast::{FastState, fast_sequences};
 use crate::compress::strategy::greedy::greedy_sequences;
 use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::compress::strategy::lazy::lazy_sequences;
+use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
 use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
@@ -458,28 +459,61 @@ pub(crate) fn build_sequences(
                 let mut rep = [1u32, 4, 8];
                 shared.matcher.hash_table.clear();
                 shared.matcher.chain_table.clear();
-                // Row-based greedy matchfinder (6.8.8.7d): absolute frame,
+                // Row-based matchfinder (6.8.8.7d/8d): absolute frame,
                 // absolute seg_start/seg_end, persisted hash_table (cleared
-                // per call). Lazy/Lazy2 stay on the column path (6.8.8.8).
+                // per call).
                 let row_enabled = resolve_row_match_finder(
                     None,
                     params.strategy,
                     u32::from(params.window_log.get()),
                 );
-                if row_enabled && params.strategy == Strategy::Greedy {
-                    let mut shared_next_to_update = block_start;
-                    greedy_row_sequences(
-                        frame,
-                        block_start,
-                        block_end,
-                        prefix_len,
-                        &mut rep,
-                        &mut shared_next_to_update,
-                        &params,
-                        &mut shared.matcher.hash_table,
-                        &mut shared.matcher.literals_buf,
-                        &mut shared.matcher.seqs,
+                if row_enabled
+                    && matches!(
+                        params.strategy,
+                        Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
                     )
+                {
+                    let mut shared_next_to_update = block_start;
+                    match params.strategy {
+                        Strategy::Greedy => greedy_row_sequences(
+                            frame,
+                            block_start,
+                            block_end,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
+                            &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        )?,
+                        Strategy::Lazy => lazy_row_sequences(
+                            frame,
+                            block_start,
+                            block_end,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
+                            &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        )?,
+                        Strategy::Lazy2 => lazy2_row_sequences(
+                            frame,
+                            block_start,
+                            block_end,
+                            prefix_len,
+                            &mut rep,
+                            &mut shared_next_to_update,
+                            &params,
+                            &mut shared.matcher.hash_table,
+                            &mut shared.matcher.literals_buf,
+                            &mut shared.matcher.seqs,
+                        )?,
+                        _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
+                    }
+                    Ok(())
                 } else {
                     match params.strategy {
                         Strategy::Greedy => greedy_sequences(

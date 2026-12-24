@@ -123,3 +123,11 @@ pub(crate) type RowFnPtr = fn(
 pub(crate) fn assert_row_signature(f: RowFnPtr) -> RowFnPtr {
     f
 }
+
+#[cfg(test)]
+pub(crate) fn assert_row_dispatch_unresolved(f: RowFnPtr, strategy: crate::parameters::Strategy) {
+    use crate::compress::params::MinMatch::MinMatch5;
+    let _ = assert_row_signature(f);
+    let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, strategy);
+    let _ = params;
+}

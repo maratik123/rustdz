@@ -417,7 +417,7 @@ mod tests {
 ///    `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_lazy_tests {
-    use crate::compress::strategy::common::assert_row_signature;
+    use crate::compress::strategy::common::assert_row_dispatch_unresolved;
 
     use super::*;
     use crate::compress::params::MinMatch::MinMatch5;
@@ -429,9 +429,10 @@ mod row_lazy_tests {
 
     #[test]
     fn row_path_dispatch_is_unresolved() {
-        let _ = assert_row_signature(crate::compress::strategy::lazy_row::lazy_row_sequences);
-        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
-        let _ = params;
+        assert_row_dispatch_unresolved(
+            crate::compress::strategy::lazy_row::lazy_row_sequences,
+            Strategy::Lazy,
+        );
     }
 
     #[test]

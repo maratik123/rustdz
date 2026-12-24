@@ -279,6 +279,14 @@ impl FseDecoder {
     }
 }
 
+/// Reads the 4-byte little-endian word at `ip` and shifts it by `bit_count`.
+fn read_le_u32_at(src: &[u8], ip: usize, bit_count: i32) -> Result<u32, Error> {
+    let Some(arr4) = src.get(ip..).and_then(|s| s.first_chunk::<4>()) else {
+        return Err(Error::UnexpectedEof);
+    };
+    Ok(u32::from_le_bytes(*arr4) >> bit_count)
+}
+
 /// Advances `ip` past the low bytes of `bit_count` and reloads the
 /// little-endian stream at the new position. Returns the 4-byte read at the
 /// new position shifted by the remaining `bit_count`.
@@ -304,10 +312,7 @@ fn advance_stream(
             *ip = iend - 4;
         }
     }
-    let Some(arr4) = src.get(*ip..).and_then(|s| s.first_chunk::<4>()) else {
-        return Err(Error::UnexpectedEof);
-    };
-    let bit_stream = u32::from_le_bytes(*arr4) >> *bit_count;
+    let bit_stream = read_le_u32_at(src, *ip, *bit_count)?;
     Ok(bit_stream)
 }
 
@@ -339,10 +344,7 @@ fn handle_previous0(
                 *ip = iend - 4;
             }
         }
-        let Some(arr4) = src.get(*ip..).and_then(|s| s.first_chunk::<4>()) else {
-            return Err(Error::UnexpectedEof);
-        };
-        *bit_stream = u32::from_le_bytes(*arr4) >> *bit_count;
+        *bit_stream = read_le_u32_at(src, *ip, *bit_count)?;
         repeats = (!*bit_stream | 0x8000_0000).trailing_zeros() >> 1;
     }
     #[expect(

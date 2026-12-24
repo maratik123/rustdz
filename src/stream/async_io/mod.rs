@@ -448,7 +448,7 @@ fn dispatch_chunk(
     state: &mut EncoderState,
     idx: usize,
 ) {
-    let chunk = std::mem::take(&mut state.buffered);
+    let chunk = Arc::from(std::mem::take(&mut state.buffered));
     let toggles = state.toggles;
     let pledged = state.pledged_src_size;
     let enable_ldm = state.enable_ldm;
@@ -460,24 +460,22 @@ fn dispatch_chunk(
     let window_log = state.window_log;
     let cancel = Arc::clone(cancel);
     let dictionary = dictionary.map(|d| (d, None));
-    queue.dispatch_pooled(idx, move |workspace, blocks, out| {
-        crate::stream::encode_chunk(
-            &chunk,
+    queue.dispatch_pooled(
+        idx,
+        crate::stream::encode_chunk_job(
+            chunk,
             toggles,
             pledged,
             strategy,
             enable_ldm,
             target_cblock_size,
-            dictionary.as_ref(),
+            dictionary,
             checksum,
             level,
             window_log,
-            &cancel,
-            workspace,
-            blocks,
-            out,
-        )
-    });
+            cancel,
+        ),
+    );
     state.dispatched.push_back(idx);
 }
 

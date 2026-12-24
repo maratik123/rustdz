@@ -113,24 +113,22 @@ pub(crate) fn dispatch_chunk(
         level,
         window_log,
     } = input;
-    queue.dispatch_pooled(idx, move |workspace, blocks, out| {
-        crate::stream::encode_chunk(
-            &chunk,
+    queue.dispatch_pooled(
+        idx,
+        crate::stream::encode_chunk_job(
+            chunk,
             toggles,
             pledged,
             strategy,
             enable_ldm,
             target_cblock_size,
-            dictionary.as_ref(),
+            dictionary,
             checksum,
             level,
             window_log,
-            &cancel,
-            workspace,
-            blocks,
-            out,
-        )
-    });
+            cancel,
+        ),
+    );
     Ok(idx)
 }
 

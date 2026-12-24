@@ -1280,6 +1280,36 @@ mod tests {
         }
     }
 
+    fn encode_target_cblock_default(
+        data: &[u8],
+        store: &SeqStore,
+        literals: &[u8],
+    ) -> (TargetCblockOutput, Vec<u8>) {
+        let mut scratch = EntropyScratch::default();
+        let mut out = Vec::new();
+        let output = target_cblock_encode_block(
+            data,
+            store,
+            literals,
+            true,
+            false,
+            true,
+            4096,
+            &HuffmanTable::default(),
+            RepeatMode::None,
+            &FseEntropy::default(),
+            RepStartType::default(),
+            Strategy::Lazy,
+            false,
+            false,
+            &mut out,
+            131_072,
+            &mut scratch,
+        )
+        .unwrap();
+        (output, out)
+    }
+
     use super::*;
     use crate::common::RepStartType;
     use crate::compress::huffman::{build_table, optimal_huff_log, write_header};
@@ -1557,28 +1587,7 @@ mod tests {
             .map(|_| CompressSeq::plain(0, 4, 8).unwrap())
             .collect();
         let store = make_store(seqs);
-        let mut scratch = EntropyScratch::default();
-        let mut out = Vec::new();
-        let output = target_cblock_encode_block(
-            &data,
-            &store,
-            &literals,
-            true,
-            false,
-            true,
-            4096,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            &FseEntropy::default(),
-            RepStartType::default(),
-            Strategy::Lazy,
-            false,
-            false,
-            &mut out,
-            131_072,
-            &mut scratch,
-        )
-        .unwrap();
+        let (output, out) = encode_target_cblock_default(&data, &store, &literals);
         let _ = output.huf.weights[0];
         assert_ne!(output.fse.offcode_repeat_mode, RepeatMode::Valid);
         let _ = output.huf_repeat_mode;
@@ -1597,28 +1606,7 @@ mod tests {
         let data = vec![0xAB; 5];
         let literals = vec![0xAB; 5];
         let store = make_store(Vec::new());
-        let mut scratch = EntropyScratch::default();
-        let mut out = Vec::new();
-        let output = target_cblock_encode_block(
-            &data,
-            &store,
-            &literals,
-            true,
-            false,
-            true,
-            4096,
-            &HuffmanTable::default(),
-            RepeatMode::None,
-            &FseEntropy::default(),
-            RepStartType::default(),
-            Strategy::Lazy,
-            false,
-            false,
-            &mut out,
-            131_072,
-            &mut scratch,
-        )
-        .unwrap();
+        let (output, out) = encode_target_cblock_default(&data, &store, &literals);
         assert!(!output.confirmed);
         assert_eq!(output.c_size, out.len());
         assert_eq!(out.len(), 4); // 3-byte header + 1 body byte

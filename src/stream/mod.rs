@@ -321,6 +321,54 @@ pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
         out,
     )
 }
+#[cfg(feature = "parallel")]
+/// Shared chunk-dispatch job: captures the owned chunk/dictionary/cancel and
+/// runs `encode_chunk` on the claimed slot. Used by the sync parallel path
+/// and the async parallel wrapper.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shared chunk-dispatch closure; each param is a distinct header/frame input mirroring FrameCoreInput"
+)]
+pub(crate) fn encode_chunk_job(
+    chunk: std::sync::Arc<[u8]>,
+    toggles: crate::frame_toggles::FrameToggles,
+    pledged: Option<u64>,
+    strategy: Option<crate::parameters::Strategy>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<NonZeroU32>,
+    dictionary: Option<(std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
+    checksum: bool,
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    cancel: std::sync::Arc<crate::cancel::CancelFlag>,
+) -> impl FnOnce(
+    &mut crate::workspace::CompressWorkspace,
+    &mut Vec<u8>,
+    &mut Vec<u8>,
+) -> Result<(), crate::error::Error>
++ Send
++ Sync
++ 'static {
+    move |workspace, blocks, out| {
+        encode_chunk(
+            chunk.as_ref(),
+            toggles,
+            pledged,
+            strategy,
+            enable_ldm,
+            target_cblock_size,
+            dictionary.as_ref(),
+            checksum,
+            level,
+            window_log,
+            &cancel,
+            workspace,
+            blocks,
+            out,
+        )
+    }
+}
+
 /// Shared writer loop: writes `frame[*offset..]` into `writer`, advancing the
 /// offset; errors if `writer.write` returns zero bytes. Used by the sync
 /// parallel path and the serial flush (paired with the write-offset guards).

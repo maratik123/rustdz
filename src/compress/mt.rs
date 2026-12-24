@@ -955,22 +955,7 @@ mod tests {
     #[test]
     fn empty_frame_magicless_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-magicless-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(
-            &[],
-            &MTOptions {
-                window_log: Some(NonZeroU8::new(17).unwrap()),
-                level: 3,
-                checksum: false,
-                magicbytes: false,
-                target_cblock_size: None,
-                strategy: None,
-                pledged_src_size: None,
-                dictionary: None,
-                enable_ldm: None,
-            },
-            NeverCancelled,
-        )
-        .unwrap();
+        let ours = compress_mt_single_job(&[], &l3_opts(false, false), NeverCancelled).unwrap();
         assert_eq!(ours, golden);
         assert!(!ours.starts_with(&MAGIC));
     }
@@ -1000,22 +985,7 @@ mod tests {
 
     #[test]
     fn empty_frame_magicless_header_still_valid() {
-        let ours = compress_mt_single_job(
-            &[],
-            &MTOptions {
-                window_log: Some(NonZeroU8::new(17).unwrap()),
-                level: 3,
-                checksum: false,
-                magicbytes: false,
-                target_cblock_size: None,
-                strategy: None,
-                pledged_src_size: None,
-                dictionary: None,
-                enable_ldm: None,
-            },
-            NeverCancelled,
-        )
-        .unwrap();
+        let ours = compress_mt_single_job(&[], &l3_opts(false, false), NeverCancelled).unwrap();
         // no magic prefix; frame header still written (descriptor byte 0)
         assert!(ours.len() >= 2);
         assert_eq!(ours[0] & 0x20, 0x20); // single_segment flag

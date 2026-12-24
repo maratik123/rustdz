@@ -650,7 +650,7 @@ mod row_greedy_tests {
         let hash_log_row: u8 = hash_log - row_log; // rowHashLog
         assert_eq!(hash_log_row, 10);
         let hash: u32 = 0x1234_5678;
-        let rel_row = (hash >> ROW_HASH_TAG_BITS) << row_log; // relRow
+        let rel_row = ((hash >> ROW_HASH_TAG_BITS) << row_log) as usize; // relRow
         assert_eq!(rel_row, ((0x1234_5678u32 >> 8) << 6) as usize);
         // ilimit = iend - 8 (HASH_READ_SIZE) - 8 (ROW_HASH_CACHE_SIZE)
         let iend = 10_000usize;

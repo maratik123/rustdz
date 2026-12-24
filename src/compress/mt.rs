@@ -1180,8 +1180,8 @@ mod tests {
 
     #[test]
     fn serial_ldm_pre_phase_populates_per_job_stores() {
-        // 1.5 MiB of structured text → 2 jobs (1 MiB floor).
-        let chunk = structured_chunk(3 * 1024 * 1024 / 2);
+        // 3 MiB of structured text → 2 jobs (2 MiB job floor under LDM geometry).
+        let chunk = structured_chunk(3 * 1024 * 1024);
         let opts = MTOptions {
             window_log: Some(NonZeroU8::new(17).unwrap()),
             level: 3,

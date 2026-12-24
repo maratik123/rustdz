@@ -261,6 +261,7 @@ fn process_match_candidate_skips_overshoot_and_adds_next() {
 fn window_correct_overflow_sets_limits_to_window_start_index() {
     let mut state = LdState {
         base: 0,
+        next_src: 2,
         dict_base_raw: 0,
         dict_limit: 500,
         low_limit: 500,
@@ -289,6 +290,7 @@ fn window_correct_overflow_subtracts_small_correction() {
     let max_dist = 1u32 << 20;
     let mut state = LdState {
         base: 0,
+        next_src: 2,
         dict_base_raw: 0,
         dict_limit: 10_000,
         low_limit: 10_000,

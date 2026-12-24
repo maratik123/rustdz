@@ -730,6 +730,18 @@ impl<'a, W: Write> Encoder<'a, W> {
         Ok(())
     }
 
+    /// Emits a frame for `flush`: retries a pending failed write, encodes via
+    /// the MT path when configured, or dispatches the final chunk through the
+    /// queue and drains it — identical to the finish path, minus the finished
+    /// flag (a flush does not terminate the stream).
+    #[cfg(feature = "parallel")]
+    fn flush_parallel(&mut self) -> io::Result<()> {
+        if self.parallel.is_none() {
+            return Ok(());
+        }
+        self.emit_final_frame().map_err(io::Error::from)
+    }
+
     /// Return a recommendation for the size of data to write at once.
     #[must_use]
     pub const fn recommended_input_size() -> usize {

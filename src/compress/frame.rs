@@ -288,10 +288,6 @@ fn encode_target_cblock_block(input: TargetBlockInput<'_>) -> Result<Vec<u8>, Er
     Ok(dst)
 }
 
-#[expect(
-    clippy::match_as_ref,
-    reason = "Option<&mut RawSeqStore> is non-Copy; the ref-mut match is the correct borrow"
-)]
 fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
     let data = work.data;
     let window = work.window;
@@ -347,10 +343,7 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
                     shared,
                     workspace,
                     block_size_max,
-                    external_seqs: match work.external_seqs {
-                        Some(ref mut s) => Some(s),
-                        None => None,
-                    },
+                    external_seqs: work.external_seqs.as_deref_mut(),
                 })?
             } else {
                 encode_block(EncodeBlockCtx {
@@ -362,10 +355,7 @@ fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Erro
                     shared,
                     workspace,
                     max_block_size: block_size_max,
-                    external_seqs: match work.external_seqs {
-                        Some(ref mut s) => Some(s),
-                        None => None,
-                    },
+                    external_seqs: work.external_seqs.as_deref_mut(),
                 })?
             };
             savings += block_size.cast_signed() - block.len().cast_signed();

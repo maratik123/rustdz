@@ -745,10 +745,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::assert_is_empty,
-        reason = "assert_eq!(splits.len(), 0) would trigger the E0282 empty-literal pitfall; is_empty is clearest here"
-    )]
     fn derive_block_splits_refuses_few_sequences() {
         let seqs: Vec<CompressSeq> = (0..4)
             .map(|_| CompressSeq::plain(2, 4, 8).unwrap())
@@ -769,7 +765,7 @@ mod tests {
             &mut lit_prefix,
         )
         .unwrap();
-        assert!(splits.is_empty());
+        assert_eq!(splits, []);
     }
 
     #[test]

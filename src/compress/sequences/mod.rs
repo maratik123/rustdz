@@ -357,6 +357,30 @@ pub(crate) struct EntropyContext<'a> {
     pub default_log: u32,
 }
 
+/// Locals extracted from an `EntropyContext` (shared by `select_encoding_type`
+/// and `build_table`).
+struct EntropyLocals<'a> {
+    count: &'a [u32],
+    max: usize,
+    nb_seq: usize,
+    fse_log: u32,
+    prev_ctable: &'a CTable,
+    default_norm: &'a [i16],
+    default_log: u32,
+}
+
+fn entropy_locals<'a>(ctx: &'a EntropyContext<'a>) -> EntropyLocals<'a> {
+    EntropyLocals {
+        count: ctx.count,
+        max: ctx.max,
+        nb_seq: ctx.nb_seq,
+        fse_log: ctx.fse_log,
+        prev_ctable: ctx.prev_ctable,
+        default_norm: ctx.default_norm,
+        default_log: ctx.default_log,
+    }
+}
+
 /// Mirrors C `ZSTD_selectEncodingType`.
 pub(crate) fn select_encoding_type(
     ctx: &EntropyContext<'_>,
@@ -366,13 +390,14 @@ pub(crate) fn select_encoding_type(
     strategy: Strategy,
     scratch: &mut EntropyScratch,
 ) -> Result<SymbolEncodingType, Error> {
-    let count = ctx.count;
-    let max = ctx.max;
-    let nb_seq = ctx.nb_seq;
-    let fse_log = ctx.fse_log;
-    let prev_ctable = ctx.prev_ctable;
-    let default_norm = ctx.default_norm;
-    let default_log = ctx.default_log;
+    let l = entropy_locals(ctx);
+    let count = l.count;
+    let max = l.max;
+    let nb_seq = l.nb_seq;
+    let fse_log = l.fse_log;
+    let prev_ctable = l.prev_ctable;
+    let default_norm = l.default_norm;
+    let default_log = l.default_log;
     if most_frequent == nb_seq {
         *repeat_mode = RepeatMode::None;
         if default_allowed && nb_seq <= 2 {
@@ -438,13 +463,14 @@ pub(crate) fn build_table(
     next: &mut CTable,
     scratch: &mut EntropyScratch,
 ) -> Result<usize, Error> {
-    let count = ctx.count;
-    let max = ctx.max;
-    let nb_seq = ctx.nb_seq;
-    let fse_log = ctx.fse_log;
-    let prev_ctable = ctx.prev_ctable;
-    let default_norm = ctx.default_norm;
-    let default_log = ctx.default_log;
+    let l = entropy_locals(ctx);
+    let count = l.count;
+    let max = l.max;
+    let nb_seq = l.nb_seq;
+    let fse_log = l.fse_log;
+    let prev_ctable = l.prev_ctable;
+    let default_norm = l.default_norm;
+    let default_log = l.default_log;
     let header = &mut scratch.huf_header_buf;
     match type_ {
         SymbolEncodingType::Rle => {
@@ -684,17 +710,38 @@ impl FseEntropy {
     }
 }
 
+/// Slice-of-code views of a sequence store (used by the first-sequence and
+/// loop-seq encoders).
+struct SeqCodes<'a> {
+    nb_seq: usize,
+    ll_codes: &'a [u8],
+    of_codes: &'a [u8],
+    ml_codes: &'a [u8],
+    sequences: &'a [CompressSeq],
+}
+
+fn seq_codes(store: &SeqStore) -> SeqCodes<'_> {
+    SeqCodes {
+        nb_seq: store.nb_seq(),
+        ll_codes: &store.ll_code,
+        of_codes: &store.of_code,
+        ml_codes: &store.ml_code,
+        sequences: &store.sequences,
+    }
+}
+
 /// Initialize the three C states from the last sequence and emit its bit payload.
 fn encode_first_seq(
     stream: &mut BitCStream,
     next: &FseEntropy,
     store: &SeqStore,
 ) -> Result<(CState, CState, CState), Error> {
-    let nb_seq = store.nb_seq();
-    let ll_codes = &store.ll_code;
-    let of_codes = &store.of_code;
-    let ml_codes = &store.ml_code;
-    let sequences = &store.sequences;
+    let seq = seq_codes(store);
+    let nb_seq = seq.nb_seq;
+    let ll_codes = seq.ll_codes;
+    let of_codes = seq.of_codes;
+    let ml_codes = seq.ml_codes;
+    let sequences = seq.sequences;
     let mut ml_state = CState::default();
     let mut of_state = CState::default();
     let mut ll_state = CState::default();
@@ -740,11 +787,12 @@ fn encode_loop_seq(
     of_state: &mut CState,
     ll_state: &mut CState,
 ) -> Result<(), Error> {
-    let nb_seq = store.nb_seq();
-    let ll_codes = &store.ll_code;
-    let of_codes = &store.of_code;
-    let ml_codes = &store.ml_code;
-    let sequences = &store.sequences;
+    let seq = seq_codes(store);
+    let nb_seq = seq.nb_seq;
+    let ll_codes = seq.ll_codes;
+    let of_codes = seq.of_codes;
+    let ml_codes = seq.ml_codes;
+    let sequences = seq.sequences;
     for n in (0..nb_seq - 1).rev() {
         let ll_c = u32::from(ll_codes[n]);
         let of_c = of_codes[n];

@@ -2,9 +2,9 @@
 //! external-sequence-store consumption.
 //!
 //! Fast and `DFast` (absolute-position strategies that carry rep/table state
-//! across blocks) plus the row-based Greedy/Lazy/Lazy2 matchfinders
-//! (6.8.8.7d/8d) are dispatched into this wrapper. Column-based
-//! Greedy/Lazy/Lazy2/BtLazy2 fall back to the column path.
+//! across blocks), the column-based Greedy/Lazy/Lazy2/BtLazy2 matchfinders
+//! (6.8.8.2–6.8.8.5), and the row-based Greedy/Lazy/Lazy2 matchfinders
+//! (6.8.8.7d/8d) are dispatched into this wrapper.
 //!
 //! The wrapper owns the rep history and the table-update position across
 //! blocks of a job:

@@ -18,8 +18,8 @@ use crate::error::Error;
 use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
-    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, initial_repcode_fixup,
-    repcode_first_match, repcode_match_at,
+    OFFSET_BASE_CANDIDATE, clamp_rep_offsets, drain_repcodes, emit_sequence, repcode_first_match,
+    repcode_match_at,
 };
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::params::{CParams, MinMatch};
@@ -540,47 +540,64 @@ impl Lazy2Work<'_> {
 }
 
 /// `BtLazy2` matchfinder: ported `ZSTD_compressBlock_btlazy2`.
+/// Operates on the absolute segment `frame[start..end]`; tables persist across
+/// calls (per job). `rep` and `next_to_update` are wrapper-owned: `rep` seeds
+/// the repcode offsets (post-segment write-back into `rep`), and
+/// `next_to_update` tracks the absolute insert cursor (written back at the end).
+/// `prefix_len` is threaded for signature parity; column strategies do not
+/// yet seed prefix positions (deferred to 6.8.8.3).
 /// Returns `(literals, sequences)` mirroring the greedy port contract.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
+)]
 pub(crate) fn btlazy2_sequences(
-    data: &[u8],
+    frame: &[u8],
+    start: usize,
+    end: usize,
+    prefix_len: usize,
+    rep: &mut [u32; 3],
+    next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,
     chain_table: &mut Vec<u32>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let total = data.len();
+    let _ = prefix_len;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
-    let iend = total;
+    let iend = end;
     let ilimit = iend.saturating_sub(8);
-    let anchor_start = 0usize;
 
-    let ip = 1usize; // dictAndPrefixLength == 0
-    let offset = initial_repcode_fixup(window_size, ip);
+    let ip = start + 1; // dictAndPrefixLength == 0
+    let mut offset = [rep[0], rep[1]];
+    clamp_rep_offsets(window_size, ip, &mut offset);
 
-    hash_table.clear();
-    hash_table.resize(1usize << params.hash_log.get(), 0);
-    chain_table.clear();
-    chain_table.resize(1usize << params.chain_log.get(), 0);
+    if hash_table.is_empty() {
+        hash_table.resize(1usize << params.hash_log.get(), 0);
+    }
+    if chain_table.is_empty() {
+        chain_table.resize(1usize << params.chain_log.get(), 0);
+    }
 
     let state = BTState {
-        data,
+        data: frame,
         hash_log: params.hash_log.get(),
         chain_log: params.chain_log.get(),
         window_log: params.window_log.get(),
         search_log: params.search_log.get(),
         hash_table,
         chain_table,
-        next_to_update: 0,
+        next_to_update: *next_to_update,
     };
 
     let mut work = Lazy2Work {
-        data,
+        data: frame,
         iend,
         ilimit,
         mls,
-        anchor: anchor_start,
+        anchor: start,
         ip,
         offset,
         state,
@@ -588,6 +605,9 @@ pub(crate) fn btlazy2_sequences(
         sequences,
     };
     work.run()?;
+    *next_to_update = work.state.next_to_update;
+    rep[0] = work.offset[0];
+    rep[1] = work.offset[1];
     Ok(())
 }
 
@@ -619,8 +639,15 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
+        let mut rep = [1, 4, 8];
+        let mut next_to_update = 0usize;
         btlazy2_sequences(
             &data,
+            0,
+            data.len(),
+            0,
+            &mut rep,
+            &mut next_to_update,
             &params,
             &mut hash_table,
             &mut chain_table,
@@ -643,8 +670,15 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
+        let mut rep = [1, 4, 8];
+        let mut next_to_update = 0usize;
         btlazy2_sequences(
             data,
+            0,
+            data.len(),
+            0,
+            &mut rep,
+            &mut next_to_update,
             &params,
             &mut hash_table,
             &mut chain_table,

@@ -3,18 +3,16 @@
 //! first-match probe, the sequence store, and the immediate repcode drain.
 
 use super::sequences::CompressSeq;
-use crate::common::{REP_START, count_match, read_ne32};
+use crate::common::{count_match, read_ne32};
 
 /// Sentinel used when no search candidate improved the current match (mirrors the missing-candidate case in the C reference).
 pub(crate) const OFFSET_BASE_CANDIDATE: u32 = 999_999_999;
 use crate::error::Error;
 
-/// Initial noDict repcode fixup before the match loop (ip starts at 1).
-/// Zeros `offset_1`/`offset_2` when they exceed `max_rep = curr - window_low`.
-/// Returns the (possibly zeroed) `(offset_1, offset_2)`.
-pub(crate) const fn initial_repcode_fixup(window_size: usize, ip: usize) -> [u32; 2] {
-    let mut offset = [REP_START[0], REP_START[1]];
-    let curr = ip; // base is istart; positions are relative
+/// Clamps repcode offsets to the current window: `offset_1`/`offset_2` larger
+/// than `max_rep = curr - window_low` are zeroed.
+pub(crate) const fn clamp_rep_offsets(window_size: usize, ip: usize, offset: &mut [u32; 2]) {
+    let curr = ip;
     let window_low = curr.saturating_sub(window_size);
     let max_rep = curr - window_low;
     if offset[1] as usize > max_rep {
@@ -23,7 +21,6 @@ pub(crate) const fn initial_repcode_fixup(window_size: usize, ip: usize) -> [u32
     if offset[0] as usize > max_rep {
         offset[0] = 0;
     }
-    offset
 }
 
 /// Repcode check at `ip + 1` (depth != 0: does NOT store immediately).

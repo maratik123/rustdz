@@ -373,7 +373,15 @@ pub(crate) fn build_sequences(
     // Non-opt LDM path: when the worker is handed a per-job external sequence
     // store (MT multi-job path), consume it instead of re-generating sequences.
     if let Some(seqs) = &mut external_seqs
-        && matches!(params.strategy, Strategy::Fast | Strategy::DFast)
+        && matches!(
+            params.strategy,
+            Strategy::Fast
+                | Strategy::DFast
+                | Strategy::Greedy
+                | Strategy::Lazy
+                | Strategy::Lazy2
+                | Strategy::BtLazy2
+        )
     {
         crate::compress::ldm::ldm_block_compress(
             frame,
@@ -439,10 +447,23 @@ pub(crate) fn build_sequences(
                 // its shared table (C fill loop).
                 dict_window_sequences(frame, block_start, block_end, params, shared)
             } else {
+                // Plain path re-invokes the strategy per segment; tables are
+                // cleared per call and rep/next_to_update restart from the
+                // block start (matches per-call semantics).
                 let block = &frame[block_start..block_end];
+                let block_len = block.len();
+                let mut shared_next_to_update = 0usize;
+                let mut rep = [1u32, 4, 8];
+                shared.matcher.hash_table.clear();
+                shared.matcher.chain_table.clear();
                 match params.strategy {
                     Strategy::Greedy => greedy_sequences(
                         block,
+                        0,
+                        block_len,
+                        prefix_len,
+                        &mut rep,
+                        &mut shared_next_to_update,
                         &params,
                         &mut shared.matcher.hash_table,
                         &mut shared.matcher.chain_table,
@@ -451,6 +472,11 @@ pub(crate) fn build_sequences(
                     ),
                     Strategy::Lazy => lazy_sequences(
                         block,
+                        0,
+                        block_len,
+                        prefix_len,
+                        &mut rep,
+                        &mut shared_next_to_update,
                         &params,
                         &mut shared.matcher.hash_table,
                         &mut shared.matcher.chain_table,
@@ -459,6 +485,11 @@ pub(crate) fn build_sequences(
                     ),
                     Strategy::Lazy2 => lazy2_sequences(
                         block,
+                        0,
+                        block_len,
+                        prefix_len,
+                        &mut rep,
+                        &mut shared_next_to_update,
                         &params,
                         &mut shared.matcher.hash_table,
                         &mut shared.matcher.chain_table,
@@ -467,6 +498,11 @@ pub(crate) fn build_sequences(
                     ),
                     Strategy::BtLazy2 => btlazy2_sequences(
                         block,
+                        0,
+                        block_len,
+                        prefix_len,
+                        &mut rep,
+                        &mut shared_next_to_update,
                         &params,
                         &mut shared.matcher.hash_table,
                         &mut shared.matcher.chain_table,

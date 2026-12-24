@@ -275,6 +275,7 @@ pub(crate) fn ldm_block_compress(
             workspace,
             max_block_size,
             &mut rep,
+            &mut next_to_update,
             prefix_len,
         )?;
         ip += sequence.lit_length as usize;
@@ -319,6 +320,7 @@ pub(crate) fn ldm_block_compress(
             workspace,
             max_block_size,
             &mut rep,
+            &mut next_to_update,
             prefix_len,
         )?;
     }
@@ -356,6 +358,7 @@ fn call_block_compressor(
     workspace: &mut CompressWorkspace,
     max_block_size: usize,
     rep: &mut [u32; 3],
+    next_to_update: &mut usize,
     prefix_len: usize,
 ) -> Result<(usize, usize), Error> {
     if seg_start >= seg_end {
@@ -412,37 +415,58 @@ fn call_block_compressor(
             return Ok((temp_literals.len(), internal_literal_sum));
         }
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
-            let rel = &frame[seg_start..seg_end];
+            let hash_table = &mut shared.matcher.hash_table;
+            let chain_table = &mut shared.matcher.chain_table;
             match strategy {
                 Strategy::Greedy => greedy_sequences(
-                    rel,
+                    frame,
+                    seg_start,
+                    seg_end,
+                    prefix_len,
+                    rep,
+                    next_to_update,
                     params,
-                    &mut shared.matcher.hash_table,
-                    &mut shared.matcher.chain_table,
+                    hash_table,
+                    chain_table,
                     &mut shared.matcher.literals_buf,
                     &mut shared.matcher.seqs,
                 )?,
                 Strategy::Lazy => lazy_sequences(
-                    rel,
+                    frame,
+                    seg_start,
+                    seg_end,
+                    prefix_len,
+                    rep,
+                    next_to_update,
                     params,
-                    &mut shared.matcher.hash_table,
-                    &mut shared.matcher.chain_table,
+                    hash_table,
+                    chain_table,
                     &mut shared.matcher.literals_buf,
                     &mut shared.matcher.seqs,
                 )?,
                 Strategy::Lazy2 => lazy2_sequences(
-                    rel,
+                    frame,
+                    seg_start,
+                    seg_end,
+                    prefix_len,
+                    rep,
+                    next_to_update,
                     params,
-                    &mut shared.matcher.hash_table,
-                    &mut shared.matcher.chain_table,
+                    hash_table,
+                    chain_table,
                     &mut shared.matcher.literals_buf,
                     &mut shared.matcher.seqs,
                 )?,
                 _ => btlazy2_sequences(
-                    rel,
+                    frame,
+                    seg_start,
+                    seg_end,
+                    prefix_len,
+                    rep,
+                    next_to_update,
                     params,
-                    &mut shared.matcher.hash_table,
-                    &mut shared.matcher.chain_table,
+                    hash_table,
+                    chain_table,
                     &mut shared.matcher.literals_buf,
                     &mut shared.matcher.seqs,
                 )?,
@@ -459,4 +483,61 @@ fn call_block_compressor(
         .map(|s| s.literals_length as usize)
         .sum();
     Ok((appended, internal_literal_sum))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compress::block::build_sequences;
+    use crate::compress::ldm::generate::RawSeq;
+    use crate::compress::params::MinMatch::MinMatch5;
+    use crate::workspace::CompressWorkspace;
+
+    /// TDD: the MT+LDM wrapper (external-sequence store) must be dispatched for
+    /// column-based strategies (Greedy/Lazy/Lazy2/BtLazy2), not only Fast/DFast.
+    /// Before the fix, `build_sequences` ignores the external store for Greedy and
+    /// falls through to the plain greedy path (store.pos stays 0).
+    #[test]
+    fn build_sequences_dispatches_greedy_with_external_seqs() {
+        let frame: Vec<u8> = (0..4096usize)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+
+        // Fabricated external store: one literal/match pair covering bytes 0..40.
+        let mut store = RawSeqStore::default();
+        store.seq.push(RawSeq {
+            offset: 1000,
+            lit_length: 8,
+            match_length: 32,
+        });
+        store.capacity = 1;
+
+        let mut shared = FrameShared::default();
+        shared.prefix_len = 0;
+        shared.ldm_rep = [1, 4, 8];
+        shared.ldm_next_to_update = 0;
+
+        let mut workspace = CompressWorkspace::new();
+        build_sequences(
+            &frame,
+            0,
+            frame.len(),
+            params,
+            &mut shared,
+            &mut workspace,
+            1 << 17,
+            Some(&mut store),
+        )
+        .expect("greedy + external seqs must succeed");
+
+        assert!(
+            store.pos > 0,
+            "external sequence store must be consumed by the LDM wrapper"
+        );
+        assert!(
+            !shared.matcher.seqs.is_empty(),
+            "LDM wrapper must push the LDM match sequence"
+        );
+    }
 }

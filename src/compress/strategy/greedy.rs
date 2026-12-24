@@ -20,7 +20,7 @@ use crate::error::Error;
 
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
-    drain_repcodes, emit_sequence, initial_repcode_fixup, repcode_first_match, repcode_match_at,
+    clamp_rep_offsets, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::params::{CParams, MinMatch};
@@ -98,6 +98,7 @@ pub(crate) struct StoreCtx<'a> {
 /// Column-based chain table matchfinder state, mirroring C `ZSTD_MatchState_t`
 /// fields used by `search_hashChain`.
 pub(crate) struct ColumnState<'a> {
+    /// Absolute frame buffer.
     pub data: &'a [u8],
     pub hash_log: u8,
     pub chain_log: u8,
@@ -110,18 +111,23 @@ pub(crate) struct ColumnState<'a> {
 }
 
 impl<'a> ColumnState<'a> {
-    /// Builds a fresh column state: search tables sized off the params and
-    /// zeroed counters, mirroring the C reference's state reset per block.
+    /// Builds a column state. Tables are NOT cleared per call (they persist
+    /// per job for the LDM wrapper): they are resized only when empty, which
+    /// is the plain path / first-call case. The caller clears the tables when
+    /// a fresh per-segment state is wanted (see `build_sequences`).
     pub(crate) fn new(
         data: &'a [u8],
         params: &CParams,
         hash_table: &'a mut Vec<u32>,
         chain_table: &'a mut Vec<u32>,
+        next_to_update: usize,
     ) -> Self {
-        hash_table.clear();
-        hash_table.resize(1usize << params.hash_log.get(), 0);
-        chain_table.clear();
-        chain_table.resize(1usize << params.chain_log.get(), 0);
+        if hash_table.is_empty() {
+            hash_table.resize(1usize << params.hash_log.get(), 0);
+        }
+        if chain_table.is_empty() {
+            chain_table.resize(1usize << params.chain_log.get(), 0);
+        }
         Self {
             data,
             hash_log: params.hash_log.get(),
@@ -130,7 +136,7 @@ impl<'a> ColumnState<'a> {
             search_log: params.search_log.get(),
             hash_table,
             chain_table,
-            next_to_update: 0,
+            next_to_update,
             lazy_skipping: false,
         }
     }
@@ -148,7 +154,7 @@ impl<'a> ColumnState<'a> {
     /// table entry for `ip` (the position is never inserted itself). The
     /// lazy-skipping mode inserts at most one position.
     pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: MinMatch) -> usize {
-        let target = ip; // base is istart; positions are relative
+        let target = ip; // positions are absolute
         let mask = self.chain_mask();
         let mut idx = self.next_to_update;
         while idx < target {
@@ -174,10 +180,9 @@ impl<'a> ColumnState<'a> {
         ml_init: usize,
         mls: MinMatch,
     ) -> (usize, u32) {
-        let base = 0usize;
-        let curr = ip - base;
+        let curr = ip; // positions are absolute
         let max_distance = 1usize << self.window_log;
-        let lowest_valid = 0usize; // noDict, no dictionary: within window only
+        let lowest_valid = curr.saturating_sub(max_distance);
         let within_max_distance = if curr - lowest_valid > max_distance {
             curr - max_distance
         } else {
@@ -211,8 +216,8 @@ impl<'a> ColumnState<'a> {
                 continue;
             }
             let mut current_ml = 0usize;
-            // Column path: match = base + match_index, no dict.
-            let match_pos = base + match_index;
+            // Column path: match = match_index, no dict.
+            let match_pos = match_index;
             if read_ne32(data, match_pos + ml - 3) == read_ne32(data, ip + ml - 3) {
                 current_ml = count_match(data, ip, match_pos, i_limit);
             }
@@ -236,45 +241,60 @@ impl<'a> ColumnState<'a> {
 }
 
 /// Greedy matchfinder: ported `ZSTD_compressBlock_greedy`.
+/// Operates on the absolute segment `frame[start..end]`; tables persist across
+/// calls (per job). `rep` and `next_to_update` are wrapper-owned: `rep` seeds
+/// the repcode offsets (post-segment write-back into `rep`), and
+/// `next_to_update` tracks the absolute insert cursor (written back at the end).
+/// `prefix_len` is threaded for signature parity; column strategies do not
+/// yet seed prefix positions (deferred to 6.8.8.3).
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the Fast/DoubleFast scaffold contract.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
+)]
 pub(crate) fn greedy_sequences(
-    data: &[u8],
+    frame: &[u8],
+    start: usize,
+    end: usize,
+    prefix_len: usize,
+    rep: &mut [u32; 3],
+    next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,
     chain_table: &mut Vec<u32>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let total = data.len();
+    let _ = prefix_len;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
-    let iend = total;
+    let iend = end;
     let ilimit = iend.saturating_sub(8);
-    let anchor_start = 0usize;
-    let mut anchor = anchor_start;
+    let mut anchor = start;
 
-    // Initial noDict fixup (before the match loop). The ip starts at 1.
-    let mut ip = 1usize; // ip += (dictAndPrefixLength == 0)
-    let mut offset = initial_repcode_fixup(window_size, ip);
+    // Initial noDict fixup (before the match loop). The ip starts at start+1.
+    let mut ip = start + 1;
+    let mut offset = [rep[0], rep[1]];
+    clamp_rep_offsets(window_size, ip, &mut offset);
 
-    let mut state = ColumnState::new(data, params, hash_table, chain_table);
+    let mut state = ColumnState::new(frame, params, hash_table, chain_table, *next_to_update);
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
-        let mut start = ip + 1;
+        let mut start_ = ip + 1;
 
         // check repCode (noDict)
-        let mut match_length = repcode_first_match(data, ip, offset[0], iend);
+        let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
         if match_length > 0 {
             // depth == 0: store immediately
-            anchor = emit_sequence(literals, sequences, data, anchor, start, 1, match_length)?;
+            anchor = emit_sequence(literals, sequences, frame, anchor, start_, 1, match_length)?;
             ip = anchor;
             if state.lazy_skipping {
                 state.lazy_skipping = false;
             }
             // immediate repcode drain (noDict)
-            ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
+            ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
             anchor = ip;
             continue;
         }
@@ -283,7 +303,7 @@ pub(crate) fn greedy_sequences(
         let (ml, offbase_found) = state.hc_find_best_match(ip, iend, 3, mls);
         if ml > match_length {
             match_length = ml;
-            start = ip;
+            start_ = ip;
             offbase = offbase_found;
         }
 
@@ -297,9 +317,9 @@ pub(crate) fn greedy_sequences(
         let ctx = &mut StoreCtx {
             literals,
             sequences,
-            data,
+            data: frame,
             anchor,
-            start: &mut start,
+            start: &mut start_,
             offbase,
             match_length: &mut match_length,
             offset: &mut offset,
@@ -328,12 +348,17 @@ pub(crate) fn greedy_sequences(
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
+        ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
         anchor = ip;
     }
 
+    // write back the wrapper-owned state
+    *next_to_update = state.next_to_update;
+    rep[0] = offset[0];
+    rep[1] = offset[1];
+
     // Return the last literals size (pending run) — not stored in seqs.
-    literals.extend_from_slice(&data[anchor..iend]);
+    literals.extend_from_slice(&frame[anchor..iend]);
     Ok(())
 }
 
@@ -365,8 +390,15 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
+        let mut rep = [1, 4, 8];
+        let mut next_to_update = 0usize;
         greedy_sequences(
             &data,
+            0,
+            data.len(),
+            0,
+            &mut rep,
+            &mut next_to_update,
             &params,
             &mut hash_table,
             &mut chain_table,
@@ -391,8 +423,15 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
+        let mut rep = [1, 4, 8];
+        let mut next_to_update = 0usize;
         greedy_sequences(
             data,
+            0,
+            data.len(),
+            0,
+            &mut rep,
+            &mut next_to_update,
             &params,
             &mut hash_table,
             &mut chain_table,

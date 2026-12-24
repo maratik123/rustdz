@@ -17,8 +17,7 @@
 use crate::error::Error;
 
 use crate::compress::match_common::{
-    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, initial_repcode_fixup,
-    repcode_first_match,
+    OFFSET_BASE_CANDIDATE, clamp_rep_offsets, drain_repcodes, emit_sequence, repcode_first_match,
 };
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
@@ -29,42 +28,57 @@ use crate::compress::strategy::greedy::{
 };
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.
+/// Operates on the absolute segment `frame[start..end]`; tables persist across
+/// calls (per job). `rep` and `next_to_update` are wrapper-owned: `rep` seeds
+/// the repcode offsets (post-segment write-back into `rep`), and
+/// `next_to_update` tracks the absolute insert cursor (written back at the end).
+/// `prefix_len` is threaded for signature parity; column strategies do not
+/// yet seed prefix positions (deferred to 6.8.8.3).
 /// Returns `(literals, sequences)` where literals include the final pending
 /// literal run, mirroring the greedy port contract.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads per-segment absolute positioning + wrapper-owned rep/next_to_update"
+)]
 pub(crate) fn lazy_sequences(
-    data: &[u8],
+    frame: &[u8],
+    start: usize,
+    end: usize,
+    prefix_len: usize,
+    rep: &mut [u32; 3],
+    next_to_update: &mut usize,
     params: &CParams,
     hash_table: &mut Vec<u32>,
     chain_table: &mut Vec<u32>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let total = data.len();
+    let _ = prefix_len;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
-    let iend = total;
+    let iend = end;
     let ilimit = iend.saturating_sub(8);
-    let anchor_start = 0usize;
-    let mut anchor = anchor_start;
 
-    // Initial noDict fixup (before the match loop). ip starts at 1.
-    let mut ip = 1usize;
-    let mut offset = initial_repcode_fixup(window_size, ip);
+    // Initial noDict fixup (before the match loop). ip starts at start+1.
+    let mut anchor = start;
+    let mut ip = start + 1;
+    let mut offset = [rep[0], rep[1]];
+    clamp_rep_offsets(window_size, ip, &mut offset);
 
-    let mut state = ColumnState::new(data, params, hash_table, chain_table);
+    let mut state = ColumnState::new(frame, params, hash_table, chain_table, *next_to_update);
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
-        let mut start = ip + 1;
+        let mut start_ = ip + 1;
 
         // repcode check (noDict). depth=1: does NOT store immediately.
-        let mut match_length = repcode_first_match(data, ip, offset[0], iend);
+        let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
 
         // first search (depth 0)
         let (ml, offbase_found) = state.hc_find_best_match(ip, iend, 3, mls);
         if ml > match_length {
             match_length = ml;
-            start = ip;
+            start_ = ip;
             offbase = offbase_found;
         }
 
@@ -80,13 +94,13 @@ pub(crate) fn lazy_sequences(
             ip += 1;
             // repcode search at ip
             lazy_repcode_at(
-                data,
+                frame,
                 ip,
                 offset[0],
                 iend,
                 &mut match_length,
                 &mut offbase,
-                &mut start,
+                &mut start_,
             )?;
             // search at ip
             let (ml2, ofb_candidate) = state.hc_find_best_match(ip, iend, 3, mls);
@@ -104,7 +118,7 @@ pub(crate) fn lazy_sequences(
             if ml2 >= 4 && gain2 > gain1 {
                 match_length = ml2;
                 offbase = ofb_candidate;
-                start = ip;
+                start_ = ip;
                 continue;
             }
             break;
@@ -112,9 +126,9 @@ pub(crate) fn lazy_sequences(
 
         // catch up (offset-based only)
         backtrack_offset_match(
-            data,
+            frame,
             anchor,
-            &mut start,
+            &mut start_,
             offbase,
             &mut match_length,
             &mut offset,
@@ -124,9 +138,9 @@ pub(crate) fn lazy_sequences(
         anchor = emit_sequence(
             literals,
             sequences,
-            data,
+            frame,
             anchor,
-            start,
+            start_,
             offbase,
             match_length,
         )?;
@@ -136,11 +150,16 @@ pub(crate) fn lazy_sequences(
         }
 
         // immediate repcode drain (noDict)
-        ip = drain_repcodes(data, ilimit, iend, ip, &mut offset, sequences)?;
+        ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
         anchor = ip;
     }
 
-    literals.extend_from_slice(&data[anchor..iend]);
+    // write back the wrapper-owned state
+    *next_to_update = state.next_to_update;
+    rep[0] = offset[0];
+    rep[1] = offset[1];
+
+    literals.extend_from_slice(&frame[anchor..iend]);
     Ok(())
 }
 
@@ -171,8 +190,15 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
+        let mut rep = [1, 4, 8];
+        let mut next_to_update = 0usize;
         lazy_sequences(
             &data,
+            0,
+            data.len(),
+            0,
+            &mut rep,
+            &mut next_to_update,
             &params,
             &mut hash_table,
             &mut chain_table,
@@ -195,8 +221,15 @@ mod tests {
         let mut chain_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
+        let mut rep = [1, 4, 8];
+        let mut next_to_update = 0usize;
         lazy_sequences(
             data,
+            0,
+            data.len(),
+            0,
+            &mut rep,
+            &mut next_to_update,
             &params,
             &mut hash_table,
             &mut chain_table,

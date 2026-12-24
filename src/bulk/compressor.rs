@@ -91,6 +91,25 @@ impl Compressor<'static> {
 }
 
 impl<'a> Compressor<'a> {
+    fn frame_input(
+        &self,
+        data: &'a [u8],
+        settings: &'a FrameSettings,
+    ) -> FrameCoreInput<'a, NeverCancelled> {
+        FrameCoreInput {
+            data,
+            with_checksum: self.toggles.checksum,
+            level: self.level,
+            window_log: self.window_log,
+            settings,
+            dict_size: dict_content_size(settings),
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        }
+    }
+
     /// Creates a new zstd compressor, using the given dictionary.
     ///
     /// # Errors
@@ -236,18 +255,7 @@ impl<'a> Compressor<'a> {
             return self.mt_compress(data, n_workers.get());
         }
         let settings = self.settings_for_self(data.len() as u64);
-        let input = FrameCoreInput {
-            data,
-            with_checksum: self.toggles.checksum,
-            level: self.level,
-            window_log: self.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel: NeverCancelled,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        };
+        let input = self.frame_input(data, &settings);
         encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
         Ok(self.out.clone())
     }
@@ -270,18 +278,7 @@ impl<'a> Compressor<'a> {
         }
         dst.clear();
         let settings = self.settings_for_self(src.len() as u64);
-        let input = FrameCoreInput {
-            data: src,
-            with_checksum: self.toggles.checksum,
-            level: self.level,
-            window_log: self.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel: NeverCancelled,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        };
+        let input = self.frame_input(src, &settings);
         encode_frame(input, &mut self.workspace, &mut self.blocks, dst)?;
         Ok(dst.len())
     }
@@ -303,18 +300,7 @@ impl<'a> Compressor<'a> {
             return Ok(frame.len());
         }
         let settings = self.settings_for_self(src.len() as u64);
-        let input = FrameCoreInput {
-            data: src,
-            with_checksum: self.toggles.checksum,
-            level: self.level,
-            window_log: self.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel: NeverCancelled,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        };
+        let input = self.frame_input(src, &settings);
         encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
         if dst.len() < self.out.len() {
             return Err(Error::DestinationTooSmall);
@@ -366,18 +352,7 @@ impl<'a> Compressor<'a> {
             return Ok(frame.len());
         }
         let settings = self.settings_for_self(source.len() as u64);
-        let input = FrameCoreInput {
-            data: source,
-            with_checksum: self.toggles.checksum,
-            level: self.level,
-            window_log: self.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel: NeverCancelled,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        };
+        let input = self.frame_input(source, &settings);
         encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
         destination.write_bytes(0, &self.out)?;
         Ok(self.out.len())
@@ -403,18 +378,7 @@ impl<'a> Compressor<'a> {
         self.check_pledged_size(source.len() as u64)?;
         let source_len = source.len() as u64;
         let settings = self.settings_for_prefix(source_len, prefix);
-        let input = FrameCoreInput {
-            data: source,
-            with_checksum: self.toggles.checksum,
-            level: self.level,
-            window_log: self.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel: NeverCancelled,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        };
+        let input = self.frame_input(source, &settings);
         encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
         destination.write_bytes(0, &self.out)?;
         Ok(self.out.len())
@@ -436,18 +400,7 @@ impl<'a> Compressor<'a> {
         self.check_pledged_size(data.len() as u64)?;
         let data_len = data.len() as u64;
         let settings = self.settings_for_prefix(data_len, prefix);
-        let input = FrameCoreInput {
-            data,
-            with_checksum: self.toggles.checksum,
-            level: self.level,
-            window_log: self.window_log,
-            settings: &settings,
-            dict_size: dict_content_size(&settings),
-            cancel: NeverCancelled,
-            sub_chunk_size: None,
-            job_last: true,
-            job_first: true,
-        };
+        let input = self.frame_input(data, &settings);
         encode_frame(input, &mut self.workspace, &mut self.blocks, &mut self.out)?;
         Ok(self.out.clone())
     }

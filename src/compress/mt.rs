@@ -128,21 +128,6 @@ pub(crate) fn resolve_worker_count() -> NonZeroU32 {
     NonZeroU32::new(u32::try_from(n).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN)
 }
 
-/// The MT path produces the plain default frame (magic bytes optional, raw
-/// dictionary support, strategy/target-cblock-size/pledged-src-size support,
-/// LDM pre-phase). Rejects nothing.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "signature mirrors the callers; rejection is gone but the Result contract stays"
-)]
-pub(crate) const fn check_mt_settings(
-    _dictionary_set: bool,
-    _checksum: bool,
-    _enable_ldm: Option<bool>,
-) -> Result<(), Error> {
-    Ok(())
-}
-
 /// `window_log <= 0` selects the C default. For inputs at or below the 512 KiB
 /// Job-level options shared by the sequential and parallel MT paths.
 pub(crate) struct MTOptions {

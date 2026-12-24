@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-use crate::compress::mt::{check_mt_settings, resolve_worker_count};
+use crate::compress::mt::resolve_worker_count;
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameCoreInput, FrameSettings, dict_content_size, encode_frame_into_out};
 use crate::dict::{DictState, EncoderDictionary, validate};
@@ -324,13 +324,6 @@ impl<'a> Compressor<'a> {
     }
 
     fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
-        check_mt_settings(
-            self.dictionary
-                .as_ref()
-                .is_some_and(DictState::is_non_empty),
-            self.toggles.checksum,
-            self.enable_ldm,
-        )?;
         let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
         let opts = crate::compress::mt::MTOptions {
             window_log: self.window_log,

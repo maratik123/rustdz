@@ -30,16 +30,6 @@ use crate::workspace::DecompressWorkspace;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
-/// Shared MT-settings validation: rejects configurations the MT path cannot
-/// handle (`enable_ldm`).
-const fn check_mt_settings(
-    has_dictionary: bool,
-    checksum: bool,
-    enable_ldm: Option<bool>,
-) -> Result<(), Error> {
-    crate::compress::mt::check_mt_settings(has_dictionary, checksum, enable_ldm)
-}
-
 /// Reserved output buffer size (same as zstd-rs's `try_writer`).
 #[cfg(not(feature = "parallel"))]
 const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
@@ -649,13 +639,6 @@ impl<'a, W: Write> Encoder<'a, W> {
             }
             check_pledged_size(self.pledged_src_size, state.buffered.len())?;
             if let Some(n_workers) = self.nb_workers {
-                check_mt_settings(
-                    self.dictionary
-                        .as_ref()
-                        .is_some_and(DictState::is_non_empty),
-                    self.toggles.checksum,
-                    self.enable_ldm,
-                )?;
                 let chunk = std::mem::take(&mut state.buffered);
                 let dictionary =
                     crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
@@ -844,13 +827,6 @@ impl<W: Write> Encoder<'_, W> {
     #[cfg(not(feature = "parallel"))]
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
-            check_mt_settings(
-                self.dictionary
-                    .as_ref()
-                    .is_some_and(DictState::is_non_empty),
-                self.toggles.checksum,
-                self.enable_ldm,
-            )?;
             let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
             let opts = crate::compress::mt::MTOptions {
                 window_log: self.window_log,

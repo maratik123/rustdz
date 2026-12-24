@@ -537,6 +537,13 @@ pub(crate) fn init_c_state2(state: &mut CState, ct: &CTable, symbol: u32) -> Res
     let nb_bits_out = (symbol_tt.delta_nb_bits + (1 << 15)) >> 16;
     let value = (nb_bits_out << 16) - symbol_tt.delta_nb_bits;
     let idx = i64::from(value >> nb_bits_out) + i64::from(symbol_tt.delta_find_state);
+    state.value = state_value_for(state, idx)?;
+    Ok(())
+}
+
+/// Looks up the state table cell for `idx` and returns `u32::from(state_value)`.
+/// Shared by `init_c_state2` and `encode_symbol`.
+fn state_value_for(state: &CState, idx: i64) -> Result<u32, Error> {
     if idx < 0 {
         return Err(Error::InvalidHuffmanTable);
     }
@@ -545,8 +552,7 @@ pub(crate) fn init_c_state2(state: &mut CState, ct: &CTable, symbol: u32) -> Res
         .get(usize::try_from(idx).map_err(|_| Error::InvalidHuffmanTable)?)
         .copied()
         .ok_or(Error::InvalidHuffmanTable)?;
-    state.value = u32::from(state_value);
-    Ok(())
+    Ok(u32::from(state_value))
 }
 
 /// Mirrors C `FSE_encodeSymbol`.
@@ -563,15 +569,7 @@ pub(crate) fn encode_symbol(
     let nb_bits_out = (state.value + symbol_tt.delta_nb_bits) >> 16;
     bit_stream.add_bits(state.value, nb_bits_out);
     let idx = i64::from(state.value >> nb_bits_out) + i64::from(symbol_tt.delta_find_state);
-    if idx < 0 {
-        return Err(Error::InvalidHuffmanTable);
-    }
-    let state_value = state
-        .state_table
-        .get(usize::try_from(idx).map_err(|_| Error::InvalidHuffmanTable)?)
-        .copied()
-        .ok_or(Error::InvalidHuffmanTable)?;
-    state.value = u32::from(state_value);
+    state.value = state_value_for(state, idx)?;
     Ok(())
 }
 

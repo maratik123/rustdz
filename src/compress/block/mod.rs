@@ -456,6 +456,11 @@ pub(crate) fn build_sequences(
                 let mut rep = [1u32, 4, 8];
                 shared.matcher.hash_table.clear();
                 shared.matcher.chain_table.clear();
+                // Row matchfinder is unsupported here (6.8.8.7/.8): for
+                // greedy/lazy/lazy2 with windowLog > 14 the C reference would
+                // select the row-based compressor; the column path is used as an
+                // explicit documented fallback.
+                // TODO(6.8.8.7/.8) — replace with the row-based dispatch.
                 match params.strategy {
                     Strategy::Greedy => greedy_sequences(
                         block,

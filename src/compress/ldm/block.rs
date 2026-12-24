@@ -26,6 +26,7 @@ use crate::compress::hash_table::hash_ptr;
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
+use crate::compress::params::resolve_row_match_finder;
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::double_fast::double_fast_sequences;
@@ -204,6 +205,14 @@ pub(crate) fn ldm_block_compress(
     let iend = block_end;
     let min_match = params.min_match as u32;
     let prefix_len = shared.prefix_len;
+    // Row matchfinder resolution (auto mode). Currently unsupported in the
+    // Rust port: call_block_compressor falls back to the column path with an
+    // explicit TODO (see below). btlazy2 is column-only in C and in Rust.
+    let row_enabled = resolve_row_match_finder(
+        None,
+        strategy,
+        u32::from(params.window_log.get()),
+    );
 
     let mut next_to_update = shared.ldm_next_to_update;
     let mut rep = shared.ldm_rep;
@@ -277,6 +286,7 @@ pub(crate) fn ldm_block_compress(
             &mut rep,
             &mut next_to_update,
             prefix_len,
+            row_enabled,
         )?;
         ip += sequence.lit_length as usize;
 
@@ -322,6 +332,7 @@ pub(crate) fn ldm_block_compress(
             &mut rep,
             &mut next_to_update,
             prefix_len,
+            row_enabled,
         )?;
     }
 
@@ -360,6 +371,7 @@ fn call_block_compressor(
     rep: &mut [u32; 3],
     next_to_update: &mut usize,
     prefix_len: usize,
+    row_enabled: bool,
 ) -> Result<(usize, usize), Error> {
     if seg_start >= seg_end {
         return Ok((0, 0));
@@ -415,6 +427,15 @@ fn call_block_compressor(
             return Ok((temp_literals.len(), internal_literal_sum));
         }
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
+            if row_enabled && matches!(
+                strategy,
+                Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
+            ) {
+                // Row-based compressors are not implemented yet (6.8.8.7/.8):
+                // fall back to the column path explicitly (see docs/6.8.8.md).
+                // The row-exact semantics are NOT produced here.
+                // TODO(6.8.8.7/.8) — replace this with the row-based dispatch.
+            }
             let hash_table = &mut shared.matcher.hash_table;
             let chain_table = &mut shared.matcher.chain_table;
             match strategy {

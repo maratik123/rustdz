@@ -306,6 +306,26 @@ fn row_match_finder_supported(strategy: Strategy) -> bool {
     strategy >= Strategy::Greedy && strategy <= Strategy::Lazy2
 }
 
+/// C `kWindowLogLowerBound` for the row match finder (non-Linux-kernel builds):
+/// the row match finder is used iff `windowLog > 14`.
+const ROW_MATCH_FINDER_WINDOW_LOG_BOUND: u32 = 14;
+
+/// Mirrors C `ZSTD_resolveRowMatchFinderMode`: given an initial mode
+/// (`None` = auto, `Some(true)` = enable, `Some(false)` = disable) and the
+/// strategy/window log, returns whether the row match finder is used.
+/// Auto mode enables the row match finder iff the strategy supports it and
+/// `windowLog > 14` (strictly greater; btlazy2 and below never use it).
+pub(crate) fn resolve_row_match_finder(
+    mode: Option<bool>,
+    strategy: Strategy,
+    window_log: u32,
+) -> bool {
+    if let Some(m) = mode {
+        return m;
+    }
+    row_match_finder_supported(strategy) && window_log > ROW_MATCH_FINDER_WINDOW_LOG_BOUND
+}
+
 /// Faithful port of the C `ZSTD_getCParams_internal` + `ZSTD_adjustCParams_internal`
 /// for the no-dictionary, single-source case.
 ///
@@ -477,5 +497,39 @@ mod tests {
         assert_ne!(fast, default);
         assert_ne!(default, high);
         assert_ne!(fast, high);
+    }
+
+    #[test]
+    fn row_match_finder_resolution_auto_mode() {
+        for s in [Strategy::Greedy, Strategy::Lazy, Strategy::Lazy2] {
+            assert!(resolve_row_match_finder(None, s, 15), "{s:?} w15 auto -> row");
+            assert!(resolve_row_match_finder(None, s, 17), "{s:?} w17 auto -> row");
+            assert!(!resolve_row_match_finder(None, s, 14), "{s:?} w14 auto -> column");
+            assert!(!resolve_row_match_finder(None, s, 13), "{s:?} w13 auto -> column");
+        }
+        // btlazy2 (and Fast/DFast/btopt+) never enable the row match finder.
+        for s in [Strategy::BtLazy2, Strategy::Fast, Strategy::DFast, Strategy::BtOpt] {
+            assert!(!resolve_row_match_finder(None, s, 17), "{s:?} auto -> column");
+        }
+    }
+
+    #[test]
+    fn row_match_finder_resolution_explicit_mode_passthrough() {
+        // Explicit modes pass through as-is, mirroring C `return mode;`.
+        assert!(resolve_row_match_finder(Some(true), Strategy::Greedy, 10));
+        assert!(!resolve_row_match_finder(Some(false), Strategy::Greedy, 20));
+        // btlazy2 with explicit enable passes through per C (documented divergence:
+        // btlazy2 has no row variant in C; callers must not enable it).
+        assert!(resolve_row_match_finder(Some(true), Strategy::BtLazy2, 17));
+    }
+
+    #[test]
+    fn row_match_finder_supported_strategies() {
+        assert!(row_match_finder_supported(Strategy::Greedy));
+        assert!(row_match_finder_supported(Strategy::Lazy));
+        assert!(row_match_finder_supported(Strategy::Lazy2));
+        assert!(!row_match_finder_supported(Strategy::BtLazy2));
+        assert!(!row_match_finder_supported(Strategy::Fast));
+        assert!(!row_match_finder_supported(Strategy::DFast));
     }
 }

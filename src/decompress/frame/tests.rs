@@ -200,18 +200,8 @@ fn raw_dict_frame_has_no_dict_id_check() {
     let (header, _) = parse_header(r).unwrap();
     assert!(header.dict_id.is_none());
 
-    let mut out = Vec::new();
-    decompress_frame_with_dict(
-        &frame,
-        &mut out,
-        NonZeroU32::new(0x1234_5678),
-        None,
-        None,
-        None,
-        NeverCancelled,
-        &mut DecompressWorkspace::new(),
-    )
-    .unwrap();
+    let out =
+        crate::test_util::decompress_golden(&frame, Some(NonZeroU32::new(0x1234_5678).unwrap()));
     assert_eq!(out, data);
 }
 
@@ -536,18 +526,7 @@ mod magicless_tests {
     fn magicless_frame_roundtrips() {
         let data = b"hello world";
         let frame = magicless_frame(data);
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 

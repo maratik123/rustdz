@@ -412,3 +412,24 @@ pub(crate) fn header_non_single(
         dict_id,
     }
 }
+
+/// Runs the frame-decompressor on a frame with no dictionary/window/magic
+/// options, returning the decompressed bytes (assertions left to the caller).
+pub(crate) fn decompress_golden(frame: &[u8], expected_dict_id: Option<NonZeroU32>) -> Vec<u8> {
+    use crate::cancel::NeverCancelled;
+    use crate::decompress::frame::decompress_frame_with_dict;
+    use crate::workspace::DecompressWorkspace;
+    let mut out = Vec::new();
+    decompress_frame_with_dict(
+        frame,
+        &mut out,
+        expected_dict_id,
+        None,
+        None,
+        None,
+        NeverCancelled,
+        &mut DecompressWorkspace::new(),
+    )
+    .unwrap();
+    out
+}

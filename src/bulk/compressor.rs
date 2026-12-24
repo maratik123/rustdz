@@ -535,7 +535,6 @@ impl<'a> Compressor<'a> {
 mod tests {
     use super::*;
     use crate::format::header::parse::parse_header;
-    use crate::workspace::DecompressWorkspace;
     use std::assert_matches;
 
     #[test]
@@ -760,35 +759,13 @@ mod tests {
         data.truncate(4096);
         let frame = c.compress(&data).unwrap();
         assert!(frame.len() > 4);
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
         let mut c2 = Compressor::new(15).unwrap();
         c2.long_distance_matching(false);
         let frame2 = c2.compress(&data).unwrap();
         assert!(frame2.len() > 4);
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame2,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame2, None);
         assert_eq!(out, data);
     }
 
@@ -830,18 +807,7 @@ mod tests {
                 break;
             }
         }
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -851,18 +817,7 @@ mod tests {
         c.set_target_cblock_size(None);
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let frame = c.compress(&data).unwrap();
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -873,18 +828,7 @@ mod tests {
             .unwrap();
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let frame = c.compress(&data).unwrap();
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
 
         // Zero maps to no constraint and is accepted.
@@ -907,18 +851,7 @@ mod tests {
         .unwrap();
         let frame = c.compress(&data).unwrap();
         // Valid frame; strategy was applied (does not error).
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -933,18 +866,7 @@ mod tests {
         ))
         .unwrap();
         let frame = c.compress(&data).unwrap();
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -969,18 +891,7 @@ mod tests {
             c.set_parameter(crate::parameters::CParameter::Strategy(strategy))
                 .unwrap();
             let frame = c.compress(&data).unwrap();
-            let mut out = Vec::new();
-            crate::decompress::frame::decompress_frame_with_dict(
-                &frame,
-                &mut out,
-                None,
-                None,
-                None,
-                None,
-                NeverCancelled,
-                &mut DecompressWorkspace::new(),
-            )
-            .unwrap();
+            let out = crate::test_util::decompress_golden(&frame, None);
             assert_eq!(out, data);
         }
     }
@@ -1001,18 +912,7 @@ mod tests {
         let mut m = Compressor::new(3).unwrap();
         m.multithread(Some(0));
         let frame = m.compress(&data).unwrap();
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -1022,18 +922,7 @@ mod tests {
         let mut m = Compressor::new(3).unwrap();
         m.multithread(Some(1));
         let frame = m.compress(&data).unwrap();
-        let mut out = Vec::new();
-        crate::decompress::frame::decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 

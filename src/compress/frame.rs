@@ -763,18 +763,7 @@ mod tests {
     #[test]
     fn single_segment_empty_frame_roundtrip() {
         let frame = encode_frame(&[], false, 3).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, []);
     }
 
@@ -782,36 +771,14 @@ mod tests {
     fn single_segment_small_frame_roundtrips_and_is_checksummed() {
         let data = b"hello world";
         let frame = encode_frame(data, true, 3).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
     #[test]
     fn single_segment_empty_frame_with_checksum() {
         let frame = encode_frame(&[], true, 3).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, []);
     }
 
@@ -841,18 +808,10 @@ mod tests {
         let r = &frame[4..];
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, NonZeroU32::new(0x1234_5678));
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
+        let out = crate::test_util::decompress_golden(
             &frame,
-            &mut out,
-            NonZeroU32::new(0x1234_5678),
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+            Some(NonZeroU32::new(0x1234_5678).unwrap()),
+        );
         assert_eq!(out, data);
 
         let mut out2 = Vec::new();
@@ -951,18 +910,7 @@ mod tests {
     fn rle_only_frame_roundtrip() {
         let data = vec![0xAA; 300];
         let frame = encode_frame(&data, false, 3).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -974,18 +922,7 @@ mod tests {
         }
         let data = data.repeat(10);
         let frame = encode_frame(&data, false, 3).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -997,18 +934,7 @@ mod tests {
             data.push(b'a' + (i % 4) as u8);
         }
         let frame = encode_frame(&data, false, 3).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -1038,18 +964,7 @@ mod tests {
         let settings = no_dict_settings(&data);
         let frame =
             encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -1098,18 +1013,7 @@ mod tests {
             blocks, 1,
             "target_cblock_size must not change the outer layout"
         );
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 
@@ -1142,18 +1046,7 @@ mod tests {
         };
         let frame =
             encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
-        let mut out = Vec::new();
-        decompress_frame_with_dict(
-            &frame,
-            &mut out,
-            None,
-            None,
-            None,
-            None,
-            NeverCancelled,
-            &mut DecompressWorkspace::new(),
-        )
-        .unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, data);
     }
 

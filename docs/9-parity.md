@@ -18,13 +18,13 @@ Scope (feature-parity, non-experimental):
 
 Subtasks:
 - [ ] 9.1 — Parameter parity ([9.1-parameter-parity.md](9.1-parameter-parity.md)); подзадачи:
-  - [ ] 9.1.1 — Error::NotYetImplemented ([9.1.1-error-notyetimplemented.md](9.1.1-error-notyetimplemented.md))
+  - [x] 9.1.1 — Error::NotYetImplemented ([9.1.1-error-notyetimplemented.md](9.1.1-error-notyetimplemented.md))
   - [x] 9.1.2 — Bounds audit ([9.1.2-bounds-audit.md](9.1.2-bounds-audit.md))
-  - [ ] 9.1.3 — CParams wire-through (HashLog/ChainLog/SearchLog/MinMatch/TargetLength) ([9.1.3-cparams-wire.md](9.1.3-cparams-wire.md))
-  - [ ] 9.1.4 — NbWorkers removal ([9.1.4-nbworkers-removal.md](9.1.4-nbworkers-removal.md))
-  - [ ] 9.1.5 — LDM-параметры wire-through ([9.1.5-ldm-wire.md](9.1.5-ldm-wire.md))
-  - [ ] 9.1.6 — MT-параметры JobSize/OverlapSizeLog ([9.1.6-mt-params.md](9.1.6-mt-params.md))
-  - [ ] 9.1.7 — Golden byte-exact verify ([9.1.7-golden-verify.md](9.1.7-golden-verify.md))
+  - [x] 9.1.3 — CParams wire-through (HashLog/ChainLog/SearchLog/MinMatch/TargetLength) ([9.1.3-cparams-wire.md](9.1.3-cparams-wire.md))
+  - [x] 9.1.4 — NbWorkers removal ([9.1.4-nbworkers-removal.md](9.1.4-nbworkers-removal.md))
+  - [x] 9.1.5 — LDM-параметры wire-through ([9.1.5-ldm-wire.md](9.1.5-ldm-wire.md))
+  - [x] 9.1.6 — MT-параметры JobSize/OverlapSizeLog ([9.1.6-mt-params.md](9.1.6-mt-params.md))
+  - [x] 9.1.7 — Golden byte-exact verify ([9.1.7-golden-verify.md](9.1.7-golden-verify.md))
 - [ ] 9.2 — Row-scaffold persistence ([9.2-row-scaffold.md](9.2-row-scaffold.md)); подзадачи:
   - [ ] 9.2.1 — Row-scaffold persistence impl ([9.2.1-persistence.md](9.2.1-persistence.md))
   - [ ] 9.2.2 — Golden verification ([9.2.2-golden-check.md](9.2.2-golden-check.md))

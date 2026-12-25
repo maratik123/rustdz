@@ -6,9 +6,27 @@ pub use self::functions::{
 };
 pub use self::read::Decoder;
 pub use self::write::{AutoFinishEncoder, Encoder, FinishError};
+#[cfg(any(feature = "parallel", feature = "async"))]
+use crate::cancel::CancelCheck;
+#[cfg(feature = "parallel")]
+use crate::cancel::CancelFlag;
+#[cfg(any(feature = "parallel", feature = "async"))]
+use crate::compress;
+use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
+#[cfg(any(feature = "parallel", feature = "async"))]
+use crate::compress::{FrameCoreInput, encode_frame_into_out};
+use crate::dict::DictState;
+use crate::error::Error;
+use crate::frame_toggles::FrameToggles;
+use crate::parameters;
+use crate::parameters::{CParameter, DParameter, FrameFormat, Strategy};
+#[cfg(any(feature = "parallel", feature = "async"))]
+use crate::workspace::CompressWorkspace;
+use std::borrow::Cow;
 use std::num::NonZeroU8;
 use std::num::NonZeroU32;
-
+#[cfg(any(feature = "parallel", feature = "async"))]
+use std::sync::Arc;
 #[cfg(feature = "async")]
 pub mod async_io;
 pub mod functions;
@@ -21,25 +39,25 @@ pub mod write;
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
 pub(crate) struct EncoderParams<'a> {
     pub level: &'a mut i32,
-    pub toggles: &'a mut crate::frame_toggles::FrameToggles,
+    pub toggles: &'a mut FrameToggles,
     pub window_log: &'a mut Option<NonZeroU8>,
     pub enable_ldm: &'a mut Option<bool>,
     pub target_cblock_size: &'a mut Option<NonZeroU32>,
-    pub strategy: &'a mut Option<crate::parameters::Strategy>,
+    pub strategy: &'a mut Option<Strategy>,
 }
 
 pub(crate) fn apply_cparam(
     params: &mut EncoderParams<'_>,
-    parameter: crate::parameters::CParameter,
-) -> Result<(), crate::error::Error> {
+    parameter: CParameter,
+) -> Result<(), Error> {
     match parameter {
-        crate::parameters::CParameter::CompressionLevel(level) => {
-            crate::parameters::validate_level(level)?;
+        CParameter::CompressionLevel(level) => {
+            parameters::validate_level(level)?;
             *params.level = level;
         }
-        crate::parameters::CParameter::WindowLog(log) => {
+        CParameter::WindowLog(log) => {
             if log > 31 {
-                return Err(crate::error::Error::InvalidArgument("invalid window log"));
+                return Err(Error::InvalidArgument("invalid window log"));
             }
             *params.window_log = if log == 0 {
                 None
@@ -47,27 +65,25 @@ pub(crate) fn apply_cparam(
                 u8::try_from(log).ok().and_then(NonZeroU8::new)
             };
         }
-        crate::parameters::CParameter::ChecksumFlag(enabled) => params.toggles.checksum = enabled,
-        crate::parameters::CParameter::ContentSizeFlag(enabled) => {
+        CParameter::ChecksumFlag(enabled) => params.toggles.checksum = enabled,
+        CParameter::ContentSizeFlag(enabled) => {
             params.toggles.include_contentsize = enabled;
         }
-        crate::parameters::CParameter::Format(format) => {
-            params.toggles.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
+        CParameter::Format(format) => {
+            params.toggles.magicbytes = matches!(format, FrameFormat::One);
         }
-        crate::parameters::CParameter::DictIdFlag(enabled) => {
+        CParameter::DictIdFlag(enabled) => {
             params.toggles.include_dictid = enabled;
         }
-        crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
+        CParameter::EnableLongDistanceMatching(enabled) => {
             *params.enable_ldm = Some(enabled);
         }
-        crate::parameters::CParameter::TargetCBlockSize(size) => {
+        CParameter::TargetCBlockSize(size) => {
             *params.target_cblock_size = NonZeroU32::new(size);
         }
-        crate::parameters::CParameter::Strategy(strategy) => *params.strategy = Some(strategy),
+        CParameter::Strategy(strategy) => *params.strategy = Some(strategy),
         _ => {
-            return Err(crate::error::Error::InvalidArgument(
-                "parameter not implemented",
-            ));
+            return Err(Error::InvalidArgument("parameter not implemented"));
         }
     }
     Ok(())
@@ -78,13 +94,13 @@ pub(crate) fn apply_cparam(
 /// Keeps the shared `EncoderParams` view construction in one place.
 pub(crate) fn apply_cparam_to(
     level: &mut i32,
-    toggles: &mut crate::frame_toggles::FrameToggles,
+    toggles: &mut FrameToggles,
     window_log: &mut Option<NonZeroU8>,
     enable_ldm: &mut Option<bool>,
     target_cblock_size: &mut Option<NonZeroU32>,
-    strategy: &mut Option<crate::parameters::Strategy>,
-    parameter: crate::parameters::CParameter,
-) -> Result<(), crate::error::Error> {
+    strategy: &mut Option<Strategy>,
+    parameter: CParameter,
+) -> Result<(), Error> {
     apply_cparam(
         &mut EncoderParams {
             level,
@@ -104,8 +120,8 @@ pub(crate) fn apply_cparam_to(
 pub(crate) const fn apply_dparam_to(
     window_log_max: &mut Option<NonZeroU8>,
     magicbytes: &mut Option<bool>,
-    parameter: crate::parameters::DParameter,
-) -> Result<(), crate::error::Error> {
+    parameter: DParameter,
+) -> Result<(), Error> {
     apply_dparam(
         &mut DecoderParams {
             window_log_max,
@@ -123,14 +139,12 @@ pub(crate) struct DecoderParams<'a> {
 
 pub(crate) const fn apply_dparam(
     params: &mut DecoderParams<'_>,
-    parameter: crate::parameters::DParameter,
-) -> Result<(), crate::error::Error> {
+    parameter: DParameter,
+) -> Result<(), Error> {
     match parameter {
-        crate::parameters::DParameter::WindowLogMax(log) => {
+        DParameter::WindowLogMax(log) => {
             if log > 31 {
-                return Err(crate::error::Error::InvalidArgument(
-                    "invalid window log max",
-                ));
+                return Err(Error::InvalidArgument("invalid window log max"));
             }
             *params.window_log_max = if log == 0 {
                 None
@@ -144,8 +158,8 @@ pub(crate) const fn apply_dparam(
                 }
             };
         }
-        crate::parameters::DParameter::Format(format) => {
-            *params.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
+        DParameter::Format(format) => {
+            *params.magicbytes = Some(matches!(format, FrameFormat::One));
         }
     }
     Ok(())
@@ -153,18 +167,12 @@ pub(crate) const fn apply_dparam(
 
 /// Borrow the dictionary for `make_frame_settings`: an owned `Raw` state is
 /// re-borrowed as a shared slice so the temporary owning value is not moved.
-pub(crate) fn logical_dictionary_state<'a>(
-    state: &'a crate::dict::DictState<'a>,
-) -> crate::dict::DictState<'a> {
+pub(crate) fn logical_dictionary_state<'a>(state: &'a DictState<'a>) -> DictState<'a> {
     match state {
-        crate::dict::DictState::Raw(std::borrow::Cow::Owned(b)) => {
-            crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(b))
-        }
-        crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(b)) => {
-            crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(b))
-        }
-        crate::dict::DictState::Prepared(pp) => crate::dict::DictState::Prepared(pp),
-        crate::dict::DictState::DecoderPrepared(pp) => crate::dict::DictState::DecoderPrepared(pp),
+        DictState::Raw(Cow::Owned(b)) => DictState::Raw(Cow::Borrowed(b)),
+        DictState::Raw(Cow::Borrowed(b)) => DictState::Raw(Cow::Borrowed(b)),
+        DictState::Prepared(pp) => DictState::Prepared(pp),
+        DictState::DecoderPrepared(pp) => DictState::DecoderPrepared(pp),
     }
 }
 
@@ -172,26 +180,21 @@ pub(crate) fn logical_dictionary_state<'a>(
 pub(crate) const fn set_window_log_max(
     slot: &mut Option<NonZeroU8>,
     log_distance: Option<NonZeroU8>,
-) -> Result<(), crate::error::Error> {
+) -> Result<(), Error> {
     if let Some(log) = log_distance
         && log.get() > 31
     {
-        return Err(crate::error::Error::InvalidArgument(
-            "invalid window log max",
-        ));
+        return Err(Error::InvalidArgument("invalid window log max"));
     }
     *slot = log_distance;
     Ok(())
 }
 
-pub(crate) const fn check_pledged_size(
-    pledged: Option<u64>,
-    len: usize,
-) -> Result<(), crate::error::Error> {
+pub(crate) const fn check_pledged_size(pledged: Option<u64>, len: usize) -> Result<(), Error> {
     if let Some(pledged) = pledged
         && pledged != len as u64
     {
-        return Err(crate::error::Error::InvalidArgument(
+        return Err(Error::InvalidArgument(
             "pledged size does not match actual input size",
         ));
     }
@@ -216,14 +219,14 @@ pub(crate) const fn content_size_for(
 /// Shared frame-settings constructor: computes the content size from the
 /// content-size toggle and delegates to [`frame_settings`].
 pub(crate) const fn make_frame_settings(
-    toggles: crate::frame_toggles::FrameToggles,
+    toggles: FrameToggles,
     pledged: Option<u64>,
     len: usize,
-    dictionary: Option<crate::dict::DictState<'_>>,
+    dictionary: Option<DictState<'_>>,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
-    strategy: Option<crate::parameters::Strategy>,
-) -> crate::compress::FrameSettings<'_> {
+    strategy: Option<Strategy>,
+) -> FrameSettings<'_> {
     frame_settings(
         toggles.magicbytes,
         content_size_for(toggles.include_contentsize, pledged, len),
@@ -238,14 +241,14 @@ pub(crate) const fn make_frame_settings(
 pub(crate) const fn frame_settings(
     magicbytes: bool,
     content_size: Option<u64>,
-    dictionary: Option<crate::dict::DictState<'_>>,
+    dictionary: Option<DictState<'_>>,
     include_dictid: bool,
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
-    strategy: Option<crate::parameters::Strategy>,
-) -> crate::compress::FrameSettings<'_> {
-    crate::compress::FrameSettings {
-        block_size_max: crate::compress::DEFAULT_MAX_BLOCK_SIZE,
+    strategy: Option<Strategy>,
+) -> FrameSettings<'_> {
+    FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
         magicbytes,
         content_size,
         dictionary,
@@ -264,12 +267,12 @@ pub(crate) const fn frame_settings(
 #[derive(Clone, Copy)]
 pub(crate) struct ChunkEncodeCtx<'a> {
     pub chunk: &'a [u8],
-    pub toggles: crate::frame_toggles::FrameToggles,
+    pub toggles: FrameToggles,
     pub pledged: Option<u64>,
-    pub strategy: Option<crate::parameters::Strategy>,
+    pub strategy: Option<Strategy>,
     pub enable_ldm: Option<bool>,
     pub target_cblock_size: Option<NonZeroU32>,
-    pub dictionary: Option<&'a (std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
+    pub dictionary: Option<&'a (Arc<[u8]>, Option<NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
     pub window_log: Option<NonZeroU8>,
@@ -279,13 +282,13 @@ pub(crate) struct ChunkEncodeCtx<'a> {
 /// Shared chunker job: builds the frame settings inside the job closure,
 /// then encodes `chunk` into `out`. Used by both the sync parallel path and
 /// the async parallel wrapper.
-pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
+pub(crate) fn encode_chunk<C: CancelCheck>(
     ctx: ChunkEncodeCtx<'_>,
     cancel: &C,
-    workspace: &mut crate::workspace::CompressWorkspace,
+    workspace: &mut CompressWorkspace,
     blocks: &mut Vec<u8>,
     out: &mut Vec<u8>,
-) -> Result<(), crate::error::Error> {
+) -> Result<(), Error> {
     let ChunkEncodeCtx {
         chunk,
         toggles,
@@ -301,12 +304,7 @@ pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
     let chunk_len = chunk.len();
     let (dict_id, dictionary_state) = match dictionary {
         None => (None, None),
-        Some((bytes, dict_id)) => (
-            *dict_id,
-            Some(crate::dict::DictState::Raw(std::borrow::Cow::Borrowed(
-                bytes,
-            ))),
-        ),
+        Some((bytes, dict_id)) => (*dict_id, Some(DictState::Raw(Cow::Borrowed(bytes)))),
     };
     let mut settings = make_frame_settings(
         toggles,
@@ -318,14 +316,14 @@ pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
         strategy,
     );
     settings.dict_id = dict_id;
-    crate::compress::encode_frame_into_out(
-        crate::compress::FrameCoreInput {
+    encode_frame_into_out(
+        FrameCoreInput {
             data: chunk,
             with_checksum: checksum,
             level,
             window_log,
             settings: &settings,
-            dict_size: crate::compress::dict_content_size(&settings),
+            dict_size: compress::dict_content_size(&settings),
             cancel,
             sub_chunk_size: None,
             job_last: true,
@@ -340,17 +338,17 @@ pub(crate) fn encode_chunk<C: crate::cancel::CancelCheck>(
 /// Owned chunk context for the parallel dispatch path (chunk and dictionary
 /// shared via `Arc`).
 pub(crate) struct ChunkEncodeJobCtx {
-    pub chunk: std::sync::Arc<[u8]>,
-    pub toggles: crate::frame_toggles::FrameToggles,
+    pub chunk: Arc<[u8]>,
+    pub toggles: FrameToggles,
     pub pledged: Option<u64>,
-    pub strategy: Option<crate::parameters::Strategy>,
+    pub strategy: Option<Strategy>,
     pub enable_ldm: Option<bool>,
     pub target_cblock_size: Option<NonZeroU32>,
-    pub dictionary: Option<(std::sync::Arc<[u8]>, Option<NonZeroU32>)>,
+    pub dictionary: Option<(Arc<[u8]>, Option<NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
     pub window_log: Option<NonZeroU8>,
-    pub cancel: std::sync::Arc<crate::cancel::CancelFlag>,
+    pub cancel: Arc<CancelFlag>,
 }
 
 #[cfg(feature = "parallel")]
@@ -359,11 +357,7 @@ pub(crate) struct ChunkEncodeJobCtx {
 /// and the async parallel wrapper.
 pub(crate) fn encode_chunk_job(
     ctx: ChunkEncodeJobCtx,
-) -> impl FnOnce(
-    &mut crate::workspace::CompressWorkspace,
-    &mut Vec<u8>,
-    &mut Vec<u8>,
-) -> Result<(), crate::error::Error>
+) -> impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error>
 + Send
 + Sync
 + 'static {
@@ -438,7 +432,7 @@ macro_rules! encoder_set_parameter_method {
         pub fn set_parameter(
             &mut self,
             parameter: crate::parameters::CParameter,
-        ) -> Result<(), crate::error::Error> {
+        ) -> Result<(), Error> {
             crate::stream::apply_cparam_to(
                 &mut self.level,
                 &mut self.toggles,
@@ -501,6 +495,7 @@ macro_rules! encoder_toggle_methods {
 }
 
 pub(crate) use encoder_toggle_methods;
+
 macro_rules! encoder_window_log_max_method {
     () => {
         /// Sets the maximum back-reference distance.
@@ -513,8 +508,9 @@ macro_rules! encoder_window_log_max_method {
         pub const fn window_log_max(
             &mut self,
             log_distance: Option<NonZeroU8>,
-        ) -> std::result::Result<(), crate::error::Error> {
-            crate::stream::set_window_log_max(&mut self.window_log_max, log_distance)
+        ) -> Result<(), Error> {
+            use crate::stream;
+            stream::set_window_log_max(&mut self.window_log_max, log_distance)
         }
     };
 }
@@ -523,20 +519,20 @@ pub(crate) use encoder_window_log_max_method;
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::marker::PhantomData;
     // Compile-level wiring checks: the write-side Encoder must be reachable
     // via `stream::Encoder` (matching zstd-rs), and the read-side Encoder must
     // remain reachable via `stream::read::Encoder` (it is the Read-based
     // compressor, kept in the read side by design).
 
-    fn write_encoder_type()
-    -> std::marker::PhantomData<crate::stream::Encoder<'static, std::io::Cursor<Vec<u8>>>> {
-        std::marker::PhantomData
+    fn write_encoder_type() -> PhantomData<Encoder<'static, Cursor<Vec<u8>>>> {
+        PhantomData
     }
 
-    fn read_encoder_type()
-    -> std::marker::PhantomData<crate::stream::read::Encoder<'static, std::io::Cursor<Vec<u8>>>>
-    {
-        std::marker::PhantomData
+    fn read_encoder_type() -> PhantomData<read::Encoder<'static, Cursor<Vec<u8>>>> {
+        PhantomData
     }
 
     #[test]

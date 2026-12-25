@@ -6,6 +6,7 @@
 - `roadmap.md` — phased plan (Phase 1–7).
 - `7-tests-and-dod.md` — Phase 7: tests and DoD (inventory 7.1.1/7.1.2, datagen 7.2, ports 7.3–7.6, final audit 7.7).
 - `8-refactoring.md` — Phase 8: refactoring and cleanup (8.1 local code refactoring incl. correctness fixes; 8.2 large-file split; 8.3 zero-allocation/workspace architecture; 8.N reserved for later refactoring/optimizations).
+- `9-parity.md` — Phase 9: parameter parity and residual gaps (9.1 parameter parity (HashLog/ChainLog/SearchLog/MinMatch/TargetLength/Ldm*/JobSize/OverlapSizeLog; NbWorkers removed; NotYetImplemented error), 9.2 row-scaffold persistence, 9.3 divergences + stale scaffold comments).
 - `8.4-cpu-hotpath-optimization.md` — Phase 8.4: CPU hot-path optimization (histogram unification, huffman decoding, match finders, entropy coding; 8.4.1–8.4.5).
 - `8.5-const-generic-slices.md` — Phase 8.5: const-generic slice-методы (`as_chunks`, `as_rchunks`, `first_chunk`, `last_chunk`).
 - `8.6-algorithmic-hotpath-optimization.md` — Phase 8.6: algorithmic hot-path optimization (huffman decode 4X2, double_fast hot paths, overlap-copy; 8.6.1–8.6.5).
@@ -27,6 +28,7 @@
 - Phase 5 (Feature parity with zstd-rs): done — 5.4 parity audit, 5.5 `windowLog` override + w14/w17 golden tests, 5.6 LDM port, 5.7 RFC 9659 8 MB window cap (consumer responsibility). See `docs/5-parity.md`.
 - Phase 6 (Async, concurrency and cancellation): done — 6.1–6.7 done; 6.8 ZSTDMT single-frame MT-пайплайн done: golden matrix green, multithread(n) routing, 6.8.1–6.8.8 (incl. 6.8.6 Этапы 0–6, 6.8.7, 6.8.8 MT+LDM column/row strategies) — см. `docs/6.8-mt-parity.md`.
 - Phase 7 (Tests and DoD): done — all zstd-rs tests and all Zstandard tests pass in rustdz (see `docs/7-tests-and-dod.md` and `docs/roadmap.md`). Note: the full Miri verification was not run per owner decision; slow tests are marked `#[cfg_attr(miri, ignore = ...)]`.
+- Phase 9 (Parameter parity): pending — 9.1 parameter parity, 9.2 row-scaffold persistence, 9.3 divergences + stale scaffold comments (см. `docs/9-parity.md`).
 - Phase 8 (Refactoring): 8.1 done (local code refactoring, see `docs/8-refactoring.md`); 8.2 — large-file split done (see `docs/8.2-split-large-files.md`); 8.3 — zero-allocation/workspace architecture (see `docs/8.3-zero-allocation.md`) — done (8.3.1–8.3.8); 8.4 — CPU hot-path optimization (see `docs/8.4-cpu-hotpath-optimization.md`) — done; 8.5 — const-generic slice-методы (see `docs/8.5-const-generic-slices.md`) — done. Phase 8.6 (algorithmic hot-path optimization) — 8.6.1 done; 8.6.2 done (double_fast backward-extension + ip1_native hoist); 8.6.3 done; 8.6.5 done (interleaved 4-stream decode_stream_4 + `[DecodeEntry; 2048]` table, ~−33% на 524288/65536); 8.6.4 done (adjust_c_params аудит совпадает с C libzstd; 4 unit-теста L3/L9 × 64/512 KiB, без изменения вывода), см. `docs/8.6-algorithmic-hotpath-optimization.md`.
 
 ## Workflow

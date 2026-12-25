@@ -2,9 +2,7 @@
 
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::{CParams, MinMatch};
-use crate::compress::strategy::greedy_row::{
-    HASH_READ_SIZE as ROW_HASH_READ_SIZE, ROW_HASH_CACHE_SIZE, ROW_HASH_TAG_BITS, RowCtx,
-};
+use crate::compress::strategy::greedy_row::ROW_HASH_TAG_BITS;
 
 pub(crate) const HASH_READ_SIZE: usize = 8;
 
@@ -59,42 +57,5 @@ pub(crate) fn row_layout(params: &CParams) -> RowLayout {
         mask: row_mask,
         hash_log_plus: row_hash_log_plus,
         hash_log: params.hash_log.get(),
-    }
-}
-
-/// Prefix seeding for the row path, mirroring C `loadDictionaryContent`'s
-/// `ZSTD_row_update` path (memset tagTable + insert [0, `prefix_len` - `HASH_READ_SIZE`)),
-/// useCache=0. The tag table is fresh per call, so the memset is implicit.
-pub(crate) fn seed_row_prefix(
-    hash_table: &mut Vec<u32>,
-    tag_table: &mut [u8],
-    data: &[u8],
-    mls: MinMatch,
-    layout: &RowLayout,
-    prefix_len: usize,
-    next_to_update: &mut usize,
-) {
-    let was_empty = hash_table.is_empty();
-    if was_empty {
-        hash_table.resize(1usize << layout.hash_log, 0);
-    }
-    if was_empty && prefix_len > 0 {
-        let fi_end = prefix_len.saturating_sub(ROW_HASH_READ_SIZE);
-        let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
-        let mut state = RowCtx {
-            data,
-            hash_table,
-            tag_table,
-            hash_cache: &mut hash_cache,
-            mls,
-            search_log: 0,
-            window_log: 0,
-            row_log: layout.log,
-            row_hash_log_plus: layout.hash_log_plus,
-            row_mask: layout.mask,
-            next_to_update: 0,
-        };
-        state.row_update_impl(0, fi_end, false);
-        *next_to_update = prefix_len;
     }
 }

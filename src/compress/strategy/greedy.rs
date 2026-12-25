@@ -649,6 +649,8 @@ mod row_greedy_tests {
                 next_to_update: &mut next_to_update,
                 params: &params,
                 hash_table: &mut hash_table,
+                tag_table: &mut Vec::new(),
+                hash_cache: &mut [0u32; 8],
             },
             &mut literals,
             &mut sequences,

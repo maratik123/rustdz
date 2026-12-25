@@ -44,6 +44,7 @@ pub enum Strategy {
 
 use crate::common::RepStartType;
 use crate::compress::params::CParams;
+use crate::compress::strategy::greedy_row::ROW_HASH_CACHE_SIZE;
 
 /// Per-segment absolute positioning + wrapper-owned `rep/next_to_update` state
 /// for column-table matchfinders (greedy/lazy/lazy2/btlazy2). Destructured by
@@ -61,8 +62,10 @@ pub(crate) struct ColumnSegmentInput<'a> {
 }
 
 /// Per-segment absolute positioning + wrapper-owned `rep/next_to_update` state
-/// for row-based matchfinders (`greedy_row/lazy_row`). Destructured by the
-/// caller so locals are unborrowed.
+/// for row-based matchfinders (`greedy_row/lazy_row`). The tag table and hash
+/// cache are owned by the caller and persist per job (tag table zeroed
+/// per call, resized only when empty).
+/// Destructured by the caller so locals are unborrowed.
 pub(crate) struct RowSegmentInput<'a> {
     pub frame: &'a [u8],
     pub start: usize,
@@ -72,4 +75,6 @@ pub(crate) struct RowSegmentInput<'a> {
     pub next_to_update: &'a mut usize,
     pub params: &'a CParams,
     pub hash_table: &'a mut Vec<u32>,
+    pub tag_table: &'a mut Vec<u8>,
+    pub hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
 }

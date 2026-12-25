@@ -9,12 +9,11 @@
 //! `next_to_update`/`rep` write-back. Prefix seeding mirrors C
 //! `ZSTD_loadDictionaryContent`'s row path (`ZSTD_row_update`, useCache=0).
 //!
-//! Scaffold limitation (documented, not hidden): the tag table and the 8-entry
-//! hash cache are created fresh per call rather than held in a per-job match
-//! state (C persists them across `CCtx` reuse). The `hash_table` Vec is
-//! persisted by the caller and is the only table shared between calls.
+//! Tables persist per job: `hash_table` is caller-owned (resized only when
+//! empty); the tag table is caller-owned and structurally fresh per call
+//! (zeroed, reusing the allocation); the 8-entry hash cache is caller-owned.
 
-use super::common::{row_layout, seed_row_prefix};
+use super::common::row_layout;
 use crate::common::{RepStartType, read_le32};
 use crate::common::{count_match, offset_to_offbase, read_ne32};
 use crate::compress::match_common::{
@@ -367,13 +366,8 @@ pub(crate) struct RowInit<'a> {
 }
 
 /// Shared row-matchfinder init: prefix seeding, noDict ip fixup, offset clamp,
-/// initial hash-cache fill. Borrows the caller-owned tag table and hash cache
-/// (stack locals), built by the caller.
-pub(crate) fn init_row_segment<'a>(
-    input: super::RowSegmentInput<'a>,
-    tag_table: &'a mut [u8],
-    hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
-) -> RowInit<'a> {
+/// initial hash-cache fill. The tables are caller-owned (persisted per job).
+pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_> {
     let super::RowSegmentInput {
         frame,
         start,
@@ -383,6 +377,8 @@ pub(crate) fn init_row_segment<'a>(
         next_to_update,
         params,
         hash_table,
+        tag_table,
+        hash_cache,
     } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
@@ -393,31 +389,42 @@ pub(crate) fn init_row_segment<'a>(
     let row_hash_log_plus = layout.hash_log_plus;
 
     // Prefix seeding, once per job: mirrors C loadDictionaryContent's row
-    // path (memset tagTable + ZSTD_row_update(iend - HASH_READ_SIZE)),
-    // useCache=0. Fresh tag table implies the memset.
-    seed_row_prefix(
-        &mut *hash_table,
-        tag_table,
-        frame,
-        mls,
-        &layout,
-        prefix_len,
-        next_to_update,
-    );
+    // path (memset tagTable + ZSTD_row_update(fi_end)), useCache=0.
+    // The tag table is structurally fresh per call (zeroed, reuses the
+    // caller-owned allocation) — mirrors the old fresh-vec behavior.
+    let was_empty = hash_table.is_empty();
+    if was_empty {
+        hash_table.resize(1usize << layout.hash_log, 0);
+    }
+    if tag_table.is_empty() {
+        tag_table.resize(1usize << layout.hash_log, 0);
+    } else {
+        for t in tag_table.iter_mut() {
+            *t = 0;
+        }
+    }
 
     let mut state = RowCtx {
         data: frame,
-        hash_table,
-        tag_table,
-        hash_cache,
+        hash_table: &mut *hash_table,
+        tag_table: &mut tag_table[..],
+        hash_cache: &mut *hash_cache,
         mls,
-        search_log: params.search_log.get(),
-        window_log: params.window_log.get(),
+        search_log: 0,
+        window_log: 0,
         row_log,
         row_hash_log_plus,
         row_mask: layout.mask,
-        next_to_update: *next_to_update,
+        next_to_update: 0,
     };
+    if was_empty && prefix_len > 0 {
+        let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+        state.row_update_impl(0, fi_end, false);
+        *next_to_update = prefix_len;
+    }
+    state.search_log = params.search_log.get();
+    state.window_log = params.window_log.get();
+    state.next_to_update = *next_to_update;
 
     // Initial noDict fixup (before the match loop). Mirrors C
     // `ip = istart + (dictAndPrefixLength == 0)`.
@@ -499,10 +506,7 @@ pub(crate) fn greedy_row_sequences(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let mls_hash_log = input.params.hash_log.get();
-    let mut tag_table = vec![0u8; 1usize << mls_hash_log];
-    let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
-    let init = init_row_segment(input, &mut tag_table, &mut hash_cache);
+    let init = init_row_segment(input);
     let frame = init.frame;
     let rep = init.rep;
     let next_to_update = init.next_to_update;

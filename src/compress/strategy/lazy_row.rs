@@ -5,11 +5,11 @@
 //! hash cache, `row_update_internal`, `RowFindBestMatch`.
 //!
 //! Positions are absolute (`start`/`end` are frame indices); the hash/tag
-//! tables live at absolute offsets relative to `base = 0`. `hash_table` is
-//! owned by the caller (persisted per job) and resized only when empty; the
-//! tag table and hash cache are created fresh per call (mirrors the greedy
-//! row scaffold limitation). Prefix seeding mirrors C's row path
-//! (`ZSTD_row_update`, useCache=0).
+//! tables live at absolute offsets relative to `base = 0`. The tag table is
+//! caller-owned and structurally fresh per call (zeroed, reusing the
+//! allocation); the 8-entry hash cache is a caller-owned fixed array;
+//! `hash_table` is caller-owned (resized only when empty).
+//! Prefix seeding mirrors C's row path (`ZSTD_row_update`, useCache=0).
 use crate::compress::match_common::{
     OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
 };
@@ -18,9 +18,7 @@ use crate::compress::strategy::greedy::{
     K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
     write_back,
 };
-use crate::compress::strategy::greedy_row::{
-    REPCODE1_TO_OFFBASE, ROW_HASH_CACHE_SIZE, RowCtx, init_row_segment,
-};
+use crate::compress::strategy::greedy_row::{REPCODE1_TO_OFFBASE, RowCtx, init_row_segment};
 use crate::error::Error;
 
 /// Search depth-1 lazy loop for the row matchfinder: find a better solution
@@ -121,10 +119,7 @@ fn lazy_row_generic(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let hash_log = input.params.hash_log.get();
-    let mut tag_table = vec![0u8; 1usize << hash_log];
-    let mut hash_cache = [0u32; ROW_HASH_CACHE_SIZE];
-    let init = init_row_segment(input, &mut tag_table, &mut hash_cache);
+    let init = init_row_segment(input);
     let frame = init.frame;
     let iend = init.iend;
     let ilimit = init.ilimit;

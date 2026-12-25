@@ -698,6 +698,8 @@ fn run_row_segment(
             next_to_update: shared_next_to_update,
             params,
             hash_table: &mut Vec::new(),
+            tag_table: &mut Vec::new(),
+            hash_cache: &mut [0u32; 8],
         },
         &mut lit,
         &mut seq,

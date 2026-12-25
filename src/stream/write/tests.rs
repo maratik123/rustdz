@@ -120,7 +120,7 @@ fn encoder_set_parameter_format_one_keeps_magic() {
 #[test]
 fn encoder_set_parameter_unsupported_variants_error() {
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
-    let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
+    let err = enc.set_parameter(CParameter::JobSize(1024)).unwrap_err();
     assert_matches!(err, Error::NotYetImplemented(_));
     assert_eq!(
         err.to_string(),

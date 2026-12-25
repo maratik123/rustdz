@@ -450,7 +450,8 @@ macro_rules! encoder_set_parameter_method {
         /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
         /// `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
         /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch` and `TargetLength`.
-        /// Other variants return `NotYetImplemented`.
+        /// Other variants return `NotYetImplemented`. Multithreading is not a
+        /// `CParameter`; use `multithread()` (the single public MT-toggle).
         ///
         /// # Errors
         ///

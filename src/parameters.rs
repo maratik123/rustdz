@@ -57,8 +57,6 @@ pub enum CParameter {
     ChecksumFlag(bool),
     /// Whether the frame records the dictionary ID.
     DictIdFlag(bool),
-    /// Number of worker threads (0 = calling thread).
-    NbWorkers(u32),
     /// Job size in bytes.
     JobSize(u32),
     /// Overlap size in log.

@@ -806,7 +806,9 @@ impl<'a, W: Write> Encoder<'a, W> {
 
     crate::stream::encoder_toggle_methods!();
 
-    /// Enables multithreaded compression.
+    /// Enables multithreaded compression. This is the single public MT-toggle
+    /// (`None` disables MT; `Some(0)` uses available parallelism; `Some(N)`
+    /// uses N workers).
     ///
     /// `n_workers == 1` dispatches MT-sliced jobs with the sequential executor
     /// (byte-exact with the `-T1` fixtures); `n_workers == 0` uses

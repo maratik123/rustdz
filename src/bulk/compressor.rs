@@ -413,7 +413,8 @@ impl<'a> Compressor<'a> {
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
     /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch` and `TargetLength`.
-    /// Other variants return `NotYetImplemented`.
+    /// Other variants return `NotYetImplemented`. Multithreading is not a
+    /// `CParameter`; use `multithread()` (the single public MT-toggle).
     ///
     /// # Errors
     ///
@@ -507,7 +508,9 @@ impl<'a> Compressor<'a> {
         Ok(())
     }
 
-    /// Enables multithreaded compression.
+    /// Enables multithreaded compression. This is the single public MT-toggle
+    /// (`None` disables MT; `Some(0)` uses available parallelism; `Some(N)`
+    /// uses N workers).
     ///
     /// `n_workers == 1` dispatches MT-sliced jobs with the sequential executor
     /// (byte-exact with the `-T1` fixtures); `n_workers == 0` uses
@@ -656,7 +659,7 @@ mod tests {
     fn set_parameter_unsupported_variants_return_error() {
         let mut c = Compressor::new(3).unwrap();
         let err = c
-            .set_parameter(crate::parameters::CParameter::NbWorkers(4))
+            .set_parameter(crate::parameters::CParameter::JobSize(1024))
             .unwrap_err();
         assert_matches!(err, Error::NotYetImplemented(_));
         assert_eq!(

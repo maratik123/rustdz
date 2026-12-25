@@ -763,7 +763,7 @@ mod tests {
     use super::super::params::params_for_level_and_size;
     use super::*;
     use crate::common::REP_START;
-    use core::num::NonZeroU8;
+    use std::num::NonZeroU8;
 
     #[test]
     fn splitter_enabled_for_btopt_window_17() {

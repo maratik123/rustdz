@@ -87,7 +87,7 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
+    use std::num::NonZeroU32;
 
     use super::*;
     use crate::test_util::header_non_single;

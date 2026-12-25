@@ -8,7 +8,7 @@ use crate::compress::params::MinMatch::{MinMatch3, MinMatch4, MinMatch5, MinMatc
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::parameters::validate_level;
-use core::num::NonZeroU8;
+use std::num::NonZeroU8;
 
 /// Wraps a u8 that is guaranteed nonzero; falls back to 1 only for the
 /// value-1 case that cannot occur in valid C parameters.

@@ -760,7 +760,7 @@ mod tests {
     use crate::compress::sequences::{CompressSeq, FseEntropy};
     use crate::compress::split_plan::optimal_block_size;
     use crate::test_util::text_data;
-    use core::num::NonZeroU8;
+    use std::num::NonZeroU8;
 
     /// Repeats a short plain-text signature so the matcher finds a plain
     /// match during the block.
@@ -1091,7 +1091,7 @@ mod tests_orig {
     use super::run_block;
     use crate::compress::params::params_for_level_and_size;
     use crate::parameters::Strategy;
-    use core::num::NonZeroU8;
+    use std::num::NonZeroU8;
 
     #[test]
     fn seq_count_fixture_like() {

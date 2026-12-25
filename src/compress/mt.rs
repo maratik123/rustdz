@@ -41,9 +41,9 @@ use crate::parallel::SequentialExecutor;
 #[cfg(feature = "parallel")]
 use crate::parallel::queue::RingBuffer;
 use crate::parameters::Strategy;
-use core::num::NonZeroU8;
-use core::num::NonZeroU32;
-use core::num::NonZeroUsize;
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 
 use super::frame::{
     FrameSettings, JobBlocksInput, encode_frame_with_settings, encode_job_blocks_into_out,

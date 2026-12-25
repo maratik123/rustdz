@@ -11,7 +11,7 @@ use rand_xoshiro::SplitMix64;
 
 use super::frame::encode_frame_with_window;
 use crate::cancel::NeverCancelled;
-use core::num::NonZeroU8;
+use std::num::NonZeroU8;
 
 pub(crate) fn fill_deterministic(n: usize) -> Vec<u8> {
     fill_deterministic_with(&mut SplitMix64::seed_from_u64(0x5EED), n)

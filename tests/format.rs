@@ -1,5 +1,4 @@
 //! Format-layer integration tests.
-use core::num::NonZeroU32;
 use rustdz::format::checksum::{checksum, parse_checksum, verify_checksum, write_checksum};
 use rustdz::format::content_size::content_size_fcs;
 use rustdz::format::content_size::parse::parse_content_size;
@@ -8,6 +7,7 @@ use rustdz::format::header::FrameHeader;
 use rustdz::format::header::parse::parse_header;
 use rustdz::format::header::write::write_header;
 use rustdz::format::magic::{check_magic, write_magic};
+use std::num::NonZeroU32;
 
 #[test]
 fn header_roundtrip() {

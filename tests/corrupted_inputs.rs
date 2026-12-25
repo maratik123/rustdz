@@ -12,13 +12,13 @@ mod datagen;
 
 mod common;
 
-use core::num::NonZeroU8;
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::compress::encode_frame;
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
 use rustdz::format::header::FrameHeader;
 use rustdz::format::header::write::write_header;
 use rustdz::format::magic::write_magic;
+use std::num::NonZeroU8;
 
 /// A deterministic, valid frame plus the bytes actually produced.
 struct MiniFrame {

@@ -10,10 +10,10 @@ use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::validate_level;
 use crate::workspace::CompressWorkspace;
-use core::num::NonZeroU8;
-use core::num::NonZeroU32;
 use std::borrow::Cow;
 use std::fmt;
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 

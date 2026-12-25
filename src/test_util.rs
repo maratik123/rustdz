@@ -5,7 +5,7 @@ use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
 use crate::decompress::fse::Cell;
 use crate::dict::{DictState, EncoderDictionary};
 use crate::format::checksum::{checksum, write_checksum};
-use core::num::NonZeroU32;
+use std::num::NonZeroU32;
 
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;

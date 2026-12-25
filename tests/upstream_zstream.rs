@@ -9,8 +9,8 @@
 #[path = "common/datagen.rs"]
 mod datagen;
 
-use core::num::NonZeroU8;
 use std::io::{Read, Write};
+use std::num::NonZeroU8;
 
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::decompressed_size;

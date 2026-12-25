@@ -4,9 +4,9 @@
 //! `src/compress/parity_fixtures.rs`) and checks that `rustdz::bulk::compress`
 //! and `rustdz::bulk::decompress` match the golden fixtures byte-for-byte.
 
-use core::num::NonZeroU8;
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
+use std::num::NonZeroU8;
 use std::path::Path;
 
 fn fill_deterministic_with(rng: &mut SplitMix64, n: usize) -> Vec<u8> {

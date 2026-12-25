@@ -1,7 +1,7 @@
 //! Frame header parsing.
 
 use crate::error::Error;
-use core::num::NonZeroU32;
+use std::num::NonZeroU32;
 
 use super::super::checksum::checksum_flag;
 use super::super::content_size::parse::parse_content_size;

@@ -93,10 +93,10 @@ impl<W: AsyncWrite> Future for AsyncFinish<W> {
 struct EncoderState {
     level: i32,
     toggles: FrameToggles,
-    window_log: Option<core::num::NonZeroU8>,
+    window_log: Option<std::num::NonZeroU8>,
     pledged_src_size: Option<u64>,
     enable_ldm: Option<bool>,
-    target_cblock_size: Option<core::num::NonZeroU32>,
+    target_cblock_size: Option<std::num::NonZeroU32>,
     strategy: Option<Strategy>,
     dictionary: Option<Arc<[u8]>>,
     finished: bool,
@@ -748,7 +748,7 @@ struct DecoderState {
     decoded: Vec<u8>,
     decoded_ready: bool,
     pos: usize,
-    window_log_max: Option<core::num::NonZeroU8>,
+    window_log_max: Option<std::num::NonZeroU8>,
     magicbytes: Option<bool>,
 }
 

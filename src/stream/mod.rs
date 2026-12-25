@@ -6,8 +6,8 @@ pub use self::functions::{
 };
 pub use self::read::Decoder;
 pub use self::write::{AutoFinishEncoder, Encoder, FinishError};
-use core::num::NonZeroU8;
-use core::num::NonZeroU32;
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
 
 #[cfg(feature = "async")]
 pub mod async_io;

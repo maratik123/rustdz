@@ -17,10 +17,10 @@ use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
 use crate::parameters::Strategy;
 use crate::write_buf::WriteBuf;
-use core::num::NonZeroU8;
-use core::num::NonZeroU32;
-use core::num::NonZeroUsize;
 use std::borrow::Cow;
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 
 use super::block::{
     BlockPipelineCtx, DEFAULT_MAX_BLOCK_SIZE, EncodeBlockCtx, FrameShared, MIN_PRESKIP_SIZE,

@@ -5,8 +5,8 @@
 //! explicit for all fixtures except the text fixture, generated with the
 //! C default (-1).
 
-use core::num::NonZeroU8;
 use std::io::Write as _;
+use std::num::NonZeroU8;
 
 use rustdz::bulk::{Compressor, Decompressor, decompress};
 use rustdz::stream::Encoder;
@@ -265,7 +265,7 @@ fn multithread_accepts_enable_ldm() {
 fn multithread_accepts_target_cblock_size() {
     let data = b"payload for the MT target-cblock check";
     let mut c = Compressor::new(3).unwrap();
-    c.set_target_cblock_size(Some(core::num::NonZeroU32::new(1024).unwrap()));
+    c.set_target_cblock_size(Some(std::num::NonZeroU32::new(1024).unwrap()));
     c.multithread(Some(1));
     let out = c.compress(data).unwrap();
     assert_eq!(decompress(&out, data.len()).unwrap(), data);

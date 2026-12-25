@@ -1,6 +1,6 @@
 //! Frame header parsing and serialization.
 
-use core::num::NonZeroU32;
+use std::num::NonZeroU32;
 
 pub mod parse;
 pub mod write;
@@ -22,7 +22,7 @@ pub struct FrameHeader {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
+    use std::num::NonZeroU32;
 
     use super::parse::parse_header;
     use super::write::write_header;

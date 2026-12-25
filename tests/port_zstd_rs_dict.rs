@@ -4,9 +4,9 @@
 //! `tests/bulk_dict_roundtrip.rs` and `tests/stream_dict_roundtrip.rs` are
 //! not duplicated.
 
-use core::num::NonZeroU32;
 use std::cell::Cell;
 use std::io::{BufRead, Cursor, Read, Write};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 // NOTE: the reader recovery tests use plain Result handling to avoid

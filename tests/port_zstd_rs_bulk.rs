@@ -3,8 +3,8 @@
 //! `tests/bulk_compress.rs`, `tests/bulk_writebuf.rs`, `tests/decompress.rs`,
 //! `tests/bulk_roundtrip.rs` etc. are not duplicated.
 
-use core::num::NonZeroU8;
 use std::assert_matches;
+use std::num::NonZeroU8;
 
 #[path = "common/datagen.rs"]
 mod datagen;

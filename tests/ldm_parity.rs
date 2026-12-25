@@ -5,9 +5,9 @@
 //! recipe as the other parity fixtures, seed 0x5EED). The frame must match
 //! the golden fixture byte-for-byte.
 
-use core::num::NonZeroU8;
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
+use std::num::NonZeroU8;
 use std::path::Path;
 
 const INPUT_SIZE: usize = 68 * 1024 * 1024;

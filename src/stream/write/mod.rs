@@ -22,11 +22,11 @@ use crate::stream::{check_pledged_size, make_frame_settings};
 #[cfg(not(feature = "parallel"))]
 use crate::workspace::CompressWorkspace;
 use crate::workspace::DecompressWorkspace;
-use core::num::NonZeroU8;
-use core::num::NonZeroU32;
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Write};
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 

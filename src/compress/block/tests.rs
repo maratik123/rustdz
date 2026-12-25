@@ -4,7 +4,7 @@ use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
-use core::num::NonZeroU8;
+use std::num::NonZeroU8;
 
 #[test]
 fn raw_block_roundtrip() {

@@ -189,3 +189,35 @@ nbWorkers=1 fixture; a mismatch aborts the script.
 
 Files are self-contained frames (magic + payload); every fixture is < 1 MB
 (all are far below, since pseudo-random-counter data compresses well).
+
+## Byte-exact row fixtures (`row/`)
+
+Golden `.zst` frames produced by the C reference implementation, targeting the
+row-based matchfinder path (window log 17, level 3, explicit strategies).
+Used by `tests/golden_row_fixtures.rs`. Generation is deterministic:
+same C source + same compiler/flags => byte-identical frames.
+
+Requirements: git, gcc, python3.
+
+Reproduce / regenerate (row fixtures only, parity fixtures untouched):
+
+```sh
+tests/data/scripts/generate-goldens.sh
+```
+
+(Pass an explicit parity outdir as the first positional arg to also
+regenerate the committed parity fixtures — do not do this casually; the
+committed parity fixtures are not byte-identical under the current script.)
+
+Matrix: `row-greedy-w17.zst`, `row-lazy-w17.zst`, `row-lazy2-w17.zst` —
+window log 17, level 3, strategies Greedy/Lazy/Lazy2 (C `ZSTD_greedy/lazy/lazy2`,
+values 3/4/5). Input is the multi-block deterministic 300 KiB payload
+(75 blocks of 4096 B, splitmix64 seed `0x5EED` fresh per fixture, matching
+the in-test regeneration in `tests/golden_row_fixtures.rs`).
+
+**STATUS: pending fix — rustdz is NOT byte-exact against these fixtures.**
+`row_fixtures_byte_exact` is `#[ignore]`d until the row-matchfinder port
+produces byte-identical frames. The failure is a genuine first-divergence
+at the second block (block 1 is byte-identical); do not regenerate the
+fixtures from rustdz output to force green tests. Roundtrip tests stay
+active and green.

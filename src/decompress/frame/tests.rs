@@ -30,21 +30,8 @@ fn assert_decompress_err(data: &[u8], out: &mut Vec<u8>) {
 #[test]
 fn compressed_block_with_trailing_slack_is_rejected() {
     let mut out = Vec::new();
-    assert_matches!(
-        decompress_frame_with_dict(
-            DecompressInput {
-                data: &synthetic_slack_frame(&[0xFF]),
-                out: &mut out,
-                expected_dict_id: None,
-                dict: None,
-                window_log_max: None,
-                magicbytes: None,
-                cancel: NeverCancelled,
-            },
-            &mut DecompressWorkspace::new(),
-        ),
-        Err(Error::InvalidBlock)
-    );
+    let result = decompress_full(&synthetic_slack_frame(&[0xFF]), &mut out);
+    assert_matches!(result, Err(Error::InvalidBlock));
 }
 
 fn compressed_block_body(weights: &[u8], symbols: &[u8], treeless: bool) -> Vec<u8> {
@@ -91,21 +78,8 @@ fn declared_content_size_above_literals_sum_errors() {
     data.extend_from_slice(&v.to_le_bytes()[..3]);
     data.extend_from_slice(b"12345");
     let mut out = Vec::new();
-    assert_matches!(
-        decompress_frame_with_dict(
-            DecompressInput {
-                data: &data,
-                out: &mut out,
-                expected_dict_id: None,
-                dict: None,
-                window_log_max: None,
-                magicbytes: None,
-                cancel: NeverCancelled,
-            },
-            &mut DecompressWorkspace::new(),
-        ),
-        Err(Error::InvalidHeader)
-    );
+    let result = decompress_full(&data, &mut out);
+    assert_matches!(result, Err(Error::InvalidHeader));
     assert_eq!(out, Vec::<u8>::new());
 }
 
@@ -128,21 +102,8 @@ fn treeless_block_without_previous_compressed_block_errors() {
     data.extend_from_slice(&block_header(true, 2, size));
     data.extend_from_slice(&body);
     let mut out = Vec::new();
-    assert_matches!(
-        decompress_frame_with_dict(
-            DecompressInput {
-                data: &data,
-                out: &mut out,
-                expected_dict_id: None,
-                dict: None,
-                window_log_max: None,
-                magicbytes: None,
-                cancel: NeverCancelled,
-            },
-            &mut DecompressWorkspace::new(),
-        ),
-        Err(Error::InvalidBlock)
-    );
+    let result = decompress_full(&data, &mut out);
+    assert_matches!(result, Err(Error::InvalidBlock));
 }
 
 #[test]
@@ -308,19 +269,7 @@ fn prepared_dict_with_wrong_dict_id_errors() {
 #[test]
 fn compressed_block_without_slack_decodes() {
     let mut out = Vec::new();
-    let len = decompress_frame_with_dict(
-        DecompressInput {
-            data: &synthetic_slack_frame(&[]),
-            out: &mut out,
-            expected_dict_id: None,
-            dict: None,
-            window_log_max: None,
-            magicbytes: None,
-            cancel: NeverCancelled,
-        },
-        &mut DecompressWorkspace::new(),
-    )
-    .unwrap();
+    let len = decompress_full(&synthetic_slack_frame(&[]), &mut out).unwrap();
     assert_eq!(out, [0xAA, 0xBB, 0xCC, 0xDD]);
     assert_eq!(len, synthetic_slack_frame(&[]).len());
 }
@@ -413,19 +362,7 @@ fn never_flag_decodes_multi_block_frame_normally() {
 #[test]
 fn treeless_size_format_2_frame_decodes() {
     let mut out = Vec::new();
-    decompress_frame_with_dict(
-        DecompressInput {
-            data: GOLDEN,
-            out: &mut out,
-            expected_dict_id: None,
-            dict: None,
-            window_log_max: None,
-            magicbytes: None,
-            cancel: NeverCancelled,
-        },
-        &mut DecompressWorkspace::new(),
-    )
-    .expect("frame with treeless size_format=2 block must decode");
+    decompress_full(GOLDEN, &mut out).expect("frame with treeless size_format=2 block must decode");
 }
 #[test]
 fn upper_bound_empty_is_none() {

@@ -713,17 +713,6 @@ pub(crate) fn double_fast_sequences(
     Ok(())
 }
 
-/// Test helper: run `double_fast_sequences` with the standard test block
-/// bounds (full block, no prefix), collapsing the 13-argument call.
-#[cfg(test)]
-fn double_fast_run(
-    input: DoubleFastSegmentInput<'_>,
-    literals: &mut Vec<u8>,
-    sequences: &mut Vec<CompressSeq>,
-) -> Result<(), Error> {
-    double_fast_sequences(input, literals, sequences)
-}
-
 #[cfg(test)]
 fn run_block(
     data: &[u8],
@@ -1103,6 +1092,8 @@ mod tests_orig {
     use crate::parameters::Strategy;
     use core::num::NonZeroU8;
 
+    use super::run_block;
+
     #[test]
     fn seq_count_fixture_like() {
         let n = 131_072usize;
@@ -1111,43 +1102,7 @@ mod tests_orig {
             params_for_level_and_size(3, n as u64, Some(NonZeroU8::new(17).unwrap()), None, 0)
                 .unwrap();
         let mut shared = super::DoubleFastShared::default();
-        let mut entropy3 = crate::workspace::EntropyScratch::default();
-        let mut sequences_scratch3 = crate::workspace::SequenceScratch::default();
-        let mut long_table = Vec::new();
-        let mut small_table = Vec::new();
-        let mut probe_body = Vec::new();
-        let mut lit = Vec::new();
-        let mut seq = Vec::new();
-        super::double_fast_run(
-            super::DoubleFastSegmentInput {
-                data: &buf,
-
-                block_start: 0,
-
-                block_end: buf.len(),
-
-                prefix_len: 0usize,
-
-                params: &params,
-
-                long_table: &mut long_table,
-
-                small_table: &mut small_table,
-
-                shared: &mut shared,
-
-                max_block_size: 131_072usize,
-
-                entropy: &mut entropy3,
-
-                seq_scratch: &mut sequences_scratch3,
-
-                probe_body: &mut probe_body,
-            },
-            &mut lit,
-            &mut seq,
-        )
-        .unwrap();
+        let (lit, seq) = run_block(&buf, 0, buf.len(), &params, 131_072usize, &mut shared);
         assert_eq!(params.strategy, Strategy::DFast);
         // Mirrors C `ZSTD_compressBlock_doubleFast_noDict_generic` output on
         // the identical splitmix64-derived block (see zstd_double_fast.c).

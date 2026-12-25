@@ -239,7 +239,8 @@ fn stream_write_fails_then_recovers_from_try_finish() {
     encoder.write_all(&input).unwrap();
 
     // try_finish fails with the inner writer's error.
-    let (mut encoder, err) = encoder.try_finish().unwrap_err();
+    let fe = encoder.try_finish().unwrap_err();
+    let (mut encoder, err) = fe.into_parts();
     assert_eq!(io_kind(err), io::ErrorKind::WouldBlock);
 
     // Unblocking the writer and finishing produces a valid stream.
@@ -848,7 +849,8 @@ fn stream_try_finish_fails_and_returns_encoder() {
     let mut encoder = WriteEncoder::new(writer, 1).unwrap();
     encoder.write_all(&input).unwrap();
 
-    let (mut encoder, err) = encoder.try_finish().unwrap_err();
+    let fe = encoder.try_finish().unwrap_err();
+    let (mut encoder, err) = fe.into_parts();
     assert_eq!(io_kind(err), io::ErrorKind::WouldBlock);
 
     // Unblocking the writer and finishing produces a valid stream.

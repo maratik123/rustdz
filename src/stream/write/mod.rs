@@ -3,6 +3,7 @@
 use core::num::NonZeroU8;
 use core::num::NonZeroU32;
 use std::borrow::Cow;
+use std::fmt;
 use std::io::{self, Write};
 
 #[cfg(feature = "parallel")]
@@ -59,6 +60,56 @@ macro_rules! do_finish {
         $self.finished = true;
         Ok(())
     }};
+}
+
+/// Error returned by [`Encoder::try_finish`] on failure.
+///
+/// Carries the unfinished `Encoder<W>` (wrapped in a box) and the underlying
+/// [`Error`] so the caller can retry after fixing the underlying writer, e.g.
+/// to resume a failed write. Boxing the tuple keeps the error variant small,
+/// matching the `std::io::IntoInnerError` pattern.
+pub struct FinishError<'a, W> {
+    inner: Box<(Encoder<'a, W>, Error)>,
+}
+
+impl<'a, W> FinishError<'a, W> {
+    /// Unwraps the error and returns the unfinished encoder plus the error.
+    #[must_use]
+    pub fn into_parts(self) -> (Encoder<'a, W>, Error) {
+        *self.inner
+    }
+
+    /// Returns the underlying error.
+    #[must_use]
+    pub fn error(&self) -> &Error {
+        &self.inner.1
+    }
+}
+
+impl<W> fmt::Display for FinishError<'_, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error().fmt(f)
+    }
+}
+
+impl<W> fmt::Debug for FinishError<'_, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FinishError")
+            .field("error", self.error())
+            .finish()
+    }
+}
+
+impl<W: Send + fmt::Debug> std::error::Error for FinishError<'_, W> {}
+
+impl<'a, W> From<FinishError<'a, W>> for Error {
+    #[expect(
+        clippy::use_self,
+        reason = "`Self` in a From impl resolves to the target `Error`, not the source `FinishError`"
+    )]
+    fn from(fe: FinishError<'a, W>) -> Error {
+        fe.into_parts().1
+    }
 }
 
 /// A writer-side encoder.
@@ -551,7 +602,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated,
     /// or an error from the underlying writer.
     pub fn finish(self) -> Result<W, Error> {
-        self.try_finish().map_err(|(_, err)| err)
+        self.try_finish().map_err(Error::from)
     }
 
     /// **Required**: Attempts to finish the stream.
@@ -559,8 +610,9 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// You *need* to finish the stream when you're done writing, either with
     /// this method or with [`finish(self)`](#method.finish).
     ///
-    /// This returns the inner writer if the finish was successful, or the
-    /// object plus an error if it wasn't.
+    /// This returns the inner writer if the finish was successful, or a
+    /// [`FinishError`] carrying the unfinished encoder plus the error if it
+    /// wasn't.
     ///
     /// Do not write more data after calling `try_finish`, even if it failed:
     /// call it again instead. Once the end of the frame is being written,
@@ -570,17 +622,15 @@ impl<'a, W: Write> Encoder<'a, W> {
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated,
     /// or an error from the underlying writer.
-    #[expect(
-        clippy::result_large_err,
-        reason = "Err variant carries the Encoder back to the caller (documented try_* pattern); intentional"
-    )]
-    pub fn try_finish(mut self) -> Result<W, (Self, Error)> {
+    pub fn try_finish(mut self) -> Result<W, FinishError<'a, W>> {
         match self.do_finish() {
             Ok(()) => {
                 let Encoder { writer, .. } = self;
                 Ok(writer)
             }
-            Err(e) => Err((self, e)),
+            Err(e) => Err(FinishError {
+                inner: Box::new((self, e)),
+            }),
         }
     }
 

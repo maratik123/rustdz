@@ -257,7 +257,7 @@ pub use self::functions::{
     copy_encode, decode_all, decompressed_size, encode_all,
 };
 pub use self::read::Decoder;
-pub use self::write::{AutoFinishEncoder, Encoder};
+pub use self::write::{AutoFinishEncoder, Encoder, FinishError};
 
 #[cfg(any(feature = "parallel", feature = "async"))]
 /// Everything needed to encode one chunk: frame toggles, pledged size,

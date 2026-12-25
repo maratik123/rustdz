@@ -321,7 +321,7 @@ fn encoder_try_finish_returns_writer_and_ok() {
     let mut buf = Vec::new();
     let mut enc = Encoder::new(&mut buf, 3).unwrap();
     enc.write_all(&data).unwrap();
-    let writer = enc.try_finish().map_err(|(_, err)| err).unwrap();
+    let writer = enc.try_finish().map_err(|e| e.into_parts().1).unwrap();
     assert_eq!(writer.len(), buf.len());
 }
 
@@ -588,7 +588,7 @@ fn encoder_try_finish_resumes_after_failed_write() {
     z.flush().unwrap();
     let buf = match z.try_finish() {
         Ok(buf) => buf.into_inner(),
-        Err((_z, e)) => panic!("try_finish failed with {e:?}"),
+        Err(e) => panic!("try_finish failed with {e:?}"),
     };
     assert_eq!(&decode_all(&buf[..]).unwrap(), b"hello");
 }
@@ -599,7 +599,8 @@ fn setup_try_finish() -> Encoder<'static, PartialWrite<Vec<u8>>> {
     z.write_all(b"hello").unwrap();
     z.get_mut()
         .set_ops(iter::repeat(PartialOp::Err(io::ErrorKind::WouldBlock)));
-    let (z, err) = z.try_finish().unwrap_err();
+    let fe = z.try_finish().unwrap_err();
+    let (z, err) = fe.into_parts();
     assert_matches!(err, Error::Io(ref e) if e.kind() == io::ErrorKind::WouldBlock);
     z
 }

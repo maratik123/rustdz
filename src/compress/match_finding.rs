@@ -1,4 +1,4 @@
-//! Match finding: longest-match search over a `HashTable` (Phase 3, scaffold).
+//! Match finding: longest-match search over a `HashTable`.
 
 use super::hash_table::{HashTable, hash_ptr};
 use crate::compress::params::MinMatch;

@@ -46,3 +46,12 @@ Notes:
   no public API change). Divergence status: **no divergence from the C
   reference**; RFC 9659's cap is a consumer-side requirement, not a library
   enforcement.
+
+## Public API divergences (rustdz vs zstd-rs)
+
+These are not RFC 8878 divergences but rustdz-vs-zstd-rs API/behavior divergences, recorded for parity documentation:
+
+- **Error model**: `Error::NotYetImplemented` is a new public error variant. It replaced `InvalidArgument("parameter not implemented")` for unimplemented parameter/feature arms; non-implemented variants return `NotYetImplemented` (out-of-range/invalid values return `InvalidArgument`). The `Unsupported` variant was removed entirely. Experimental exposure (e.g. `EncoderDictionary::new/try_new`, experimental variants) is never gated behind a feature; it is documented in rustdoc instead and does not produce an error.
+- **NbWorkers removed**: `NbWorkers` is gone from `CParameter` (public API change). `multithread()` remains the single MT toggle; MT state is set through the `multithread(Option<u32>)` method, not a parameter.
+- **JobSize / OverlapSizeLog — MT-only**: these parameters are accepted and clamped but silently ignored in the single-thread path (no error). Bounds mirror the C reference: `JobSize` is clamped to 512 KiB..256 MB on 64-bit (1 GB on 32-bit) / `OverlapSizeLog` to 0..9; `0` means "use the default".
+- **Row-scaffold limitation**: resolved in 9.2 (per-job persistent tag tables and hash cache for greedy/lazy/lazy2 row paths). No future divergence.

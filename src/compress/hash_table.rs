@@ -1,4 +1,4 @@
-//! Hash tables for match finding (Phase 3, scaffold).
+//! Hash tables for match finding.
 
 use crate::common::{read_le32, read_le64};
 use crate::compress::params::MinMatch;
@@ -78,7 +78,6 @@ pub(crate) fn hash_small_from_le(u64_le: u64, u32_le: u32, mls: MinMatch, hlog: 
 /// Positional hash table: `hash` indexes a slot holding the latest position
 /// stored for it (0 marks an empty slot; stored entries are `position + 1`).
 ///
-/// Not public yet (Phase 3 scaffold) — `pub(crate)` only.
 pub(crate) struct HashTable {
     table: Vec<u32>,
     mask: u32,

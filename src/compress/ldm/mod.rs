@@ -1,6 +1,7 @@
 //! Long distance matching (Phase 5) — port of `zstd_ldm.c` gear hash helpers
 //! and of the `ZSTD_optLdm_*` helpers from `zstd_opt.c` (5.6.1.1 / 5.6.1.2).
-//! No enablement yet — see docs/5.6.1.3.
+//! Enabled by default via `resolve_enable_ldm` (BtOpt-and-stronger + window log >= 27);
+//! overridable through `FrameSettings::enable_ldm`.
 
 use crate::parameters::Strategy;
 pub(crate) use block::{LdmBlockCtx, ldm_block_compress};

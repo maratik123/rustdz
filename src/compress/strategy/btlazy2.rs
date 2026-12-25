@@ -666,25 +666,16 @@ pub(crate) fn btlazy2_sequences(
 #[cfg(test)]
 mod tests {
     use crate::common::REP_START;
-    use crate::compress::params::CParams;
-    use crate::compress::params::MinMatch::MinMatch5;
-    use crate::parameters::Strategy;
     use crate::test_util::{
-        ColumnSegmentSpec, ColumnStrategy, assert_expected_literals, assert_literal_coverage,
-        assert_seqs_match, assert_stored_literals, parse_fixture, run_column_segment,
+        ColumnStrategy, assert_expected_literals, assert_literal_coverage, assert_seqs_match,
+        assert_stored_literals, parse_fixture, run_column_segment,
     };
 
     const FIXTURE: &str = include_str!("../../../tests/data/btlazy2/btlazy2-w17.txt");
 
-    /// Standard `BtLazy2` test params (w17/c15/h16/s2/min-match 5).
-    const fn test_params() -> CParams {
-        CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::BtLazy2)
-    }
-
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn btlazy2_matches_c_reference_fixture() {
-        let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
 
         let parsed = parse_fixture(FIXTURE);
@@ -692,15 +683,11 @@ mod tests {
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
-            &ColumnSegmentSpec {
-                strategy: ColumnStrategy::BtLazy2,
-                name: "btlazy2 should succeed",
-                frame: &data,
-                start: 0,
-                end: data.len(),
-                prefix_len: 0,
-                params: &params,
-            },
+            ColumnStrategy::BtLazy2,
+            &data,
+            0,
+            data.len(),
+            0,
             &mut rep,
             &mut next_to_update,
         );
@@ -713,20 +700,15 @@ mod tests {
 
     #[test]
     fn btlazy2_tiny_block_returns_literals_only() {
-        let params = test_params();
         let data = b"abcdefghij";
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
-            &ColumnSegmentSpec {
-                strategy: ColumnStrategy::BtLazy2,
-                name: "btlazy2 should succeed",
-                frame: data,
-                start: 0,
-                end: data.len(),
-                prefix_len: 0,
-                params: &params,
-            },
+            ColumnStrategy::BtLazy2,
+            data,
+            0,
+            data.len(),
+            0,
             &mut rep,
             &mut next_to_update,
         );
@@ -743,19 +725,14 @@ mod tests {
     fn btlazy2_prefix_seeding_fills_tables_for_prefix() {
         let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
         let prefix_len = 128usize;
-        let params = test_params();
         let mut rep = [0, 0, 0];
         let mut next_to_update = prefix_len;
         let (_literals, _sequences, hash_table, _chain_table) = run_column_segment(
-            &ColumnSegmentSpec {
-                strategy: ColumnStrategy::BtLazy2,
-                name: "btlazy2 should succeed",
-                frame: &frame,
-                start: prefix_len,
-                end: frame.len(),
-                prefix_len,
-                params: &params,
-            },
+            ColumnStrategy::BtLazy2,
+            &frame,
+            prefix_len,
+            frame.len(),
+            prefix_len,
             &mut rep,
             &mut next_to_update,
         );
@@ -773,20 +750,15 @@ mod tests {
     /// (`appended - internal_literal_sum`).
     #[test]
     fn btlazy2_literal_accounting_covers_segment() {
-        let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
-            &ColumnSegmentSpec {
-                strategy: ColumnStrategy::BtLazy2,
-                name: "btlazy2 should succeed",
-                frame: &data,
-                start: 0,
-                end: data.len(),
-                prefix_len: 0,
-                params: &params,
-            },
+            ColumnStrategy::BtLazy2,
+            &data,
+            0,
+            data.len(),
+            0,
             &mut rep,
             &mut next_to_update,
         );
@@ -799,31 +771,20 @@ mod tests {
     /// Verified by literal accounting covering exactly the segment.
     #[test]
     fn btlazy2_ip_start_not_skipped_for_later_segment() {
-        let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(4096);
         let prefix_len = 128usize;
         let mut rep = REP_START;
         let mut next_to_update = prefix_len;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
-            &ColumnSegmentSpec {
-                strategy: ColumnStrategy::BtLazy2,
-                name: "btlazy2 should succeed",
-                frame: &data,
-                start: prefix_len,
-                end: data.len(),
-                prefix_len,
-                params: &params,
-            },
+            ColumnStrategy::BtLazy2,
+            &data,
+            prefix_len,
+            data.len(),
+            prefix_len,
             &mut rep,
             &mut next_to_update,
         );
-        let match_bytes: usize = sequences.iter().map(|s| s.match_length as usize).sum();
-        let lit_bytes: usize = sequences
-            .iter()
-            .map(|s| s.literals_length as usize)
-            .sum::<usize>()
-            + literals.len();
-        assert_eq!(lit_bytes + match_bytes, data.len() - prefix_len);
+        assert_literal_coverage(&literals, &sequences, data.len() - prefix_len);
     }
 
     /// TDD (6.8.8.5): C's init clamp (noDict) saves the pre-clamp rep offsets
@@ -833,20 +794,15 @@ mod tests {
     /// (not zeroed).
     #[test]
     fn btlazy2_init_clamp_saves_offsets() {
-        let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(64);
         let mut rep = [10000, 10000, 8];
         let mut next_to_update = 0usize;
         let (_literals, _sequences, _hash_table, _chain_table) = run_column_segment(
-            &ColumnSegmentSpec {
-                strategy: ColumnStrategy::BtLazy2,
-                name: "btlazy2 should succeed",
-                frame: &data,
-                start: 0,
-                end: data.len(),
-                prefix_len: 0,
-                params: &params,
-            },
+            ColumnStrategy::BtLazy2,
+            &data,
+            0,
+            data.len(),
+            0,
             &mut rep,
             &mut next_to_update,
         );

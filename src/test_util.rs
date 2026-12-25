@@ -436,13 +436,6 @@ pub(crate) fn decompress_golden(frame: &[u8], expected_dict_id: Option<NonZeroU3
     out
 }
 
-/// Column-matchfinder invocation signature shared by greedy/lazy/lazy2/btlazy2.
-pub(crate) type ColumnSequenceFn = for<'a> fn(
-    crate::compress::strategy::ColumnSegmentInput<'a>,
-    &mut Vec<u8>,
-    &mut Vec<CompressSeq>,
-) -> Result<(), crate::error::Error>;
-
 /// Column-matchfinder used by greedy/lazy/lazy2/btlazy2 tests.
 #[derive(Clone, Copy)]
 pub(crate) enum ColumnStrategy {
@@ -452,16 +445,32 @@ pub(crate) enum ColumnStrategy {
     BtLazy2,
 }
 
-/// Per-test parameters for a column-matchfinder call.
-pub(crate) struct ColumnSegmentSpec<'a> {
-    pub strategy: ColumnStrategy,
-    pub name: &'static str,
-    pub frame: &'a [u8],
-    pub start: usize,
-    pub end: usize,
-    pub prefix_len: usize,
-    pub params: &'a crate::compress::params::CParams,
+impl ColumnStrategy {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Greedy => "greedy should succeed",
+            Self::Lazy => "lazy should succeed",
+            Self::Lazy2 => "lazy2 should succeed",
+            Self::BtLazy2 => "btlazy2 should succeed",
+        }
+    }
+
+    fn strategy(self) -> crate::parameters::Strategy {
+        match self {
+            Self::Greedy => crate::parameters::Strategy::Greedy,
+            Self::Lazy => crate::parameters::Strategy::Lazy,
+            Self::Lazy2 => crate::parameters::Strategy::Lazy2,
+            Self::BtLazy2 => crate::parameters::Strategy::BtLazy2,
+        }
+    }
 }
+
+/// Column-matchfinder invocation signature shared by greedy/lazy/lazy2/btlazy2.
+pub(crate) type ColumnSequenceFn = for<'a> fn(
+    crate::compress::strategy::ColumnSegmentInput<'a>,
+    &mut Vec<u8>,
+    &mut Vec<CompressSeq>,
+) -> Result<(), crate::error::Error>;
 
 fn match_strategy(strategy: ColumnStrategy) -> ColumnSequenceFn {
     match strategy {
@@ -473,34 +482,49 @@ fn match_strategy(strategy: ColumnStrategy) -> ColumnSequenceFn {
 }
 
 /// Calls one of the column-table matchfinders over `frame[start..end]` with
-/// fresh tables, asserting success with the given message. Returns literals,
+/// fresh tables and the standard test params (w17/c15/h16/s2/minMatch5),
+/// asserting success with the strategy's message. Returns literals,
 /// sequences, and the filled tables.
 pub(crate) fn run_column_segment(
-    spec: &ColumnSegmentSpec<'_>,
+    strategy: ColumnStrategy,
+    frame: &[u8],
+    start: usize,
+    end: usize,
+    prefix_len: usize,
     rep: &mut crate::common::RepStartType,
     next_to_update: &mut usize,
 ) -> (Vec<u8>, Vec<CompressSeq>, Vec<u32>, Vec<u32>) {
-    let run_fn = match_strategy(spec.strategy);
+    let params = crate::compress::params::CParams::new(
+        17,
+        15,
+        16,
+        2,
+        crate::compress::params::MinMatch::MinMatch5,
+        0,
+        strategy.strategy(),
+    );
+    let run_fn = match_strategy(strategy);
+    let msg = strategy.message();
     let mut hash_table = Vec::new();
     let mut chain_table = Vec::new();
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
     run_fn(
         crate::compress::strategy::ColumnSegmentInput {
-            frame: spec.frame,
-            start: spec.start,
-            end: spec.end,
-            prefix_len: spec.prefix_len,
+            frame,
+            start,
+            end,
+            prefix_len,
             rep,
             next_to_update,
-            params: spec.params,
+            params: &params,
             hash_table: &mut hash_table,
             chain_table: &mut chain_table,
         },
         &mut literals,
         &mut sequences,
     )
-    .expect(spec.name);
+    .expect(msg);
     (literals, sequences, hash_table, chain_table)
 }
 

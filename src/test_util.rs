@@ -435,3 +435,81 @@ pub(crate) fn decompress_golden(frame: &[u8], expected_dict_id: Option<NonZeroU3
     .unwrap();
     out
 }
+
+/// Column-matchfinder invocation signature shared by greedy/lazy/lazy2/btlazy2.
+pub(crate) type ColumnSequenceFn = for<'a> fn(
+    crate::compress::strategy::ColumnSegmentInput<'a>,
+    &mut Vec<u8>,
+    &mut Vec<CompressSeq>,
+) -> Result<(), crate::error::Error>;
+
+/// Column-matchfinder used by greedy/lazy/lazy2/btlazy2 tests.
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnStrategy {
+    Greedy,
+    Lazy,
+    Lazy2,
+    BtLazy2,
+}
+
+/// Per-test parameters for a column-matchfinder call.
+pub(crate) struct ColumnSegmentSpec<'a> {
+    pub strategy: ColumnStrategy,
+    pub name: &'static str,
+    pub frame: &'a [u8],
+    pub start: usize,
+    pub end: usize,
+    pub prefix_len: usize,
+    pub params: &'a crate::compress::params::CParams,
+}
+
+fn match_strategy(strategy: ColumnStrategy) -> ColumnSequenceFn {
+    match strategy {
+        ColumnStrategy::Greedy => crate::compress::strategy::greedy::greedy_sequences,
+        ColumnStrategy::Lazy => crate::compress::strategy::lazy::lazy_sequences,
+        ColumnStrategy::Lazy2 => crate::compress::strategy::lazy2::lazy2_sequences,
+        ColumnStrategy::BtLazy2 => crate::compress::strategy::btlazy2::btlazy2_sequences,
+    }
+}
+
+/// Calls one of the column-table matchfinders over `frame[start..end]` with
+/// fresh tables, asserting success with the given message. Returns literals,
+/// sequences, and the filled tables.
+pub(crate) fn run_column_segment(
+    spec: &ColumnSegmentSpec<'_>,
+    rep: &mut crate::common::RepStartType,
+    next_to_update: &mut usize,
+) -> (Vec<u8>, Vec<CompressSeq>, Vec<u32>, Vec<u32>) {
+    let run_fn = match_strategy(spec.strategy);
+    let mut hash_table = Vec::new();
+    let mut chain_table = Vec::new();
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    run_fn(
+        crate::compress::strategy::ColumnSegmentInput {
+            frame: spec.frame,
+            start: spec.start,
+            end: spec.end,
+            prefix_len: spec.prefix_len,
+            rep,
+            next_to_update,
+            params: spec.params,
+            hash_table: &mut hash_table,
+            chain_table: &mut chain_table,
+        },
+        &mut literals,
+        &mut sequences,
+    )
+    .expect(spec.name);
+    (literals, sequences, hash_table, chain_table)
+}
+
+/// Asserts the final pending literal run plus match bytes cover exactly `expected`.
+pub(crate) fn assert_literal_coverage(literals: &[u8], sequences: &[CompressSeq], expected: usize) {
+    let match_bytes: usize = sequences.iter().map(|s| s.match_length as usize).sum();
+    assert_eq!(
+        literals.len() + match_bytes,
+        expected,
+        "literals + matches must cover the segment"
+    );
+}

@@ -725,7 +725,46 @@ fn double_fast_run(
 }
 
 #[cfg(test)]
+fn run_block(
+    data: &[u8],
+    base: usize,
+    block_end: usize,
+    params: &CParams,
+    max_block_size: usize,
+    shared: &mut DoubleFastShared,
+) -> (Vec<u8>, Vec<CompressSeq>) {
+    let mut entropy = EntropyScratch::default();
+    let mut sequences_scratch = SequenceScratch::default();
+    let mut long_table = Vec::new();
+    let mut small_table = Vec::new();
+    let mut probe_body = Vec::new();
+    let mut literals = Vec::new();
+    let mut sequences = Vec::new();
+    double_fast_sequences(
+        DoubleFastSegmentInput {
+            data,
+            block_start: base,
+            block_end,
+            prefix_len: 0usize,
+            params,
+            long_table: &mut long_table,
+            small_table: &mut small_table,
+            shared,
+            max_block_size,
+            entropy: &mut entropy,
+            seq_scratch: &mut sequences_scratch,
+            probe_body: &mut probe_body,
+        },
+        &mut literals,
+        &mut sequences,
+    )
+    .unwrap();
+    (literals, sequences)
+}
+
+#[cfg(test)]
 mod tests {
+    use super::run_block;
     use crate::common::{REP_START, RepStartType};
     use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
     use crate::compress::params::params_for_level_and_size;
@@ -765,43 +804,8 @@ mod tests {
             params_for_level_and_size(3, n as u64, Some(NonZeroU8::new(13).unwrap()), None, 0)
                 .unwrap();
         let mut shared = clamped_shared([5000, 3000]);
-        let mut entropy = crate::workspace::EntropyScratch::default();
-        let mut sequences = crate::workspace::SequenceScratch::default();
-        let mut long_table = Vec::new();
-        let mut small_table = Vec::new();
-        let mut probe_body = Vec::new();
-        let mut out_literals = Vec::new();
-        let mut out_sequences = Vec::new();
-        super::double_fast_run(
-            super::DoubleFastSegmentInput {
-                data: &data,
-
-                block_start: 0,
-
-                block_end: data.len(),
-
-                prefix_len: 0usize,
-
-                params: &params,
-
-                long_table: &mut long_table,
-
-                small_table: &mut small_table,
-
-                shared: &mut shared,
-
-                max_block_size: 131_072usize,
-
-                entropy: &mut entropy,
-
-                seq_scratch: &mut sequences,
-
-                probe_body: &mut probe_body,
-            },
-            &mut out_literals,
-            &mut out_sequences,
-        )
-        .unwrap();
+        let (_out_literals, _out_sequences) =
+            run_block(&data, 0, data.len(), &params, 131_072usize, &mut shared);
         // After _cleanup rotation: saved1 (5000) must have been rotated into
         // saved2, replacing the clamped offset_2 (3000).
         assert_eq!(shared.offset_saved[0], 5000, "saved offset_1 must survive");
@@ -825,43 +829,8 @@ mod tests {
         let mut shared = clamped_shared([5000, 3000]);
         // Block 1: clamped offsets; data = repeat_data repeats 1KB patterns, so it
         // finds a match (this block is raw-fallback-safe: we don't care about compression).
-        let mut entropy = crate::workspace::EntropyScratch::default();
-        let mut sequences = crate::workspace::SequenceScratch::default();
-        let mut long_table = Vec::new();
-        let mut small_table = Vec::new();
-        let mut probe_body = Vec::new();
-        let mut out_literals = Vec::new();
-        let mut out_sequences = Vec::new();
-        super::double_fast_sequences(
-            super::DoubleFastSegmentInput {
-                data: &data,
-
-                block_start: 0,
-
-                block_end: 4096,
-
-                prefix_len: 0usize,
-
-                params: &params,
-
-                long_table: &mut long_table,
-
-                small_table: &mut small_table,
-
-                shared: &mut shared,
-
-                max_block_size: 131_072usize,
-
-                entropy: &mut entropy,
-
-                seq_scratch: &mut sequences,
-
-                probe_body: &mut probe_body,
-            },
-            &mut out_literals,
-            &mut out_sequences,
-        )
-        .unwrap();
+        let (_out_literals, _out_sequences) =
+            run_block(&data, 0, 4096, &params, 131_072usize, &mut shared);
         assert!(
             shared.offset_saved[0] > 0,
             "block 1 must have saved its clamped offset_1 (test scenario invalid)"
@@ -871,41 +840,8 @@ mod tests {
         shared.offset[0] = 0;
         shared.offset[1] = 0;
         let mut block2_shared = shared;
-        let mut long_table = Vec::new();
-        let mut small_table = Vec::new();
-        let mut probe_body = Vec::new();
-        let mut out_literals = Vec::new();
-        let mut out_sequences = Vec::new();
-        super::double_fast_sequences(
-            super::DoubleFastSegmentInput {
-                data: &data,
-
-                block_start: 4096,
-
-                block_end: 8192,
-
-                prefix_len: 0usize,
-
-                params: &params,
-
-                long_table: &mut long_table,
-
-                small_table: &mut small_table,
-
-                shared: &mut block2_shared,
-
-                max_block_size: 131_072usize,
-
-                entropy: &mut entropy,
-
-                seq_scratch: &mut sequences,
-
-                probe_body: &mut probe_body,
-            },
-            &mut out_literals,
-            &mut out_sequences,
-        )
-        .unwrap();
+        let (_out_literals, _out_sequences) =
+            run_block(&data, 4096, 8192, &params, 131_072usize, &mut block2_shared);
         assert_eq!(
             block2_shared.offset_saved[0], 0,
             "previous block\'s saved offset must not leak into block 2's init"
@@ -969,17 +905,19 @@ mod tests {
         }
     }
 
-    /// Replays the 2 MiB/level-3 scenario and returns the first raw-fallback
-    /// block's index, the matcher's emitted sequences for that block, the raw
-    /// shared history after the block, and the decode-simulated history
-    /// retained from the last compressed block.
-    ///
-    /// Returns `None` when no block in the scenario falls back to raw. Since the
-    /// RLE-literals fix, the 2 MiB/level-3 fixture no longer reaches a
-    /// raw-fallback block (blocks 6/10/12 now compress normally).
-    type RawFallbackBlock = (usize, Vec<CompressSeq>, [u32; 2], [u32; 2]);
+    /// Per-block record from the 2 MiB/level-3 scenario driver.
+    struct ScenarioBlock {
+        index: usize,
+        compressed: bool,
+        repcodes: usize,
+        plain: usize,
+        shared: [u32; 2],
+        decode_sim: [u32; 2],
+    }
 
-    fn first_raw_fallback_block() -> Option<RawFallbackBlock> {
+    /// Runs the 2 MiB/level-3 savings scenario (no raw fallback short-circuit)
+    /// and returns a record per block.
+    fn run_savings_scenario() -> Vec<ScenarioBlock> {
         let n = 2 * 1024 * 1024usize;
         let data = text_data(n);
         let params = params_for_level_and_size(3, n as u64, None, None, 0).unwrap();
@@ -988,50 +926,16 @@ mod tests {
         let mut shared = super::DoubleFastShared::default();
         let mut rep_dec = REP_START;
         let mut savings = 0isize;
-        let mut block_index = 0usize;
         let mut base = 0usize;
+        let mut block_index = 0usize;
+        let mut blocks = Vec::new();
         while base < n {
             let rest = &data[base..];
             let block_size =
                 optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
-            let mut entropy = crate::workspace::EntropyScratch::default();
-            let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-            let mut long_table = Vec::new();
-            let mut small_table = Vec::new();
-            let mut probe_body = Vec::new();
-            let mut literals = Vec::new();
-            let mut sequences = Vec::new();
-            super::double_fast_sequences(
-                super::DoubleFastSegmentInput {
-                    data: &data,
-
-                    block_start: base,
-
-                    block_end,
-
-                    prefix_len: 0usize,
-
-                    params: &params,
-
-                    long_table: &mut long_table,
-
-                    small_table: &mut small_table,
-
-                    shared: &mut shared,
-
-                    max_block_size: block_size_max,
-
-                    entropy: &mut entropy,
-
-                    seq_scratch: &mut sequences_scratch,
-
-                    probe_body: &mut probe_body,
-                },
-                &mut literals,
-                &mut sequences,
-            )
-            .unwrap();
+            let (literals, sequences) =
+                run_block(&data, base, block_end, &params, block_size_max, &mut shared);
             let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
                 data: &data,
                 base,
@@ -1043,16 +947,23 @@ mod tests {
                 block_size_max,
             });
             savings += savings_delta;
+            let repcodes = sequences.iter().filter(|s| s.off_base < 4).count();
+            let plain = sequences.len() - repcodes;
             if compressed {
                 simulate_decode_history(&sequences, &mut rep_dec);
-            } else {
-                let shared_p = shared.rep_history();
-                return Some((block_index, sequences, shared_p, [rep_dec[0], rep_dec[1]]));
             }
+            blocks.push(ScenarioBlock {
+                index: block_index,
+                compressed,
+                repcodes,
+                plain,
+                shared: shared.rep_history(),
+                decode_sim: [rep_dec[0], rep_dec[1]],
+            });
             base = block_end;
             block_index += 1;
         }
-        None
+        blocks
     }
 
     /// Component of the bug: the first raw-fallback block carries REPCODE1
@@ -1066,18 +977,20 @@ mod tests {
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn repcode_resolution_diverges_from_matcher_intent_after_raw_fallback_block() {
-        let Some((block_index, sequences, shared, decode_sim)) = first_raw_fallback_block() else {
+        let blocks = run_savings_scenario();
+        let Some(block) = blocks.iter().find(|b| !b.compressed) else {
             // Expected since the RLE-literals fix: no raw-fallback block in this fixture.
             return;
         };
-        let repcodes = sequences.iter().filter(|s| s.off_base < 4).count();
         assert!(
-            repcodes > 0,
-            "fallback block {block_index} must contain REPCODE1 sequences (fixture invalid)"
+            block.repcodes > 0,
+            "fallback block {} must contain REPCODE1 sequences (fixture invalid)",
+            block.index
         );
         assert_eq!(
-            shared, decode_sim,
-            "block {block_index}: raw matcher intent=(offset={shared:?}) vs decode-sim={decode_sim:?}",
+            block.shared, block.decode_sim,
+            "block {}: raw matcher intent=(offset={:?}) vs decode-sim={:?}",
+            block.index, block.shared, block.decode_sim,
         );
     }
 
@@ -1092,94 +1005,20 @@ mod tests {
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn cross_block_rep_history_matches_decode_simulation() {
-        let n = 2 * 1024 * 1024usize;
-        let data = text_data(n);
-        let params = params_for_level_and_size(3, n as u64, None, None, 0).unwrap();
-        let block_size_max = max_block_size(&params, 131_072usize);
-
-        let mut shared = super::DoubleFastShared::default();
-        let mut rep_dec = REP_START;
-        let mut savings = 0isize;
+        let blocks = run_savings_scenario();
         let mut mismatches = Vec::new();
-        let mut block_index = 0usize;
-        let mut base = 0usize;
         let mut raw_fallback_repcodes: Vec<(usize, usize, usize)> = Vec::new();
-        while base < n {
-            let rest = &data[base..];
-            let block_size =
-                optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
-            let block_end = base + block_size;
-            let mut entropy = crate::workspace::EntropyScratch::default();
-            let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-            let mut long_table = Vec::new();
-            let mut small_table = Vec::new();
-            let mut probe_body = Vec::new();
-            let mut literals = Vec::new();
-            let mut sequences = Vec::new();
-            super::double_fast_sequences(
-                super::DoubleFastSegmentInput {
-                    data: &data,
-
-                    block_start: base,
-
-                    block_end,
-
-                    prefix_len: 0usize,
-
-                    params: &params,
-
-                    long_table: &mut long_table,
-
-                    small_table: &mut small_table,
-
-                    shared: &mut shared,
-
-                    max_block_size: block_size_max,
-
-                    entropy: &mut entropy,
-
-                    seq_scratch: &mut sequences_scratch,
-
-                    probe_body: &mut probe_body,
-                },
-                &mut literals,
-                &mut sequences,
-            )
-            .unwrap();
-            let (savings_delta, compressed) = block_savings_delta(&SavingsCtx {
-                data: &data,
-                base,
-                block_end,
-                literals: &literals,
-                sequences: &sequences,
-                params,
-                block_size,
-                block_size_max,
-            });
-            savings += savings_delta;
-            let repcode_count = sequences.iter().filter(|s| s.off_base < 4).count();
-            let plain_count = sequences.len() - repcode_count;
-            if compressed {
-                simulate_decode_history(&sequences, &mut rep_dec);
-                let shared_p = shared.rep_history();
-                if shared_p != [rep_dec[0], rep_dec[1]] {
-                    mismatches.push((block_index, shared_p, [rep_dec[0], rep_dec[1]]));
-                }
-            } else {
+        for block in &blocks {
+            if block.shared != block.decode_sim {
                 // Raw fallback: the decoder never decodes this block, so the
                 // decode-simulated history is unchanged — while the matcher still
                 // advanced the shared history with this block's sequences (a
                 // REPCODE1 emission included).
-                let shared_p = shared.rep_history();
-                if shared_p != [rep_dec[0], rep_dec[1]] {
-                    mismatches.push((block_index, shared_p, [rep_dec[0], rep_dec[1]]));
-                }
-                if repcode_count > 0 {
-                    raw_fallback_repcodes.push((block_index, repcode_count, plain_count));
-                }
+                mismatches.push((block.index, block.shared, block.decode_sim));
             }
-            base = block_end;
-            block_index += 1;
+            if !block.compressed && block.repcodes > 0 {
+                raw_fallback_repcodes.push((block.index, block.repcodes, block.plain));
+            }
         }
         let detail = mismatches
             .iter()
@@ -1220,43 +1059,8 @@ mod tests {
             let block_size =
                 optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
             let block_end = base + block_size;
-            let mut entropy = crate::workspace::EntropyScratch::default();
-            let mut sequences_scratch = crate::workspace::SequenceScratch::default();
-            let mut long_table = Vec::new();
-            let mut small_table = Vec::new();
-            let mut probe_body = Vec::new();
-            let mut literals = Vec::new();
-            let mut sequences = Vec::new();
-            super::double_fast_sequences(
-                super::DoubleFastSegmentInput {
-                    data: &data,
-
-                    block_start: base,
-
-                    block_end,
-
-                    prefix_len: 0usize,
-
-                    params: &params,
-
-                    long_table: &mut long_table,
-
-                    small_table: &mut small_table,
-
-                    shared: &mut shared,
-
-                    max_block_size: block_size_max,
-
-                    entropy: &mut entropy,
-
-                    seq_scratch: &mut sequences_scratch,
-
-                    probe_body: &mut probe_body,
-                },
-                &mut literals,
-                &mut sequences,
-            )
-            .unwrap();
+            let (literals, sequences) =
+                run_block(&data, base, block_end, &params, block_size_max, &mut shared);
             let mut body = Vec::new();
             let mut entropy2 = crate::workspace::EntropyScratch::default();
             let mut sequences_scratch2 = crate::workspace::SequenceScratch::default();

@@ -665,13 +665,13 @@ pub(crate) fn btlazy2_sequences(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::common::REP_START;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use crate::test_util::{
-        assert_expected_literals, assert_seqs_match, assert_stored_literals, parse_fixture,
+        ColumnSegmentSpec, ColumnStrategy, assert_expected_literals, assert_literal_coverage,
+        assert_seqs_match, assert_stored_literals, parse_fixture, run_column_segment,
     };
 
     const FIXTURE: &str = include_str!("../../../tests/data/btlazy2/btlazy2-w17.txt");
@@ -689,28 +689,21 @@ mod tests {
 
         let parsed = parse_fixture(FIXTURE);
 
-        let mut hash_table = Vec::new();
-        let mut chain_table = Vec::new();
-        let mut literals = Vec::new();
-        let mut sequences = Vec::new();
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
-        btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
+        let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
+            &ColumnSegmentSpec {
+                strategy: ColumnStrategy::BtLazy2,
+                name: "btlazy2 should succeed",
                 frame: &data,
                 start: 0,
                 end: data.len(),
                 prefix_len: 0,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
                 params: &params,
-                hash_table: &mut hash_table,
-                chain_table: &mut chain_table,
             },
-            &mut literals,
-            &mut sequences,
-        )
-        .expect("btlazy2 should succeed");
+            &mut rep,
+            &mut next_to_update,
+        );
 
         assert_seqs_match(&sequences, &parsed.expected_seqs);
 
@@ -722,28 +715,21 @@ mod tests {
     fn btlazy2_tiny_block_returns_literals_only() {
         let params = test_params();
         let data = b"abcdefghij";
-        let mut hash_table = Vec::new();
-        let mut chain_table = Vec::new();
-        let mut literals = Vec::new();
-        let mut sequences = Vec::new();
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
-        btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
+        let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
+            &ColumnSegmentSpec {
+                strategy: ColumnStrategy::BtLazy2,
+                name: "btlazy2 should succeed",
                 frame: data,
                 start: 0,
                 end: data.len(),
                 prefix_len: 0,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
                 params: &params,
-                hash_table: &mut hash_table,
-                chain_table: &mut chain_table,
             },
-            &mut literals,
-            &mut sequences,
-        )
-        .expect("btlazy2 should succeed");
+            &mut rep,
+            &mut next_to_update,
+        );
         assert_eq!(literals, data, "tiny block → all literals");
         assert_eq!(sequences, []);
     }
@@ -758,28 +744,21 @@ mod tests {
         let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
         let prefix_len = 128usize;
         let params = test_params();
-        let mut hash_table = Vec::new();
-        let mut chain_table = Vec::new();
-        let mut literals = Vec::new();
-        let mut sequences = Vec::new();
         let mut rep = [0, 0, 0];
         let mut next_to_update = prefix_len;
-        btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
+        let (_literals, _sequences, hash_table, _chain_table) = run_column_segment(
+            &ColumnSegmentSpec {
+                strategy: ColumnStrategy::BtLazy2,
+                name: "btlazy2 should succeed",
                 frame: &frame,
                 start: prefix_len,
                 end: frame.len(),
                 prefix_len,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
                 params: &params,
-                hash_table: &mut hash_table,
-                chain_table: &mut chain_table,
             },
-            &mut literals,
-            &mut sequences,
-        )
-        .expect("btlazy2 should succeed");
+            &mut rep,
+            &mut next_to_update,
+        );
         let has_prefix_entry = hash_table
             .iter()
             .any(|&v| v > 0 && (v as usize) < prefix_len);
@@ -796,34 +775,22 @@ mod tests {
     fn btlazy2_literal_accounting_covers_segment() {
         let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
-        let mut hash_table = Vec::new();
-        let mut chain_table = Vec::new();
-        let mut literals = Vec::new();
-        let mut sequences = Vec::new();
         let mut rep = REP_START;
         let mut next_to_update = 0usize;
-        btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
+        let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
+            &ColumnSegmentSpec {
+                strategy: ColumnStrategy::BtLazy2,
+                name: "btlazy2 should succeed",
                 frame: &data,
                 start: 0,
                 end: data.len(),
                 prefix_len: 0,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
                 params: &params,
-                hash_table: &mut hash_table,
-                chain_table: &mut chain_table,
             },
-            &mut literals,
-            &mut sequences,
-        )
-        .expect("btlazy2 should succeed");
-        let match_bytes: usize = sequences.iter().map(|s| s.match_length as usize).sum();
-        assert_eq!(
-            literals.len() + match_bytes,
-            data.len(),
-            "literals + matches must cover the segment"
+            &mut rep,
+            &mut next_to_update,
         );
+        assert_literal_coverage(&literals, &sequences, data.len());
     }
 
     /// TDD (6.8.8.5): C keys the ip start off `dictAndPrefixLength == 0` — only
@@ -835,28 +802,21 @@ mod tests {
         let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(4096);
         let prefix_len = 128usize;
-        let mut hash_table = Vec::new();
-        let mut chain_table = Vec::new();
-        let mut literals = Vec::new();
-        let mut sequences = Vec::new();
         let mut rep = REP_START;
         let mut next_to_update = prefix_len;
-        btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
+        let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
+            &ColumnSegmentSpec {
+                strategy: ColumnStrategy::BtLazy2,
+                name: "btlazy2 should succeed",
                 frame: &data,
                 start: prefix_len,
                 end: data.len(),
                 prefix_len,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
                 params: &params,
-                hash_table: &mut hash_table,
-                chain_table: &mut chain_table,
             },
-            &mut literals,
-            &mut sequences,
-        )
-        .expect("btlazy2 should succeed");
+            &mut rep,
+            &mut next_to_update,
+        );
         let match_bytes: usize = sequences.iter().map(|s| s.match_length as usize).sum();
         let lit_bytes: usize = sequences
             .iter()
@@ -875,28 +835,21 @@ mod tests {
     fn btlazy2_init_clamp_saves_offsets() {
         let params = test_params();
         let data = crate::compress::parity_fixtures::fill_deterministic(64);
-        let mut hash_table = Vec::new();
-        let mut chain_table = Vec::new();
-        let mut literals = Vec::new();
-        let mut sequences = Vec::new();
         let mut rep = [10000, 10000, 8];
         let mut next_to_update = 0usize;
-        btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
+        let (_literals, _sequences, _hash_table, _chain_table) = run_column_segment(
+            &ColumnSegmentSpec {
+                strategy: ColumnStrategy::BtLazy2,
+                name: "btlazy2 should succeed",
                 frame: &data,
                 start: 0,
                 end: data.len(),
                 prefix_len: 0,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
                 params: &params,
-                hash_table: &mut hash_table,
-                chain_table: &mut chain_table,
             },
-            &mut literals,
-            &mut sequences,
-        )
-        .expect("btlazy2 should succeed");
+            &mut rep,
+            &mut next_to_update,
+        );
         assert_eq!(
             rep[0], 10000,
             "clamped offset_1 must be saved and written back"

@@ -968,14 +968,8 @@ const fn maybe_rle(seqs: &[CompressSeq], nb_lits: usize) -> bool {
 // tables (`huf`/`fse`); on fallback/RLE, `confirmed` is false and the
 // carried state is the caller's previous one (offcode Valid->Check per the
 // C caller).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Stage 6.8.7b3: c_size is asserted by unit tests; the encode path uses dst.len()"
-    )
-)]
 pub(crate) struct TargetCblockOutput {
+    #[cfg(test)]
     pub c_size: usize,
     pub confirmed: bool,
     /// Fresh (built) huf table; only meaningful for carrying a new `prev_huf`
@@ -1102,10 +1096,10 @@ fn compress_bss_path(input: &mut BssAcceptInput<'_>) -> Result<Option<TargetCblo
     if fse.offcode_repeat_mode == RepeatMode::Valid {
         fse.offcode_repeat_mode = RepeatMode::Check;
     }
-    let c_size_total = input.dst.len() - ostart;
     *input.next_rep = next_rep;
     Ok(Some(TargetCblockOutput {
-        c_size: c_size_total,
+        #[cfg(test)]
+        c_size: input.dst.len() - ostart,
         confirmed: true,
         huf: build.huf.clone(),
         fresh_huf,
@@ -1157,6 +1151,7 @@ pub(crate) fn target_cblock_encode_block(
             fse.offcode_repeat_mode = RepeatMode::Check;
         }
         return Ok(TargetCblockOutput {
+            #[cfg(test)]
             c_size: bytes.len(),
             confirmed: false,
             huf: prev_huf.clone(),
@@ -1197,15 +1192,15 @@ pub(crate) fn target_cblock_encode_block(
             return Ok(out);
         }
     }
-
+    #[cfg(test)]
     let before = dst.len();
     no_compress_block(dst, dst_cap, src, flags.last_block)?;
-    let c_size_raw = dst.len() - before;
     if out_fse.offcode_repeat_mode == RepeatMode::Valid {
         out_fse.offcode_repeat_mode = RepeatMode::Check;
     }
     Ok(TargetCblockOutput {
-        c_size: c_size_raw,
+        #[cfg(test)]
+        c_size: dst.len() - before,
         confirmed: false,
         huf: out_huf,
         fresh_huf,

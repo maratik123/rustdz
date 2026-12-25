@@ -31,6 +31,9 @@ use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::workspace::{CompressWorkspace, EntropyScratch, MatchFinderScratch, SequenceScratch};
+pub(crate) use superblock::{TargetCblockCtx, TargetCblockFlags, target_cblock_encode_block};
+
+pub(crate) mod superblock;
 
 /// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
 /// caller does not provide a `maxBlockSize` config value.
@@ -1325,9 +1328,6 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         Ok(encode_raw_block(data, last_block))
     }
 }
-
-pub(crate) mod superblock;
-pub(crate) use superblock::{TargetCblockCtx, TargetCblockFlags, target_cblock_encode_block};
 
 #[cfg(test)]
 mod tests;

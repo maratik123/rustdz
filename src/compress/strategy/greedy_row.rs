@@ -14,11 +14,6 @@
 //! state (C persists them across `CCtx` reuse). The `hash_table` Vec is
 //! persisted by the caller and is the only table shared between calls.
 
-#![expect(
-    clippy::cast_possible_truncation,
-    reason = "row positions/tags are bounded by the fixed table dimensions"
-)]
-
 use super::common::{row_layout, seed_row_prefix};
 use crate::common::{RepStartType, read_le32};
 use crate::common::{count_match, offset_to_offbase, read_ne32};
@@ -82,14 +77,26 @@ pub(crate) fn hash_ptr_salted(
 // ---- SWAR getMatchMask ----------
 
 pub(crate) const fn rotate_right_u16(value: u16, count: usize) -> u16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "row positions/tags are bounded by the fixed table dimensions"
+    )]
     value.rotate_right((count & 0x0F) as u32)
 }
 
 pub(crate) const fn rotate_right_u32(value: u32, count: usize) -> u32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "row positions/tags are bounded by the fixed table dimensions"
+    )]
     value.rotate_right((count & 0x1F) as u32)
 }
 
 pub(crate) const fn rotate_right_u64(value: u64, count: usize) -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "row positions/tags are bounded by the fixed table dimensions"
+    )]
     value.rotate_right((count & 0x3F) as u32)
 }
 
@@ -113,7 +120,13 @@ pub(crate) fn row_get_match_mask(
         let chunk = u64::from_le_bytes(tag_row[i..i + chunk_size].try_into().unwrap_or([0u8; 8]));
         let mut chunk = chunk ^ splat_char;
         chunk = ((chunk | x_80).wrapping_sub(x_01) | chunk) & x_80;
-        matches = matches.wrapping_shl(chunk_size as u32);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "row positions/tags are bounded by the fixed table dimensions"
+        )]
+        {
+            matches = matches.wrapping_shl(chunk_size as u32);
+        }
         matches |= (chunk.wrapping_mul(extract_magic)) >> shift_amount;
         if i == 0 {
             break;
@@ -121,6 +134,10 @@ pub(crate) fn row_get_match_mask(
         i -= chunk_size;
     }
     matches = !matches;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "row positions/tags are bounded by the fixed table dimensions"
+    )]
     match row_entries {
         16 => u64::from(rotate_right_u16(matches as u16, head_grouped)),
         32 => u64::from(rotate_right_u32(matches as u32, head_grouped)),
@@ -137,7 +154,13 @@ pub(crate) const fn row_next_index(tag_row: &mut [u8], row_mask: usize) -> usize
     if next == 0 {
         next = row_mask;
     }
-    tag_row[0] = next as u8;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "row positions/tags are bounded by the fixed table dimensions"
+    )]
+    {
+        tag_row[0] = next as u8;
+    }
     next
 }
 
@@ -273,7 +296,13 @@ impl RowCtx<'_> {
             if match_index < low_limit {
                 break;
             }
-            match_buffer[num_matches] = match_index as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "row positions/tags are bounded by the fixed table dimensions"
+            )]
+            {
+                match_buffer[num_matches] = match_index as u32;
+            }
             num_matches += 1;
             nb_attempts -= 1;
             matches &= matches - 1;
@@ -283,7 +312,13 @@ impl RowCtx<'_> {
         {
             let pos = row_next_index(tag_row, row_mask);
             tag_row[pos] = tag;
-            row[pos] = self.next_to_update as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "row positions/tags are bounded by the fixed table dimensions"
+            )]
+            {
+                row[pos] = self.next_to_update as u32;
+            }
             self.next_to_update += 1;
         }
 
@@ -443,7 +478,13 @@ pub(crate) fn row_insert(
     let tag_row = &mut tag_table[rel_row..rel_row + (row_mask + 1)];
     let pos = row_next_index(tag_row, row_mask);
     tag_row[pos] = (hash & 0xFF) as u8;
-    hash_table[rel_row + pos] = idx as u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "row positions/tags are bounded by the fixed table dimensions"
+    )]
+    {
+        hash_table[rel_row + pos] = idx as u32;
+    }
 }
 
 // ---- entry ----------

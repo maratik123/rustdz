@@ -15,12 +15,10 @@
 //! Sequences carry raw C `offBase` values (1..3 for repcodes, `offset + 3`
 //! for plain offsets).
 
+use super::common::seed_prefix_tables;
 use crate::common::{
     RepStartType, count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset,
 };
-use crate::error::Error;
-
-use super::common::seed_prefix_tables;
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::match_common::{
     drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
@@ -28,6 +26,7 @@ use crate::compress::match_common::{
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
+use crate::error::Error;
 
 pub(crate) const K_SEARCH_STRENGTH: usize = 8;
 pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;

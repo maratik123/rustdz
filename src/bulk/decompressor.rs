@@ -8,8 +8,8 @@ use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
 use crate::workspace::DecompressWorkspace;
 use crate::write_buf::WriteBuf;
-use core::num::NonZeroU8;
 use std::borrow::Cow;
+use std::num::NonZeroU8;
 
 /// A bulk decompressor.
 #[derive(Default)]
@@ -277,6 +277,7 @@ impl<'a> Decompressor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decompress::fse::FseDecoder;
     use crate::format::header::FrameHeader;
     use crate::format::header::write::write_header;
     use crate::format::magic::write_magic;
@@ -284,8 +285,6 @@ mod tests {
         block_header, compressed_frame, raw_frame, repeating_text_data, rle_frame, skippable_frame,
     };
     use std::assert_matches;
-
-    use crate::decompress::fse::FseDecoder;
 
     fn default_decoders() -> (FseDecoder, FseDecoder, FseDecoder) {
         use crate::decompress::sequences::{LITERALS_CONFIG, MATCH_CONFIG, OFFSETS_CONFIG};

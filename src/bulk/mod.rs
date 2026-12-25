@@ -3,11 +3,10 @@
 pub mod compressor;
 pub mod decompressor;
 
-pub use compressor::Compressor;
-pub use decompressor::Decompressor;
-
 use crate::error::Error;
 use crate::write_buf::WriteBuf;
+pub use compressor::Compressor;
+pub use decompressor::Decompressor;
 
 /// Compresses a single block of data to the given destination buffer.
 ///

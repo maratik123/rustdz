@@ -1,10 +1,5 @@
 //! Bulk compressor.
 
-use std::borrow::Cow;
-use std::fmt;
-#[cfg(feature = "parallel")]
-use std::sync::Arc;
-
 use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
 use crate::compress::mt::resolve_worker_count;
@@ -17,6 +12,10 @@ use crate::parameters::validate_level;
 use crate::workspace::CompressWorkspace;
 use core::num::NonZeroU8;
 use core::num::NonZeroU32;
+use std::borrow::Cow;
+use std::fmt;
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
 
 /// A bulk compressor.
 pub struct Compressor<'a> {

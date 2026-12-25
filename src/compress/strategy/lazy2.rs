@@ -18,8 +18,6 @@
 //! Sequence store happens once per iteration (via the `_storeSequence` path),
 //! after catch-up; the immediate repcode drain is unchanged.
 
-use crate::error::Error;
-
 use super::common::seed_prefix_tables;
 use crate::common::RepStartType;
 use crate::compress::match_common::{
@@ -29,11 +27,11 @@ use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
-
 use crate::compress::strategy::greedy::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
     lazy_repcode_at, write_back,
 };
+use crate::error::Error;
 
 /// Seed the prefix tables, compute the initial `ip` and clamp the repcode
 /// `lazy2_prepare` inputs: segment start, prefix length and the tables to seed.

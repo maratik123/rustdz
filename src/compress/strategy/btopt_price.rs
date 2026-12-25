@@ -21,10 +21,9 @@
 //! `with1literal` match+1-literal improvement are also out of scope.
 
 use crate::common::{REP_START, RepStartType, highbit32};
-use crate::decompress::sequences::{LL_BITS, ML_BITS};
-
 use crate::compress::histogram::histogram;
 use crate::compress::sequences::{llcode, mlcode};
+use crate::decompress::sequences::{LL_BITS, ML_BITS};
 
 /// Mirrors `ZSTD_OPT_NUM` (1 << 12).
 pub(crate) const ZSTD_OPT_NUM: usize = 1 << 12;

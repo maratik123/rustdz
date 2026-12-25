@@ -2,6 +2,9 @@
 
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::{CParams, MinMatch};
+use crate::compress::strategy::greedy_row::{
+    HASH_READ_SIZE as ROW_HASH_READ_SIZE, ROW_HASH_CACHE_SIZE, ROW_HASH_TAG_BITS, RowCtx,
+};
 
 pub(crate) const HASH_READ_SIZE: usize = 8;
 
@@ -37,10 +40,6 @@ pub(crate) fn seed_prefix_tables(
         *next_to_update = prefix_len;
     }
 }
-
-use crate::compress::strategy::greedy_row::{
-    HASH_READ_SIZE as ROW_HASH_READ_SIZE, ROW_HASH_CACHE_SIZE, ROW_HASH_TAG_BITS, RowCtx,
-};
 
 /// Row-table layout shared by the greedy/lazy row matchfinders.
 pub(crate) struct RowLayout {

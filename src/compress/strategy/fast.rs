@@ -6,12 +6,11 @@
 //! C `offBase` values (1..3 for repcodes, `offset + 3` for plain offsets).
 
 use crate::common::{REP_START, REP_START_LEN, count_match, read_ne32};
-use crate::error::Error;
-
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::double_fast::clamp_rep_offsets;
+use crate::error::Error;
 
 const HASH_READ_SIZE: usize = 8;
 const K_STEP_INCR: usize = 1 << 7; // 1 << (kSearchStrength - 1); kSearchStrength = 8

@@ -1,3 +1,10 @@
+use super::*;
+use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
+use crate::error::Error;
+use crate::test_util::hex_decode;
+use crate::workspace::EntropyScratch;
+use std::assert_matches;
+
 // Pinned histogram from an 8192-byte deterministic block (repeated text),
 // captured from the instrumented C reference (target/probe/ref.txt).
 const PINNED_HISTOGRAM: [u32; 256] = [
@@ -55,13 +62,6 @@ const PINNED_CODES: [(usize, u8, u32); 40] = [
     (121, 6, 22),
     (122, 6, 23),
 ];
-
-use super::*;
-use crate::decompress::huffman::{HuffmanDecoder, decode_stream, decode_stream_4};
-use crate::error::Error;
-use crate::test_util::hex_decode;
-use crate::workspace::EntropyScratch;
-use std::assert_matches;
 
 fn counts_from(symbols: &[u8]) -> [u32; 256] {
     let mut counts = [0u32; 256];

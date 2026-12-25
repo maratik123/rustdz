@@ -1,5 +1,3 @@
-use xxhash_rust::xxh64::xxh64;
-
 use super::hash::{
     LDM_BATCH_SIZE, LdEntry, LdState, LdmParams, RollingHashState, gear_feed, gear_init,
     gear_reset, insert_entry,
@@ -9,6 +7,7 @@ use crate::common::offset_to_offbase;
 use crate::compress::strategy::btopt_price::Match;
 use crate::consts::WINDOW_START_INDEX;
 use crate::error::Error;
+use xxhash_rust::xxh64::xxh64;
 
 // Mirrors C `ZSTD_optLdm_t` / `ZSTD_optLdm_skipRawSeqStoreBytes` /
 // `ZSTD_opt_getNextMatchAndUpdateSeqStore` / `ZSTD_optLdm_maybeAddMatch` /

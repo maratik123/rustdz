@@ -1,13 +1,12 @@
 //! Huffman header writing and literals encoding.
 
+use super::tree::{HUF_SYMBOLVALUE_MAX, HuffmanTable, build_table};
 use crate::common::highbit32;
 use crate::compress::fse::{
     build_c_table, compress_using_c_table, normalize_count, optimal_table_log, write_ncount_body,
 };
 use crate::error::Error;
 use crate::workspace::EntropyScratch;
-
-use super::tree::{HUF_SYMBOLVALUE_MAX, HuffmanTable, build_table};
 
 /// Mirrors C `HUF_writeCTable_wksp` (`maxSymbolValue <= 128` or FSE-compressed path).
 ///

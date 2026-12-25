@@ -1088,11 +1088,10 @@ mod tests {
 
 #[cfg(test)]
 mod tests_orig {
+    use super::run_block;
     use crate::compress::params::params_for_level_and_size;
     use crate::parameters::Strategy;
     use core::num::NonZeroU8;
-
-    use super::run_block;
 
     #[test]
     fn seq_count_fixture_like() {

@@ -508,7 +508,7 @@ fn read_encoder_set_parameter_unsupported_variant_errors() {
     let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "invalid argument: parameter not implemented"
+        "not implemented: parameter not implemented"
     );
     assert!(
         enc.set_parameter(CParameter::EnableLongDistanceMatching(false))

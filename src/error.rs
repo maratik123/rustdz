@@ -50,6 +50,9 @@ pub enum Error {
     /// Invalid parameter or argument.
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
+    /// A parameter or feature is not yet implemented.
+    #[error("not implemented: {0}")]
+    NotYetImplemented(&'static str),
     /// Operation is not allowed in the current state (e.g. write after finish).
     #[error("invalid state")]
     InvalidState,
@@ -74,10 +77,11 @@ impl From<Error> for io::Error {
             Error::OutOfMemory(_) => io::ErrorKind::OutOfMemory,
             Error::Cancelled => io::ErrorKind::Interrupted,
             Error::Io(ref e) => e.kind(),
-            Error::InvalidArgument(_) | Error::InvalidState => io::ErrorKind::InvalidInput,
-            Error::InvalidHeaderConversion(_) | Error::ContentSizeOutOfRange(_) => {
-                io::ErrorKind::InvalidInput
-            }
+            Error::InvalidArgument(_)
+            | Error::NotYetImplemented(_)
+            | Error::InvalidState
+            | Error::InvalidHeaderConversion(_)
+            | Error::ContentSizeOutOfRange(_) => io::ErrorKind::InvalidInput,
             _ => io::ErrorKind::InvalidData,
         };
         Self::new(kind, e)
@@ -146,6 +150,13 @@ mod tests {
         let io = io::Error::from(Error::InvalidArgument("bad parameter"));
         assert_eq!(io.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(io.to_string(), "invalid argument: bad parameter");
+    }
+
+    #[test]
+    fn not_yet_implemented_maps_to_invalid_input() {
+        let io = io::Error::from(Error::NotYetImplemented("parameter not implemented"));
+        assert_eq!(io.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(io.to_string(), "not implemented: parameter not implemented");
     }
 
     #[test]

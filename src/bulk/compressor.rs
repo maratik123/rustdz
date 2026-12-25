@@ -397,7 +397,7 @@ impl<'a> Compressor<'a> {
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
-    /// Other variants return `InvalidArgument`.
+    /// Other variants return `NotYetImplemented`.
     ///
     /// # Errors
     ///
@@ -432,7 +432,7 @@ impl<'a> Compressor<'a> {
             }
             crate::parameters::CParameter::Strategy(strategy) => self.strategy = Some(strategy),
             _ => {
-                return Err(Error::InvalidArgument("parameter not implemented"));
+                return Err(Error::NotYetImplemented("parameter not implemented"));
             }
         }
         Ok(())
@@ -604,10 +604,10 @@ mod tests {
         let err = c
             .set_parameter(crate::parameters::CParameter::NbWorkers(4))
             .unwrap_err();
-        assert_matches!(err, Error::InvalidArgument(_));
+        assert_matches!(err, Error::NotYetImplemented(_));
         assert_eq!(
             err.to_string(),
-            "invalid argument: parameter not implemented"
+            "not implemented: parameter not implemented"
         );
         assert!(
             c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(

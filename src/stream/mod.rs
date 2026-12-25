@@ -83,7 +83,7 @@ pub(crate) fn apply_cparam(
         }
         CParameter::Strategy(strategy) => *params.strategy = Some(strategy),
         _ => {
-            return Err(Error::InvalidArgument("parameter not implemented"));
+            return Err(Error::NotYetImplemented("parameter not implemented"));
         }
     }
     Ok(())
@@ -424,7 +424,7 @@ macro_rules! encoder_set_parameter_method {
         /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
         /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
         /// `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
-        /// Other variants return `InvalidArgument`.
+        /// Other variants return `NotYetImplemented`.
         ///
         /// # Errors
         ///

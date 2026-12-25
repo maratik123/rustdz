@@ -121,9 +121,10 @@ fn encoder_set_parameter_format_one_keeps_magic() {
 fn encoder_set_parameter_unsupported_variants_error() {
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
     let err = enc.set_parameter(CParameter::NbWorkers(4)).unwrap_err();
+    assert_matches!(err, Error::NotYetImplemented(_));
     assert_eq!(
         err.to_string(),
-        "invalid argument: parameter not implemented"
+        "not implemented: parameter not implemented"
     );
     // DictIdFlag is implemented (stores the flag and omits the dict id).
     assert!(enc.set_parameter(CParameter::DictIdFlag(false)).is_ok());

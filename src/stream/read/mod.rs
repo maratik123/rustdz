@@ -310,6 +310,8 @@ fn encoder_base<R: BufRead>(
         ldm_bucket_size_log: None,
         ldm_min_match: None,
         ldm_hash_rate_log: None,
+        job_size: None,
+        overlap_log: None,
         pledged_src_size: None,
         workspace: CompressWorkspace::new(),
         blocks: Vec::new(),
@@ -342,6 +344,8 @@ pub struct Encoder<'a, R> {
     ldm_bucket_size_log: Option<NonZeroU8>,
     ldm_min_match: Option<u32>,
     ldm_hash_rate_log: Option<NonZeroU8>,
+    job_size: Option<usize>,
+    overlap_log: Option<i32>,
 
     pledged_src_size: Option<u64>,
     workspace: CompressWorkspace,

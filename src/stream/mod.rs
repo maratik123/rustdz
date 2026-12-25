@@ -54,6 +54,8 @@ pub(crate) struct EncoderParams<'a> {
     pub ldm_bucket_size_log: &'a mut Option<NonZeroU8>,
     pub ldm_min_match: &'a mut Option<u32>,
     pub ldm_hash_rate_log: &'a mut Option<NonZeroU8>,
+    pub job_size: &'a mut Option<usize>,
+    pub overlap_log: &'a mut Option<i32>,
 }
 
 pub(crate) fn apply_cparam(
@@ -131,8 +133,15 @@ pub(crate) fn apply_cparam(
             parameters::validate_cparam_bounds(CParameter::LdmHashRateLog(log), log)?;
             *params.ldm_hash_rate_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
         }
-        _ => {
-            return Err(Error::NotYetImplemented("parameter not implemented"));
+        CParameter::JobSize(size) => {
+            *params.job_size = if size == 0 { None } else { Some(size as usize) };
+        }
+        CParameter::OverlapSizeLog(log) => {
+            *params.overlap_log = if log == 0 {
+                None
+            } else {
+                Some(i32::try_from(log).unwrap_or(i32::MAX))
+            };
         }
     }
     Ok(())
@@ -498,8 +507,9 @@ macro_rules! encoder_set_parameter_method {
         /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
         /// `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
         /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
-        /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog` and `LdmHashRateLog`.
-        /// Other variants return `NotYetImplemented`. Multithreading is not a
+        /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog`, `LdmHashRateLog`,
+        /// `JobSize` and `OverlapSizeLog` (MT-only; silently ignored in the
+        /// single-thread path). Multithreading is not a
         /// `CParameter`; use `multithread()` (the single public MT-toggle).
         ///
         /// # Errors
@@ -526,6 +536,8 @@ macro_rules! encoder_set_parameter_method {
                     ldm_bucket_size_log: &mut self.ldm_bucket_size_log,
                     ldm_min_match: &mut self.ldm_min_match,
                     ldm_hash_rate_log: &mut self.ldm_hash_rate_log,
+                    job_size: &mut self.job_size,
+                    overlap_log: &mut self.overlap_log,
                 },
                 parameter,
             )

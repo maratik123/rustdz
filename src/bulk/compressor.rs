@@ -35,6 +35,8 @@ pub struct Compressor<'a> {
     ldm_bucket_size_log: Option<NonZeroU8>,
     ldm_min_match: Option<u32>,
     ldm_hash_rate_log: Option<NonZeroU8>,
+    job_size: Option<usize>,
+    overlap_log: Option<i32>,
     pledged_src_size: Option<u64>,
     nb_workers: Option<NonZeroU32>,
     workspace: CompressWorkspace,
@@ -73,6 +75,8 @@ impl Default for Compressor<'static> {
             ldm_bucket_size_log: None,
             ldm_min_match: None,
             ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
             pledged_src_size: None,
             nb_workers: None,
             workspace: CompressWorkspace::new(),
@@ -425,8 +429,9 @@ impl<'a> Compressor<'a> {
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
     /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
-    /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog` and `LdmHashRateLog`.
-    /// Other variants return `NotYetImplemented`. Multithreading is not a
+    /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog`, `LdmHashRateLog`,
+    /// `JobSize` and `OverlapSizeLog` (MT-only; silently ignored in the
+    /// single-thread path). Multithreading is not a
     /// `CParameter`; use `multithread()` (the single public MT-toggle).
     ///
     /// # Errors
@@ -527,11 +532,24 @@ impl<'a> Compressor<'a> {
                 )?;
                 self.ldm_hash_rate_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
             }
-            _ => {
-                return Err(Error::NotYetImplemented("parameter not implemented"));
+            crate::parameters::CParameter::JobSize(_)
+            | crate::parameters::CParameter::OverlapSizeLog(_) => {
+                self.set_mt_params(parameter);
             }
         }
         Ok(())
+    }
+
+    fn set_mt_params(&mut self, parameter: crate::parameters::CParameter) {
+        match parameter {
+            crate::parameters::CParameter::JobSize(size) => {
+                self.job_size = (size != 0).then_some(size as usize);
+            }
+            crate::parameters::CParameter::OverlapSizeLog(log) => {
+                self.overlap_log = (log != 0).then(|| i32::try_from(log).unwrap_or(i32::MAX));
+            }
+            _ => {}
+        }
     }
 
     crate::stream::encoder_toggle_methods!();
@@ -574,7 +592,7 @@ impl<'a> Compressor<'a> {
 mod tests {
     use super::*;
     use crate::format::header::parse::parse_header;
-    use std::assert_matches;
+    use crate::test_util::repeating_text_data;
 
     #[test]
     fn raw_dict_frame_has_no_dict_id() {
@@ -697,15 +715,36 @@ mod tests {
     }
 
     #[test]
-    fn set_parameter_unsupported_variants_return_error() {
+    fn set_parameter_job_size_and_overlap_log_ok() {
         let mut c = Compressor::new(3).unwrap();
-        let err = c
-            .set_parameter(crate::parameters::CParameter::JobSize(1024))
-            .unwrap_err();
-        assert_matches!(err, Error::NotYetImplemented(_));
-        assert_eq!(
-            err.to_string(),
-            "not implemented: parameter not implemented"
+        // JobSize/OverlapSizeLog are MT-only but silently accepted.
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::JobSize(0))
+                .is_ok()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::JobSize(1))
+                .is_ok()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::JobSize(1_000_000_000))
+                .is_ok()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(0))
+                .is_ok()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(1))
+                .is_ok()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(9))
+                .is_ok()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(100))
+                .is_ok()
         );
         assert!(
             c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
@@ -713,6 +752,20 @@ mod tests {
             ))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn job_size_and_overlap_log_ignored_in_single_thread_path() {
+        let data = repeating_text_data(300 * 1024);
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::JobSize(1024 * 1024))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(4))
+            .unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut c_default = Compressor::new(3).unwrap();
+        let default_frame = c_default.compress(&data).unwrap();
+        assert_eq!(frame, default_frame);
     }
 
     #[test]
@@ -1354,5 +1407,11 @@ impl crate::compress::mt::MTEncoderState for Compressor<'_> {
     }
     fn ldm_hash_rate_log(&self) -> Option<NonZeroU8> {
         self.ldm_hash_rate_log
+    }
+    fn job_size(&self) -> Option<usize> {
+        self.job_size
+    }
+    fn overlap_log(&self) -> Option<i32> {
+        self.overlap_log
     }
 }

@@ -503,13 +503,10 @@ fn read_encoder_set_parameter_strategy_btultra_roundtrip() {
 }
 
 #[test]
-fn read_encoder_set_parameter_unsupported_variant_errors() {
+fn read_encoder_set_parameter_job_size_and_overlap_log_ok() {
     let mut enc = Encoder::new(io::Cursor::new(b"x"), 3).unwrap();
-    let err = enc.set_parameter(CParameter::JobSize(1024)).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "not implemented: parameter not implemented"
-    );
+    assert!(enc.set_parameter(CParameter::JobSize(1024)).is_ok());
+    assert!(enc.set_parameter(CParameter::OverlapSizeLog(9)).is_ok());
     assert!(
         enc.set_parameter(CParameter::EnableLongDistanceMatching(false))
             .is_ok()

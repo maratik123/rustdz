@@ -55,6 +55,13 @@ use crate::workspace::CompressWorkspace;
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
 const JOBSIZE_MIN: usize = 512 * 1024;
 
+/// C reference `ZSTDMT_JOBSIZE_MAX`: 256 MiB on 32-bit, 1 GiB on 64-bit.
+const JOBSIZE_MAX: usize = if cfg!(target_pointer_width = "64") {
+    1024 * 1024 * 1024
+} else {
+    256 * 1024 * 1024
+};
+
 /// C reference `ZSTDMT_JOBLOG_MAX`: 1 GiB on 64-bit, 256 MiB on 32-bit.
 const JOBLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
     30
@@ -98,8 +105,12 @@ pub(crate) fn mt_overlap_size(
     strategy: Strategy,
     ldm_enabled: bool,
     target_job_log_value: u32,
+    overlap_log_override: Option<i32>,
 ) -> usize {
-    let overlap_log = mt_overlap_log_default(strategy);
+    let overlap_log = match overlap_log_override {
+        Some(l) if l != 0 => l.clamp(0, 9),
+        _ => mt_overlap_log_default(strategy),
+    };
     let overlap_r_log = 9 - overlap_log;
     if overlap_r_log >= 8 {
         return 0;
@@ -147,6 +158,12 @@ pub(crate) struct MTOptions {
     pub(crate) ldm_bucket_size_log: Option<NonZeroU8>,
     pub(crate) ldm_min_match: Option<u32>,
     pub(crate) ldm_hash_rate_log: Option<NonZeroU8>,
+    /// Explicit `JobSize` override (`None`/`Some(0)` = C default). Clamped to
+    /// `[JOBSIZE_MIN, JOBSIZE_MAX]` at use time.
+    pub(crate) job_size: Option<usize>,
+    /// Explicit `OverlapSizeLog` override (`None`/`Some(0)` = strategy default).
+    /// Clamped to `0..=9` at use time.
+    pub(crate) overlap_log: Option<i32>,
     /// Raw dictionary bytes (verbatim prefix for job 0; no dictID in the
     /// header, matching C: a raw dictionary gets dictID 0).
     pub(crate) dictionary: Option<Vec<u8>>,
@@ -260,6 +277,8 @@ pub(crate) struct MTInputs {
     pub ldm_bucket_size_log: Option<NonZeroU8>,
     pub ldm_min_match: Option<u32>,
     pub ldm_hash_rate_log: Option<NonZeroU8>,
+    pub job_size: Option<usize>,
+    pub overlap_log: Option<i32>,
     pub dictionary: Option<Vec<u8>>,
     pub enable_ldm: Option<bool>,
 }
@@ -288,6 +307,8 @@ pub(crate) fn mt_opts(input: MTInputs) -> MTOptions {
         ldm_bucket_size_log: input.ldm_bucket_size_log,
         ldm_min_match: input.ldm_min_match,
         ldm_hash_rate_log: input.ldm_hash_rate_log,
+        job_size: input.job_size,
+        overlap_log: input.overlap_log,
         dictionary: input.dictionary,
         enable_ldm: input.enable_ldm,
     }
@@ -333,6 +354,8 @@ pub(crate) trait MTEncoderState {
     fn ldm_bucket_size_log(&self) -> Option<NonZeroU8>;
     fn ldm_min_match(&self) -> Option<u32>;
     fn ldm_hash_rate_log(&self) -> Option<NonZeroU8>;
+    fn job_size(&self) -> Option<usize>;
+    fn overlap_log(&self) -> Option<i32>;
 }
 
 /// Builds an [`MTOptions`] from the shared encoder state. Performs the
@@ -355,6 +378,8 @@ pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOpt
         ldm_bucket_size_log: state.ldm_bucket_size_log(),
         ldm_min_match: state.ldm_min_match(),
         ldm_hash_rate_log: state.ldm_hash_rate_log(),
+        job_size: state.job_size(),
+        overlap_log: state.overlap_log(),
         dictionary,
         enable_ldm: state.enable_ldm(),
     }))
@@ -424,8 +449,13 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         strategy,
         ldm_enabled,
         job_log,
+        opts.overlap_log,
     );
-    let job_size = (1usize << job_log).max(overlap_size);
+    let job_size = opts
+        .job_size
+        .filter(|s| *s != 0)
+        .map_or_else(|| 1usize << job_log, |s| s.clamp(JOBSIZE_MIN, JOBSIZE_MAX))
+        .max(overlap_size);
     let mut jobs: Vec<(usize, usize)> = Vec::new();
     let mut offset = 0usize;
     while offset < total {
@@ -931,6 +961,8 @@ mod tests {
             ldm_bucket_size_log: None,
             ldm_min_match: None,
             ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
             dictionary: None,
             enable_ldm: None,
         }
@@ -954,6 +986,8 @@ mod tests {
             ldm_bucket_size_log: None,
             ldm_min_match: None,
             ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
             dictionary: None,
             enable_ldm: Some(true),
         }
@@ -1002,6 +1036,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1072,6 +1108,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1110,6 +1148,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1144,6 +1184,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1176,6 +1218,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1285,6 +1329,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1323,6 +1369,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1355,6 +1403,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1390,6 +1440,8 @@ mod tests {
                 ldm_bucket_size_log: None,
                 ldm_min_match: None,
                 ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1446,6 +1498,8 @@ mod tests {
             ldm_bucket_size_log: None,
             ldm_min_match: None,
             ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
             dictionary: Some(dict.clone()),
             enable_ldm: Some(true),
         };
@@ -1497,6 +1551,8 @@ mod tests {
             ldm_bucket_size_log: None,
             ldm_min_match: None,
             ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
             dictionary: None,
             enable_ldm: Some(false),
         };
@@ -1541,11 +1597,126 @@ mod tests {
         assert_eq!(mt_overlap_log_default(Strategy::BtUltra), 8);
         assert_eq!(mt_overlap_log_default(Strategy::BtUltra2), 9);
         assert_eq!(
-            mt_overlap_size(17, Strategy::Fast, false, 20),
+            mt_overlap_size(17, Strategy::Fast, false, 20, None),
             1 << (17 - 3)
         );
-        assert_eq!(mt_overlap_size(17, Strategy::BtUltra2, false, 26), 1 << 17);
+        assert_eq!(
+            mt_overlap_size(17, Strategy::BtUltra2, false, 26, None),
+            1 << 17
+        );
         // LDM overlap: ovLog = min(17, 21 - 2) - 3 = 14.
-        assert_eq!(mt_overlap_size(17, Strategy::DFast, true, 21), 1 << 14);
+        assert_eq!(
+            mt_overlap_size(17, Strategy::DFast, true, 21, None),
+            1 << 14
+        );
+    }
+}
+
+#[cfg(test)]
+mod job_size_overlap_tests {
+    use super::*;
+    use crate::cancel::NeverCancelled;
+    use crate::compress::parity_fixtures::fill_deterministic_with;
+    use rand_core::SeedableRng;
+    use rand_xoshiro::SplitMix64;
+
+    fn opts_with(job_size: usize, overlap_log: i32) -> MTOptions {
+        MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: None,
+            pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+            job_size: Some(job_size),
+            overlap_log: Some(overlap_log),
+            dictionary: None,
+            enable_ldm: None,
+        }
+    }
+
+    #[test]
+    fn explicit_job_size_clamps_to_min_and_max() {
+        let chunk = vec![0x42u8; 3 * 1024 * 1024];
+        let lo_opts = opts_with(1, 0);
+        let built_lo = build_mt_jobs(&chunk, &lo_opts).unwrap();
+        // clamped to 512 KiB -> 6 jobs of 512 KiB
+        assert_eq!(built_lo.jobs.len(), 6);
+        assert!(built_lo.jobs.iter().all(|&(_, len)| len <= 512 * 1024));
+        let hi_opts = opts_with(1024 * 1024 * 1024, 0);
+        let built_hi = build_mt_jobs(&chunk, &hi_opts).unwrap();
+        // clamped to 1 GiB; chunk fits in one job
+        assert_eq!(built_hi.jobs.len(), 1);
+    }
+
+    #[test]
+    fn explicit_job_size_never_below_overlap_size() {
+        let chunk = vec![0x42u8; 3 * 1024 * 1024];
+        // 512 KiB requested; default overlap under LDM geometry is 2^14 = 16 KiB
+        // (DFast/window 17: max_window = min(17, 20-2)=17; ov_log = 17 - 3 = 14).
+        let lo_opts2 = opts_with(512 * 1024, 0);
+        let built = build_mt_jobs(&chunk, &lo_opts2).unwrap();
+        assert!(built.jobs.iter().all(|&(_, len)| len <= 512 * 1024));
+        assert!(built.overlap_size <= 512 * 1024);
+    }
+
+    #[test]
+    fn overlap_log_override_zero_falls_back_to_default() {
+        let default = mt_overlap_size(17, Strategy::DFast, false, 20, None);
+        let zero = mt_overlap_size(17, Strategy::DFast, false, 20, Some(0));
+        assert_eq!(default, zero);
+    }
+
+    #[test]
+    fn overlap_log_override_clamped_to_0_and_9() {
+        // clamp 100 -> 9 -> overlap = 1<<17 (window 17)
+        assert_eq!(
+            mt_overlap_size(17, Strategy::DFast, false, 20, Some(100)),
+            1 << 17
+        );
+        // clamp 1 -> overlap_r_log = 8 -> 0 (C: ov_log <= 0 case)
+        assert_eq!(mt_overlap_size(17, Strategy::DFast, false, 20, Some(1)), 0);
+        // clamp 2 -> ov_log = 17 - 7 = 10
+        assert_eq!(
+            mt_overlap_size(17, Strategy::DFast, false, 20, Some(2)),
+            1 << 10
+        );
+    }
+
+    #[test]
+    fn explicit_job_size_compress_is_deterministic() {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let _small = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let chunk = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let ours1 =
+            compress_mt_single_job(&chunk, &opts_with(1024 * 1024, 0), NeverCancelled).unwrap();
+        let ours2 =
+            compress_mt_single_job(&chunk, &opts_with(1024 * 1024, 0), NeverCancelled).unwrap();
+        assert_eq!(ours1, ours2);
+        let decoded = crate::bulk::decompress(&ours1, chunk.len()).unwrap();
+        assert_eq!(decoded, chunk);
+    }
+
+    #[test]
+    fn default_output_matches_explicit_zero_job_size() {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let chunk = fill_deterministic_with(&mut rng, 1536 * 1024);
+        let mut default_opts = opts_with(0, 0);
+        default_opts.job_size = None;
+        default_opts.overlap_log = None;
+        let explicit_zero =
+            compress_mt_single_job(&chunk, &opts_with(0, 0), NeverCancelled).unwrap();
+        let default = compress_mt_single_job(&chunk, &default_opts, NeverCancelled).unwrap();
+        assert_eq!(explicit_zero, default);
     }
 }

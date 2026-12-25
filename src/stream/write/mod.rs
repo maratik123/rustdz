@@ -129,6 +129,8 @@ pub struct Encoder<'a, W> {
     ldm_bucket_size_log: Option<NonZeroU8>,
     ldm_min_match: Option<u32>,
     ldm_hash_rate_log: Option<NonZeroU8>,
+    job_size: Option<usize>,
+    overlap_log: Option<i32>,
     finished: bool,
     #[cfg(not(feature = "parallel"))]
     workspace: CompressWorkspace,
@@ -173,6 +175,8 @@ fn encoder_base<W: Write>(
         ldm_bucket_size_log: None,
         ldm_min_match: None,
         ldm_hash_rate_log: None,
+        job_size: None,
+        overlap_log: None,
         finished: false,
         #[cfg(not(feature = "parallel"))]
         workspace: CompressWorkspace::new(),
@@ -1231,5 +1235,11 @@ impl<W: Write> crate::compress::mt::MTEncoderState for Encoder<'_, W> {
     }
     fn ldm_hash_rate_log(&self) -> Option<NonZeroU8> {
         self.ldm_hash_rate_log
+    }
+    fn job_size(&self) -> Option<usize> {
+        self.job_size
+    }
+    fn overlap_log(&self) -> Option<i32> {
+        self.overlap_log
     }
 }

@@ -1,6 +1,6 @@
 # 9: Parameter parity и остаточные gaps
 
-Статус: pending
+Статус: done
 
 Цель: закрыть все remaining gaps по CParameter / API-паритету с референсом (C reference implementation / zstd-rs), которые не привязаны к experimental-вариантам.
 
@@ -28,8 +28,8 @@ Subtasks:
 - [x] 9.2 — Row-scaffold persistence ([9.2-row-scaffold.md](9.2-row-scaffold.md)); подзадачи:
   - [x] 9.2.1 — Row-scaffold persistence impl ([9.2.1-persistence.md](9.2.1-persistence.md))
   - [x] 9.2.2 — Golden verification ([9.2.2-golden-check.md](9.2.2-golden-check.md))
-- [ ] 9.3 — Divergences + stale scaffold comments ([9.3-divergences-comments.md](9.3-divergences-comments.md)); подзадачи:
-  - [ ] 9.3.1 — Stale comments + divergences doc ([9.3.1-stale-comments.md](9.3.1-stale-comments.md))
+- [x] 9.3 — Divergences + stale scaffold comments ([9.3-divergences-comments.md](9.3-divergences-comments.md)); подзадачи:
+  - [x] 9.3.1 — Stale comments + divergences doc ([9.3.1-stale-comments.md](9.3.1-stale-comments.md))
 
 Definition of done:
 - All non-experimental CParameter variants supported (stream + bulk + MT path).

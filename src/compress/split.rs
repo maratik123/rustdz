@@ -1172,17 +1172,18 @@ mod tests {
         assert!(est > nb_seq_header_bytes(2));
     }
 
-    #[test]
-    fn encode_partition_emits_rle_block_for_identical_data() {
-        let data = vec![b'A'; 100];
-        let seqs = vec![CompressSeq::plain(0, 4, 100).unwrap()];
-        let literals: Vec<u8> = Vec::new();
+    fn encode_partition_test(
+        data: &[u8],
+        seqs: Vec<CompressSeq>,
+        literals: Vec<u8>,
+        first_block: bool,
+    ) -> Vec<u8> {
         let input = SplitBlockInput {
-            frame: &data,
+            frame: data,
             block_start: 0,
             block_end: data.len(),
             last_block: true,
-            first_block: false,
+            first_block,
             params: params_for_level_and_size(
                 22,
                 1_048_576,
@@ -1216,6 +1217,15 @@ mod tests {
             seq_scratch: &mut SequenceScratch::default(),
         };
         encode_partition(&mut ctx).unwrap();
+        out
+    }
+
+    #[test]
+    fn encode_partition_emits_rle_block_for_identical_data() {
+        let data = vec![b'A'; 100];
+        let seqs = vec![CompressSeq::plain(0, 4, 100).unwrap()];
+        let literals: Vec<u8> = Vec::new();
+        let out = encode_partition_test(&data, seqs, literals, false);
         assert_ne!(out, []);
         // First byte is an RLE marker in the raw literals section
         assert!(out[0] & 0xF0 != 0x00 || out.len() == 3 + 100);
@@ -1229,45 +1239,7 @@ mod tests {
         }
         let seqs = vec![CompressSeq::plain(0, 4, 64).unwrap()];
         let literals = Vec::new();
-        let input = SplitBlockInput {
-            frame: &data,
-            block_start: 0,
-            block_end: data.len(),
-            last_block: true,
-            first_block: true,
-            params: params_for_level_and_size(
-                22,
-                1_048_576,
-                Some(NonZeroU8::new(17).unwrap()),
-                None,
-                0,
-            )
-            .unwrap(),
-        };
-        let mut shared = FrameShared::default();
-        shared.matcher.literals_buf = literals;
-        shared.matcher.seqs = seqs;
-        let mut block = BlockScratch::default();
-        let mut out = Vec::new();
-        let mut state = PartitionState {
-            out: &mut out,
-            src_bytes_total: 0,
-            partition_start: 0,
-            d_rep: [0, 0, 0],
-            c_rep: [0, 0, 0],
-        };
-        let mut ctx = PartitionCtx {
-            input: &input,
-            state: &mut state,
-            boundary: 1,
-            last_partition: true,
-            shared: &mut shared,
-            block: &mut block,
-            max_block_size: 128 * 1024,
-            entropy: &mut EntropyScratch::default(),
-            seq_scratch: &mut SequenceScratch::default(),
-        };
-        encode_partition(&mut ctx).unwrap();
+        let out = encode_partition_test(&data, seqs, literals, true);
         assert_ne!(out, []);
     }
 }

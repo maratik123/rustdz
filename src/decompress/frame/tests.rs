@@ -8,6 +8,25 @@ use crate::workspace::DecompressWorkspace;
 use std::assert_matches;
 use std::borrow::Cow;
 
+fn decompress_full(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
+    decompress_frame_with_dict(
+        DecompressInput {
+            data,
+            out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
+        &mut DecompressWorkspace::new(),
+    )
+}
+
+fn assert_decompress_err(data: &[u8], out: &mut Vec<u8>) {
+    assert!(decompress_full(data, out).is_err());
+}
+
 #[test]
 fn compressed_block_with_trailing_slack_is_rejected() {
     let mut out = Vec::new();
@@ -95,19 +114,7 @@ fn treeless_block_in_second_block_decompresses() {
     let weights = [1u8, 1u8, 2u8];
     let data = treeless_frame(&weights, &[0, 1, 0, 1], &[0, 1, 0, 1, 0, 1]);
     let mut out = Vec::new();
-    let len = decompress_frame_with_dict(
-        DecompressInput {
-            data: &data,
-            out: &mut out,
-            expected_dict_id: None,
-            dict: None,
-            window_log_max: None,
-            magicbytes: None,
-            cancel: NeverCancelled,
-        },
-        &mut DecompressWorkspace::new(),
-    )
-    .unwrap();
+    let len = decompress_full(&data, &mut out).unwrap();
     assert_eq!(out, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
     assert_eq!(len, data.len());
 }
@@ -397,19 +404,7 @@ fn never_flag_decodes_multi_block_frame_normally() {
     }
     let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
     let mut out = Vec::new();
-    let len = decompress_frame_with_dict(
-        DecompressInput {
-            data: &frame,
-            out: &mut out,
-            expected_dict_id: None,
-            dict: None,
-            window_log_max: None,
-            magicbytes: None,
-            cancel: NeverCancelled,
-        },
-        &mut DecompressWorkspace::new(),
-    )
-    .unwrap();
+    let len = decompress_full(&frame, &mut out).unwrap();
     assert!(len > 0);
     assert_eq!(out, data);
 }
@@ -563,37 +558,9 @@ mod magicless_tests {
         let mut out = Vec::new();
         // Descriptor with reserved bit set — neither magic nor a valid magicless header.
         let data = [0x08, 0x00, 0x00];
-        assert!(
-            decompress_frame_with_dict(
-                DecompressInput {
-                    data: &data,
-                    out: &mut out,
-                    expected_dict_id: None,
-                    dict: None,
-                    window_log_max: None,
-                    magicbytes: None,
-                    cancel: NeverCancelled,
-                },
-                &mut DecompressWorkspace::new(),
-            )
-            .is_err()
-        );
+        super::assert_decompress_err(&data, &mut out);
         // Too short to parse as a magicless header.
         let data = [0x00];
-        assert!(
-            decompress_frame_with_dict(
-                DecompressInput {
-                    data: &data,
-                    out: &mut out,
-                    expected_dict_id: None,
-                    dict: None,
-                    window_log_max: None,
-                    magicbytes: None,
-                    cancel: NeverCancelled,
-                },
-                &mut DecompressWorkspace::new(),
-            )
-            .is_err()
-        );
+        super::assert_decompress_err(&data, &mut out);
     }
 }

@@ -26,6 +26,11 @@ pub struct Compressor<'a> {
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
+    hash_log: Option<NonZeroU8>,
+    chain_log: Option<NonZeroU8>,
+    search_log: Option<NonZeroU8>,
+    min_match: Option<crate::compress::params::MinMatch>,
+    target_length: Option<u32>,
     pledged_src_size: Option<u64>,
     nb_workers: Option<NonZeroU32>,
     workspace: CompressWorkspace,
@@ -55,6 +60,11 @@ impl Default for Compressor<'static> {
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
             pledged_src_size: None,
             nb_workers: None,
             workspace: CompressWorkspace::new(),
@@ -228,6 +238,11 @@ impl<'a> Compressor<'a> {
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
+            hash_log: self.hash_log,
+            chain_log: self.chain_log,
+            search_log: self.search_log,
+            min_match: self.min_match,
+            target_length: self.target_length,
         }
     }
 
@@ -396,7 +411,8 @@ impl<'a> Compressor<'a> {
     /// Sets a compression parameter for this compressor.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
+    /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
+    /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch` and `TargetLength`.
     /// Other variants return `NotYetImplemented`.
     ///
     /// # Errors
@@ -431,6 +447,44 @@ impl<'a> Compressor<'a> {
                 self.target_cblock_size = NonZeroU32::new(size);
             }
             crate::parameters::CParameter::Strategy(strategy) => self.strategy = Some(strategy),
+            crate::parameters::CParameter::HashLog(log) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::HashLog(log),
+                    log,
+                )?;
+                self.hash_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+            }
+            crate::parameters::CParameter::ChainLog(log) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::ChainLog(log),
+                    log,
+                )?;
+                self.chain_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+            }
+            crate::parameters::CParameter::SearchLog(log) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::SearchLog(log),
+                    log,
+                )?;
+                self.search_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+            }
+            crate::parameters::CParameter::MinMatch(min_match) => {
+                let v = u8::try_from(min_match)
+                    .ok()
+                    .and_then(crate::compress::params::MinMatch::from_u8);
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::MinMatch(min_match),
+                    min_match,
+                )?;
+                self.min_match = v;
+            }
+            crate::parameters::CParameter::TargetLength(len) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::TargetLength(len),
+                    len,
+                )?;
+                self.target_length = if len == 0 { None } else { Some(len) };
+            }
             _ => {
                 return Err(Error::NotYetImplemented("parameter not implemented"));
             }
@@ -909,6 +963,112 @@ mod tests {
         let (header, _) = parse_header(r).unwrap();
         assert_eq!(header.dict_id, NonZeroU32::new(0x1234_5678));
     }
+
+    #[test]
+    fn set_parameter_hash_log_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::HashLog(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::HashLog(6))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::HashLog(30))
+            .unwrap();
+        let err = c
+            .set_parameter(crate::parameters::CParameter::HashLog(5))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "invalid argument: param out of bounds");
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::HashLog(31))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_chain_log_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::ChainLog(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::ChainLog(6))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::ChainLog(30))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::ChainLog(5))
+                .is_err()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::ChainLog(31))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_search_log_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::SearchLog(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::SearchLog(1))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::SearchLog(30))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::SearchLog(31))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_min_match_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::MinMatch(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::MinMatch(3))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::MinMatch(7))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::MinMatch(2))
+                .is_err()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::MinMatch(8))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_target_length_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::TargetLength(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::TargetLength(131_072))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::TargetLength(131_073))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_cparams_roundtrips() {
+        let data: Vec<u8> = (0..4096usize)
+            .map(|i| u8::try_from(i % 43).unwrap())
+            .collect();
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::HashLog(20))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::ChainLog(18))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::SearchLog(5))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::MinMatch(5))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::TargetLength(16))
+            .unwrap();
+        let frame = c.compress(&data).unwrap();
+        let out = crate::test_util::decompress_golden(&frame, None);
+        assert_eq!(out, data);
+    }
 }
 
 #[cfg(test)]
@@ -1028,5 +1188,20 @@ impl crate::compress::mt::MTEncoderState for Compressor<'_> {
     }
     fn enable_ldm(&self) -> Option<bool> {
         self.enable_ldm
+    }
+    fn hash_log(&self) -> Option<NonZeroU8> {
+        self.hash_log
+    }
+    fn chain_log(&self) -> Option<NonZeroU8> {
+        self.chain_log
+    }
+    fn search_log(&self) -> Option<NonZeroU8> {
+        self.search_log
+    }
+    fn min_match(&self) -> Option<crate::compress::params::MinMatch> {
+        self.min_match
+    }
+    fn target_length(&self) -> Option<u32> {
+        self.target_length
     }
 }

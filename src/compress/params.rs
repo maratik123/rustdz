@@ -41,6 +41,31 @@ pub(crate) enum MinMatch {
     MinMatch8,
 }
 
+impl MinMatch {
+    /// Maps a validated min-match value (3..=7) to the enum variant.
+    pub(crate) const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            3 => Some(Self::MinMatch3),
+            4 => Some(Self::MinMatch4),
+            5 => Some(Self::MinMatch5),
+            6 => Some(Self::MinMatch6),
+            7 => Some(Self::MinMatch7),
+            _ => None,
+        }
+    }
+}
+
+/// Overrides applied on top of the level/size table row (C's
+/// `ZSTD_cParams` overrides for the effective parameters).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ParamOverrides {
+    pub hash_log: Option<NonZeroU8>,
+    pub chain_log: Option<NonZeroU8>,
+    pub search_log: Option<NonZeroU8>,
+    pub min_match: Option<MinMatch>,
+    pub target_length: Option<u32>,
+}
+
 /// Mirrors the C reference `ZSTD_compressionParameters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CParams {
@@ -342,7 +367,15 @@ pub(crate) fn params_for_level_and_size(
     window_log_override: Option<NonZeroU8>,
     strategy_override: Option<Strategy>,
     dict_size: u64,
+    overrides: ParamOverrides,
 ) -> Result<CParams, Error> {
+    let ParamOverrides {
+        hash_log: hash_log_override,
+        chain_log: chain_log_override,
+        search_log: search_log_override,
+        min_match: min_match_override,
+        target_length: target_length_override,
+    } = overrides;
     validate_level(level)?;
 
     // Resize rows to the "effective" source size as in the C reference.
@@ -380,6 +413,21 @@ pub(crate) fn params_for_level_and_size(
     if let Some(log) = window_log_override {
         c_params.window_log = log;
     }
+    if let Some(log) = hash_log_override {
+        c_params.hash_log = log;
+    }
+    if let Some(log) = chain_log_override {
+        c_params.chain_log = log;
+    }
+    if let Some(log) = search_log_override {
+        c_params.search_log = log;
+    }
+    if let Some(mm) = min_match_override {
+        c_params.min_match = mm;
+    }
+    if let Some(tl) = target_length_override {
+        c_params.target_length = tl;
+    }
     if let Some(strategy) = strategy_override {
         c_params.strategy = strategy;
     }
@@ -405,34 +453,52 @@ mod tests {
 
     #[test]
     fn level_zero_uses_default() {
-        let a = params_for_level_and_size(0, 8192, None, None, 0).unwrap();
-        let b = params_for_level_and_size(DEFAULT_COMPRESSION_LEVEL, 8192, None, None, 0).unwrap();
+        let a =
+            params_for_level_and_size(0, 8192, None, None, 0, ParamOverrides::default()).unwrap();
+        let b = params_for_level_and_size(
+            DEFAULT_COMPRESSION_LEVEL,
+            8192,
+            None,
+            None,
+            0,
+            ParamOverrides::default(),
+        )
+        .unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn rejects_out_of_range() {
-        assert!(params_for_level_and_size(23, 1024, None, None, 0).is_err());
-        assert!(params_for_level_and_size(-131_073, 1024, None, None, 0).is_err());
+        assert!(
+            params_for_level_and_size(23, 1024, None, None, 0, ParamOverrides::default()).is_err()
+        );
+        assert!(
+            params_for_level_and_size(-131_073, 1024, None, None, 0, ParamOverrides::default())
+                .is_err()
+        );
     }
 
     #[test]
     fn small_source_uses_small_table() {
         // 8192-byte source -> <= 16 KB table row 3.
-        let p = params_for_level_and_size(3, 8192, None, None, 0).unwrap();
+        let p =
+            params_for_level_and_size(3, 8192, None, None, 0, ParamOverrides::default()).unwrap();
         assert_eq!(p.window_log, nz(13)); // srcLog = 13 after windowLog resize
         assert_eq!(p.strategy, Strategy::DFast);
     }
 
     #[test]
     fn window_log_override_respected_and_resized() {
-        let p = params_for_level_and_size(3, 8192, Some(nz(17)), None, 0).unwrap();
+        let p =
+            params_for_level_and_size(3, 8192, Some(nz(17)), None, 0, ParamOverrides::default())
+                .unwrap();
         assert_eq!(p.window_log, nz(13)); // srcLog = 13 resizes windowLog 17 -> 13
     }
 
     #[test]
     fn negative_level_uses_target_length() {
-        let p = params_for_level_and_size(-1, 8192, None, None, 0).unwrap();
+        let p =
+            params_for_level_and_size(-1, 8192, None, None, 0, ParamOverrides::default()).unwrap();
         assert_eq!(p.strategy, Strategy::Fast);
         assert_eq!(p.target_length, 1);
     }
@@ -440,7 +506,8 @@ mod tests {
     #[test]
     fn audit_l3_64kib_matches_c_libzstd() {
         // 64 KiB source, level 3 -> <= 128 KB row, adjust per ZSTD_adjustCParams.
-        let p = params_for_level_and_size(3, 65536, None, None, 0).unwrap();
+        let p =
+            params_for_level_and_size(3, 65536, None, None, 0, ParamOverrides::default()).unwrap();
         assert_eq!(p.window_log, nz(16));
         assert_eq!(p.chain_log, nz(15));
         assert_eq!(p.hash_log, nz(16));
@@ -453,7 +520,8 @@ mod tests {
     #[test]
     fn audit_l3_512kib_matches_c_libzstd() {
         // 512 KiB source, level 3 -> default row (> 256 KiB), adjust per C.
-        let p = params_for_level_and_size(3, 524_288, None, None, 0).unwrap();
+        let p = params_for_level_and_size(3, 524_288, None, None, 0, ParamOverrides::default())
+            .unwrap();
         assert_eq!(p.window_log, nz(19));
         assert_eq!(p.chain_log, nz(16));
         assert_eq!(p.hash_log, nz(17));
@@ -466,7 +534,8 @@ mod tests {
     #[test]
     fn audit_l9_64kib_matches_c_libzstd() {
         // 64 KiB source, level 9 -> <= 128 KB row, adjust per C.
-        let p = params_for_level_and_size(9, 65536, None, None, 0).unwrap();
+        let p =
+            params_for_level_and_size(9, 65536, None, None, 0, ParamOverrides::default()).unwrap();
         assert_eq!(p.window_log, nz(16));
         assert_eq!(p.chain_log, nz(16));
         assert_eq!(p.hash_log, nz(17));
@@ -479,7 +548,8 @@ mod tests {
     #[test]
     fn audit_l9_512kib_matches_c_libzstd() {
         // 512 KiB source, level 9 -> default row (> 256 KiB), adjust per C.
-        let p = params_for_level_and_size(9, 524_288, None, None, 0).unwrap();
+        let p = params_for_level_and_size(9, 524_288, None, None, 0, ParamOverrides::default())
+            .unwrap();
         assert_eq!(p.window_log, nz(19));
         assert_eq!(p.chain_log, nz(19));
         assert_eq!(p.hash_log, nz(20));
@@ -491,9 +561,12 @@ mod tests {
 
     #[test]
     fn levels_select_distinct_params() {
-        let fast = params_for_level_and_size(1, 8192, None, None, 0).unwrap();
-        let default = params_for_level_and_size(3, 8192, None, None, 0).unwrap();
-        let high = params_for_level_and_size(10, 8192, None, None, 0).unwrap();
+        let fast =
+            params_for_level_and_size(1, 8192, None, None, 0, ParamOverrides::default()).unwrap();
+        let default =
+            params_for_level_and_size(3, 8192, None, None, 0, ParamOverrides::default()).unwrap();
+        let high =
+            params_for_level_and_size(10, 8192, None, None, 0, ParamOverrides::default()).unwrap();
         assert_ne!(fast, default);
         assert_ne!(default, high);
         assert_ne!(fast, high);

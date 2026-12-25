@@ -98,6 +98,11 @@ struct EncoderState {
     enable_ldm: Option<bool>,
     target_cblock_size: Option<std::num::NonZeroU32>,
     strategy: Option<Strategy>,
+    hash_log: Option<std::num::NonZeroU8>,
+    chain_log: Option<std::num::NonZeroU8>,
+    search_log: Option<std::num::NonZeroU8>,
+    min_match: Option<crate::compress::params::MinMatch>,
+    target_length: Option<u32>,
     dictionary: Option<Arc<[u8]>>,
     finished: bool,
     /// Input bytes buffered but not yet dispatched.
@@ -127,6 +132,11 @@ impl EncoderState {
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
             dictionary: dictionary.map(Arc::from),
             finished: false,
             buffered: Vec::new(),
@@ -454,6 +464,11 @@ fn dispatch_chunk(
     let enable_ldm = state.enable_ldm;
     let target_cblock_size = state.target_cblock_size;
     let strategy = state.strategy;
+    let hash_log = state.hash_log;
+    let chain_log = state.chain_log;
+    let search_log = state.search_log;
+    let min_match = state.min_match;
+    let target_length = state.target_length;
     let dictionary = state.dictionary.clone();
     let checksum = state.toggles.checksum;
     let level = state.level;
@@ -469,6 +484,11 @@ fn dispatch_chunk(
             strategy,
             enable_ldm,
             target_cblock_size,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
             dictionary,
             checksum,
             level,
@@ -493,6 +513,11 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
             strategy: state.strategy,
             enable_ldm: state.enable_ldm,
             target_cblock_size: state.target_cblock_size,
+            hash_log: state.hash_log,
+            chain_log: state.chain_log,
+            search_log: state.search_log,
+            min_match: state.min_match,
+            target_length: state.target_length,
             dictionary: dictionary.as_ref(),
             checksum: state.toggles.checksum,
             level: state.level,

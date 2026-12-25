@@ -330,7 +330,7 @@ pub(crate) fn prepared_dict_settings<'a>(
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
-        dict_id: None,
+        ..Default::default()
     }
 }
 
@@ -345,7 +345,7 @@ pub(crate) fn raw_dict_settings<'a>(dict: &'a [u8], data: &[u8]) -> FrameSetting
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
-        dict_id: None,
+        ..Default::default()
     }
 }
 
@@ -360,7 +360,7 @@ pub(crate) fn no_dict_settings(data: &[u8]) -> FrameSettings<'static> {
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
-        dict_id: None,
+        ..Default::default()
     }
 }
 

@@ -10,7 +10,7 @@ use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 use crate::parameters::{DParameter, validate_level};
-use crate::stream::{check_pledged_size, make_frame_settings};
+use crate::stream::{FrameSettingsInput, check_pledged_size, make_frame_settings};
 use crate::workspace::{CompressWorkspace, DecompressWorkspace};
 use std::num::NonZeroU8;
 use std::num::NonZeroU32;
@@ -301,6 +301,11 @@ fn encoder_base<R: BufRead>(
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
         pledged_src_size: None,
         workspace: CompressWorkspace::new(),
         blocks: Vec::new(),
@@ -324,6 +329,11 @@ pub struct Encoder<'a, R> {
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
+    hash_log: Option<NonZeroU8>,
+    chain_log: Option<NonZeroU8>,
+    search_log: Option<NonZeroU8>,
+    min_match: Option<crate::compress::params::MinMatch>,
+    target_length: Option<u32>,
     pledged_src_size: Option<u64>,
     workspace: CompressWorkspace,
     blocks: Vec<u8>,
@@ -440,17 +450,25 @@ impl<'a, R: BufRead> Encoder<'a, R> {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
             check_pledged_size(self.pledged_src_size, input.len())?;
-            let settings = make_frame_settings(
-                self.toggles,
-                self.pledged_src_size,
-                input.len(),
-                self.dictionary
+            let settings = make_frame_settings(FrameSettingsInput {
+                toggles: self.toggles,
+                pledged: self.pledged_src_size,
+                len: input.len(),
+                dictionary: self
+                    .dictionary
                     .as_ref()
                     .map(crate::stream::logical_dictionary_state),
-                self.enable_ldm,
-                self.target_cblock_size,
-                self.strategy,
-            );
+                enable_ldm: self.enable_ldm,
+                target_cblock_size: self.target_cblock_size,
+                strategy: self.strategy,
+                overrides: crate::compress::params::ParamOverrides {
+                    hash_log: self.hash_log,
+                    chain_log: self.chain_log,
+                    search_log: self.search_log,
+                    min_match: self.min_match,
+                    target_length: self.target_length,
+                },
+            });
             let result = encode_frame_into_out(
                 FrameCoreInput {
                     data: &input,

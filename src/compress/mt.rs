@@ -138,6 +138,11 @@ pub(crate) struct MTOptions {
     pub(crate) target_cblock_size: Option<NonZeroU32>,
     pub(crate) strategy: Option<Strategy>,
     pub(crate) pledged_src_size: Option<u64>,
+    pub(crate) hash_log: Option<NonZeroU8>,
+    pub(crate) chain_log: Option<NonZeroU8>,
+    pub(crate) search_log: Option<NonZeroU8>,
+    pub(crate) min_match: Option<super::params::MinMatch>,
+    pub(crate) target_length: Option<u32>,
     /// Raw dictionary bytes (verbatim prefix for job 0; no dictID in the
     /// header, matching C: a raw dictionary gets dictID 0).
     pub(crate) dictionary: Option<Vec<u8>>,
@@ -170,6 +175,11 @@ pub(crate) fn compress_mt_single_job(
                 target_cblock_size: None,
                 dict_id: None,
                 strategy: None,
+                hash_log: opts.hash_log,
+                chain_log: opts.chain_log,
+                search_log: opts.search_log,
+                min_match: opts.min_match,
+                target_length: opts.target_length,
             };
             return encode_frame_with_settings(
                 chunk,
@@ -190,6 +200,11 @@ pub(crate) fn compress_mt_single_job(
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            hash_log: opts.hash_log,
+            chain_log: opts.chain_log,
+            search_log: opts.search_log,
+            min_match: opts.min_match,
+            target_length: opts.target_length,
         };
         return encode_frame_with_settings(
             chunk,
@@ -224,6 +239,11 @@ pub(crate) struct MTInputs {
     pub target_cblock_size: Option<NonZeroU32>,
     pub strategy: Option<Strategy>,
     pub pledged_src_size: Option<u64>,
+    pub hash_log: Option<NonZeroU8>,
+    pub chain_log: Option<NonZeroU8>,
+    pub search_log: Option<NonZeroU8>,
+    pub min_match: Option<super::params::MinMatch>,
+    pub target_length: Option<u32>,
     pub dictionary: Option<Vec<u8>>,
     pub enable_ldm: Option<bool>,
 }
@@ -243,6 +263,11 @@ pub(crate) fn mt_opts(input: MTInputs) -> MTOptions {
         target_cblock_size: input.target_cblock_size,
         strategy: input.strategy,
         pledged_src_size: input.pledged_src_size,
+        hash_log: input.hash_log,
+        chain_log: input.chain_log,
+        search_log: input.search_log,
+        min_match: input.min_match,
+        target_length: input.target_length,
         dictionary: input.dictionary,
         enable_ldm: input.enable_ldm,
     }
@@ -279,6 +304,11 @@ pub(crate) trait MTEncoderState {
     fn pledged_src_size(&self) -> Option<u64>;
     fn dictionary(&self) -> Option<&DictState<'_>>;
     fn enable_ldm(&self) -> Option<bool>;
+    fn hash_log(&self) -> Option<NonZeroU8>;
+    fn chain_log(&self) -> Option<NonZeroU8>;
+    fn search_log(&self) -> Option<NonZeroU8>;
+    fn min_match(&self) -> Option<super::params::MinMatch>;
+    fn target_length(&self) -> Option<u32>;
 }
 
 /// Builds an [`MTOptions`] from the shared encoder state. Performs the
@@ -292,6 +322,11 @@ pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOpt
         target_cblock_size: state.target_cblock_size(),
         strategy: state.strategy(),
         pledged_src_size: state.pledged_src_size(),
+        hash_log: state.hash_log(),
+        chain_log: state.chain_log(),
+        search_log: state.search_log(),
+        min_match: state.min_match(),
+        target_length: state.target_length(),
         dictionary,
         enable_ldm: state.enable_ldm(),
     }))
@@ -312,14 +347,31 @@ struct BuiltJobs<'a> {
     /// Per-job LDM sequence stores (Stage 6.8.6 5a/5b). Populated only when LDM
     /// is enabled; empty otherwise. Consumed by the worker dispatch.
     serial_ldm: Vec<crate::compress::ldm::RawSeqStore>,
+    hash_log: Option<NonZeroU8>,
+    chain_log: Option<NonZeroU8>,
+    search_log: Option<NonZeroU8>,
+    min_match: Option<super::params::MinMatch>,
+    target_length: Option<u32>,
 }
 
 fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'a>, Error> {
     let total = chunk.len();
     // Mirror ZSTD_getCParamsFromCCtxParams: derive the level defaults, apply the
     // window/strategy overrides together, then adjust once.
-    let params =
-        params_for_level_and_size(opts.level, total as u64, opts.window_log, opts.strategy, 0)?;
+    let params = params_for_level_and_size(
+        opts.level,
+        total as u64,
+        opts.window_log,
+        opts.strategy,
+        0,
+        crate::compress::params::ParamOverrides {
+            hash_log: opts.hash_log,
+            chain_log: opts.chain_log,
+            search_log: opts.search_log,
+            min_match: opts.min_match,
+            target_length: opts.target_length,
+        },
+    )?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;
     let ldm_enabled = opts.enable_ldm.unwrap_or_else(|| {
@@ -374,6 +426,11 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         target_cblock_size: opts.target_cblock_size,
         dictionary: opts.dictionary.as_deref().filter(|d| !d.is_empty()),
         serial_ldm,
+        hash_log: opts.hash_log,
+        chain_log: opts.chain_log,
+        search_log: opts.search_log,
+        min_match: opts.min_match,
+        target_length: opts.target_length,
     })
 }
 
@@ -541,6 +598,11 @@ fn run_mt_jobs(
                 cancel,
                 strategy: jobs.strategy,
                 target_cblock_size: jobs.target_cblock_size,
+                hash_log: jobs.hash_log,
+                chain_log: jobs.chain_log,
+                search_log: jobs.search_log,
+                min_match: jobs.min_match,
+                target_length: jobs.target_length,
                 external_seqs,
             },
             &mut workspace,
@@ -568,10 +630,6 @@ fn compress_mt_parallel(
     custom_executor: bool,
 ) -> Result<Vec<u8>, Error> {
     let jobs = &built.jobs;
-    let overlap_size = built.overlap_size;
-    let encode_window_log = built.window_log_eff;
-    let job_strategy = built.strategy;
-    let job_target_cblock = built.target_cblock_size;
     let n_jobs = jobs.len();
     let ring = RingBuffer::with_cancel_flag(executor, Arc::clone(cancel));
     let mut handles: Vec<usize> = Vec::with_capacity(n_jobs);
@@ -595,8 +653,26 @@ fn compress_mt_parallel(
         let Some(handle) = ring.wait_free_slot_sync() else {
             return Err(Error::Cancelled);
         };
+        let ctx = JobDispatch {
+            level,
+            window_log: built.window_log_eff,
+            strategy: built.strategy,
+            target_cblock_size: built.target_cblock_size,
+            hash_log: built.hash_log,
+            chain_log: built.chain_log,
+            search_log: built.search_log,
+            min_match: built.min_match,
+            target_length: built.target_length,
+            job_last,
+            job_first,
+            cancel_arc,
+        };
         if let Some(owned_chunk) = owned.as_ref() {
-            let prefix_len = if i == 0 { 0 } else { overlap_size.min(offset) };
+            let prefix_len = if i == 0 {
+                0
+            } else {
+                built.overlap_size.min(offset)
+            };
             let owned_chunk = Arc::clone(owned_chunk);
             let owned_dict_inner = owned_dict.as_ref().map(Arc::clone);
             let owned_seqs = built.serial_ldm.get(i).cloned();
@@ -609,19 +685,7 @@ fn compress_mt_parallel(
                 };
                 let mut owned_seqs = owned_seqs;
                 encode_job_blocks_into_out(
-                    JobBlocksInput {
-                        data: job_chunk,
-                        prefix,
-                        level,
-                        window_log: Some(encode_window_log),
-                        sub_chunk_size: Some(SUB_CHUNK_SIZE),
-                        job_last,
-                        job_first,
-                        cancel: &cancel_arc,
-                        strategy: job_strategy,
-                        target_cblock_size: job_target_cblock,
-                        external_seqs: owned_seqs.as_mut(),
-                    },
+                    job_blocks_input(&ctx, job_chunk, prefix, owned_seqs.as_mut()),
                     workspace,
                     out,
                 )
@@ -631,7 +695,7 @@ fn compress_mt_parallel(
             let prefix = if i == 0 {
                 built.dictionary.unwrap_or(&[][..])
             } else {
-                &chunk[offset.saturating_sub(overlap_size)..offset]
+                &chunk[offset.saturating_sub(built.overlap_size)..offset]
             };
             let scoped_seqs = if built.serial_ldm.is_empty() {
                 None
@@ -640,19 +704,7 @@ fn compress_mt_parallel(
             };
             ring.dispatch_pooled_scoped(handle, move |workspace, _, out| {
                 encode_job_blocks_into_out(
-                    JobBlocksInput {
-                        data: job_chunk,
-                        prefix,
-                        level,
-                        window_log: Some(encode_window_log),
-                        sub_chunk_size: Some(SUB_CHUNK_SIZE),
-                        job_last,
-                        job_first,
-                        cancel: &cancel_arc,
-                        strategy: job_strategy,
-                        target_cblock_size: job_target_cblock,
-                        external_seqs: scoped_seqs,
-                    },
+                    job_blocks_input(&ctx, job_chunk, prefix, scoped_seqs),
                     workspace,
                     out,
                 )
@@ -660,8 +712,20 @@ fn compress_mt_parallel(
         }
         handles.push(handle);
     }
+    assemble_mt_output(built, &ring, &handles, chunk)
+}
+
+/// Assembles the full MT output: copies the pre-built header, concatenates the
+/// job outputs in dispatch order, then appends the checksum.
+#[cfg(feature = "parallel")]
+fn assemble_mt_output(
+    built: &BuiltJobs,
+    ring: &RingBuffer,
+    handles: &[usize],
+    chunk: &[u8],
+) -> Result<Vec<u8>, Error> {
     let mut out = built.header_bytes.clone();
-    for &handle in &handles {
+    for &handle in handles {
         let bytes = ring.wait_ready_sync(handle)?;
         out.extend_from_slice(&bytes);
         drop(bytes);
@@ -671,6 +735,51 @@ fn compress_mt_parallel(
         crate::format::checksum::write_checksum(crate::format::checksum::checksum(chunk), &mut out);
     }
     Ok(out)
+}
+
+/// Scalar job context shared by the owned/scoped dispatch branches, so the
+/// per-branch closures capture a single moveable value instead of ~10 fields.
+#[cfg(feature = "parallel")]
+struct JobDispatch {
+    level: i32,
+    window_log: NonZeroU8,
+    strategy: Option<Strategy>,
+    target_cblock_size: Option<NonZeroU32>,
+    hash_log: Option<NonZeroU8>,
+    chain_log: Option<NonZeroU8>,
+    search_log: Option<NonZeroU8>,
+    min_match: Option<super::params::MinMatch>,
+    target_length: Option<u32>,
+    job_last: bool,
+    job_first: bool,
+    cancel_arc: Arc<CancelFlag>,
+}
+
+#[cfg(feature = "parallel")]
+const fn job_blocks_input<'a>(
+    ctx: &'a JobDispatch,
+    data: &'a [u8],
+    prefix: &'a [u8],
+    external_seqs: Option<&'a mut crate::compress::ldm::RawSeqStore>,
+) -> JobBlocksInput<'a, &'a Arc<CancelFlag>> {
+    JobBlocksInput {
+        data,
+        prefix,
+        level: ctx.level,
+        window_log: Some(ctx.window_log),
+        sub_chunk_size: Some(SUB_CHUNK_SIZE),
+        job_last: ctx.job_last,
+        job_first: ctx.job_first,
+        cancel: &ctx.cancel_arc,
+        strategy: ctx.strategy,
+        target_cblock_size: ctx.target_cblock_size,
+        hash_log: ctx.hash_log,
+        chain_log: ctx.chain_log,
+        search_log: ctx.search_log,
+        min_match: ctx.min_match,
+        target_length: ctx.target_length,
+        external_seqs,
+    }
 }
 
 /// Sequential MT emission for tier-1/3 in non-`parallel` builds (and tier 1 in
@@ -749,6 +858,11 @@ mod tests {
             target_cblock_size: None,
             strategy: None,
             pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
             dictionary: None,
             enable_ldm: None,
         }
@@ -763,6 +877,11 @@ mod tests {
             target_cblock_size: None,
             strategy: Some(Strategy::BtOpt),
             pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
             dictionary: None,
             enable_ldm: Some(true),
         }
@@ -802,6 +921,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -863,6 +987,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -892,6 +1021,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -917,6 +1051,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -940,6 +1079,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1040,6 +1184,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: Some(Strategy::BtUltra2),
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1069,6 +1218,11 @@ mod tests {
                 target_cblock_size: Some(NonZeroU32::new(65536).unwrap()),
                 strategy: None,
                 pledged_src_size: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1092,6 +1246,11 @@ mod tests {
                 target_cblock_size: None,
                 strategy: None,
                 pledged_src_size: Some(data.len() as u64),
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1118,6 +1277,11 @@ mod tests {
                 target_cblock_size: Some(NonZeroU32::new(65536).unwrap()),
                 strategy: Some(Strategy::BtUltra2),
                 pledged_src_size: Some(0),
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1165,6 +1329,11 @@ mod tests {
             target_cblock_size: None,
             strategy: Some(Strategy::BtOpt),
             pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
             dictionary: Some(dict.clone()),
             enable_ldm: Some(true),
         };
@@ -1207,6 +1376,11 @@ mod tests {
             target_cblock_size: None,
             strategy: Some(Strategy::Fast),
             pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
             dictionary: None,
             enable_ldm: Some(false),
         };

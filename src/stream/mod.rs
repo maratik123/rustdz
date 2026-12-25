@@ -12,6 +12,7 @@ use crate::cancel::CancelCheck;
 use crate::cancel::CancelFlag;
 #[cfg(any(feature = "parallel", feature = "async"))]
 use crate::compress;
+use crate::compress::params::{MinMatch, ParamOverrides};
 use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
 #[cfg(any(feature = "parallel", feature = "async"))]
 use crate::compress::{FrameCoreInput, encode_frame_into_out};
@@ -44,6 +45,11 @@ pub(crate) struct EncoderParams<'a> {
     pub enable_ldm: &'a mut Option<bool>,
     pub target_cblock_size: &'a mut Option<NonZeroU32>,
     pub strategy: &'a mut Option<Strategy>,
+    pub hash_log: &'a mut Option<NonZeroU8>,
+    pub chain_log: &'a mut Option<NonZeroU8>,
+    pub search_log: &'a mut Option<NonZeroU8>,
+    pub min_match: &'a mut Option<MinMatch>,
+    pub target_length: &'a mut Option<u32>,
 }
 
 pub(crate) fn apply_cparam(
@@ -82,36 +88,34 @@ pub(crate) fn apply_cparam(
             *params.target_cblock_size = NonZeroU32::new(size);
         }
         CParameter::Strategy(strategy) => *params.strategy = Some(strategy),
+        CParameter::HashLog(log) => {
+            parameters::validate_cparam_bounds(CParameter::HashLog(log), log)?;
+            *params.hash_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+        }
+        CParameter::ChainLog(log) => {
+            parameters::validate_cparam_bounds(CParameter::ChainLog(log), log)?;
+            *params.chain_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+        }
+        CParameter::SearchLog(log) => {
+            parameters::validate_cparam_bounds(CParameter::SearchLog(log), log)?;
+            *params.search_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+        }
+        CParameter::MinMatch(mm) => {
+            parameters::validate_cparam_bounds(CParameter::MinMatch(mm), mm)?;
+            *params.min_match = match u8::try_from(mm) {
+                Ok(v) => MinMatch::from_u8(v),
+                Err(_) => None,
+            };
+        }
+        CParameter::TargetLength(tl) => {
+            parameters::validate_cparam_bounds(CParameter::TargetLength(tl), tl)?;
+            *params.target_length = if tl == 0 { None } else { Some(tl) };
+        }
         _ => {
             return Err(Error::NotYetImplemented("parameter not implemented"));
         }
     }
     Ok(())
-}
-
-/// Applies a compression parameter to the individual fields of a stream encoder.
-///
-/// Keeps the shared `EncoderParams` view construction in one place.
-pub(crate) fn apply_cparam_to(
-    level: &mut i32,
-    toggles: &mut FrameToggles,
-    window_log: &mut Option<NonZeroU8>,
-    enable_ldm: &mut Option<bool>,
-    target_cblock_size: &mut Option<NonZeroU32>,
-    strategy: &mut Option<Strategy>,
-    parameter: CParameter,
-) -> Result<(), Error> {
-    apply_cparam(
-        &mut EncoderParams {
-            level,
-            toggles,
-            window_log,
-            enable_ldm,
-            target_cblock_size,
-            strategy,
-        },
-        parameter,
-    )
 }
 
 /// Applies a decompression parameter to the individual fields of a stream decoder.
@@ -216,47 +220,36 @@ pub(crate) const fn content_size_for(
     }
 }
 
-/// Shared frame-settings constructor: computes the content size from the
-/// content-size toggle and delegates to [`frame_settings`].
-pub(crate) const fn make_frame_settings(
-    toggles: FrameToggles,
-    pledged: Option<u64>,
-    len: usize,
-    dictionary: Option<DictState<'_>>,
-    enable_ldm: Option<bool>,
-    target_cblock_size: Option<NonZeroU32>,
-    strategy: Option<Strategy>,
-) -> FrameSettings<'_> {
-    frame_settings(
-        toggles.magicbytes,
-        content_size_for(toggles.include_contentsize, pledged, len),
-        dictionary,
-        toggles.include_dictid,
-        enable_ldm,
-        target_cblock_size,
-        strategy,
-    )
+/// Everything needed to build the `FrameSettings` for one chunk.
+pub(crate) struct FrameSettingsInput<'a> {
+    pub toggles: FrameToggles,
+    pub pledged: Option<u64>,
+    pub len: usize,
+    pub dictionary: Option<DictState<'a>>,
+    pub enable_ldm: Option<bool>,
+    pub target_cblock_size: Option<NonZeroU32>,
+    pub strategy: Option<Strategy>,
+    pub overrides: ParamOverrides,
 }
 
-pub(crate) const fn frame_settings(
-    magicbytes: bool,
-    content_size: Option<u64>,
-    dictionary: Option<DictState<'_>>,
-    include_dictid: bool,
-    enable_ldm: Option<bool>,
-    target_cblock_size: Option<NonZeroU32>,
-    strategy: Option<Strategy>,
-) -> FrameSettings<'_> {
+/// Shared frame-settings constructor: computes the content size from the
+/// content-size toggle and assembles the `FrameSettings`.
+pub(crate) fn make_frame_settings(input: FrameSettingsInput<'_>) -> FrameSettings<'_> {
     FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-        magicbytes,
-        content_size,
-        dictionary,
+        magicbytes: input.toggles.magicbytes,
+        content_size: content_size_for(input.toggles.include_contentsize, input.pledged, input.len),
+        dictionary: input.dictionary,
         dict_id: None,
-        include_dictid,
-        enable_ldm,
-        target_cblock_size,
-        strategy,
+        include_dictid: input.toggles.include_dictid,
+        enable_ldm: input.enable_ldm,
+        target_cblock_size: input.target_cblock_size,
+        strategy: input.strategy,
+        hash_log: input.overrides.hash_log,
+        chain_log: input.overrides.chain_log,
+        search_log: input.overrides.search_log,
+        min_match: input.overrides.min_match,
+        target_length: input.overrides.target_length,
     }
 }
 
@@ -272,6 +265,11 @@ pub(crate) struct ChunkEncodeCtx<'a> {
     pub strategy: Option<Strategy>,
     pub enable_ldm: Option<bool>,
     pub target_cblock_size: Option<NonZeroU32>,
+    pub hash_log: Option<NonZeroU8>,
+    pub chain_log: Option<NonZeroU8>,
+    pub search_log: Option<NonZeroU8>,
+    pub min_match: Option<MinMatch>,
+    pub target_length: Option<u32>,
     pub dictionary: Option<&'a (Arc<[u8]>, Option<NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
@@ -296,6 +294,11 @@ pub(crate) fn encode_chunk<C: CancelCheck>(
         strategy,
         enable_ldm,
         target_cblock_size,
+        hash_log,
+        chain_log,
+        search_log,
+        min_match,
+        target_length,
         dictionary,
         checksum,
         level,
@@ -306,15 +309,22 @@ pub(crate) fn encode_chunk<C: CancelCheck>(
         None => (None, None),
         Some((bytes, dict_id)) => (*dict_id, Some(DictState::Raw(Cow::Borrowed(bytes)))),
     };
-    let mut settings = make_frame_settings(
+    let mut settings = make_frame_settings(FrameSettingsInput {
         toggles,
         pledged,
-        chunk_len,
-        dictionary_state,
+        len: chunk_len,
+        dictionary: dictionary_state,
         enable_ldm,
         target_cblock_size,
         strategy,
-    );
+        overrides: ParamOverrides {
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+        },
+    });
     settings.dict_id = dict_id;
     encode_frame_into_out(
         FrameCoreInput {
@@ -344,6 +354,11 @@ pub(crate) struct ChunkEncodeJobCtx {
     pub strategy: Option<Strategy>,
     pub enable_ldm: Option<bool>,
     pub target_cblock_size: Option<NonZeroU32>,
+    pub hash_log: Option<NonZeroU8>,
+    pub chain_log: Option<NonZeroU8>,
+    pub search_log: Option<NonZeroU8>,
+    pub min_match: Option<MinMatch>,
+    pub target_length: Option<u32>,
     pub dictionary: Option<(Arc<[u8]>, Option<NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
@@ -368,6 +383,11 @@ pub(crate) fn encode_chunk_job(
         strategy,
         enable_ldm,
         target_cblock_size,
+        hash_log,
+        chain_log,
+        search_log,
+        min_match,
+        target_length,
         dictionary,
         checksum,
         level,
@@ -383,6 +403,11 @@ pub(crate) fn encode_chunk_job(
                 strategy,
                 enable_ldm,
                 target_cblock_size,
+                hash_log,
+                chain_log,
+                search_log,
+                min_match,
+                target_length,
                 dictionary: dictionary.as_ref(),
                 checksum,
                 level,
@@ -423,7 +448,8 @@ macro_rules! encoder_set_parameter_method {
         ///
         /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
         /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
-        /// `EnableLongDistanceMatching`, `TargetCBlockSize` and `Strategy`.
+        /// `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
+        /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch` and `TargetLength`.
         /// Other variants return `NotYetImplemented`.
         ///
         /// # Errors
@@ -433,13 +459,20 @@ macro_rules! encoder_set_parameter_method {
             &mut self,
             parameter: crate::parameters::CParameter,
         ) -> Result<(), Error> {
-            crate::stream::apply_cparam_to(
-                &mut self.level,
-                &mut self.toggles,
-                &mut self.window_log,
-                &mut self.enable_ldm,
-                &mut self.target_cblock_size,
-                &mut self.strategy,
+            crate::stream::apply_cparam(
+                &mut crate::stream::EncoderParams {
+                    level: &mut self.level,
+                    toggles: &mut self.toggles,
+                    window_log: &mut self.window_log,
+                    enable_ldm: &mut self.enable_ldm,
+                    target_cblock_size: &mut self.target_cblock_size,
+                    strategy: &mut self.strategy,
+                    hash_log: &mut self.hash_log,
+                    chain_log: &mut self.chain_log,
+                    search_log: &mut self.search_log,
+                    min_match: &mut self.min_match,
+                    target_length: &mut self.target_length,
+                },
                 parameter,
             )
         }

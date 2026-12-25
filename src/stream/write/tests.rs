@@ -879,7 +879,7 @@ fn decoder_with_dictionary_round_trip() {
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
-            dict_id: None,
+            ..Default::default()
         },
         NeverCancelled,
     )
@@ -1278,4 +1278,75 @@ fn decoder_retains_out_buffer_across_flushes() {
         assert!(dec.out.capacity() >= cap1);
     }
     assert_eq!(buf, b"first frame payloadsecond frame payload");
+}
+
+#[test]
+fn encoder_set_parameter_hash_log_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::HashLog(0)).unwrap();
+    enc.set_parameter(CParameter::HashLog(6)).unwrap();
+    enc.set_parameter(CParameter::HashLog(30)).unwrap();
+    let err = enc.set_parameter(CParameter::HashLog(5)).unwrap_err();
+    assert_eq!(err.to_string(), "invalid argument: param out of bounds");
+    assert!(enc.set_parameter(CParameter::HashLog(31)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_chain_log_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::ChainLog(0)).unwrap();
+    enc.set_parameter(CParameter::ChainLog(6)).unwrap();
+    enc.set_parameter(CParameter::ChainLog(30)).unwrap();
+    assert!(enc.set_parameter(CParameter::ChainLog(5)).is_err());
+    assert!(enc.set_parameter(CParameter::ChainLog(31)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_search_log_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::SearchLog(0)).unwrap();
+    enc.set_parameter(CParameter::SearchLog(1)).unwrap();
+    enc.set_parameter(CParameter::SearchLog(30)).unwrap();
+    assert!(enc.set_parameter(CParameter::SearchLog(0)).is_ok());
+    assert!(enc.set_parameter(CParameter::SearchLog(31)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_min_match_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::MinMatch(0)).unwrap();
+    enc.set_parameter(CParameter::MinMatch(3)).unwrap();
+    enc.set_parameter(CParameter::MinMatch(7)).unwrap();
+    assert!(enc.set_parameter(CParameter::MinMatch(2)).is_err());
+    assert!(enc.set_parameter(CParameter::MinMatch(8)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_target_length_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::TargetLength(0)).unwrap();
+    enc.set_parameter(CParameter::TargetLength(131_072))
+        .unwrap();
+    assert!(
+        enc.set_parameter(CParameter::TargetLength(131_073))
+            .is_err()
+    );
+}
+
+#[test]
+fn encoder_set_parameter_cparams_roundtrip() {
+    let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+    let mut buf = Vec::new();
+    {
+        let mut enc = Encoder::new(&mut buf, 3).unwrap();
+        enc.set_parameter(CParameter::HashLog(20)).unwrap();
+        enc.set_parameter(CParameter::ChainLog(18)).unwrap();
+        enc.set_parameter(CParameter::SearchLog(5)).unwrap();
+        enc.set_parameter(CParameter::MinMatch(5)).unwrap();
+        enc.set_parameter(CParameter::TargetLength(16)).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.flush().unwrap();
+    }
+    let s = decode_all(&buf[..]).unwrap();
+    assert_eq!(s, data);
 }

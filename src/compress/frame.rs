@@ -80,6 +80,37 @@ pub(crate) struct FrameSettings<'a> {
     pub target_cblock_size: Option<NonZeroU32>,
     /// Explicit strategy override (`None` = level heuristic).
     pub strategy: Option<Strategy>,
+    /// Explicit hash-log override (`None` = level heuristic).
+    pub hash_log: Option<NonZeroU8>,
+    /// Explicit chain-log override (`None` = level heuristic).
+    pub chain_log: Option<NonZeroU8>,
+    /// Explicit search-log override (`None` = level heuristic).
+    pub search_log: Option<NonZeroU8>,
+    /// Explicit minimum-match override (`None` = level heuristic).
+    pub min_match: Option<crate::compress::params::MinMatch>,
+    /// Explicit target-length override (`None` = level heuristic).
+    pub target_length: Option<u32>,
+}
+
+impl Default for FrameSettings<'_> {
+    fn default() -> Self {
+        Self {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: true,
+            content_size: None,
+            dictionary: None,
+            dict_id: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+        }
+    }
 }
 
 /// `header_magicbytes`: the effective emit-magic flag (`false` => no magic bytes).
@@ -156,6 +187,7 @@ pub(crate) fn encode_frame_with_window(
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         },
         cancel,
     )
@@ -415,6 +447,13 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         input.window_log,
         None,
         input.dict_size,
+        crate::compress::params::ParamOverrides {
+            hash_log: settings.hash_log,
+            chain_log: settings.chain_log,
+            search_log: settings.search_log,
+            min_match: settings.min_match,
+            target_length: settings.target_length,
+        },
     )?;
     if let Some(strategy) = settings.strategy {
         params.strategy = strategy;
@@ -638,6 +677,11 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub cancel: C,
     pub strategy: Option<Strategy>,
     pub target_cblock_size: Option<NonZeroU32>,
+    pub hash_log: Option<NonZeroU8>,
+    pub chain_log: Option<NonZeroU8>,
+    pub search_log: Option<NonZeroU8>,
+    pub min_match: Option<crate::compress::params::MinMatch>,
+    pub target_length: Option<u32>,
     /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
     /// consumes this store instead of generating sequences internally.
     pub external_seqs: Option<&'a mut RawSeqStore>,
@@ -679,6 +723,11 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         cancel,
         strategy,
         target_cblock_size,
+        hash_log,
+        chain_log,
+        search_log,
+        min_match,
+        target_length,
         external_seqs,
     } = input;
     let settings = FrameSettings {
@@ -691,6 +740,11 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         target_cblock_size,
         dict_id: None,
         strategy,
+        hash_log,
+        chain_log,
+        search_log,
+        min_match,
+        target_length,
     };
     out.clear();
     workspace.clear();
@@ -720,6 +774,7 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
 mod tests {
     use super::*;
     use crate::cancel::CancelFlag;
+    use crate::compress::params::ParamOverrides;
     use crate::decompress::frame::{DecompressInput, decompress_frame_with_dict};
     use crate::dict::EncoderDictionary;
     use crate::format::header::parse::parse_header;
@@ -740,6 +795,7 @@ mod tests {
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let frame =
             encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
@@ -808,6 +864,7 @@ mod tests {
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let data = b"hello world";
         let frame =
@@ -1000,6 +1057,7 @@ mod tests {
             target_cblock_size: NonZeroU32::new(1024),
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let frame =
             encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
@@ -1054,6 +1112,7 @@ mod tests {
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let frame =
             encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
@@ -1076,6 +1135,7 @@ mod tests {
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let frame = encode_frame_with_settings(
             &data,
@@ -1104,6 +1164,7 @@ mod tests {
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let frame = encode_frame_with_settings(
             &data,
@@ -1132,6 +1193,7 @@ mod tests {
             target_cblock_size: None,
             dict_id: None,
             strategy: None,
+            ..Default::default()
         };
         let frame = encode_frame_with_settings(
             &data,
@@ -1184,7 +1246,8 @@ mod tests {
     fn strategy_override_leaves_default_params_untouched() {
         // Re-running adjust_cparams for the unchanged strategy must be a no-op
         // (it is already run inside params_for_level_and_size).
-        let base = params_for_level_and_size(3, 131_072, None, None, 0).unwrap();
+        let base = params_for_level_and_size(3, 131_072, None, None, 0, ParamOverrides::default())
+            .unwrap();
         let re = adjust_cparams(clamp_params(base), 131_072, 0);
         assert_eq!(re, base);
     }
@@ -1206,6 +1269,7 @@ mod tests {
             target_cblock_size: NonZeroU32::new(65536),
             dict_id: None,
             strategy: None,
+            ..Default::default()
         }
     }
 

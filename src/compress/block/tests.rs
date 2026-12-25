@@ -86,6 +86,7 @@ fn second_block_emits_set_repeat_with_valid_previous_table() {
         Some(NonZeroU8::new(13).unwrap()),
         None,
         0,
+        crate::compress::params::ParamOverrides::default(),
     )
     .unwrap();
     let mut shared = FrameShared::default();
@@ -186,6 +187,7 @@ fn later_block_repeats_ll_fse_table_across_blocks() {
         Some(NonZeroU8::new(27).unwrap()),
         None,
         0,
+        crate::compress::params::ParamOverrides::default(),
     )
     .unwrap();
     let mut shared = FrameShared::default();

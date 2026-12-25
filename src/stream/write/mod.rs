@@ -18,7 +18,7 @@ use crate::stream::check_pledged_size;
 #[cfg(feature = "parallel")]
 use crate::stream::sync_parallel::{self, JOB_SIZE, ParallelState};
 #[cfg(not(feature = "parallel"))]
-use crate::stream::{check_pledged_size, make_frame_settings};
+use crate::stream::{FrameSettingsInput, check_pledged_size, make_frame_settings};
 #[cfg(not(feature = "parallel"))]
 use crate::workspace::CompressWorkspace;
 use crate::workspace::DecompressWorkspace;
@@ -120,6 +120,11 @@ pub struct Encoder<'a, W> {
     enable_ldm: Option<bool>,
     target_cblock_size: Option<NonZeroU32>,
     strategy: Option<crate::parameters::Strategy>,
+    hash_log: Option<NonZeroU8>,
+    chain_log: Option<NonZeroU8>,
+    search_log: Option<NonZeroU8>,
+    min_match: Option<crate::compress::params::MinMatch>,
+    target_length: Option<u32>,
     finished: bool,
     #[cfg(not(feature = "parallel"))]
     workspace: CompressWorkspace,
@@ -155,6 +160,11 @@ fn encoder_base<W: Write>(
         enable_ldm: None,
         target_cblock_size: None,
         strategy: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
         finished: false,
         #[cfg(not(feature = "parallel"))]
         workspace: CompressWorkspace::new(),
@@ -738,6 +748,11 @@ impl<'a, W: Write> Encoder<'a, W> {
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
+            hash_log: self.hash_log,
+            chain_log: self.chain_log,
+            search_log: self.search_log,
+            min_match: self.min_match,
+            target_length: self.target_length,
             dictionary: state.dictionary_bytes.clone(),
             checksum: self.toggles.checksum,
             level: self.level,
@@ -828,17 +843,25 @@ impl<'a, W: Write> Encoder<'a, W> {
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
             Ok(())
         } else {
-            let settings = make_frame_settings(
-                self.toggles,
-                self.pledged_src_size,
-                data.len(),
-                self.dictionary
+            let settings = make_frame_settings(FrameSettingsInput {
+                toggles: self.toggles,
+                pledged: self.pledged_src_size,
+                len: data.len(),
+                dictionary: self
+                    .dictionary
                     .as_ref()
                     .map(crate::stream::logical_dictionary_state),
-                self.enable_ldm,
-                self.target_cblock_size,
-                self.strategy,
-            );
+                enable_ldm: self.enable_ldm,
+                target_cblock_size: self.target_cblock_size,
+                strategy: self.strategy,
+                overrides: crate::compress::params::ParamOverrides {
+                    hash_log: self.hash_log,
+                    chain_log: self.chain_log,
+                    search_log: self.search_log,
+                    min_match: self.min_match,
+                    target_length: self.target_length,
+                },
+            });
             encode_frame_into_out(
                 FrameCoreInput {
                     data,
@@ -1163,5 +1186,20 @@ impl<W: Write> crate::compress::mt::MTEncoderState for Encoder<'_, W> {
     }
     fn enable_ldm(&self) -> Option<bool> {
         self.enable_ldm
+    }
+    fn hash_log(&self) -> Option<NonZeroU8> {
+        self.hash_log
+    }
+    fn chain_log(&self) -> Option<NonZeroU8> {
+        self.chain_log
+    }
+    fn search_log(&self) -> Option<NonZeroU8> {
+        self.search_log
+    }
+    fn min_match(&self) -> Option<crate::compress::params::MinMatch> {
+        self.min_match
+    }
+    fn target_length(&self) -> Option<u32> {
+        self.target_length
     }
 }

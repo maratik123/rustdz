@@ -103,11 +103,7 @@ impl<W> fmt::Debug for FinishError<'_, W> {
 impl<W: Send + fmt::Debug> std::error::Error for FinishError<'_, W> {}
 
 impl<'a, W> From<FinishError<'a, W>> for Error {
-    #[expect(
-        clippy::use_self,
-        reason = "`Self` in a From impl resolves to the target `Error`, not the source `FinishError`"
-    )]
-    fn from(fe: FinishError<'a, W>) -> Error {
+    fn from(fe: FinishError<'a, W>) -> Self {
         fe.into_parts().1
     }
 }

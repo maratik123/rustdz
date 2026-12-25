@@ -2,6 +2,19 @@
 
 use core::num::NonZeroU8;
 use core::num::NonZeroU32;
+#[cfg(feature = "async")]
+pub mod async_io;
+pub mod functions;
+pub mod read;
+#[cfg(feature = "parallel")]
+pub(crate) mod sync_parallel;
+pub mod write;
+pub use self::functions::{
+    compress_file, compress_file_into, compress_sized, compress_sized_into, copy_decode,
+    copy_encode, decode_all, decompressed_size, encode_all,
+};
+pub use self::read::Decoder;
+pub use self::write::{AutoFinishEncoder, Encoder, FinishError};
 
 /// Mutable view over the parameter-bearing fields of a stream encoder.
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
@@ -242,22 +255,6 @@ pub(crate) const fn frame_settings(
         strategy,
     }
 }
-
-#[cfg(feature = "async")]
-pub mod async_io;
-pub mod read;
-#[cfg(feature = "parallel")]
-pub(crate) mod sync_parallel;
-pub mod write;
-
-pub mod functions;
-
-pub use self::functions::{
-    compress_file, compress_file_into, compress_sized, compress_sized_into, copy_decode,
-    copy_encode, decode_all, decompressed_size, encode_all,
-};
-pub use self::read::Decoder;
-pub use self::write::{AutoFinishEncoder, Encoder, FinishError};
 
 #[cfg(any(feature = "parallel", feature = "async"))]
 /// Everything needed to encode one chunk: frame toggles, pledged size,

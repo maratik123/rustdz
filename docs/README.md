@@ -6,7 +6,7 @@
 - `roadmap.md` — phased plan (Phase 1–7).
 - `7-tests-and-dod.md` — Phase 7: tests and DoD (inventory 7.1.1/7.1.2, datagen 7.2, ports 7.3–7.6, final audit 7.7).
 - `8-refactoring.md` — Phase 8: refactoring and cleanup (8.1 local code refactoring incl. correctness fixes; 8.2 large-file split; 8.3 zero-allocation/workspace architecture; 8.N reserved for later refactoring/optimizations).
-- `9-parity.md` — Phase 9: parameter parity and residual gaps (9.1 parameter parity (HashLog/ChainLog/SearchLog/MinMatch/TargetLength/Ldm*/JobSize/OverlapSizeLog; NbWorkers removed; NotYetImplemented error), 9.2 row-scaffold persistence, 9.3 divergences + stale scaffold comments).
+- `9-parity.md` — Phase 9: parameter parity and residual gaps (9.1 parameter parity — 9.1.1 NotYetImplemented, 9.1.2 bounds audit, 9.1.3 CParams wire, 9.1.4 NbWorkers removal, 9.1.5 LDM wire, 9.1.6 MT-параметры, 9.1.7 golden verify; 9.2 row-scaffold persistence — 9.2.1 impl, 9.2.2 golden check; 9.3 divergences + stale scaffold comments — 9.3.1).
 - `8.4-cpu-hotpath-optimization.md` — Phase 8.4: CPU hot-path optimization (histogram unification, huffman decoding, match finders, entropy coding; 8.4.1–8.4.5).
 - `8.5-const-generic-slices.md` — Phase 8.5: const-generic slice-методы (`as_chunks`, `as_rchunks`, `first_chunk`, `last_chunk`).
 - `8.6-algorithmic-hotpath-optimization.md` — Phase 8.6: algorithmic hot-path optimization (huffman decode 4X2, double_fast hot paths, overlap-copy; 8.6.1–8.6.5).

@@ -62,10 +62,8 @@ fn row_strategy_single_block_deterministic() {
 #[test]
 fn row_strategy_multi_block_deterministic() {
     // Multi-block encode (> 128 KiB): spanned blocks exercised on one job.
-    // Covers Lazy/Lazy2; Greedy multi-block hits an (unrelated) InvalidHuffmanTable
-    // error in the row path and is tracked separately.
     let data = text_data(160_000);
-    for strategy in [Strategy::Lazy, Strategy::Lazy2] {
+    for strategy in [Strategy::Greedy, Strategy::Lazy, Strategy::Lazy2] {
         let a = row_encode(&data, strategy, None);
         let mut c = Compressor::new(3).unwrap();
         c.window_log(NonZeroU8::new(16)).unwrap();

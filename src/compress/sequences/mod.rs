@@ -414,7 +414,10 @@ pub(crate) fn select_encoding_type(
             let mult =
                 9usize - usize::try_from(strategy as u32).map_err(|_| Error::InvalidBlock)?;
             let dynamic_fse_nb_seq_min = ((1usize << default_log) * mult) >> BASE_LOG;
-            if *repeat_mode == RepeatMode::Valid && nb_seq < STATIC_FSE_NB_SEQ_MAX {
+            if *repeat_mode == RepeatMode::Valid
+                && nb_seq < STATIC_FSE_NB_SEQ_MAX
+                && usize::from(prev_ctable.max_symbol_value) >= max
+            {
                 return Ok(SymbolEncodingType::Repeat);
             }
             if nb_seq < dynamic_fse_nb_seq_min || most_frequent < (nb_seq >> (default_log - 1)) {
@@ -497,6 +500,20 @@ pub(crate) fn build_table(
             Ok(0)
         }
         SymbolEncodingType::Repeat => {
+            if usize::from(prev_ctable.max_symbol_value) < max {
+                // Fit-check failed: fall back to a fresh Basic table instead of cloning.
+                build_c_table(
+                    default_norm,
+                    default_max,
+                    u8::try_from(default_log).map_err(|_| Error::InvalidBlock)?,
+                    next,
+                    &mut scratch.fse_cumul,
+                    &mut scratch.fse_table_symbol,
+                    &mut scratch.fse_cumul_copy,
+                )?;
+                header.clear();
+                return Ok(0);
+            }
             *next = prev_ctable.clone();
             header.clear();
             Ok(0)

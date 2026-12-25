@@ -25,9 +25,9 @@ Subtasks:
   - [x] 9.1.5 — LDM-параметры wire-through ([9.1.5-ldm-wire.md](9.1.5-ldm-wire.md))
   - [x] 9.1.6 — MT-параметры JobSize/OverlapSizeLog ([9.1.6-mt-params.md](9.1.6-mt-params.md))
   - [x] 9.1.7 — Golden byte-exact verify ([9.1.7-golden-verify.md](9.1.7-golden-verify.md))
-- [ ] 9.2 — Row-scaffold persistence ([9.2-row-scaffold.md](9.2-row-scaffold.md)); подзадачи:
-  - [ ] 9.2.1 — Row-scaffold persistence impl ([9.2.1-persistence.md](9.2.1-persistence.md))
-  - [ ] 9.2.2 — Golden verification ([9.2.2-golden-check.md](9.2.2-golden-check.md))
+- [x] 9.2 — Row-scaffold persistence ([9.2-row-scaffold.md](9.2-row-scaffold.md)); подзадачи:
+  - [x] 9.2.1 — Row-scaffold persistence impl ([9.2.1-persistence.md](9.2.1-persistence.md))
+  - [x] 9.2.2 — Golden verification ([9.2.2-golden-check.md](9.2.2-golden-check.md))
 - [ ] 9.3 — Divergences + stale scaffold comments ([9.3-divergences-comments.md](9.3-divergences-comments.md)); подзадачи:
   - [ ] 9.3.1 — Stale comments + divergences doc ([9.3.1-stale-comments.md](9.3.1-stale-comments.md))
 

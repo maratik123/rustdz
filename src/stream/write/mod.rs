@@ -1,11 +1,5 @@
 //! Write-based `Write` interfaces for compressing and decompressing.
 
-use core::num::NonZeroU8;
-use core::num::NonZeroU32;
-use std::borrow::Cow;
-use std::fmt;
-use std::io::{self, Write};
-
 #[cfg(feature = "parallel")]
 use crate::cancel::CancelFlag;
 use crate::cancel::NeverCancelled;
@@ -28,6 +22,11 @@ use crate::stream::{check_pledged_size, make_frame_settings};
 #[cfg(not(feature = "parallel"))]
 use crate::workspace::CompressWorkspace;
 use crate::workspace::DecompressWorkspace;
+use core::num::NonZeroU8;
+use core::num::NonZeroU32;
+use std::borrow::Cow;
+use std::fmt;
+use std::io::{self, Write};
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 

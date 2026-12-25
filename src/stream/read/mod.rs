@@ -306,6 +306,10 @@ fn encoder_base<R: BufRead>(
         search_log: None,
         min_match: None,
         target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
         pledged_src_size: None,
         workspace: CompressWorkspace::new(),
         blocks: Vec::new(),
@@ -334,6 +338,11 @@ pub struct Encoder<'a, R> {
     search_log: Option<NonZeroU8>,
     min_match: Option<crate::compress::params::MinMatch>,
     target_length: Option<u32>,
+    ldm_hash_log: Option<NonZeroU8>,
+    ldm_bucket_size_log: Option<NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<NonZeroU8>,
+
     pledged_src_size: Option<u64>,
     workspace: CompressWorkspace,
     blocks: Vec<u8>,
@@ -467,6 +476,10 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     search_log: self.search_log,
                     min_match: self.min_match,
                     target_length: self.target_length,
+                    ldm_hash_log: self.ldm_hash_log,
+                    ldm_bucket_size_log: self.ldm_bucket_size_log,
+                    ldm_min_match: self.ldm_min_match,
+                    ldm_hash_rate_log: self.ldm_hash_rate_log,
                 },
             });
             let result = encode_frame_into_out(

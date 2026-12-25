@@ -90,6 +90,14 @@ pub(crate) struct FrameSettings<'a> {
     pub min_match: Option<crate::compress::params::MinMatch>,
     /// Explicit target-length override (`None` = level heuristic).
     pub target_length: Option<u32>,
+    /// Explicit LDM hash-log override (`None` = derived from `CParams`).
+    pub ldm_hash_log: Option<NonZeroU8>,
+    /// Explicit LDM bucket-size-log override (`None` = derived from `CParams`).
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    /// Explicit LDM minimum-match override (`None` = derived from `CParams`).
+    pub ldm_min_match: Option<u32>,
+    /// Explicit LDM hash-rate-log override (`None` = derived from `CParams`).
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
 }
 
 impl Default for FrameSettings<'_> {
@@ -109,6 +117,10 @@ impl Default for FrameSettings<'_> {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
         }
     }
 }
@@ -453,6 +465,10 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
             search_log: settings.search_log,
             min_match: settings.min_match,
             target_length: settings.target_length,
+            ldm_hash_log: settings.ldm_hash_log,
+            ldm_bucket_size_log: settings.ldm_bucket_size_log,
+            ldm_min_match: settings.ldm_min_match,
+            ldm_hash_rate_log: settings.ldm_hash_rate_log,
         },
     )?;
     if let Some(strategy) = settings.strategy {
@@ -556,6 +572,12 @@ fn run<C: CancelCheck>(
         prev_rep: rep,
         ldm_rep: rep,
         ldm_next_to_update: prefix_len,
+        ldm_overrides: crate::compress::params::LdmOverrides {
+            hash_log: settings.ldm_hash_log,
+            bucket_size_log: settings.ldm_bucket_size_log,
+            min_match: settings.ldm_min_match,
+            hash_rate_log: settings.ldm_hash_rate_log,
+        },
         ..FrameShared::default()
     };
     let mut work = BlockWork {
@@ -682,6 +704,10 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub search_log: Option<NonZeroU8>,
     pub min_match: Option<crate::compress::params::MinMatch>,
     pub target_length: Option<u32>,
+    pub ldm_hash_log: Option<NonZeroU8>,
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub ldm_min_match: Option<u32>,
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
     /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
     /// consumes this store instead of generating sequences internally.
     pub external_seqs: Option<&'a mut RawSeqStore>,
@@ -728,6 +754,10 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         search_log,
         min_match,
         target_length,
+        ldm_hash_log,
+        ldm_bucket_size_log,
+        ldm_min_match,
+        ldm_hash_rate_log,
         external_seqs,
     } = input;
     let settings = FrameSettings {
@@ -745,6 +775,10 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         search_log,
         min_match,
         target_length,
+        ldm_hash_log,
+        ldm_bucket_size_log,
+        ldm_min_match,
+        ldm_hash_rate_log,
     };
     out.clear();
     workspace.clear();

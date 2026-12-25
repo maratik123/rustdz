@@ -77,20 +77,26 @@ pub enum DParameter {
     Format(FrameFormat),
 }
 
-/// Bounds for the [`HashLog`]/[`ChainLog`]/[`SearchLog`]/[`MinMatch`]/[`TargetLength`]
-/// parameters, mirroring C [`ZSTD_cParam_getBounds`](https://github.com/facebook/zstd)
-/// (`zstd.h`, 64-bit `size_t`). `0` is the default value for `HashLog`/`ChainLog`/`SearchLog`/`MinMatch`
+/// Bounds for the [`HashLog`]/[`ChainLog`]/[`SearchLog`]/[`MinMatch`]/[`TargetLength`]/
+/// [`LdmHashLog`]/[`LdmMinMatch`]/[`LdmBucketSizeLog`]/[`LdmHashRateLog`] parameters,
+/// mirroring C [`ZSTD_cParam_getBounds`](https://github.com/facebook/zstd)
+/// (`zstd.h`, 64-bit `size_t`). `0` is the default value for all of them in C
 /// (not rejected); `TargetLength` bounds include 0.
 pub(crate) const fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Result<(), Error> {
     if value == 0 {
-        // 0 = default for all five parameters in C.
+        // 0 = default for all of the above parameters in C.
         return Ok(());
     }
     let (min, max) = match parameter {
-        CParameter::HashLog(_) | CParameter::ChainLog(_) => (6, 30), // ZSTD_HASHLOG_MIN / MAX
-        CParameter::SearchLog(_) => (1, 30),                         // ZSTD_SEARCHLOG_MIN / MAX
+        CParameter::HashLog(_) | CParameter::ChainLog(_) | CParameter::LdmHashLog(_) => {
+            (6, 30) // ZSTD_HASHLOG_MIN / MAX (LDM shares the bounds)
+        }
+        CParameter::SearchLog(_) => (1, 30), // ZSTD_SEARCHLOG_MIN / MAX
         CParameter::MinMatch(_) => (3, 7), // ZSTD_MINMATCH_MIN / MAX (strategy-dependent bounds not enforced)
         CParameter::TargetLength(_) => (0, 131_072), // ZSTD_TARGETLENGTH_MIN / MAX (= ZSTD_BLOCKSIZE_MAX)
+        CParameter::LdmMinMatch(_) => (4, 4096),     // ZSTD_LDM_MINMATCH_MIN / MAX
+        CParameter::LdmBucketSizeLog(_) => (1, 8),   // ZSTD_LDM_BUCKETSIZELOG_MIN / MAX
+        CParameter::LdmHashRateLog(_) => (0, 25), // ZSTD_LDM_HASHRATELOG_MIN / MAX (WINDOWLOG_MAX - HASHLOG_MIN)
         _ => {
             return Err(Error::InvalidArgument(
                 "unknown cparam for bounds validation",

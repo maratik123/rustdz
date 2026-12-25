@@ -64,6 +64,20 @@ pub(crate) struct ParamOverrides {
     pub search_log: Option<NonZeroU8>,
     pub min_match: Option<MinMatch>,
     pub target_length: Option<u32>,
+    pub ldm_hash_log: Option<NonZeroU8>,
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub ldm_min_match: Option<u32>,
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
+}
+
+/// Explicit LDM parameter overrides (`None` = derived from `CParams`).
+/// Bounds come from C `ZSTD_cParam_getBounds` (see `docs/9.1.2-bounds-audit.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LdmOverrides {
+    pub hash_log: Option<NonZeroU8>,
+    pub bucket_size_log: Option<NonZeroU8>,
+    pub min_match: Option<u32>,
+    pub hash_rate_log: Option<NonZeroU8>,
 }
 
 /// Mirrors the C reference `ZSTD_compressionParameters`.
@@ -375,6 +389,7 @@ pub(crate) fn params_for_level_and_size(
         search_log: search_log_override,
         min_match: min_match_override,
         target_length: target_length_override,
+        ..
     } = overrides;
     validate_level(level)?;
 

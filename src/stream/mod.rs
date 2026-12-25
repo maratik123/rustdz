@@ -50,6 +50,10 @@ pub(crate) struct EncoderParams<'a> {
     pub search_log: &'a mut Option<NonZeroU8>,
     pub min_match: &'a mut Option<MinMatch>,
     pub target_length: &'a mut Option<u32>,
+    pub ldm_hash_log: &'a mut Option<NonZeroU8>,
+    pub ldm_bucket_size_log: &'a mut Option<NonZeroU8>,
+    pub ldm_min_match: &'a mut Option<u32>,
+    pub ldm_hash_rate_log: &'a mut Option<NonZeroU8>,
 }
 
 pub(crate) fn apply_cparam(
@@ -110,6 +114,22 @@ pub(crate) fn apply_cparam(
         CParameter::TargetLength(tl) => {
             parameters::validate_cparam_bounds(CParameter::TargetLength(tl), tl)?;
             *params.target_length = if tl == 0 { None } else { Some(tl) };
+        }
+        CParameter::LdmHashLog(log) => {
+            parameters::validate_cparam_bounds(CParameter::LdmHashLog(log), log)?;
+            *params.ldm_hash_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+        }
+        CParameter::LdmMinMatch(mm) => {
+            parameters::validate_cparam_bounds(CParameter::LdmMinMatch(mm), mm)?;
+            *params.ldm_min_match = if mm == 0 { None } else { Some(mm) };
+        }
+        CParameter::LdmBucketSizeLog(log) => {
+            parameters::validate_cparam_bounds(CParameter::LdmBucketSizeLog(log), log)?;
+            *params.ldm_bucket_size_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+        }
+        CParameter::LdmHashRateLog(log) => {
+            parameters::validate_cparam_bounds(CParameter::LdmHashRateLog(log), log)?;
+            *params.ldm_hash_rate_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
         }
         _ => {
             return Err(Error::NotYetImplemented("parameter not implemented"));
@@ -250,6 +270,10 @@ pub(crate) fn make_frame_settings(input: FrameSettingsInput<'_>) -> FrameSetting
         search_log: input.overrides.search_log,
         min_match: input.overrides.min_match,
         target_length: input.overrides.target_length,
+        ldm_hash_log: input.overrides.ldm_hash_log,
+        ldm_bucket_size_log: input.overrides.ldm_bucket_size_log,
+        ldm_min_match: input.overrides.ldm_min_match,
+        ldm_hash_rate_log: input.overrides.ldm_hash_rate_log,
     }
 }
 
@@ -270,6 +294,10 @@ pub(crate) struct ChunkEncodeCtx<'a> {
     pub search_log: Option<NonZeroU8>,
     pub min_match: Option<MinMatch>,
     pub target_length: Option<u32>,
+    pub ldm_hash_log: Option<NonZeroU8>,
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub ldm_min_match: Option<u32>,
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
     pub dictionary: Option<&'a (Arc<[u8]>, Option<NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
@@ -299,6 +327,10 @@ pub(crate) fn encode_chunk<C: CancelCheck>(
         search_log,
         min_match,
         target_length,
+        ldm_hash_log,
+        ldm_bucket_size_log,
+        ldm_min_match,
+        ldm_hash_rate_log,
         dictionary,
         checksum,
         level,
@@ -323,6 +355,10 @@ pub(crate) fn encode_chunk<C: CancelCheck>(
             search_log,
             min_match,
             target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
         },
     });
     settings.dict_id = dict_id;
@@ -359,6 +395,10 @@ pub(crate) struct ChunkEncodeJobCtx {
     pub search_log: Option<NonZeroU8>,
     pub min_match: Option<MinMatch>,
     pub target_length: Option<u32>,
+    pub ldm_hash_log: Option<NonZeroU8>,
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub ldm_min_match: Option<u32>,
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
     pub dictionary: Option<(Arc<[u8]>, Option<NonZeroU32>)>,
     pub checksum: bool,
     pub level: i32,
@@ -388,6 +428,10 @@ pub(crate) fn encode_chunk_job(
         search_log,
         min_match,
         target_length,
+        ldm_hash_log,
+        ldm_bucket_size_log,
+        ldm_min_match,
+        ldm_hash_rate_log,
         dictionary,
         checksum,
         level,
@@ -408,6 +452,10 @@ pub(crate) fn encode_chunk_job(
                 search_log,
                 min_match,
                 target_length,
+                ldm_hash_log,
+                ldm_bucket_size_log,
+                ldm_min_match,
+                ldm_hash_rate_log,
                 dictionary: dictionary.as_ref(),
                 checksum,
                 level,
@@ -449,7 +497,8 @@ macro_rules! encoder_set_parameter_method {
         /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
         /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
         /// `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
-        /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch` and `TargetLength`.
+        /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
+        /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog` and `LdmHashRateLog`.
         /// Other variants return `NotYetImplemented`. Multithreading is not a
         /// `CParameter`; use `multithread()` (the single public MT-toggle).
         ///
@@ -473,6 +522,10 @@ macro_rules! encoder_set_parameter_method {
                     search_log: &mut self.search_log,
                     min_match: &mut self.min_match,
                     target_length: &mut self.target_length,
+                    ldm_hash_log: &mut self.ldm_hash_log,
+                    ldm_bucket_size_log: &mut self.ldm_bucket_size_log,
+                    ldm_min_match: &mut self.ldm_min_match,
+                    ldm_hash_rate_log: &mut self.ldm_hash_rate_log,
                 },
                 parameter,
             )

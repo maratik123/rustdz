@@ -23,7 +23,7 @@ use crate::compress::ldm::{
     opt_ldm_skip_raw_seq_store_bytes, resolve_enable_ldm,
 };
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch6};
-use crate::compress::params::{CParams, MinMatch};
+use crate::compress::params::{CParams, LdmOverrides, MinMatch};
 use crate::compress::sequences::{CompressSeq, update_rep};
 use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx, MatchSearchInput};
 use crate::compress::strategy::btopt_price::{
@@ -57,14 +57,14 @@ pub(crate) struct BtOptShared {
 }
 
 impl BtOptShared {
-    pub(crate) fn new(params: &CParams) -> Self {
+    pub(crate) fn new(params: &CParams, ldm_overrides: &LdmOverrides) -> Self {
         Self {
             finder: BtOptFinder::new(params),
             state: OptPriceState::new(true),
             rep: REP_START,
             // Window base = frame_start - ZSTD_WINDOW_START_INDEX; the frame slice
             // starts at frame_start, so base is -2 (window-relative offsets = raw + 2).
-            ldm_state: LdState::new(-2, &LdmParams::new(params)),
+            ldm_state: LdState::new(-2, &LdmParams::with_overrides(params, ldm_overrides)),
             seeded: false,
             window_low_limit: 2,
         }
@@ -132,6 +132,7 @@ pub(crate) fn btopt_sequences(
         scratch,
         enable_ldm: None,
         external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
     })
 }
 
@@ -148,6 +149,7 @@ pub(crate) struct BtoptFrameInput<'a> {
     pub scratch: &'a mut MatchFinderScratch,
     pub enable_ldm: Option<bool>,
     pub external_seqs: Option<&'a mut RawSeqStore>,
+    pub ldm_overrides: LdmOverrides,
 }
 
 /// Shared segment inputs for a `BtUltra2` frame pass (no `opt_level` — the
@@ -161,6 +163,7 @@ pub(crate) struct BtUltra2FrameInput<'a> {
     pub scratch: &'a mut MatchFinderScratch,
     pub enable_ldm: Option<bool>,
     pub external_seqs: Option<&'a mut RawSeqStore>,
+    pub ldm_overrides: LdmOverrides,
 }
 
 /// Frame-persistent BtOpt/BtUltra variant: the finder (hash/chain tables,
@@ -178,6 +181,7 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
         scratch,
         enable_ldm,
         external_seqs,
+        ldm_overrides,
     } = input;
     scratch.literals_buf.clear();
     scratch.seqs.clear();
@@ -185,15 +189,16 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
     let mut opt = PriceTable::new(&mut scratch.stretches);
     let mut external_seqs = external_seqs;
     if external_seqs.is_none() {
-        ldm_store_for(
+        ldm_store_for(LdmStoreInput {
             data,
             block_start,
             block_end,
             params,
-            &mut shared.ldm_state,
-            &mut scratch.raw_seq_store,
+            ldm_state: &mut shared.ldm_state,
+            store: &mut scratch.raw_seq_store,
             enable_ldm,
-        )?;
+            overrides: &ldm_overrides,
+        })?;
     }
     let external_opt = external_seqs.take();
     let mut run = RunOptCtx {
@@ -237,6 +242,7 @@ pub(crate) fn btultra2_sequences(
         scratch,
         enable_ldm: None,
         external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
     })
 }
 
@@ -254,6 +260,7 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
         scratch,
         enable_ldm,
         external_seqs,
+        ldm_overrides,
     } = input;
     let curr = block_start + 2 + shared.finder.base_shift();
     let next = shared.finder.next_to_update();
@@ -266,15 +273,16 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
         // External sequence store: consume it instead of generating internally.
         !store.seq.is_empty()
     } else {
-        ldm_store_for(
+        ldm_store_for(LdmStoreInput {
             data,
             block_start,
             block_end,
             params,
-            &mut shared.ldm_state,
-            &mut scratch.raw_seq_store,
+            ldm_state: &mut shared.ldm_state,
+            store: &mut scratch.raw_seq_store,
             enable_ldm,
-        )?
+            overrides: &ldm_overrides,
+        })?
     };
     // Mirror C ZSTD_compressBlock_btultra2: first block, no ldm, no dictionary,
     // start of frame (curr == window.dictLimit), and a srcSize large enough to
@@ -340,27 +348,40 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
     run_opt(&mut run)
 }
 
+struct LdmStoreInput<'a> {
+    data: &'a [u8],
+    block_start: usize,
+    block_end: usize,
+    params: &'a CParams,
+    ldm_state: &'a mut LdState,
+    store: &'a mut RawSeqStore,
+    enable_ldm: Option<bool>,
+    overrides: &'a LdmOverrides,
+}
+
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
 /// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise the
 /// store is left empty (LDM no-ops). The `LdState` hash table persists across
 /// blocks (window-relative entries); the store is cleared and re-filled in-place
 /// per block.
-fn ldm_store_for(
-    data: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: &CParams,
-    ldm_state: &mut LdState,
-    store: &mut RawSeqStore,
-    enable_ldm: Option<bool>,
-) -> Result<bool, Error> {
+fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
+    let LdmStoreInput {
+        data,
+        block_start,
+        block_end,
+        params,
+        ldm_state,
+        store,
+        enable_ldm,
+        overrides,
+    } = input;
     let enabled = enable_ldm
         .unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
     store.clear_keep_capacity();
     if !enabled {
         return Ok(false);
     }
-    let ldm_params = LdmParams::new(params);
+    let ldm_params = LdmParams::with_overrides(params, overrides);
     let src_size = block_end - block_start;
     // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
     store.capacity = src_size / ldm_params.min_match_length as usize;

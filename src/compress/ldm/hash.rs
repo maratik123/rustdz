@@ -1,4 +1,4 @@
-use super::super::params::CParams;
+use super::super::params::{CParams, LdmOverrides};
 use crate::consts::WINDOW_START_INDEX;
 use crate::parameters::Strategy;
 
@@ -383,6 +383,28 @@ impl LdmParams {
             hash_rate_log,
             window_log: u32::from(c_params.window_log.get()),
         }
+    }
+
+    /// Applies explicit LDM parameter overrides (`None` = keep derived value).
+    pub(crate) fn apply_overrides(&mut self, o: &LdmOverrides) {
+        if let Some(h) = o.hash_log {
+            self.hash_log = u32::from(h.get());
+        }
+        if let Some(b) = o.bucket_size_log {
+            self.bucket_size_log = u32::from(b.get());
+        }
+        if let Some(m) = o.min_match {
+            self.min_match_length = m;
+        }
+        if let Some(r) = o.hash_rate_log {
+            self.hash_rate_log = u32::from(r.get());
+        }
+    }
+
+    pub(crate) fn with_overrides(c_params: &CParams, o: &LdmOverrides) -> Self {
+        let mut p = Self::new(c_params);
+        p.apply_overrides(o);
+        p
     }
 }
 impl LdState {

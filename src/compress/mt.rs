@@ -143,6 +143,10 @@ pub(crate) struct MTOptions {
     pub(crate) search_log: Option<NonZeroU8>,
     pub(crate) min_match: Option<super::params::MinMatch>,
     pub(crate) target_length: Option<u32>,
+    pub(crate) ldm_hash_log: Option<NonZeroU8>,
+    pub(crate) ldm_bucket_size_log: Option<NonZeroU8>,
+    pub(crate) ldm_min_match: Option<u32>,
+    pub(crate) ldm_hash_rate_log: Option<NonZeroU8>,
     /// Raw dictionary bytes (verbatim prefix for job 0; no dictID in the
     /// header, matching C: a raw dictionary gets dictID 0).
     pub(crate) dictionary: Option<Vec<u8>>,
@@ -180,6 +184,10 @@ pub(crate) fn compress_mt_single_job(
                 search_log: opts.search_log,
                 min_match: opts.min_match,
                 target_length: opts.target_length,
+                ldm_hash_log: opts.ldm_hash_log,
+                ldm_bucket_size_log: opts.ldm_bucket_size_log,
+                ldm_min_match: opts.ldm_min_match,
+                ldm_hash_rate_log: opts.ldm_hash_rate_log,
             };
             return encode_frame_with_settings(
                 chunk,
@@ -205,6 +213,10 @@ pub(crate) fn compress_mt_single_job(
             search_log: opts.search_log,
             min_match: opts.min_match,
             target_length: opts.target_length,
+            ldm_hash_log: opts.ldm_hash_log,
+            ldm_bucket_size_log: opts.ldm_bucket_size_log,
+            ldm_min_match: opts.ldm_min_match,
+            ldm_hash_rate_log: opts.ldm_hash_rate_log,
         };
         return encode_frame_with_settings(
             chunk,
@@ -244,6 +256,10 @@ pub(crate) struct MTInputs {
     pub search_log: Option<NonZeroU8>,
     pub min_match: Option<super::params::MinMatch>,
     pub target_length: Option<u32>,
+    pub ldm_hash_log: Option<NonZeroU8>,
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub ldm_min_match: Option<u32>,
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
     pub dictionary: Option<Vec<u8>>,
     pub enable_ldm: Option<bool>,
 }
@@ -268,6 +284,10 @@ pub(crate) fn mt_opts(input: MTInputs) -> MTOptions {
         search_log: input.search_log,
         min_match: input.min_match,
         target_length: input.target_length,
+        ldm_hash_log: input.ldm_hash_log,
+        ldm_bucket_size_log: input.ldm_bucket_size_log,
+        ldm_min_match: input.ldm_min_match,
+        ldm_hash_rate_log: input.ldm_hash_rate_log,
         dictionary: input.dictionary,
         enable_ldm: input.enable_ldm,
     }
@@ -309,6 +329,10 @@ pub(crate) trait MTEncoderState {
     fn search_log(&self) -> Option<NonZeroU8>;
     fn min_match(&self) -> Option<super::params::MinMatch>;
     fn target_length(&self) -> Option<u32>;
+    fn ldm_hash_log(&self) -> Option<NonZeroU8>;
+    fn ldm_bucket_size_log(&self) -> Option<NonZeroU8>;
+    fn ldm_min_match(&self) -> Option<u32>;
+    fn ldm_hash_rate_log(&self) -> Option<NonZeroU8>;
 }
 
 /// Builds an [`MTOptions`] from the shared encoder state. Performs the
@@ -327,6 +351,10 @@ pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOpt
         search_log: state.search_log(),
         min_match: state.min_match(),
         target_length: state.target_length(),
+        ldm_hash_log: state.ldm_hash_log(),
+        ldm_bucket_size_log: state.ldm_bucket_size_log(),
+        ldm_min_match: state.ldm_min_match(),
+        ldm_hash_rate_log: state.ldm_hash_rate_log(),
         dictionary,
         enable_ldm: state.enable_ldm(),
     }))
@@ -352,6 +380,10 @@ struct BuiltJobs<'a> {
     search_log: Option<NonZeroU8>,
     min_match: Option<super::params::MinMatch>,
     target_length: Option<u32>,
+    ldm_hash_log: Option<NonZeroU8>,
+    ldm_bucket_size_log: Option<NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<NonZeroU8>,
 }
 
 fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'a>, Error> {
@@ -370,6 +402,10 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
             search_log: opts.search_log,
             min_match: opts.min_match,
             target_length: opts.target_length,
+            ldm_hash_log: opts.ldm_hash_log,
+            ldm_bucket_size_log: opts.ldm_bucket_size_log,
+            ldm_min_match: opts.ldm_min_match,
+            ldm_hash_rate_log: opts.ldm_hash_rate_log,
         },
     )?;
     let strategy = params.strategy;
@@ -431,6 +467,10 @@ fn build_mt_jobs<'a>(chunk: &'a [u8], opts: &'a MTOptions) -> Result<BuiltJobs<'
         search_log: opts.search_log,
         min_match: opts.min_match,
         target_length: opts.target_length,
+        ldm_hash_log: opts.ldm_hash_log,
+        ldm_bucket_size_log: opts.ldm_bucket_size_log,
+        ldm_min_match: opts.ldm_min_match,
+        ldm_hash_rate_log: opts.ldm_hash_rate_log,
     })
 }
 
@@ -460,7 +500,15 @@ fn build_serial_ldm_state(
     if !enabled {
         return Ok(Vec::new());
     }
-    let ldm_params = LdmParams::new(params);
+    let ldm_params = LdmParams::with_overrides(
+        params,
+        &crate::compress::params::LdmOverrides {
+            hash_log: opts.ldm_hash_log,
+            bucket_size_log: opts.ldm_bucket_size_log,
+            min_match: opts.ldm_min_match,
+            hash_rate_log: opts.ldm_hash_rate_log,
+        },
+    );
     let dict = opts.dictionary.as_deref().filter(|d| !d.is_empty());
     // Virtual frame: dict (prefix) || chunk, so content positions stay in the
     // same raw referential as the plain path (window base = -2).
@@ -603,6 +651,10 @@ fn run_mt_jobs(
                 search_log: jobs.search_log,
                 min_match: jobs.min_match,
                 target_length: jobs.target_length,
+                ldm_hash_log: jobs.ldm_hash_log,
+                ldm_bucket_size_log: jobs.ldm_bucket_size_log,
+                ldm_min_match: jobs.ldm_min_match,
+                ldm_hash_rate_log: jobs.ldm_hash_rate_log,
                 external_seqs,
             },
             &mut workspace,
@@ -663,6 +715,10 @@ fn compress_mt_parallel(
             search_log: built.search_log,
             min_match: built.min_match,
             target_length: built.target_length,
+            ldm_hash_log: built.ldm_hash_log,
+            ldm_bucket_size_log: built.ldm_bucket_size_log,
+            ldm_min_match: built.ldm_min_match,
+            ldm_hash_rate_log: built.ldm_hash_rate_log,
             job_last,
             job_first,
             cancel_arc,
@@ -750,6 +806,10 @@ struct JobDispatch {
     search_log: Option<NonZeroU8>,
     min_match: Option<super::params::MinMatch>,
     target_length: Option<u32>,
+    ldm_hash_log: Option<NonZeroU8>,
+    ldm_bucket_size_log: Option<NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<NonZeroU8>,
     job_last: bool,
     job_first: bool,
     cancel_arc: Arc<CancelFlag>,
@@ -778,6 +838,10 @@ const fn job_blocks_input<'a>(
         search_log: ctx.search_log,
         min_match: ctx.min_match,
         target_length: ctx.target_length,
+        ldm_hash_log: ctx.ldm_hash_log,
+        ldm_bucket_size_log: ctx.ldm_bucket_size_log,
+        ldm_min_match: ctx.ldm_min_match,
+        ldm_hash_rate_log: ctx.ldm_hash_rate_log,
         external_seqs,
     }
 }
@@ -863,6 +927,10 @@ mod tests {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
             dictionary: None,
             enable_ldm: None,
         }
@@ -882,6 +950,10 @@ mod tests {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
             dictionary: None,
             enable_ldm: Some(true),
         }
@@ -926,6 +998,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -992,6 +1068,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1026,6 +1106,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1056,6 +1140,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1084,6 +1172,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1189,6 +1281,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1223,6 +1319,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1251,6 +1351,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1282,6 +1386,10 @@ mod tests {
                 search_log: None,
                 min_match: None,
                 target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
                 dictionary: None,
                 enable_ldm: None,
             },
@@ -1334,6 +1442,10 @@ mod tests {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
             dictionary: Some(dict.clone()),
             enable_ldm: Some(true),
         };
@@ -1381,6 +1493,10 @@ mod tests {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
             dictionary: None,
             enable_ldm: Some(false),
         };

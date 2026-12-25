@@ -31,6 +31,10 @@ pub struct Compressor<'a> {
     search_log: Option<NonZeroU8>,
     min_match: Option<crate::compress::params::MinMatch>,
     target_length: Option<u32>,
+    ldm_hash_log: Option<NonZeroU8>,
+    ldm_bucket_size_log: Option<NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<NonZeroU8>,
     pledged_src_size: Option<u64>,
     nb_workers: Option<NonZeroU32>,
     workspace: CompressWorkspace,
@@ -65,6 +69,10 @@ impl Default for Compressor<'static> {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
             pledged_src_size: None,
             nb_workers: None,
             workspace: CompressWorkspace::new(),
@@ -243,6 +251,10 @@ impl<'a> Compressor<'a> {
             search_log: self.search_log,
             min_match: self.min_match,
             target_length: self.target_length,
+            ldm_hash_log: self.ldm_hash_log,
+            ldm_bucket_size_log: self.ldm_bucket_size_log,
+            ldm_min_match: self.ldm_min_match,
+            ldm_hash_rate_log: self.ldm_hash_rate_log,
         }
     }
 
@@ -412,7 +424,8 @@ impl<'a> Compressor<'a> {
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
     /// `ContentSizeFlag`, `Format`, `DictIdFlag`, `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
-    /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch` and `TargetLength`.
+    /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
+    /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog` and `LdmHashRateLog`.
     /// Other variants return `NotYetImplemented`. Multithreading is not a
     /// `CParameter`; use `multithread()` (the single public MT-toggle).
     ///
@@ -485,6 +498,34 @@ impl<'a> Compressor<'a> {
                     len,
                 )?;
                 self.target_length = if len == 0 { None } else { Some(len) };
+            }
+            crate::parameters::CParameter::LdmHashLog(log) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::LdmHashLog(log),
+                    log,
+                )?;
+                self.ldm_hash_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+            }
+            crate::parameters::CParameter::LdmMinMatch(mm) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::LdmMinMatch(mm),
+                    mm,
+                )?;
+                self.ldm_min_match = if mm == 0 { None } else { Some(mm) };
+            }
+            crate::parameters::CParameter::LdmBucketSizeLog(log) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::LdmBucketSizeLog(log),
+                    log,
+                )?;
+                self.ldm_bucket_size_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
+            }
+            crate::parameters::CParameter::LdmHashRateLog(log) => {
+                crate::parameters::validate_cparam_bounds(
+                    crate::parameters::CParameter::LdmHashRateLog(log),
+                    log,
+                )?;
+                self.ldm_hash_rate_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
             }
             _ => {
                 return Err(Error::NotYetImplemented("parameter not implemented"));
@@ -987,6 +1028,101 @@ mod tests {
     }
 
     #[test]
+    fn set_parameter_ldm_hash_log_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmHashLog(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmHashLog(6))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmHashLog(30))
+            .unwrap();
+        let err = c
+            .set_parameter(crate::parameters::CParameter::LdmHashLog(5))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "invalid argument: param out of bounds");
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::LdmHashLog(31))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_ldm_min_match_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(4))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(4096))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::LdmMinMatch(3))
+                .is_err()
+        );
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::LdmMinMatch(4097))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_ldm_bucket_size_log_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(1))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(8))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(9))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_ldm_hash_rate_log_bounds_ok_and_errors() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(0))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(25))
+            .unwrap();
+        assert!(
+            c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(100))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn set_parameter_ldm_compress_deterministic() {
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 97) as u8).collect();
+        let mut frames = Vec::new();
+        for _ in 0..2 {
+            let mut c = Compressor::new(3).unwrap();
+            c.set_parameter(crate::parameters::CParameter::Strategy(
+                crate::parameters::Strategy::BtUltra,
+            ))
+            .unwrap();
+            c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
+                true,
+            ))
+            .unwrap();
+            c.set_parameter(crate::parameters::CParameter::LdmHashLog(0))
+                .unwrap();
+            c.set_parameter(crate::parameters::CParameter::LdmMinMatch(32))
+                .unwrap();
+            c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(4))
+                .unwrap();
+            c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(8))
+                .unwrap();
+            frames.push(c.compress(&data).unwrap());
+        }
+        assert_eq!(frames[0], frames[1]);
+        let decoded = crate::bulk::decompress(&frames[0], data.len()).unwrap();
+        assert_eq!(decoded, data);
+    }
+
+    #[test]
     fn set_parameter_chain_log_bounds_ok_and_errors() {
         let mut c = Compressor::new(3).unwrap();
         c.set_parameter(crate::parameters::CParameter::ChainLog(0))
@@ -1206,5 +1342,17 @@ impl crate::compress::mt::MTEncoderState for Compressor<'_> {
     }
     fn target_length(&self) -> Option<u32> {
         self.target_length
+    }
+    fn ldm_hash_log(&self) -> Option<NonZeroU8> {
+        self.ldm_hash_log
+    }
+    fn ldm_bucket_size_log(&self) -> Option<NonZeroU8> {
+        self.ldm_bucket_size_log
+    }
+    fn ldm_min_match(&self) -> Option<u32> {
+        self.ldm_min_match
+    }
+    fn ldm_hash_rate_log(&self) -> Option<NonZeroU8> {
+        self.ldm_hash_rate_log
     }
 }

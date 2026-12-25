@@ -125,6 +125,10 @@ pub struct Encoder<'a, W> {
     search_log: Option<NonZeroU8>,
     min_match: Option<crate::compress::params::MinMatch>,
     target_length: Option<u32>,
+    ldm_hash_log: Option<NonZeroU8>,
+    ldm_bucket_size_log: Option<NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<NonZeroU8>,
     finished: bool,
     #[cfg(not(feature = "parallel"))]
     workspace: CompressWorkspace,
@@ -165,6 +169,10 @@ fn encoder_base<W: Write>(
         search_log: None,
         min_match: None,
         target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
         finished: false,
         #[cfg(not(feature = "parallel"))]
         workspace: CompressWorkspace::new(),
@@ -753,6 +761,10 @@ impl<'a, W: Write> Encoder<'a, W> {
             search_log: self.search_log,
             min_match: self.min_match,
             target_length: self.target_length,
+            ldm_hash_log: self.ldm_hash_log,
+            ldm_bucket_size_log: self.ldm_bucket_size_log,
+            ldm_min_match: self.ldm_min_match,
+            ldm_hash_rate_log: self.ldm_hash_rate_log,
             dictionary: state.dictionary_bytes.clone(),
             checksum: self.toggles.checksum,
             level: self.level,
@@ -862,6 +874,10 @@ impl<'a, W: Write> Encoder<'a, W> {
                     search_log: self.search_log,
                     min_match: self.min_match,
                     target_length: self.target_length,
+                    ldm_hash_log: self.ldm_hash_log,
+                    ldm_bucket_size_log: self.ldm_bucket_size_log,
+                    ldm_min_match: self.ldm_min_match,
+                    ldm_hash_rate_log: self.ldm_hash_rate_log,
                 },
             });
             encode_frame_into_out(
@@ -1203,5 +1219,17 @@ impl<W: Write> crate::compress::mt::MTEncoderState for Encoder<'_, W> {
     }
     fn target_length(&self) -> Option<u32> {
         self.target_length
+    }
+    fn ldm_hash_log(&self) -> Option<NonZeroU8> {
+        self.ldm_hash_log
+    }
+    fn ldm_bucket_size_log(&self) -> Option<NonZeroU8> {
+        self.ldm_bucket_size_log
+    }
+    fn ldm_min_match(&self) -> Option<u32> {
+        self.ldm_min_match
+    }
+    fn ldm_hash_rate_log(&self) -> Option<NonZeroU8> {
+        self.ldm_hash_rate_log
     }
 }

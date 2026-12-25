@@ -103,6 +103,10 @@ struct EncoderState {
     search_log: Option<std::num::NonZeroU8>,
     min_match: Option<crate::compress::params::MinMatch>,
     target_length: Option<u32>,
+    ldm_hash_log: Option<std::num::NonZeroU8>,
+    ldm_bucket_size_log: Option<std::num::NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<std::num::NonZeroU8>,
     dictionary: Option<Arc<[u8]>>,
     finished: bool,
     /// Input bytes buffered but not yet dispatched.
@@ -137,6 +141,10 @@ impl EncoderState {
             search_log: None,
             min_match: None,
             target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
             dictionary: dictionary.map(Arc::from),
             finished: false,
             buffered: Vec::new(),
@@ -469,6 +477,10 @@ fn dispatch_chunk(
     let search_log = state.search_log;
     let min_match = state.min_match;
     let target_length = state.target_length;
+    let ldm_hash_log = state.ldm_hash_log;
+    let ldm_bucket_size_log = state.ldm_bucket_size_log;
+    let ldm_min_match = state.ldm_min_match;
+    let ldm_hash_rate_log = state.ldm_hash_rate_log;
     let dictionary = state.dictionary.clone();
     let checksum = state.toggles.checksum;
     let level = state.level;
@@ -489,6 +501,10 @@ fn dispatch_chunk(
             search_log,
             min_match,
             target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
             dictionary,
             checksum,
             level,
@@ -518,6 +534,10 @@ fn encoding_chunk_sync(cancel: &CancelFlag, state: &mut EncoderState) -> Result<
             search_log: state.search_log,
             min_match: state.min_match,
             target_length: state.target_length,
+            ldm_hash_log: state.ldm_hash_log,
+            ldm_bucket_size_log: state.ldm_bucket_size_log,
+            ldm_min_match: state.ldm_min_match,
+            ldm_hash_rate_log: state.ldm_hash_rate_log,
             dictionary: dictionary.as_ref(),
             checksum: state.toggles.checksum,
             level: state.level,

@@ -256,6 +256,8 @@ pub(crate) struct FrameShared {
     /// Flags-only fast/dfast state (tables live in `matcher`).
     pub(crate) fast: FastState,
     pub(crate) dfast: DoubleFastShared,
+    /// Explicit LDM parameter overrides (`None` = derived from `CParams`).
+    pub(crate) ldm_overrides: crate::compress::params::LdmOverrides,
 }
 
 /// Window-aware scaffold match-finder used when a dictionary prefix is present
@@ -306,7 +308,9 @@ fn btopt_branch(
     let prefix_len = shared.prefix_len;
     let strategy = params.strategy;
     if prefix_len > 0 {
-        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        let shared_btopt = shared
+            .btopt
+            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
         if !shared_btopt.seeded {
             shared_btopt.seed_prefix(frame, prefix_len, params);
         }
@@ -315,13 +319,17 @@ fn btopt_branch(
         || strategy == Strategy::BtUltra
         || strategy == Strategy::BtUltra2
     {
-        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        let shared_btopt = shared
+            .btopt
+            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
         shared_btopt.enforce_window_low_limit(params, block_start);
     }
     if strategy == Strategy::BtOpt || strategy == Strategy::BtUltra {
         let opt_level = if strategy == Strategy::BtUltra { 2 } else { 0 };
         let enable_ldm = shared.enable_ldm;
-        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        let shared_btopt = shared
+            .btopt
+            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
         btopt_sequences_frame(
             crate::compress::strategy::btopt_sequences::BtoptFrameInput {
                 data: frame,
@@ -333,13 +341,16 @@ fn btopt_branch(
                 scratch: &mut shared.matcher,
                 enable_ldm,
                 external_seqs,
+                ldm_overrides: shared.ldm_overrides,
             },
         )?;
         return Ok(true);
     }
     if strategy == Strategy::BtUltra2 {
         let enable_ldm = shared.enable_ldm;
-        let shared_btopt = shared.btopt.get_or_insert_with(|| BtOptShared::new(params));
+        let shared_btopt = shared
+            .btopt
+            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
         btultra2_sequences_frame(
             crate::compress::strategy::btopt_sequences::BtUltra2FrameInput {
                 data: frame,
@@ -350,6 +361,7 @@ fn btopt_branch(
                 scratch: &mut shared.matcher,
                 enable_ldm,
                 external_seqs,
+                ldm_overrides: shared.ldm_overrides,
             },
         )?;
         return Ok(true);

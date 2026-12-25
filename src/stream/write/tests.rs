@@ -1334,6 +1334,70 @@ fn encoder_set_parameter_target_length_bounds() {
 }
 
 #[test]
+fn encoder_set_parameter_ldm_hash_log_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::LdmHashLog(0)).unwrap();
+    enc.set_parameter(CParameter::LdmHashLog(6)).unwrap();
+    enc.set_parameter(CParameter::LdmHashLog(30)).unwrap();
+    let err = enc.set_parameter(CParameter::LdmHashLog(5)).unwrap_err();
+    assert_eq!(err.to_string(), "invalid argument: param out of bounds");
+    assert!(enc.set_parameter(CParameter::LdmHashLog(31)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_ldm_min_match_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::LdmMinMatch(0)).unwrap();
+    enc.set_parameter(CParameter::LdmMinMatch(4)).unwrap();
+    enc.set_parameter(CParameter::LdmMinMatch(4096)).unwrap();
+    assert!(enc.set_parameter(CParameter::LdmMinMatch(3)).is_err());
+    assert!(enc.set_parameter(CParameter::LdmMinMatch(4097)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_ldm_bucket_size_log_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::LdmBucketSizeLog(0)).unwrap();
+    enc.set_parameter(CParameter::LdmBucketSizeLog(1)).unwrap();
+    enc.set_parameter(CParameter::LdmBucketSizeLog(8)).unwrap();
+    assert!(enc.set_parameter(CParameter::LdmBucketSizeLog(9)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_ldm_hash_rate_log_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    enc.set_parameter(CParameter::LdmHashRateLog(0)).unwrap();
+    enc.set_parameter(CParameter::LdmHashRateLog(25)).unwrap();
+    assert!(enc.set_parameter(CParameter::LdmHashRateLog(100)).is_err());
+}
+
+#[test]
+fn encoder_set_parameter_ldm_roundtrip_deterministic() {
+    use std::io::{Cursor, Read};
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i % 97) as u8).collect();
+    let mut frame1 = Vec::new();
+    let mut frame2 = Vec::new();
+    for buf in [&mut frame1, &mut frame2] {
+        let mut enc = Encoder::new(buf, 3).unwrap();
+        enc.set_parameter(CParameter::Strategy(crate::parameters::Strategy::BtUltra))
+            .unwrap();
+        enc.set_parameter(CParameter::EnableLongDistanceMatching(true))
+            .unwrap();
+        enc.set_parameter(CParameter::LdmHashLog(0)).unwrap();
+        enc.set_parameter(CParameter::LdmMinMatch(32)).unwrap();
+        enc.set_parameter(CParameter::LdmBucketSizeLog(4)).unwrap();
+        enc.set_parameter(CParameter::LdmHashRateLog(8)).unwrap();
+        enc.write_all(&data).unwrap();
+        enc.finish().unwrap();
+    }
+    assert_eq!(frame1, frame2);
+    let mut out = Vec::new();
+    let mut dec = crate::stream::read::Decoder::new(Cursor::new(frame1.as_slice()));
+    dec.read_to_end(&mut out).unwrap();
+    assert_eq!(out, data);
+}
+
+#[test]
 fn encoder_set_parameter_cparams_roundtrip() {
     let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
     let mut buf = Vec::new();

@@ -1,25 +1,14 @@
 # Meta Bug Bounty draft — unchecked Greedy-strategy table repeat (internal draft, NOT for public use)
 
-Status: **draft for the Meta Bug Bounty submission** (https://www.facebook.com/whitehat).
+Status: **internal draft** (Meta Bug Bounty route: https://www.facebook.com/whitehat).
 Do NOT publish publicly — zstd's SECURITY.md forbids GitHub issues for security issues.
 Do NOT file an issue anywhere else.
 
-## Summary
+**Correction (2026-12-25, after full trace)**: the purelibzstd unchecked greedy-repeat branch is NOT reliably triggerable to produce an out-of-range read. The only source of `FSE_repeat_valid` is the dictionary init (`ZSTD_dictNCountRepeat`, zstd_compress.c:5022/5026/5029); in normal frames `repeatMode` starts at `FSE_repeat_none` (zstd_compress.c:1974-1976) and is never promoted to Valid (the lazy branch keeps it as passed; only offcode is demoted `Valid -> Check` after each block — zstd_compress.c:4136). The dictionary path is also safe: `ZSTD_dictNCountRepeat` returns Valid only when the dictionary table covers the full symbol range and all normalized counts are non-zero, and the table is built with `maxSymbolValue == MaxLL/MaxML` (zstd_compress.c:5079/5082/5094) — so `max <= maxSymbolValue` by construction. No crash was observed: a correctly sized ASan/UBSan reproducer (Greedy + windowLog 16 + level 3, 160 KiB text, multi-block) encodes cleanly, exit 0.
 
-In the zstd C reference implementation (libzstd), the greedy/dfast branch of
-`ZSTD_selectEncodingType` can select `set_repeat` (reuse the previous block's
-encoding table) without verifying that the reused table can encode the current
-block's symbols. The reused table is memcpy'd verbatim and later used by
-`FSE_encodeSymbol`, which indexes a symbol table with no bounds check. When the
-current block contains a code higher than the reused table's `maxSymbolValue`,
-this is an out-of-range read (undefined behavior).
+The practical failure mode (rustdz multi-block Greedy row encode) is caused by a rustdz port divergence, not by a libzstd defect: rustdz's `FseEntropy::confirm_after_block` promotes litlength/matchlength repeatMode `Check -> Valid` after a compressed block (`src/compress/sequences/mod.rs:717-725`), which the C reference never does (see `docs/rfc-amendments.md`). That turned the unchecked greedy branch into a live bug for rustdz; `ed77661` fixed it with a fit-check + Basic-table fallback.
 
-This is latent: no crash was observed with a correctly sized reproducer (Greedy
-strategy, window log 16, level 3, 160 KiB text input) — the C library encodes
-cleanly in that case. rustdz hit the exact same code path and surfaced it as an
-`InvalidHuffmanTable` error (fixed at `ed77661`).
 
-## Exact conditions to reach the branch
 
 The bug lives in `ZSTD_selectEncodingType` (`lib/compress/zstd_compress_sequences.c`),
 branch `if (strategy < ZSTD_lazy)` (i.e. strategies `ZSTD_fast=1`, `ZSTD_dfast=2`,
@@ -65,9 +54,10 @@ raises its highest code in a subsequent block; the repeated table does not chang
 
 ## Why no crash was observed with the 160 KiB reproducer
 
-The real libzstd encodes the reproducer cleanly because the reachable sequence sets
-in that input do not leave the `max` out of bounds (or a fallback is selected). The
-hazard is the unchecked branch itself, not a reachable crash in that input.
+The unchecked branch is unreachable in the normal (non-dictionary) flow — `repeatMode`
+starts at `FSE_repeat_none` and never becomes Valid there (the lazy branch does not
+promote it; only dictionaries initialize Valid, and those tables are full-range). The
+branch is therefore a latent code hazard, not a demonstrated exploit in libzstd.
 
 ## Suggested fix (C reference)
 

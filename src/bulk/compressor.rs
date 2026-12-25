@@ -309,22 +309,8 @@ impl<'a> Compressor<'a> {
         Ok(self.out.len())
     }
 
-    fn mt_inputs(&self) -> Result<crate::compress::mt::MTInputs, Error> {
-        let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-        Ok(crate::compress::mt::MTInputs {
-            toggles: self.toggles,
-            window_log: self.window_log,
-            level: self.level,
-            target_cblock_size: self.target_cblock_size,
-            strategy: self.strategy,
-            pledged_src_size: self.pledged_src_size,
-            dictionary,
-            enable_ldm: self.enable_ldm,
-        })
-    }
-
     fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
-        let opts = crate::compress::mt::mt_opts(self.mt_inputs()?);
+        let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
         #[cfg(feature = "parallel")]
         let frame = {
             let cancel = Arc::default();
@@ -1016,5 +1002,32 @@ mod zero_alloc_tests {
             .decompress_into_vec(&dst, &mut out)
             .unwrap();
         assert_eq!(out, big);
+    }
+}
+
+impl crate::compress::mt::MTEncoderState for Compressor<'_> {
+    fn toggles(&self) -> FrameToggles {
+        self.toggles
+    }
+    fn window_log(&self) -> Option<NonZeroU8> {
+        self.window_log
+    }
+    fn level(&self) -> i32 {
+        self.level
+    }
+    fn target_cblock_size(&self) -> Option<NonZeroU32> {
+        self.target_cblock_size
+    }
+    fn strategy(&self) -> Option<crate::parameters::Strategy> {
+        self.strategy
+    }
+    fn pledged_src_size(&self) -> Option<u64> {
+        self.pledged_src_size
+    }
+    fn dictionary(&self) -> Option<&DictState<'_>> {
+        self.dictionary.as_ref()
+    }
+    fn enable_ldm(&self) -> Option<bool> {
+        self.enable_ldm
     }
 }

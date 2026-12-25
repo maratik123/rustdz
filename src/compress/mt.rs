@@ -268,6 +268,35 @@ pub(crate) fn raw_dictionary_bytes(
     }
 }
 
+/// The encoder state fields consumed when building an [`MTOptions`].
+/// Implemented by the bulk compressor and the stream write-side encoder.
+pub(crate) trait MTEncoderState {
+    fn toggles(&self) -> crate::frame_toggles::FrameToggles;
+    fn window_log(&self) -> Option<NonZeroU8>;
+    fn level(&self) -> i32;
+    fn target_cblock_size(&self) -> Option<NonZeroU32>;
+    fn strategy(&self) -> Option<Strategy>;
+    fn pledged_src_size(&self) -> Option<u64>;
+    fn dictionary(&self) -> Option<&DictState<'_>>;
+    fn enable_ldm(&self) -> Option<bool>;
+}
+
+/// Builds an [`MTOptions`] from the shared encoder state. Performs the
+/// raw-dictionary fetch itself so call sites pass `&self` directly.
+pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOptions, Error> {
+    let dictionary = raw_dictionary_bytes(state.dictionary())?;
+    Ok(mt_opts(MTInputs {
+        toggles: state.toggles(),
+        window_log: state.window_log(),
+        level: state.level(),
+        target_cblock_size: state.target_cblock_size(),
+        strategy: state.strategy(),
+        pledged_src_size: state.pledged_src_size(),
+        dictionary,
+        enable_ldm: state.enable_ldm(),
+    }))
+}
+
 /// Job geometry + frame header for the MT path. Callers decide how jobs are
 /// dispatched (inline or via a worker executor).
 struct BuiltJobs<'a> {

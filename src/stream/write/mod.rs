@@ -641,7 +641,7 @@ impl<'a, W: Write> Encoder<'a, W> {
             if let Some(n_workers) = self.nb_workers {
                 let chunk = std::mem::take(&mut state.buffered);
                 let cancel = state.cancel.clone();
-                let opts = self.mt_opts_for()?;
+                let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
                 let frame = match crate::compress::mt::mt_encode(
                     &chunk,
                     &opts,
@@ -775,26 +775,10 @@ impl<'a, W: Write> Encoder<'a, W> {
         self.window_log = log_distance;
     }
 
-    fn mt_opts_for(&self) -> Result<crate::compress::mt::MTOptions, Error> {
-        let dictionary = crate::compress::mt::raw_dictionary_bytes(self.dictionary.as_ref())?;
-        Ok(crate::compress::mt::mt_opts(
-            crate::compress::mt::MTInputs {
-                toggles: self.toggles,
-                window_log: self.window_log,
-                level: self.level,
-                target_cblock_size: self.target_cblock_size,
-                strategy: self.strategy,
-                pledged_src_size: self.pledged_src_size,
-                dictionary,
-                enable_ldm: self.enable_ldm,
-            },
-        ))
-    }
-
     #[cfg(not(feature = "parallel"))]
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
-            let opts = self.mt_opts_for()?;
+            let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
             self.pending =
                 crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
             Ok(())
@@ -1109,3 +1093,30 @@ impl<W: Write> Write for Decoder<'_, W> {
 
 #[cfg(test)]
 mod tests;
+
+impl<W: Write> crate::compress::mt::MTEncoderState for Encoder<'_, W> {
+    fn toggles(&self) -> FrameToggles {
+        self.toggles
+    }
+    fn window_log(&self) -> Option<NonZeroU8> {
+        self.window_log
+    }
+    fn level(&self) -> i32 {
+        self.level
+    }
+    fn target_cblock_size(&self) -> Option<NonZeroU32> {
+        self.target_cblock_size
+    }
+    fn strategy(&self) -> Option<crate::parameters::Strategy> {
+        self.strategy
+    }
+    fn pledged_src_size(&self) -> Option<u64> {
+        self.pledged_src_size
+    }
+    fn dictionary(&self) -> Option<&DictState<'_>> {
+        self.dictionary.as_ref()
+    }
+    fn enable_ldm(&self) -> Option<bool> {
+        self.enable_ldm
+    }
+}

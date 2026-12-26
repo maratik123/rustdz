@@ -2,3 +2,4 @@ zstd-rs/
 target/
 Cargo.lock
 profile.json.gz
+basemind.toml

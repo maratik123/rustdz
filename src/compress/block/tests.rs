@@ -888,3 +888,46 @@ fn row_path_carries_rep_across_blocks() {
         seqs[0].off_base,
     );
 }
+
+#[test]
+fn split_path_triggers_on_btopt_w17_deterministic_input() {
+    // Probe for the golden split fixture: a 131 KiB text input must actually
+    // take the split path, otherwise the fixture would be a vacuous
+    // single-block fallback.
+    let data = text_data(131_072);
+    let params = crate::compress::params::params_for_level_and_size(
+        3,
+        data.len() as u64,
+        Some(NonZeroU8::new(17).unwrap()),
+        Some(Strategy::BtOpt),
+        0,
+        crate::compress::params::ParamOverrides::default(),
+    )
+    .unwrap();
+    assert!(
+        crate::compress::split::splitter_enabled(&params),
+        "BtOpt/W17 must enable the splitter"
+    );
+    let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
+    encode_block(EncodeBlockCtx {
+        frame: &data,
+        range: 0..131_072,
+        last_block: false,
+        first_block: true,
+        params,
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
+    .unwrap();
+    assert!(
+        !shared.matcher.splits.is_empty(),
+        "BtOpt/W17 deterministic input must produce splits (not single-block fallback)"
+    );
+    assert!(
+        shared.matcher.seqs.len() > 4,
+        "split path requires more than 4 sequences"
+    );
+}

@@ -183,6 +183,9 @@ int main(int argc, char **argv) {
             s_rng = 0x5EED; /* fresh per-fixture seed (matches tests/golden_row_fixtures.rs) */
             if (gen_one(row_dir, name, 3, 3, 17, strategies[i])) return 1;
         }
+        /* Split-path fixture: BtOpt (strategy 7) + windowLog 17 enables the
+           splitter; text2 input (2 MiB) produces enough sequences to split. */
+        if (gen_one(row_dir, "split-btopt-w17.zst", 5, 3, 17, 7)) return 1;
     }
     return 0;
 }

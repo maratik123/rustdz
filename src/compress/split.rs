@@ -620,12 +620,19 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartType, Error> {
     let partition_seqs = &sequences[partition_start..boundary];
     literal_offsets(sequences, &mut ctx.shared.matcher.literal_offsets);
     let lit_prefix = ctx.shared.matcher.literal_offsets.as_slice();
-    let partition_literals = literals_slice(
-        ctx.shared.matcher.literals_buf.as_slice(),
-        lit_prefix,
-        partition_start,
-        boundary,
-    )?;
+    // The final partition's literals extend to the end of the literals buffer
+    // (C `ZSTD_deriveSeqStoreChunk`: for the last chunk `lit` stays at the
+    // original end, including trailing literals not covered by sequences).
+    let partition_literals = if last_partition {
+        &ctx.shared.matcher.literals_buf[lit_prefix[partition_start]..]
+    } else {
+        literals_slice(
+            ctx.shared.matcher.literals_buf.as_slice(),
+            lit_prefix,
+            partition_start,
+            boundary,
+        )?
+    };
     let lit_bytes = count_seq_store_literals_bytes(partition_seqs);
     let match_bytes = count_seq_store_match_bytes(partition_seqs);
     let src_bytes_partition = lit_bytes + match_bytes;
@@ -1126,6 +1133,150 @@ mod tests {
         )
         .unwrap();
         assert_ne!(out, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn encode_partition_resolves_repcode_when_d_and_c_diverge() {
+        // Partition-simulated state after a split: dRep and cRep have diverged
+        // (dRep was reset on a raw/RLE partition, cRep kept advancing). The
+        // repcode must be rewritten to the compression-history raw offset.
+        let data: Vec<u8> = vec![1, 2, 3, 4, 5];
+        let input = SplitBlockInput {
+            frame: &data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: true,
+            first_block: false,
+            params: params_for_level_and_size(
+                22,
+                1_048_576,
+                Some(NonZeroU8::new(17).unwrap()),
+                None,
+                0,
+                crate::compress::params::ParamOverrides::default(),
+            )
+            .unwrap(),
+        };
+        let mut shared = FrameShared::default();
+        shared.matcher.literals_buf = vec![0u8];
+        shared.matcher.seqs = vec![CompressSeq {
+            literals_length: 1,
+            off_base: REP_START_LEN,
+            match_length: 4,
+        }];
+        let mut block = BlockScratch::default();
+        let mut out = Vec::new();
+        let mut state = PartitionState {
+            out: &mut out,
+            src_bytes_total: 0,
+            partition_start: 0,
+            d_rep: [1, 4, 8],
+            c_rep: [2, 3, 4],
+        };
+        let mut ctx = PartitionCtx {
+            input: &input,
+            state: &mut state,
+            boundary: 1,
+            last_partition: true,
+            shared: &mut shared,
+            block: &mut block,
+            max_block_size: 128 * 1024,
+            entropy: &mut EntropyScratch::default(),
+            seq_scratch: &mut SequenceScratch::default(),
+        };
+        encode_partition(&mut ctx).unwrap();
+        // ll0 = 0; adjusted = 2; d_raw = repcode_value([1,4,8], 2) = 8;
+        // c_raw = repcode_value([2,3,4], 2) = 4; rewrite to 4 + REP_START_LEN.
+        assert_eq!(ctx.block.repaired_seqs[0].off_base, 4 + REP_START_LEN);
+        // dRep updated with the rewritten off_base (plain): [4, 1, 4].
+        assert_eq!(ctx.state.d_rep, [4, 1, 4]);
+    }
+
+    #[test]
+    fn encode_split_block_carries_partition_d_rep_across_calls() {
+        // Split-producing sequence set (same shape as
+        // derive_block_splits_helper_splits_when_halves_cheaper).
+        let mut seqs = Vec::new();
+        for i in 0..800usize {
+            seqs.push(
+                CompressSeq::plain(
+                    u32::try_from(i % 8).unwrap(),
+                    u32::try_from(i % 1000 + 3).unwrap(),
+                    4,
+                )
+                .unwrap(),
+            );
+        }
+        let lit_len: usize = seqs.iter().map(|s| s.literals_length as usize).sum();
+        let src_len = lit_len + seqs.len() * 4;
+        let data = vec![0u8; src_len + 100];
+        let params = params_for_level_and_size(
+            22,
+            1_048_576,
+            Some(NonZeroU8::new(17).unwrap()),
+            None,
+            0,
+            crate::compress::params::ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = FrameShared {
+            row_rep: [1, 4, 8],
+            ..Default::default()
+        };
+        shared.matcher.literals_buf = vec![0u8; lit_len];
+        shared.matcher.seqs = seqs;
+        let mut block = BlockScratch::default();
+        let mut entropy = EntropyScratch::default();
+        let mut seq_scratch = SequenceScratch::default();
+        let first_input = SplitBlockInput {
+            frame: &data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: false,
+            first_block: true,
+            params,
+        };
+        let out = encode_split_block(
+            &first_input,
+            &mut shared,
+            &mut block,
+            128 * 1024,
+            &mut entropy,
+            &mut seq_scratch,
+        )
+        .unwrap();
+        assert_ne!(out, Vec::<u8>::new());
+        assert!(
+            !shared.matcher.splits.is_empty(),
+            "split path must be taken"
+        );
+        let first_d_rep = shared.row_rep;
+        assert_ne!(first_d_rep, [1, 4, 8], "final dRep must be written back");
+        let second_input = SplitBlockInput {
+            frame: &data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: true,
+            first_block: false,
+            params,
+        };
+        let out = encode_split_block(
+            &second_input,
+            &mut shared,
+            &mut block,
+            128 * 1024,
+            &mut entropy,
+            &mut seq_scratch,
+        )
+        .unwrap();
+        assert_ne!(out, Vec::<u8>::new());
+        assert!(
+            !shared.matcher.splits.is_empty(),
+            "split path must be taken"
+        );
+        // Same seqs and dRep == cRep seeding on both calls: the write-back
+        // is deterministic and the second call must reproduce it.
+        assert_eq!(shared.row_rep, first_d_rep);
     }
 
     #[test]

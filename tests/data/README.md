@@ -218,3 +218,12 @@ the in-test regeneration in `tests/golden_row_fixtures.rs`).
 Status: byte-exact green — `row_fixtures_byte_exact` verifies rustdz
 frames byte-identical to these fixtures (Greedy/Lazy/Lazy2, W17, L3, multi-block).
 Do not regenerate these fixtures from rustdz output to force green tests.
+
+Split-path fixture: `split-btopt-w17.zst` — window log 17, level 3,
+strategy BtOpt (C `ZSTD_btopt`, value 7), input is the text2 payload
+(2 MiB, `fill_text2`, matching the in-test regeneration in
+`tests/golden_split_fixtures.rs`). BtOpt + W17 enables the splitter, and
+the input produces enough sequences to split (verified by
+`split_path_triggers_on_btopt_w17_deterministic_input`).
+Status: byte-exact green — `split_fixture_byte_exact` verifies rustdz
+frames byte-identical to this fixture.

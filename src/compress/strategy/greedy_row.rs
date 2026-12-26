@@ -36,6 +36,29 @@ pub(crate) const K_MAX_START_POSITIONS_TO_UPDATE: usize = 96;
 pub(crate) const K_MAX_END_POSITIONS_TO_UPDATE: usize = 32;
 pub(crate) const REPCODE1_TO_OFFBASE: u32 = 1;
 
+// ---- hash salt (C ZSTD_bitmix / ZSTD_advanceHashSalt) ----------
+
+/// `ZSTD_bitmix` (`zstd_compress.c:2021-2027`).
+pub(crate) const fn bitmix(val: u64, len: u64) -> u64 {
+    let mut val = val ^ val.rotate_right(49) ^ val.rotate_right(24);
+    val = val.wrapping_mul(0x9FB2_1C65_1E98_DF25);
+    val ^= (val >> 35).wrapping_add(len);
+    val = val.wrapping_mul(0x9FB2_1C65_1E98_DF25);
+    val ^ (val >> 28)
+}
+
+/// `ZSTD_advanceHashSalt` (`zstd_compress.c:2030-2031`): mixes the current
+/// salt and the accumulated search entropy into the next salt.
+pub(crate) const fn advance_hash_salt(hash_salt: u64, hash_salt_entropy: u32) -> u64 {
+    bitmix(hash_salt, 8) ^ bitmix(hash_salt_entropy as u64, 4)
+}
+
+/// First salt for a fresh `CCtx`: the `CCtx` struct starts zeroed, and the
+/// `CCtx` reset advances it once (`zstd_compress.c:2087-2089`). A `CDict`
+/// reset instead sets `hashSalt = 0` (`:2094`); this path has no `CDict`
+/// row seeding, so the `CCtx` salt is used here.
+pub(crate) const FIRST_HASH_SALT: u64 = advance_hash_salt(0, 0);
+
 // ---- salted hash (C ZSTD_hashPtrSalted, mls ∈ 4..6) ----------
 
 pub(crate) fn hash_ptr_salted(
@@ -179,11 +202,19 @@ pub(crate) struct RowCtx<'a> {
     pub row_hash_log_plus: u8,
     pub row_mask: usize,
     pub next_to_update: usize,
+    pub hash_salt: u64,
+    pub hash_salt_entropy: u32,
 }
 
 impl RowCtx<'_> {
     pub(crate) fn compute_hash(&self, pos: usize) -> u32 {
-        hash_ptr_salted(self.data, pos, self.row_hash_log_plus, self.mls, 0u64)
+        hash_ptr_salted(
+            self.data,
+            pos,
+            self.row_hash_log_plus,
+            self.mls,
+            self.hash_salt,
+        )
     }
 
     /// `ZSTD_row_fillHashCache` — fills `hash_cache` positions [`idx`, `lim`).
@@ -205,7 +236,7 @@ impl RowCtx<'_> {
             idx + ROW_HASH_CACHE_SIZE,
             self.row_hash_log_plus,
             self.mls,
-            0u64,
+            self.hash_salt,
         );
         let hash = self.hash_cache[idx & ROW_HASH_CACHE_MASK];
         self.hash_cache[idx & ROW_HASH_CACHE_MASK] = new_hash;
@@ -275,6 +306,8 @@ impl RowCtx<'_> {
             self.row_update_internal(curr, true);
             hash = self.cached_hash(curr);
         }
+        // C (zstd_lazy.c:1259): collect entropy for the next salt advance.
+        self.hash_salt_entropy = self.hash_salt_entropy.wrapping_add(hash);
 
         let rel_row = ((hash >> ROW_HASH_TAG_BITS) as usize) << self.row_log as usize;
         let tag = (hash & 0xFF) as u8;
@@ -412,6 +445,8 @@ pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_>
         row_hash_log_plus,
         row_mask: layout.mask,
         next_to_update: 0,
+        hash_salt: FIRST_HASH_SALT,
+        hash_salt_entropy: 0,
     };
     if was_empty && prefix_len > 0 {
         let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
@@ -626,5 +661,89 @@ mod greedy_row_unit_tests {
         let mls = params.min_match.clamp(MinMatch4, MinMatch6);
         let h = hash_ptr_salted(&data, 0, 18, mls, 0u64);
         assert_eq!(h, 0u32);
+    }
+
+    #[test]
+    fn advance_hash_salt_first_salt_is_c_constant() {
+        // Fresh CCtx: hashSalt/hashSaltEntropy start at 0, then
+        // ZSTD_advanceHashSalt (zstd_compress.c:2030-2031) gives the first salt.
+        assert_eq!(bitmix(0, 8), 0xfd90_e327_2dc8_cba7);
+        assert_eq!(bitmix(0, 4), 0x7ec8_7193_96e4_65d3);
+        assert_eq!(advance_hash_salt(0, 0), 0x8358_92b4_bb2c_ae74);
+        assert_eq!(advance_hash_salt(0, 0), FIRST_HASH_SALT);
+        assert_ne!(advance_hash_salt(0, 1), advance_hash_salt(0, 0));
+    }
+
+    #[test]
+    fn init_row_segment_uses_first_salt_not_zero() {
+        let frame = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let mut rep = [1u32, 4, 8];
+        let mut next_to_update = 0usize;
+        let mut hash_table = Vec::new();
+        let mut tag_table = Vec::new();
+        let mut hash_cache = [0u32; 8];
+        let init = init_row_segment(crate::compress::strategy::RowSegmentInput {
+            frame: &frame,
+            start: 0,
+            end: frame.len(),
+            prefix_len: 0,
+            rep: &mut rep,
+            next_to_update: &mut next_to_update,
+            params: &params,
+            hash_table: &mut hash_table,
+            tag_table: &mut tag_table,
+            hash_cache: &mut hash_cache,
+        });
+        assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
+        assert_ne!(init.state.hash_salt, 0);
+        assert_eq!(init.state.hash_salt_entropy, 0);
+        // The salted hash for the first position must differ from the
+        // salt-0 hash (the salt actually feeds the bucketing).
+        let salted = init.state.compute_hash(0);
+        let zero = hash_ptr_salted(&frame, 0, init.state.row_hash_log_plus, init.state.mls, 0);
+        assert_ne!(salted, zero);
+        assert_eq!(
+            salted,
+            hash_ptr_salted(
+                &frame,
+                0,
+                init.state.row_hash_log_plus,
+                init.state.mls,
+                FIRST_HASH_SALT
+            )
+        );
+    }
+
+    #[test]
+    fn find_best_match_accumulates_hash_salt_entropy() {
+        let frame = [
+            1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        ];
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let mut rep = [1u32, 4, 8];
+        let mut next_to_update = 0usize;
+        let mut hash_table = Vec::new();
+        let mut tag_table = Vec::new();
+        let mut hash_cache = [0u32; 8];
+        let mut init = init_row_segment(crate::compress::strategy::RowSegmentInput {
+            frame: &frame,
+            start: 0,
+            end: frame.len(),
+            prefix_len: 0,
+            rep: &mut rep,
+            next_to_update: &mut next_to_update,
+            params: &params,
+            hash_table: &mut hash_table,
+            tag_table: &mut tag_table,
+            hash_cache: &mut hash_cache,
+        });
+        let ip = init.ip;
+        let expected = init.state.compute_hash(ip);
+        assert_ne!(expected, 0);
+        let _ = init.state.find_best_match(ip, init.iend, false);
+        // C (zstd_lazy.c:1259): hashSaltEntropy += hash for the search.
+        assert_eq!(init.state.hash_salt_entropy, expected);
+        assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
     }
 }

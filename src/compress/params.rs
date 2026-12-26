@@ -393,14 +393,20 @@ pub(crate) fn params_for_level_and_size(
     } = overrides;
     validate_level(level)?;
 
-    // Resize rows to the "effective" source size as in the C reference.
-    // `src_size == 0` means unknown; the C reference adds 500 bytes for an
-    // unknown source with a dictionary (`ZSTD_getCParamRowSize`).
-    let r_size = if src_size == 0 {
+    // `src_size == 0` means unknown (as in `ZSTD_getCParams`).
+    // `r_size` is only used to select the table row (`ZSTD_getCParamRowSize`);
+    // `adjust_cparams` receives the original hint, not `r_size`.
+    let effective_src_size = if src_size == 0 {
+        ZSTD_CONTENTSIZE_UNKNOWN
+    } else {
+        src_size
+    };
+    let r_size = if effective_src_size == ZSTD_CONTENTSIZE_UNKNOWN {
         if dict_size == 0 {
             ZSTD_CONTENTSIZE_UNKNOWN
         } else {
-            dict_size.saturating_add(500)
+            // Unknown hint + dict: C adds 500 and wraps past `u64::MAX`.
+            effective_src_size.wrapping_add(dict_size).wrapping_add(500)
         }
     } else {
         src_size.saturating_add(dict_size)
@@ -447,7 +453,11 @@ pub(crate) fn params_for_level_and_size(
         c_params.strategy = strategy;
     }
 
-    Ok(adjust_cparams(clamp_params(c_params), r_size, dict_size))
+    Ok(adjust_cparams(
+        clamp_params(c_params),
+        effective_src_size,
+        dict_size,
+    ))
 }
 
 #[cfg(test)]
@@ -572,6 +582,50 @@ mod tests {
         assert_eq!(p.min_match, MinMatch5);
         assert_eq!(p.target_length, 16);
         assert_eq!(p.strategy, Strategy::Lazy2);
+    }
+
+    #[test]
+    fn dict_size_counted_once_l3_small_src() {
+        // src=1024, dict=16384: rSize=17408 selects the <=128 KB row, and
+        // adjust uses src+dict once (17408), so windowLog resizes 17 -> 15.
+        let p = params_for_level_and_size(3, 1024, None, None, 16384, ParamOverrides::default())
+            .unwrap();
+        assert_eq!(p.window_log, nz(15));
+        assert_eq!(p.chain_log, nz(15));
+        assert_eq!(p.hash_log, nz(16));
+    }
+
+    #[test]
+    fn dict_size_counted_once_l22_small_src() {
+        // src=1024, dict=16384: window 19 -> 15, hash 19 -> 16, chain 19 -> 16
+        // (cycleLog 18 reduced by dictAndWindowLog 15).
+        let p = params_for_level_and_size(22, 1024, None, None, 16384, ParamOverrides::default())
+            .unwrap();
+        assert_eq!(p.window_log, nz(15));
+        assert_eq!(p.chain_log, nz(16));
+        assert_eq!(p.hash_log, nz(16));
+    }
+
+    #[test]
+    fn unknown_src_with_dict_l3() {
+        // src=0 means unknown: adjust skips window resize and dictAndWindow,
+        // so the <=128 KB row windowLog 17 is preserved.
+        let p =
+            params_for_level_and_size(3, 0, None, None, 16384, ParamOverrides::default()).unwrap();
+        assert_eq!(p.window_log, nz(17));
+        assert_eq!(p.chain_log, nz(15));
+        assert_eq!(p.hash_log, nz(16));
+    }
+
+    #[test]
+    fn unknown_src_with_dict_wraps_row_size() {
+        // Unknown + dict=15885: rSize wraps to dict+499 (=16384), selecting
+        // the <=16 KB row; adjust with UNKNOWN preserves windowLog 14.
+        let p =
+            params_for_level_and_size(22, 0, None, None, 15885, ParamOverrides::default()).unwrap();
+        assert_eq!(p.window_log, nz(14));
+        assert_eq!(p.chain_log, nz(15));
+        assert_eq!(p.hash_log, nz(15));
     }
 
     #[test]

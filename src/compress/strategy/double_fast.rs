@@ -9,7 +9,7 @@
 //! (1..3 for repcodes, `offset + 3` for plain offsets).
 
 use crate::common::{REP_START, REP_START_LEN, RepStartType, count_match};
-use crate::compress::block::{EncodeBodyCtx, encode_compressed_body};
+use crate::compress::block::{EncodeBodyCtx, RLE_MAX_LENGTH, encode_compressed_body, min_gain};
 use crate::compress::hash_table::{hash_long_from_le, hash_ptr, hash_small_from_le};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
@@ -408,6 +408,7 @@ struct BlockEncodingCtx<'a> {
     data: &'a [u8],
     block_start: usize,
     block_end: usize,
+    prefix_len: usize,
     params: CParams,
     iend: usize,
     max_block_size: usize,
@@ -439,7 +440,12 @@ fn finish_block(
     // Only a compressed block mutates the retained history (C:
     // `ZSTD_compressSeqStore_singleBlock` resets dRep to dRepOriginal on raw/RLE
     // emission). The matcher doesn't know whether the caller will compress this
-    // block, so it replays the exact same decision deterministically.
+    // block, so it replays `finish_compressed`'s decision: `Ok` alone is not
+    // enough, since `encode_compressed_body` also returns `Ok` for the
+    // raw-fallback section. The first block starts at `prefix_len` in the
+    // frame loop, so `block_start == prefix_len` identifies it here.
+    let block_data = &ctx.data[ctx.block_start..ctx.block_end];
+    let first_block = ctx.block_start == ctx.prefix_len;
     let body_ctx = EncodeBodyCtx {
         params: ctx.params,
         prev_huf: None,
@@ -448,14 +454,27 @@ fn finish_block(
         entropy,
         sequences: seq_scratch,
     };
-    let compressed = encode_compressed_body(
-        &ctx.data[ctx.block_start..ctx.block_end],
+    let compressed = match encode_compressed_body(
+        block_data,
         ctx.literals,
         ctx.sequences,
         ctx.probe_body,
         body_ctx,
-    )
-    .is_ok();
+    ) {
+        Ok(section) => {
+            let is_rle = !first_block
+                && section.size < RLE_MAX_LENGTH
+                && !block_data.is_empty()
+                && block_data.iter().all(|&b| b == block_data[0]);
+            !is_rle
+                && section.size
+                    < block_data
+                        .len()
+                        .saturating_sub(min_gain(block_data.len(), ctx.params.strategy))
+                && ctx.probe_body.len() < block_data.len()
+        }
+        Err(_) => false,
+    };
     if compressed {
         history.offset[0] = d_rep[0];
         history.offset[1] = d_rep[1];
@@ -699,6 +718,7 @@ pub(crate) fn double_fast_sequences(
             data,
             block_start,
             block_end,
+            prefix_len,
             params: *params,
             iend,
             max_block_size,
@@ -846,6 +866,81 @@ mod tests {
         assert_eq!(
             block2_shared.offset_saved[0], 0,
             "previous block\'s saved offset must not leak into block 2's init"
+        );
+    }
+
+    /// The probe in `finish_block` must not advance the retained history for
+    /// an RLE block: `finish_compressed` promotes a non-first all-identical
+    /// block with a small encoded section to RLE and resets `dRep` to its
+    /// original value (C `zstd_compress.c:4102-4133`). The all-`A` second
+    /// block emits a plain sequence that would advance `dRep` if it were
+    /// compressed, so the history must stay at the post-first-block value.
+    #[test]
+    fn probe_does_not_advance_history_on_rle_block() {
+        let mut data = repeat_data(4096);
+        data.extend_from_slice(&[b'A'; 1000]);
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            None,
+            0,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = super::DoubleFastShared::default();
+        run_block(&data, 0, 4096, &params, 131_072usize, &mut shared);
+        let before = shared.offset;
+        let (_literals, sequences) =
+            run_block(&data, 4096, 5096, &params, 131_072usize, &mut shared);
+        assert!(
+            !sequences.is_empty(),
+            "RLE fixture must emit a sequence that would advance dRep if compressed"
+        );
+        assert_eq!(
+            shared.offset[..2],
+            before[..2],
+            "RLE block must reset dRep to its original value, not advance it"
+        );
+    }
+
+    /// The probe in `finish_block` must not advance the retained history for
+    /// a raw-fallback block: `finish_compressed` emits raw when the encoded
+    /// section does not beat `data.len() - min_gain`, and `encode_compressed_body`
+    /// still returns `Ok` via `raw_fallback_section`. The fixture has one
+    /// plain match (offset 400) amid otherwise incompressible bytes, so a
+    /// compressed classification would advance `dRep` away from the initial
+    /// `REP_START` history.
+    #[test]
+    fn probe_does_not_advance_history_on_raw_block() {
+        let mut data = Vec::new();
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..2000 {
+            state = state.wrapping_mul(1_000_000_009).wrapping_add(12345);
+            data.push(u8::try_from((state >> 32) & 0xff).unwrap());
+        }
+        let chunk = data[100..132].to_vec();
+        data[500..532].copy_from_slice(&chunk);
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            None,
+            0,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = super::DoubleFastShared::default();
+        let (_literals, sequences) =
+            run_block(&data, 0, data.len(), &params, 131_072usize, &mut shared);
+        assert!(
+            !sequences.is_empty(),
+            "raw fixture must emit a sequence that would advance dRep if compressed"
+        );
+        assert_eq!(
+            shared.offset[..2],
+            REP_START[..2],
+            "raw block must reset dRep to its original value, not advance it"
         );
     }
 

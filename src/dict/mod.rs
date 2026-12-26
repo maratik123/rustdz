@@ -151,6 +151,18 @@ pub(crate) enum DictState<'a> {
     DecoderPrepared(&'a DecoderDictionary<'a>),
 }
 
+/// Reference-window prefix from the dictionary: raw bytes verbatim; a prepared
+/// full dictionary exposes the bytes after its 8-byte magic+dictID header.
+pub(crate) fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
+    match dict {
+        DictState::Raw(b) => b,
+        DictState::Prepared(d) if d.full_magic() && d.bytes().len() >= 8 => &d.bytes()[8..],
+        DictState::Prepared(d) => d.bytes(),
+        DictState::DecoderPrepared(d) if d.full_magic() && d.bytes().len() >= 8 => &d.bytes()[8..],
+        DictState::DecoderPrepared(d) => d.bytes(),
+    }
+}
+
 /// Public mirror of zstd-rs `CDict<'a>`: a digested compression dictionary.
 ///
 /// A handle to a validated dictionary. Cloning shares the same bytes and

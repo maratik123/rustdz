@@ -9,7 +9,7 @@
 //! of the frame when enabled.
 
 use crate::cancel::{CancelCheck, NeverCancelled};
-use crate::dict::DictState;
+use crate::dict::{DictState, dict_prefix};
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;
@@ -139,22 +139,9 @@ const fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
 /// derivation: a raw dictionary counts verbatim; a prepared full dictionary
 /// counts its bytes after the 8-byte magic header.
 pub(crate) fn dict_content_size(settings: &FrameSettings<'_>) -> u64 {
-    dict_prefix(settings).len() as u64
-}
-
-fn dict_prefix<'a>(settings: &'a FrameSettings<'a>) -> &'a [u8] {
-    fn from_magic_and_bytes(full_magic: bool, bytes: &[u8]) -> &[u8] {
-        if full_magic && bytes.len() >= 8 {
-            &bytes[8..]
-        } else {
-            bytes
-        }
-    }
     match &settings.dictionary {
-        Some(DictState::Raw(b)) => b,
-        Some(DictState::Prepared(d)) => from_magic_and_bytes(d.full_magic(), d.bytes()),
-        Some(DictState::DecoderPrepared(d)) => from_magic_and_bytes(d.full_magic(), d.bytes()),
-        None => &[],
+        Some(d) => dict_prefix(d).len() as u64,
+        None => 0,
     }
 }
 
@@ -483,7 +470,10 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         };
         params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
     }
-    let prefix = dict_prefix(settings);
+    let prefix: &[u8] = match &settings.dictionary {
+        Some(d) => dict_prefix(d),
+        None => &[],
+    };
     let mut full = Vec::new();
     if !prefix.is_empty() {
         full.extend_from_slice(prefix);

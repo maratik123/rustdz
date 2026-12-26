@@ -8,7 +8,7 @@ use crate::decompress::compressed::{
 };
 use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
-use crate::dict::DictState;
+use crate::dict::{DictState, dict_prefix};
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;
@@ -168,25 +168,6 @@ fn regenerated_size_sum(
         Ok(())
     })?;
     Ok(total)
-}
-
-fn prepared_prefix(bytes: &[u8], full_magic: bool) -> &[u8] {
-    if full_magic && bytes.len() >= 8 {
-        &bytes[8..]
-    } else {
-        bytes
-    }
-}
-
-/// Reference-window prefix from the dictionary: raw bytes verbatim; prepared
-/// dict content after its 8-byte magic+dictID header (mirrors
-/// `compress::frame::dict_prefix`).
-fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
-    match dict {
-        DictState::Raw(b) => b,
-        DictState::Prepared(d) => prepared_prefix(d.bytes(), d.full_magic()),
-        DictState::DecoderPrepared(d) => prepared_prefix(d.bytes(), d.full_magic()),
-    }
 }
 
 /// Rejects the frame when its window size exceeds the expected bound.

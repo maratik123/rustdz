@@ -48,7 +48,7 @@ use std::num::NonZeroUsize;
 use super::frame::{
     FrameSettings, JobBlocksInput, encode_frame_with_settings, encode_job_blocks_into_out,
 };
-use super::params::params_for_level_and_size;
+use super::params::{cycle_log, params_for_level_and_size};
 use crate::dict::DictState;
 use crate::workspace::CompressWorkspace;
 
@@ -68,12 +68,6 @@ const JOBLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
 } else {
     28
 };
-
-/// C reference `ZSTD_cycleLog`: hashLog - {1 if strategy >= `BtLazy2`, else 0}.
-fn cycle_log(hash_log: u8, strategy: Strategy) -> u32 {
-    let bt_scale = u32::from(strategy >= Strategy::BtLazy2);
-    u32::from(hash_log) - bt_scale
-}
 
 /// C reference `ZSTDMT_computeTargetJobLog`. LDM: `MAX(21, cycleLog(chainLog, strategy) + 3)`;
 /// non-LDM: `MAX(20, windowLog + 2)`. Capped by `ZSTDMT_JOBLOG_MAX`.

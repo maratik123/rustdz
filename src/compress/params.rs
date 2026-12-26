@@ -255,7 +255,8 @@ pub(crate) fn clamp_params(mut c_params: CParams) -> CParams {
     c_params
 }
 
-fn cycle_log(hash_log: u8, strategy: Strategy) -> u32 {
+/// C reference `ZSTD_cycleLog`: hashLog - {1 if strategy >= `BtLazy2`, else 0}.
+pub(crate) fn cycle_log(hash_log: u8, strategy: Strategy) -> u32 {
     let bt_scale = u32::from(strategy >= Strategy::BtLazy2);
     u32::from(hash_log) - bt_scale
 }
@@ -683,6 +684,14 @@ mod tests {
         // btlazy2 with explicit enable passes through per C (documented divergence:
         // btlazy2 has no row variant in C; callers must not enable it).
         assert!(resolve_row_match_finder(Some(true), Strategy::BtLazy2, 17));
+    }
+
+    #[test]
+    fn cycle_log_subtracts_one_at_bt_lazy2_and_above() {
+        assert_eq!(cycle_log(16, Strategy::Fast), 16);
+        assert_eq!(cycle_log(16, Strategy::Lazy2), 16);
+        assert_eq!(cycle_log(16, Strategy::BtLazy2), 15);
+        assert_eq!(cycle_log(16, Strategy::BtUltra2), 15);
     }
 
     #[test]

@@ -746,4 +746,138 @@ mod ldm_c_behavior_tests {
         }
         assert!(covered <= data.len());
     }
+
+    #[test]
+    fn generate_sequences_uses_dict_entry_below_dict_limit() {
+        // extDict: dict_len = 512, dict_limit = 514, low_limit = 2.
+        // A dict entry at raw 115 (offset 117) is below dict_limit; the first
+        // gear candidate split (627) has the same 64-byte window (512 apart
+        // in the 256-cycle), so it must match the dict entry: offset 512.
+        // Backward counting reaches the dict start, so lit_length is 0.
+        // The noDict-only path skips entries below dict_limit
+        // (lowest_index = dict_limit), so this sequence must not appear there.
+        let params = params_for(7);
+        let min_match = params.min_match_length as usize;
+        let data: Vec<u8> = (0..=255).cycle().take(1024).collect();
+        let xxhash = xxh64(&data[115..115 + min_match], 0);
+        let h_bits = params.hash_log - params.bucket_size_log;
+        let hash = u32::try_from(xxhash & ((1u64 << h_bits) - 1)).unwrap();
+        let mut state = LdState::new(-2, &params);
+        state.dict_limit = 514;
+        state.low_limit = 2;
+        insert_entry(
+            &mut state,
+            hash as usize,
+            LdEntry {
+                offset: 117, // raw 115
+                checksum: (xxhash >> 32) as u32,
+            },
+            params.bucket_size_log,
+        );
+        let mut store = RawSeqStore::new(64);
+        generate_sequences(&mut state, &mut store, &params, &data, 512, 1024)
+            .expect("should succeed");
+        assert!(
+            store.seq.iter().any(|seq| seq.offset == 512),
+            "expected a sequence matching the dict entry at raw 115"
+        );
+    }
+
+    #[test]
+    fn find_best_dict_entry_forward_continues_into_prefix() {
+        // Period 40, dict raw 0..100 (dict_limit 102), prefix raw 100..
+        // Dict entry at raw 20, split at 140 (120 apart): forward counts
+        // 80 bytes to dict_end (raw 100), then continues in the prefix
+        // from raw 100: total forward 160. Backward stops at dict_start.
+        let params = params_for(7);
+        let min_match = params.min_match_length as usize;
+        let data: Vec<u8> = (0..40).cycle().take(300).collect();
+        let xxhash = xxh64(&data[20..20 + min_match], 0);
+        let h_bits = params.hash_log - params.bucket_size_log;
+        let hash = u32::try_from(xxhash & ((1u64 << h_bits) - 1)).unwrap();
+        let mut state = LdState::new(-2, &params);
+        insert_entry(
+            &mut state,
+            hash as usize,
+            LdEntry {
+                offset: 22, // raw 20
+                checksum: (xxhash >> 32) as u32,
+            },
+            params.bucket_size_log,
+        );
+        let result = find_best(
+            &state,
+            &BucketSearchParams {
+                src: &data,
+                split: 140,
+                checksum: (xxhash >> 32) as u32,
+                hash: hash as usize,
+                anchor: 100,
+                lowest_index: 2,
+                low_prefix_raw: 100,
+                min_match_length: min_match,
+                iend: 300,
+                ents_per_bucket: 1 << params.bucket_size_log,
+                ext_dict: true,
+                dict_limit: 102,
+                dict_base_raw: -2,
+                dict_start_raw: 0,
+                dict_end_raw: 100,
+                base: -2,
+            },
+        );
+        let (entry, forward, backward) = result.expect("expected a match for the dict entry");
+        assert_eq!(entry.offset, 22);
+        assert_eq!(forward, 160);
+        assert_eq!(backward, 20);
+    }
+
+    #[test]
+    fn find_best_prefix_entry_backward_continues_into_dict() {
+        // Period 40. Prefix entry at raw 140 (offset 142), split at 180,
+        // anchor 100: forward 120. Backward counts 40 down to the prefix
+        // start (raw 100), then continues in the dict from raw 100, limited
+        // by the anchor at raw 100: total backward 80.
+        let params = params_for(7);
+        let min_match = params.min_match_length as usize;
+        let data: Vec<u8> = (0..40).cycle().take(300).collect();
+        let xxhash = xxh64(&data[140..140 + min_match], 0);
+        let h_bits = params.hash_log - params.bucket_size_log;
+        let hash = u32::try_from(xxhash & ((1u64 << h_bits) - 1)).unwrap();
+        let mut state = LdState::new(-2, &params);
+        insert_entry(
+            &mut state,
+            hash as usize,
+            LdEntry {
+                offset: 142, // raw 140
+                checksum: (xxhash >> 32) as u32,
+            },
+            params.bucket_size_log,
+        );
+        let result = find_best(
+            &state,
+            &BucketSearchParams {
+                src: &data,
+                split: 180,
+                checksum: (xxhash >> 32) as u32,
+                hash: hash as usize,
+                anchor: 100,
+                lowest_index: 2,
+                low_prefix_raw: 100,
+                min_match_length: min_match,
+                iend: 300,
+                ents_per_bucket: 1 << params.bucket_size_log,
+                ext_dict: true,
+                dict_limit: 102,
+                dict_base_raw: -2,
+                dict_start_raw: 0,
+                dict_end_raw: 100,
+                base: -2,
+            },
+        );
+        let (entry, forward, backward) = result.expect("expected a match for the prefix entry");
+        assert_eq!(entry.offset, 142);
+        assert_eq!(forward, 120);
+        assert_eq!(backward, 80);
+    }
 }

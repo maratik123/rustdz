@@ -1,6 +1,5 @@
 use super::hash::{LdEntry, LdState};
 use crate::common::count_match;
-use crate::consts::WINDOW_START_INDEX;
 
 /// Params for a single bucket search in the Ldm matcher.
 pub(crate) struct BucketSearchParams<'a> {
@@ -14,7 +13,75 @@ pub(crate) struct BucketSearchParams<'a> {
     pub(crate) min_match_length: usize,
     pub(crate) iend: usize,
     pub(crate) ents_per_bucket: usize,
+    pub(crate) ext_dict: bool,
+    pub(crate) dict_limit: u32,
+    pub(crate) dict_base_raw: i64,
+    pub(crate) dict_start_raw: usize,
+    pub(crate) dict_end_raw: usize,
+    pub(crate) base: i64,
 }
+
+/// Window-relative offset -> raw position in `src`. The bases used here are
+/// only ever shifted so valid offsets map to `raw >= 0`; saturating at 0
+/// keeps a stale entry from indexing out of bounds instead of panicking.
+#[expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    reason = "valid offsets map to a non-negative raw position that fits in usize"
+)]
+pub(crate) fn offset_to_raw(base: i64, offset: u32) -> usize {
+    let raw = base + i64::from(offset);
+    if raw < 0 { 0 } else { raw as usize }
+}
+
+/// Mirrors C `ZSTD_count_2segments` (`zstd_compress_internal.h`): counts
+/// forward from `ip` against `match_pos`, and if the match reaches
+/// `match_end` (the end of the dict segment), continues against `i_start`
+/// (the start of the prefix segment).
+fn count_2segments(
+    src: &[u8],
+    ip: usize,
+    match_pos: usize,
+    i_end: usize,
+    match_end: usize,
+    i_start: usize,
+) -> usize {
+    let segment_len = match_end.saturating_sub(match_pos);
+    let v_end = ip.saturating_add(segment_len).min(i_end);
+    let first = count_match(src, ip, match_pos, v_end);
+    if match_pos.saturating_add(first) != match_end {
+        return first;
+    }
+    first + count_match(src, ip.saturating_add(first), i_start, i_end)
+}
+
+/// Mirrors C `ZSTD_ldm_countBackwardsMatch_2segments` (`zstd_ldm.c`): counts
+/// backwards from `p_in`/`p_match` down to `p_match_base`; if it reaches
+/// the prefix start (`p_match_base != dict_start`), the match continues
+/// backwards into the dict segment from `dict_end` down to `dict_start`.
+const fn count_backwards_match_2segments(
+    src: &[u8],
+    p_in: usize,
+    p_match: usize,
+    anchor: usize,
+    p_match_base: usize,
+    dict_start: usize,
+    dict_end: usize,
+) -> usize {
+    let first = count_backwards_match(src, p_in, p_match, anchor, p_match_base);
+    if p_match.saturating_sub(first) != p_match_base || p_match_base == dict_start {
+        return first;
+    }
+    first
+        + count_backwards_match(
+            src,
+            p_in.saturating_sub(first),
+            dict_end,
+            anchor,
+            dict_start,
+        )
+}
+
 /// Searches a bucket for the best entry (forward + backward match total).
 pub(crate) fn find_best(
     state: &LdState,
@@ -31,6 +98,12 @@ pub(crate) fn find_best(
         min_match_length,
         iend,
         ents_per_bucket,
+        ext_dict,
+        dict_limit,
+        dict_base_raw,
+        dict_start_raw,
+        dict_end_raw,
+        base,
     } = *params;
     let bucket_start = hash * ents_per_bucket;
     let mut best_entry: Option<LdEntry> = None;
@@ -40,13 +113,45 @@ pub(crate) fn find_best(
         if entry.checksum != checksum || entry.offset <= lowest_index {
             continue;
         }
-        let p_match = entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
-        let forward_match_length = count_match(src, split, p_match, iend);
+        let (forward_match_length, backward_match_length) = if ext_dict {
+            let p_match = if entry.offset < dict_limit {
+                offset_to_raw(dict_base_raw, entry.offset)
+            } else {
+                offset_to_raw(base, entry.offset)
+            };
+            let match_end = if entry.offset < dict_limit {
+                dict_end_raw
+            } else {
+                iend
+            };
+            let low_match_ptr = if entry.offset < dict_limit {
+                dict_start_raw
+            } else {
+                low_prefix_raw
+            };
+            let forward = count_2segments(src, split, p_match, iend, match_end, low_prefix_raw);
+            (
+                forward,
+                count_backwards_match_2segments(
+                    src,
+                    split,
+                    p_match,
+                    anchor,
+                    low_match_ptr,
+                    dict_start_raw,
+                    dict_end_raw,
+                ),
+            )
+        } else {
+            let p_match = offset_to_raw(base, entry.offset);
+            (
+                count_match(src, split, p_match, iend),
+                count_backwards_match(src, split, p_match, anchor, low_prefix_raw),
+            )
+        };
         if forward_match_length < min_match_length {
             continue;
         }
-        let backward_match_length =
-            count_backwards_match(src, split, p_match, anchor, low_prefix_raw);
         let total = forward_match_length + backward_match_length;
         let best_total = best_forward_match_length + best_backward_match_length;
         if best_entry.is_none() || total > best_total {

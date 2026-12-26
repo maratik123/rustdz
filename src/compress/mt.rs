@@ -596,7 +596,9 @@ fn fill_dict_hash_table(
     use xxhash_rust::xxh64::xxh64;
 
     let min_match_length = params.min_match_length as usize;
-    let h_bits = params.hash_log - params.bucket_size_log;
+    // `with_overrides` clamps bucket_size_log <= hash_log; saturating keeps
+    // manually-built params from underflowing instead of panicking.
+    let h_bits = params.hash_log.saturating_sub(params.bucket_size_log);
     let bucket_size_log = params.bucket_size_log;
     let mut hash_state = gear_init(params);
     let mut ip = 0usize;

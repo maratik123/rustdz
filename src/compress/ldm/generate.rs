@@ -2,7 +2,7 @@ use super::hash::{
     LDM_BATCH_SIZE, LdEntry, LdState, LdmParams, RollingHashState, gear_feed, gear_init,
     gear_reset, insert_entry,
 };
-use super::search::{BucketSearchParams, find_best};
+use super::search::{BucketSearchParams, find_best, offset_to_raw};
 use crate::common::offset_to_offbase;
 use crate::compress::strategy::btopt_price::Match;
 use crate::consts::WINDOW_START_INDEX;
@@ -372,9 +372,12 @@ pub(crate) fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value
         }
     }
 }
-// Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`), noDict path.
+// Mirrors `ZSTD_ldm_generateSequences_internal` (`zstd_ldm.c`).
 // `src` is the full frame slice; positions are absolute raw coords. Returns the
 // leftover literal distance (bytes from the last generated sequence to `iend`).
+// When `low_limit < dict_limit` (extDict), dict entries (offset < dict_limit)
+// are counted with the 2-segment forward/backward helpers; otherwise the
+// noDict path applies.
 struct CandidateOutcome {
     anchor: usize,
     ip: usize,
@@ -434,6 +437,11 @@ struct ProcessContext<'a> {
     min_match_length: usize,
     iend: usize,
     ents_per_bucket: usize,
+    ext_dict: bool,
+    dict_limit: u32,
+    dict_base_raw: i64,
+    dict_start_raw: usize,
+    dict_end_raw: usize,
 }
 
 fn process_candidate(
@@ -456,6 +464,11 @@ fn process_candidate(
     let min_match_length = ctx.min_match_length;
     let iend = ctx.iend;
     let ents_per_bucket = ctx.ents_per_bucket;
+    let ext_dict = ctx.ext_dict;
+    let dict_limit = ctx.dict_limit;
+    let dict_base_raw = ctx.dict_base_raw;
+    let dict_start_raw = ctx.dict_start_raw;
+    let dict_end_raw = ctx.dict_end_raw;
     #[expect(
         clippy::cast_possible_truncation,
         reason = "seq store positions and lengths are window-relative and fit in u32"
@@ -487,6 +500,12 @@ fn process_candidate(
             min_match_length,
             iend,
             ents_per_bucket,
+            ext_dict,
+            dict_limit,
+            dict_base_raw,
+            dict_start_raw,
+            dict_end_raw,
+            base,
         },
     ) else {
         insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
@@ -498,7 +517,13 @@ fn process_candidate(
     };
 
     let m_length = forward_match_length + backward_match_length;
-    let offset = split - best_entry.offset.saturating_sub(WINDOW_START_INDEX) as usize;
+    // C: offset = (split - base) - bestEntry.offset (window coordinates).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "seq store positions and lengths are window-relative and fit in u32"
+    )]
+    let split_offset = (split as u64).wrapping_sub_signed(base) as u32;
+    let offset = split_offset.saturating_sub(best_entry.offset) as usize;
 
     if store.seq.len() >= store.capacity {
         return Err(Error::DestinationTooSmall);
@@ -548,9 +573,17 @@ fn generate_sequences_internal(
     // keeps manually-built params from underflowing instead of panicking.
     let h_bits = params.hash_log.saturating_sub(params.bucket_size_log);
     let dict_limit = state.dict_limit;
-    let lowest_index = dict_limit; // noDict
+    let ext_dict = state.low_limit < dict_limit;
+    let lowest_index = if ext_dict {
+        state.low_limit
+    } else {
+        dict_limit
+    };
     let base = state.base;
-    let low_prefix_raw = dict_limit.saturating_sub(WINDOW_START_INDEX) as usize;
+    let dict_base_raw = state.dict_base_raw;
+    let low_prefix_raw = offset_to_raw(base, dict_limit);
+    let dict_start_raw = offset_to_raw(dict_base_raw, lowest_index);
+    let dict_end_raw = offset_to_raw(dict_base_raw, dict_limit);
 
     let istart = chunk_start_raw;
     let iend = chunk_end_raw;
@@ -606,6 +639,11 @@ fn generate_sequences_internal(
                     min_match_length,
                     iend,
                     ents_per_bucket,
+                    ext_dict,
+                    dict_limit,
+                    dict_base_raw,
+                    dict_start_raw,
+                    dict_end_raw,
                 },
                 candidate_split[n],
                 candidate_checksum[n],

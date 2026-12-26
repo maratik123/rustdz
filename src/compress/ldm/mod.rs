@@ -17,6 +17,8 @@ pub(crate) use generate::{
 pub(crate) use hash::{GEAR_TAB, RollingHashState, gear_reset};
 pub(crate) use hash::{LDM_BATCH_SIZE, LdEntry, gear_feed, gear_init, insert_entry};
 pub(crate) use hash::{LdState, LdmParams};
+#[cfg(test)]
+pub(crate) use search::{BucketSearchParams, find_best};
 
 mod block;
 mod generate;

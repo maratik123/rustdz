@@ -22,7 +22,7 @@ Detailed rules for the project. See `docs/plan.md` for goals and structure.
 - No `unwrap`/`expect`/`panic!`/`assert!`/`debug_assert!` in product code — use `Result`/`?`, `Option`, explicit errors. Format-module functions return the public `Error` enum; `std::io::Error` is used only at the `std::io::Read`/`std::io::Write` trait boundary (which must return `io::Error`).
 - `unreachable!(...)` is allowed only with a reason string explaining why the case cannot occur.
 - `todo!(...)` is allowed only with a reason string referencing the `docs/` file of the pending fix (e.g. `todo!("docs/3.1.8.7-bt-opt.md — pending fix")`).
-- Exception: the zstd-rs compatibility layer (1.3) may contain panic-versions when the original library panics (e.g. `EncoderDictionary::new`/`copy`, `DecoderDictionary::new`/`copy`). They must be documented with a `# Panics` section, use `#[allow(clippy::panic, clippy::expect_used)]` with a reason comment, and must not be used in non-compat code.
+- Exception: the zstd-rs compatibility layer (1.3) may contain panic-versions when the original library panics. They must be documented with a `# Panics` section, use `#[allow(clippy::panic, clippy::expect_used)]` with a reason comment, and must not be used in non-compat code. Exception to the exception: the dictionary constructors `EncoderDictionary::copy`/`new` and `DecoderDictionary::copy`/`new` were deliberately removed — only the `Result`-returning `try_copy`/`try_new` remain (`src/dict/mod.rs:216, 297, 240, 320`); the zstd-rs panic versions are not ported.
 - No C/FFI — pure Rust only.
 
 ## Lints (workspace.lints in Cargo.toml)

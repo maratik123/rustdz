@@ -373,6 +373,7 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: Some(true),
         overrides: &LdmOverrides::default(),
+        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(store, "explicit enable must build an LDM store");
@@ -385,6 +386,7 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: Some(false),
         overrides: &LdmOverrides::default(),
+        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(!store, "explicit disable must skip the LDM store");
@@ -406,6 +408,7 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: Some(false),
         overrides: &LdmOverrides::default(),
+        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(!store, "explicit disable must skip a default-enabled LDM");
@@ -418,7 +421,54 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: None,
         overrides: &LdmOverrides::default(),
+        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(store, "internal default must build an LDM store");
+}
+
+#[test]
+fn btopt_ldm_store_uses_dictionary_entries() {
+    // Production entry: seed_prefix loads the dictionary prefix (frame[0..512])
+    // and ldm_store_for generates sequences for the first content block
+    // (frame[512..1024]). The frame is one deterministic 512-byte block repeated
+    // twice, so the only 64-byte windows that repeat are the dict/content
+    // counterparts, at offset 512. Without dict entries in the LDM hash
+    // table, no sequence is expected.
+    let params = w27_btopt_params();
+    let block = fill_deterministic(512);
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&block);
+    frame.extend_from_slice(&block);
+    let dict_len = 512usize;
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut scratch = MatchFinderScratch::default();
+    shared
+        .seed_prefix(&frame, dict_len, &params)
+        .expect("seed_prefix");
+    let enabled = ldm_store_for(LdmStoreInput {
+        data: &frame,
+        block_start: dict_len,
+        block_end: frame.len(),
+        params: &params,
+        ldm_state: &mut shared.ldm_state,
+        store: &mut scratch.raw_seq_store,
+        enable_ldm: None,
+        overrides: &LdmOverrides::default(),
+        ldm_first_content: &mut shared.ldm_first_content,
+    })
+    .expect("ldm_store_for");
+    assert!(enabled, "BtOpt window 27 must enable LDM");
+    assert!(
+        !scratch.raw_seq_store.seq.is_empty(),
+        "expected LDM sequences matching into the dictionary prefix"
+    );
+    assert!(
+        scratch
+            .raw_seq_store
+            .seq
+            .iter()
+            .any(|seq| seq.offset as usize == dict_len),
+        "expected a sequence at offset 512 (dict/content counterpart)"
+    );
 }

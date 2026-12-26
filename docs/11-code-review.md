@@ -71,7 +71,7 @@
 
 ### 11.3 — LDM
 
-- [ ] **HIGH — `LdmParams::apply_overrides` ≠ `ZSTD_ldm_adjustParameters`.**
+- [x] **HIGH — `LdmParams::apply_overrides` ≠ `ZSTD_ldm_adjustParameters`.**
   `src/compress/ldm/hash.rs:389-402`: overrides применяются независимо поверх strategy-derived значений,
   без перевывода и без clamp. C `zstd_ldm.c:131-167` последовательно: `hashRateLog` из `windowLog - hashLog`,
   `hashLog` из `hashRateLog`, `bucketSizeLog` из strategy, затем безусловно `bucketSizeLog = MIN(bucketSizeLog, hashLog)`.
@@ -79,7 +79,7 @@
   `LdmHashRateLog=17` → Rust hash_log 22, C — 10; `hash_log=6, bucket=8` → Rust bucket 8, C — 6.
   `LdState::new` (`hash.rs:426`) и `generate.rs:547` делают `1 << (hash_log - bucket_size_log)`:
   debug — паника (subtract overflow), release — wrap → SIGABRT.
-- [ ] **HIGH — dict+LDM `extDict` не реализован.** `src/compress/ldm/generate.rs:537-623` (noDict только),
+- [x] **HIGH — dict+LDM `extDict` не реализован.** `src/compress/ldm/generate.rs:537-623` (noDict только),
   `src/compress/ldm/search.rs:40-49` (нет dict-ветки); нет `count_2segments`/`countBackwardsMatch_2segments`.
   C `zstd_ldm.c:347-453`: `extDict = lowLimit < dictLimit`, `lowestIndex = lowLimit`, 2-segment counting.
   Single-thread BtOpt `btopt_sequences/mod.rs:367-390` `ldm_store_for` зовёт `generate_sequences` без

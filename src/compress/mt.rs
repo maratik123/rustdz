@@ -515,7 +515,8 @@ fn build_serial_ldm_state(
     job_size: usize,
 ) -> Result<Vec<crate::compress::ldm::RawSeqStore>, Error> {
     use crate::compress::ldm::{
-        LdState, LdmParams, generate_sequences, resolve_enable_ldm, window_update,
+        LdState, LdmParams, fill_dict_hash_table, generate_sequences, resolve_enable_ldm,
+        window_update,
     };
 
     let enabled = opts
@@ -582,56 +583,6 @@ fn build_serial_ldm_state(
         stores.push(store);
     }
     Ok(stores)
-}
-
-/// Mirrors `ZSTD_ldm_fillHashTable` (`zstd_ldm.c`). `src` holds the dictionary
-/// bytes; `base` is the [`LdState`] window base used for entry offsets. The
-/// entry's raw position is `dict_offset + local_split`.
-fn fill_dict_hash_table(
-    state: &mut crate::compress::ldm::LdState,
-    dict: &[u8],
-    params: &crate::compress::ldm::LdmParams,
-) {
-    use crate::compress::ldm::{LDM_BATCH_SIZE, LdEntry, gear_feed, gear_init, insert_entry};
-    use xxhash_rust::xxh64::xxh64;
-
-    let min_match_length = params.min_match_length as usize;
-    // `with_overrides` clamps bucket_size_log <= hash_log; saturating keeps
-    // manually-built params from underflowing instead of panicking.
-    let h_bits = params.hash_log.saturating_sub(params.bucket_size_log);
-    let bucket_size_log = params.bucket_size_log;
-    let mut hash_state = gear_init(params);
-    let mut ip = 0usize;
-    while ip < dict.len() {
-        let mut splits = [0usize; LDM_BATCH_SIZE];
-        let mut num_splits = 0usize;
-        let hashed = gear_feed(&mut hash_state, &dict[ip..], &mut splits, &mut num_splits);
-        for &split in splits.iter().take(num_splits) {
-            if ip + split < min_match_length {
-                continue;
-            }
-            let local_split = ip + split - min_match_length;
-            let xxhash = xxh64(&dict[local_split..local_split + min_match_length], 0);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "window-relative offsets are fit in u32"
-            )]
-            let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "window-relative offsets are fit in u32"
-            )]
-            let entry = LdEntry {
-                offset: (local_split as u64).wrapping_sub_signed(state.base) as u32,
-                checksum: (xxhash >> 32) as u32,
-            };
-            insert_entry(state, hash as usize, entry, bucket_size_log);
-        }
-        ip += hashed;
-        if hashed == 0 {
-            break;
-        }
-    }
 }
 
 /// Encodes jobs inline (sequential) and returns the frame bytes.
@@ -1524,6 +1475,53 @@ mod tests {
         assert!(
             dict_hits > 0,
             "expected >=1 LDM sequence matching the dictionary zone"
+        );
+    }
+
+    #[test]
+    fn serial_ldm_dict_offset_matches_repeated_block() {
+        // Same repeated-block shape as the single-thread BtOpt test: dict and
+        // chunk are the same 512-byte block, so the only repeating 64-byte
+        // windows are dict/content counterparts at offset 512. build_serial_
+        // ldm_state must fill the dict hash table and generate job 0 sequences
+        // against it (extDict: low_limit=2 < dict_limit=514).
+        let block = fill_deterministic(512);
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&block);
+        chunk.extend_from_slice(&block);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: Some(Strategy::BtOpt),
+            pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
+            dictionary: Some(block.clone()),
+            enable_ldm: Some(true),
+        };
+        let built = build_mt_jobs(&chunk, &opts).unwrap();
+        assert!(
+            !built.serial_ldm[0].seq.is_empty(),
+            "expected LDM sequences matching into the dictionary"
+        );
+        assert!(
+            built.serial_ldm[0]
+                .seq
+                .iter()
+                .any(|s| s.offset as usize == 512),
+            "expected a sequence at offset 512 (dict/content counterpart)"
         );
     }
 

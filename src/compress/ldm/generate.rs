@@ -298,6 +298,48 @@ pub(crate) fn window_update(
     contiguous
 }
 
+/// Mirrors `ZSTD_ldm_fillHashTable` (`zstd_ldm.c`). `dict` holds the dictionary
+/// bytes starting at raw 0; entry offsets are window-relative to `state.base`.
+pub(crate) fn fill_dict_hash_table(state: &mut LdState, dict: &[u8], params: &LdmParams) {
+    let min_match_length = params.min_match_length as usize;
+    // `with_overrides` clamps bucket_size_log <= hash_log; saturating keeps
+    // manually-built params from underflowing instead of panicking.
+    let h_bits = params.hash_log.saturating_sub(params.bucket_size_log);
+    let bucket_size_log = params.bucket_size_log;
+    let mut hash_state = gear_init(params);
+    let mut ip = 0usize;
+    while ip < dict.len() {
+        let mut splits = [0usize; LDM_BATCH_SIZE];
+        let mut num_splits = 0usize;
+        let hashed = gear_feed(&mut hash_state, &dict[ip..], &mut splits, &mut num_splits);
+        for &split in splits.iter().take(num_splits) {
+            if ip + split < min_match_length {
+                continue;
+            }
+            let local_split = ip + split - min_match_length;
+            let xxhash = xxh64(&dict[local_split..local_split + min_match_length], 0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "window-relative offsets are fit in u32"
+            )]
+            let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "window-relative offsets are fit in u32"
+            )]
+            let entry = LdEntry {
+                offset: (local_split as u64).wrapping_sub_signed(state.base) as u32,
+                checksum: (xxhash >> 32) as u32,
+            };
+            insert_entry(state, hash as usize, entry, bucket_size_log);
+        }
+        ip += hashed;
+        if hashed == 0 {
+            break;
+        }
+    }
+}
+
 // Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
 // default (non-fuzzing) `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY = 0`.
 const ZSTD_CURRENT_MAX: u64 = 3500 * (1 << 20); // ZSTD_CURRENT_MAX = 3500 MiB

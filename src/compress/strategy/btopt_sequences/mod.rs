@@ -18,9 +18,9 @@
 
 use crate::common::{REP_START, RepStartType};
 use crate::compress::ldm::{
-    LdState, LdmParams, OptLdm, RawSeqStore, generate_sequences,
+    LdState, LdmParams, OptLdm, RawSeqStore, fill_dict_hash_table, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
-    opt_ldm_skip_raw_seq_store_bytes, resolve_enable_ldm,
+    opt_ldm_skip_raw_seq_store_bytes, resolve_enable_ldm, window_update,
 };
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch6};
 use crate::compress::params::{CParams, LdmOverrides, MinMatch};
@@ -54,6 +54,11 @@ pub(crate) struct BtOptShared {
     /// Window low limit (C referential: content index + 2), monotonically raised
     /// per block (C `window->lowLimit`, `ZSTD_window_enforceMaxDist`).
     pub(crate) window_low_limit: usize,
+    /// LDM overrides used to load the dictionary prefix into the LDM hash table.
+    pub(crate) ldm_overrides: LdmOverrides,
+    /// First content block not yet window-updated for LDM (the dict load is a
+    /// separate segment, so the first content block is non-contiguous in C).
+    pub(crate) ldm_first_content: bool,
 }
 
 impl BtOptShared {
@@ -67,6 +72,8 @@ impl BtOptShared {
             ldm_state: LdState::new(-2, &LdmParams::with_overrides(params, ldm_overrides)),
             seeded: false,
             window_low_limit: 2,
+            ldm_overrides: *ldm_overrides,
+            ldm_first_content: true,
         }
     }
 
@@ -95,18 +102,32 @@ impl BtOptShared {
     /// (`rep=[0,0]`) and fills the binary tree with the prefix positions
     /// (`ZSTD_updateTree(ms, iend-HASH_READ_SIZE, iend)`), `dictMode=noDict`
     /// (forceMaxWindow: loadedDictEnd = 0). The prefix is not emitted as content.
-    pub(crate) fn seed_prefix(&mut self, frame: &[u8], prefix_len: usize, params: &CParams) {
+    /// Also loads the prefix into the LDM hash table (`ZSTD_ldm_fillHashTable`)
+    /// so `ldm_store_for` can match the first content block against it.
+    pub(crate) fn seed_prefix(
+        &mut self,
+        frame: &[u8],
+        prefix_len: usize,
+        params: &CParams,
+    ) -> Result<(), Error> {
         const HASH_READ_SIZE: usize = 8;
         self.rep = [0, 0, 0];
         self.seeded = true;
+        let ldm_params = LdmParams::with_overrides(params, &self.ldm_overrides);
+        window_update(&mut self.ldm_state, 0, prefix_len, false, true);
+        fill_dict_hash_table(&mut self.ldm_state, &frame[..prefix_len], &ldm_params);
+        let prefix_i64 = i64::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
+        self.ldm_state.loaded_dict_end =
+            u32::try_from(prefix_i64 - self.ldm_state.base).map_err(|_| Error::InvalidBlock)?;
         if prefix_len <= HASH_READ_SIZE {
-            return;
+            return Ok(());
         }
         let fill_end = prefix_len.saturating_sub(HASH_READ_SIZE);
         let mls = params.min_match.clamp(MinMatch3, MinMatch6);
         self.finder.update_tree(frame, fill_end, prefix_len, mls);
         // Dict-load path: after `ZSTD_updateTree`, nextToUpdate is reset to (iend - base).
         self.finder.set_next_to_update_c_referential(prefix_len + 2);
+        Ok(())
     }
 }
 
@@ -198,6 +219,7 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
             store: &mut scratch.raw_seq_store,
             enable_ldm,
             overrides: &ldm_overrides,
+            ldm_first_content: &mut shared.ldm_first_content,
         })?;
     }
     let external_opt = external_seqs.take();
@@ -282,6 +304,7 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
             store: &mut scratch.raw_seq_store,
             enable_ldm,
             overrides: &ldm_overrides,
+            ldm_first_content: &mut shared.ldm_first_content,
         })?
     };
     // Mirror C ZSTD_compressBlock_btultra2: first block, no ldm, no dictionary,
@@ -357,13 +380,16 @@ struct LdmStoreInput<'a> {
     store: &'a mut RawSeqStore,
     enable_ldm: Option<bool>,
     overrides: &'a LdmOverrides,
+    ldm_first_content: &'a mut bool,
 }
 
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
 /// says LDM is enabled (`strategy >= BtOpt && windowLog >= 27`); otherwise the
 /// store is left empty (LDM no-ops). The `LdState` hash table persists across
 /// blocks (window-relative entries); the store is cleared and re-filled in-place
-/// per block.
+/// per block. `window_update` runs before `generate_sequences`, mirroring
+/// `ZSTD_compressContinue_internal`: the first content block after a dict load
+/// is a new segment, later blocks are contiguous.
 fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
     let LdmStoreInput {
         data,
@@ -374,6 +400,7 @@ fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
         store,
         enable_ldm,
         overrides,
+        ldm_first_content,
     } = input;
     let enabled = enable_ldm
         .unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
@@ -385,6 +412,14 @@ fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
     let src_size = block_end - block_start;
     // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
     store.capacity = src_size / ldm_params.min_match_length as usize;
+    window_update(
+        ldm_state,
+        i64::try_from(block_start).map_err(|_| Error::InvalidBlock)?,
+        src_size,
+        false,
+        *ldm_first_content,
+    );
+    *ldm_first_content = true;
     generate_sequences(ldm_state, store, &ldm_params, data, block_start, block_end)?;
     Ok(true)
 }

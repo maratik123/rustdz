@@ -320,7 +320,7 @@ fn btopt_branch(
             .btopt
             .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
         if !shared_btopt.seeded {
-            shared_btopt.seed_prefix(frame, prefix_len, params);
+            shared_btopt.seed_prefix(frame, prefix_len, params)?;
         }
     }
     if strategy == Strategy::BtOpt

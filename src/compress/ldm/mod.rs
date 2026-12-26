@@ -6,8 +6,9 @@
 use crate::parameters::Strategy;
 pub(crate) use block::{LdmBlockCtx, ldm_block_compress};
 pub(crate) use generate::{
-    OptLdm, RawSeqStore, generate_sequences, opt_get_next_match_and_update_seq_store,
-    opt_ldm_process_match_candidate, opt_ldm_skip_raw_seq_store_bytes, window_update,
+    OptLdm, RawSeqStore, fill_dict_hash_table, generate_sequences,
+    opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
+    opt_ldm_skip_raw_seq_store_bytes, window_update,
 };
 #[cfg(test)]
 pub(crate) use generate::{
@@ -15,6 +16,7 @@ pub(crate) use generate::{
 };
 #[cfg(test)]
 pub(crate) use hash::{GEAR_TAB, RollingHashState, gear_reset};
+#[cfg(test)]
 pub(crate) use hash::{LDM_BATCH_SIZE, LdEntry, gear_feed, gear_init, insert_entry};
 pub(crate) use hash::{LdState, LdmParams};
 #[cfg(test)]

@@ -9,7 +9,7 @@
 
 use super::block::{
     EncodeBodyCtx, EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH,
-    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block,
+    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
 };
 use super::fse::CTable;
 use super::histogram::histogram;
@@ -485,21 +485,12 @@ pub(crate) struct SplitBlockInput<'a> {
 }
 
 fn make_partition_block(
-    data: &[u8],
     section: &EncodedLiteralSection,
     body: &[u8],
     last_block: bool,
 ) -> Result<Vec<u8>, Error> {
-    // C reference `ZSTD_compressSeqStore_singleBlock`: raw only when the entropy
-    // section produced zero output (`cSeqsSize == 0`); RLE only when
-    // `cSeqsSize == 1`; otherwise compressed unconditionally.
-    if section.size == 0 {
-        return Ok(encode_raw_block(data, last_block));
-    }
-    if section.size == 1 {
-        let rle_bytes = u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?;
-        return Ok(encode_rle_block(data[0], rle_bytes, last_block));
-    }
+    // Compressed only: callers emit raw/RLE blocks before calling this, mirroring
+    // C `ZSTD_compressSeqStore_singleBlock` (0 -> raw, 1 -> RLE, else compressed).
     let mut out = block_header_bytes(
         last_block,
         2,
@@ -551,6 +542,30 @@ fn encode_single_block(
                 return Err(e);
             }
         };
+    // C `ZSTD_compressSeqStore_singleBlock`: RLE promotion (not first block),
+    // then the minGain/raw fallback; entropy tables are confirmed only on the
+    // compressed path.
+    if !input.first_block && section.size < RLE_MAX_LENGTH && data.iter().all(|&b| b == data[0]) {
+        shared.row_rep = saved_row_rep;
+        shared.row_next_to_update = saved_next_to_update;
+        demote_offcode_repeat_mode(&mut shared.fse);
+        return Ok(encode_rle_block(
+            data[0],
+            u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
+            input.last_block,
+        ));
+    }
+    if section.size
+        >= data
+            .len()
+            .saturating_sub(min_gain(data.len(), input.params.strategy))
+        || block.block_body.len() >= data.len()
+    {
+        shared.row_rep = saved_row_rep;
+        shared.row_next_to_update = saved_next_to_update;
+        demote_offcode_repeat_mode(&mut shared.fse);
+        return Ok(encode_raw_block(data, input.last_block));
+    }
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
             table,
@@ -558,7 +573,7 @@ fn encode_single_block(
         });
     }
     carry_forward_fse(&section, shared);
-    let result = make_partition_block(data, &section, &block.block_body, input.last_block);
+    let result = make_partition_block(&section, &block.block_body, input.last_block);
     if result.is_err() {
         shared.row_rep = saved_row_rep;
         shared.row_next_to_update = saved_next_to_update;
@@ -690,6 +705,20 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartType, Error> {
                     rle_bytes,
                     last_block_flag,
                 ));
+            } else if section.size
+                >= data
+                    .len()
+                    .saturating_sub(min_gain(data.len(), input.params.strategy))
+                || ctx.block.block_body.len() >= data.len()
+            {
+                // Raw fallback (C `ZSTD_entropyCompressSeqStore` returns 0 when
+                // `cSize >= blockSize - minGain`): reset the simulated repcode
+                // history and do not confirm the entropy tables.
+                ctx.state.d_rep = d_rep_original;
+                demote_offcode_repeat_mode(&mut ctx.shared.fse);
+                ctx.state
+                    .out
+                    .extend_from_slice(&encode_raw_block(data, last_block_flag));
             } else {
                 if let Some(table) = section.fresh_table.clone() {
                     ctx.shared.prev_huf = Some(PrevHufTable {
@@ -698,8 +727,7 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartType, Error> {
                     });
                 }
                 carry_forward_fse(&section, ctx.shared);
-                let block =
-                    make_partition_block(data, &section, &ctx.block.block_body, last_block_flag)?;
+                let block = make_partition_block(&section, &ctx.block.block_body, last_block_flag)?;
                 ctx.state.out.extend_from_slice(&block);
             }
         }
@@ -1188,8 +1216,9 @@ mod tests {
         // ll0 = 0; adjusted = 2; d_raw = repcode_value([1,4,8], 2) = 8;
         // c_raw = repcode_value([2,3,4], 2) = 4; rewrite to 4 + REP_START_LEN.
         assert_eq!(ctx.block.repaired_seqs[0].off_base, 4 + REP_START_LEN);
-        // dRep updated with the rewritten off_base (plain): [4, 1, 4].
-        assert_eq!(ctx.state.d_rep, [4, 1, 4]);
+        // The 5-byte partition falls back to raw (minGain), resetting dRep
+        // to its original value, as on a raw block.
+        assert_eq!(ctx.state.d_rep, [1, 4, 8]);
     }
 
     #[test]
@@ -1422,15 +1451,94 @@ mod tests {
         out
     }
 
+    fn encode_single_block_test(
+        data: &[u8],
+        seqs: Vec<CompressSeq>,
+        literals: Vec<u8>,
+        first_block: bool,
+    ) -> Vec<u8> {
+        let input = SplitBlockInput {
+            frame: data,
+            block_start: 0,
+            block_end: data.len(),
+            last_block: true,
+            first_block,
+            params: params_for_level_and_size(
+                22,
+                1_048_576,
+                Some(NonZeroU8::new(17).unwrap()),
+                None,
+                0,
+                crate::compress::params::ParamOverrides::default(),
+            )
+            .unwrap(),
+        };
+        let mut shared = FrameShared::default();
+        shared.matcher.literals_buf = literals;
+        shared.matcher.seqs = seqs;
+        let mut block = BlockScratch::default();
+        encode_single_block(
+            &input,
+            &mut shared,
+            &mut block,
+            128 * 1024,
+            &mut EntropyScratch::default(),
+            &mut SequenceScratch::default(),
+        )
+        .unwrap()
+    }
+
+    fn incompressible_data() -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut state = 1u32;
+        for _ in 0..1000 {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            data.push(u8::try_from((state >> 16) & 0xff).unwrap());
+        }
+        data
+    }
+
+    #[test]
+    fn encode_single_block_promotes_all_identical_non_first_to_rle() {
+        let data = vec![b'A'; 100];
+        let seqs = vec![CompressSeq::plain(0, 4, 100).unwrap()];
+        let out = encode_single_block_test(&data, seqs, Vec::new(), false);
+        // Block kind 1 (RLE), 3-byte header + one body byte.
+        assert_eq!(out.len(), 4);
+        assert_eq!((out[0] >> 1) & 3, 1);
+        assert_eq!(out[3], b'A');
+    }
+
+    #[test]
+    fn encode_single_block_falls_back_to_raw_when_incompressible() {
+        let data = incompressible_data();
+        let seqs = vec![CompressSeq::plain(999, 4, 1).unwrap()];
+        let out = encode_single_block_test(&data, seqs, data[..999].to_vec(), false);
+        // Block kind 0 (raw), 3-byte header + the whole block verbatim.
+        assert_eq!(out.len(), 1003);
+        assert_eq!((out[0] >> 1) & 3, 0);
+        assert_eq!(&out[3..], &data[..]);
+    }
+
+    #[test]
+    fn encode_partition_falls_back_to_raw_when_incompressible() {
+        let data = incompressible_data();
+        let seqs = vec![CompressSeq::plain(999, 4, 1).unwrap()];
+        let out = encode_partition_test(&data, seqs, data[..999].to_vec(), false);
+        assert_eq!(out.len(), 1003);
+        assert_eq!((out[0] >> 1) & 3, 0);
+        assert_eq!(&out[3..], &data[..]);
+    }
+
     #[test]
     fn encode_partition_emits_rle_block_for_identical_data() {
         let data = vec![b'A'; 100];
         let seqs = vec![CompressSeq::plain(0, 4, 100).unwrap()];
         let literals: Vec<u8> = Vec::new();
         let out = encode_partition_test(&data, seqs, literals, false);
-        assert_ne!(out, []);
-        // First byte is an RLE marker in the raw literals section
-        assert!(out[0] & 0xF0 != 0x00 || out.len() == 3 + 100);
+        assert_eq!(out.len(), 4);
+        assert_eq!((out[0] >> 1) & 3, 1);
+        assert_eq!(out[3], b'A');
     }
 
     #[test]

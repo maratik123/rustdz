@@ -15,6 +15,7 @@
 - `8.2-split-large-files.md` — Phase 8.2: split the largest .rs files (tests extraction + logical submodule split).
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
 - `11-code-review.md` — Code-review findings (перепроверка субагентами, HEAD `50caf1f`): подтверждённые баги, неоднозначные/условные, опровергнутые ложные срабатывания, convention-only; статус: open.
+- `12-refactoring-review.md` — Refactoring-review findings (субагенты по целям: расщепление, макросы, дублирование, структура модулей, dead code, `#[expect]`/`#[allow]`, идиоматичность, bound-check): статус: open.
 
 ## Status
 

@@ -22,6 +22,29 @@ fn magic_with_too_short_header_is_rejected() {
 }
 
 #[test]
+fn magic_with_partial_dict_id_is_rejected() {
+    // Lengths 5..=7 have a magic but no complete dictID: still rejected,
+    // unlike a naive <8 check which would accept them as raw content.
+    for len in 5..=7 {
+        let mut dict = ZSTD_MAGIC_DICTIONARY.to_le_bytes().to_vec();
+        dict.resize(len, 0);
+        let Err(err) = validate(&dict) else {
+            panic!("magic dict of length {len} should be rejected");
+        };
+        assert!(matches!(err, Error::InvalidDictionary));
+    }
+}
+
+#[test]
+fn partial_magic_short_dict_is_raw_content() {
+    // Shorter than 4 bytes cannot contain a magic, so it stays raw content.
+    let dict = ZSTD_MAGIC_DICTIONARY.to_le_bytes()[..3].to_vec();
+    let info = validate(&dict).expect("short raw content should be valid");
+    assert!(!info.full_magic);
+    assert_eq!(info.dict_id, 0);
+}
+
+#[test]
 fn full_dict_parses_id() {
     let dict = synthetic_full_dict(0x1234_5678);
     let info = validate(&dict).expect("valid full dict should parse");

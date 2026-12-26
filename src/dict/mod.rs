@@ -29,17 +29,26 @@ pub(crate) struct DictInfo {
 /// parsing the header: Huffman literals table, three FSE `NCount` headers
 /// (offcode / matchLength / litLength) and the 12-byte repStartValue).
 pub(crate) fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
-    if dict.len() >= 4
-        && u32::from_le_bytes([dict[0], dict[1], dict[2], dict[3]]) == ZSTD_MAGIC_DICTIONARY
-    {
-        if dict.len() < 8 {
+    let Some((head, rest)) = dict.split_first_chunk::<8>() else {
+        // A magic prefix without the 8-byte header is still rejected.
+        if let Some((magic, _)) = dict.split_first_chunk::<4>()
+            && u32::from_le_bytes(*magic) == ZSTD_MAGIC_DICTIONARY
+        {
             return Err(invalid_dictionary());
         }
-        let dict_id = u32::from_le_bytes([dict[4], dict[5], dict[6], dict[7]]);
-        validate_full_header(&dict[8..])?;
+        return Ok(DictInfo {
+            full_magic: false,
+            dict_id: 0,
+        });
+    };
+    let (chunks, _) = head.as_chunks::<4>();
+    let magic = chunks[0];
+    let dict_id_bytes = chunks[1];
+    if u32::from_le_bytes(magic) == ZSTD_MAGIC_DICTIONARY {
+        validate_full_header(rest)?;
         Ok(DictInfo {
             full_magic: true,
-            dict_id,
+            dict_id: u32::from_le_bytes(dict_id_bytes),
         })
     } else {
         Ok(DictInfo {
@@ -89,14 +98,12 @@ fn validate_full_header(table: &[u8]) -> Result<(), Error> {
     rest = &rest[consumed..];
 
     // 12-byte repStartValue; content size is what remains after it.
-    if rest.len() < 12 {
+    let Some((head, _)) = rest.split_first_chunk::<12>() else {
         return Err(invalid_dictionary());
-    }
+    };
     let content_size = rest.len() - 12;
-    for k in 0..3 {
-        let Some(arr4) = rest.get(4 * k..).and_then(|s| s.first_chunk::<4>()) else {
-            return Err(invalid_dictionary());
-        };
+    let (chunks, _) = head.as_chunks::<4>();
+    for arr4 in chunks {
         let rep = u32::from_le_bytes(*arr4);
         let rep_len = usize::try_from(rep).map_err(|_| invalid_dictionary())?;
         if rep == 0 || rep_len > content_size {
@@ -506,8 +513,8 @@ fn build_content(data: &[u8], max_size: usize) -> Vec<u8> {
     }
     let n_dmers = data.len() - FASTCOVER_D + 1;
     let mut freqs = vec![0u32; 1usize << FASTCOVER_F];
-    for i in 0..n_dmers {
-        freqs[hash_ptr(&data[i..], FASTCOVER_F, MinMatch8) as usize] += 1;
+    for window in data.windows(FASTCOVER_D) {
+        freqs[hash_ptr(window, FASTCOVER_F, MinMatch8) as usize] += 1;
     }
     let mut segment_freqs = vec![0u32; 1usize << FASTCOVER_F];
     // Epochs: one per target dictionary chunk, mirroring COVER_computeEpochs.
@@ -544,8 +551,11 @@ fn build_content(data: &[u8], max_size: usize) -> Vec<u8> {
         let take = best_end - best_begin;
         content.extend_from_slice(&data[best_begin..best_begin + take]);
         // Zero out covered dmers.
-        for i in best_begin..best_end {
-            let h = hash_ptr(&data[i..], FASTCOVER_F, MinMatch8) as usize;
+        for window in data[best_begin..]
+            .windows(FASTCOVER_D)
+            .take(best_end - best_begin)
+        {
+            let h = hash_ptr(window, FASTCOVER_F, MinMatch8) as usize;
             freqs[h] = 0;
         }
         epoch = (epoch + 1) % epochs_num.max(1);

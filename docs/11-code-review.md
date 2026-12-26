@@ -23,13 +23,13 @@
 
 ### 11.1 — Compress core / params
 
-- [ ] **HIGH — `adjust_cparams`: двойной учёт `dict_size`.** `src/compress/params.rs:399-407, 450`:
+- [x] **HIGH — `adjust_cparams`: двойной учёт `dict_size`.** `src/compress/params.rs:399-407, 450`:
   `r_size = src_size + dict_size` передаётся как `src_size` в `adjust_cparams`, который ещё раз добавляет
   `dict_size` (`t_size = src + 2*dict`, `params.rs:295-324`). C `ZSTD_getCParams_internal`
   (`zstd_compress.c:8322-8341`) использует `rSize` только для `tableID` и передаёт оригинальный `srcSizeHint`
   в `ZSTD_adjustCParams_internal`. Execution-проба: L3, src=1024, dict=16384 — window 16 вместо 15 (C),
   L22 — window 16/chain 17/hash 17 вместо 15/16/16.
-- [ ] **HIGH — unknown `src_size == 0` с `dict_size > 0` трактуется как известный.** `params.rs:399-407`:
+- [x] **HIGH — unknown `src_size == 0` с `dict_size > 0` трактуется как известный.** `params.rs:399-407`:
   `dict_size + 500` вместо `ZSTD_CONTENTSIZE_UNKNOWN`; в C `ZSTD_getCParams` (`zstd_compress.c:8350`)
   конвертирует `0` в `UNKNOWN` до `adjust`, который тогда пропускает `dictAndWindowLog`/window-resize.
   Проба: L3, src=0, dict=16384 — window 16 вместо 17 (C). `frame.rs:474-484` re-adjust — только shrink-only

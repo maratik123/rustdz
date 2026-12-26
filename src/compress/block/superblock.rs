@@ -543,8 +543,9 @@ pub(crate) fn compress_sub_block_sequences(
     if write_entropy && meta.last_count_size > 0 && meta.last_count_size + bitstream_size < 4 {
         return Ok((0, false));
     }
-    // zstd <= 1.4.0 undersized-body check.
-    if dst.len() - (seq_head_pos + 1) < 4 {
+    // zstd <= 1.4.0 undersized-body check: C measures from seqHead,
+    // i.e. the header byte plus the tables and bitstream after it.
+    if dst.len() - seq_head_pos < 4 {
         return Ok((0, false));
     }
 
@@ -1816,5 +1817,75 @@ mod tests {
         assert_eq!(kind, 1);
         assert_eq!(out[0] & 1, 1);
         assert_eq!(out[3], 0xAB);
+    }
+
+    #[test]
+    fn compress_sub_block_sequences_accepts_seq_head_plus_3_byte_bitstream() {
+        // Probe from docs/11-code-review.md §11.2: write_entropy=false,
+        // ll=0, off=1, ml=4. The body after seqHead is 3 bytes, so
+        // op - seqHead == 4 (header byte + bitstream), which C accepts.
+        let seqs = vec![CompressSeq::plain(0, 1, 4).unwrap()];
+        let mut store = SeqStore::new();
+        store.sequences = seqs.clone();
+        seq_to_codes(&mut store).unwrap();
+        let mut scratch = EntropyScratch::default();
+        let (fse, meta) = build_entropy_stats_sequences(
+            &store,
+            &FseEntropy::default(),
+            Strategy::Lazy,
+            &mut scratch,
+        )
+        .unwrap();
+        let (ll, ml, of) = derive_codes(&seqs);
+        let mut dst = Vec::new();
+        let result = compress_sub_block_sequences(SubBlockSequencesInput {
+            sequences: &seqs,
+            ll_codes: &ll,
+            ml_codes: &ml,
+            of_codes: &of,
+            fse: &fse,
+            meta: &meta,
+            write_entropy: false,
+            dst: &mut dst,
+            dst_cap: 131_072,
+            entropy: &mut scratch,
+        })
+        .unwrap();
+        assert_eq!(dst, [1, 252, 4, 14, 8]);
+        assert_eq!(result, (5, true));
+    }
+
+    #[test]
+    fn compress_sub_block_sequences_rejects_seq_head_plus_2_byte_bitstream() {
+        // One byte below the probe: op - seqHead == 3, so C still declines.
+        let seqs = vec![CompressSeq::plain(0, 1, 4).unwrap(); 4];
+        let mut store = SeqStore::new();
+        store.sequences = seqs.clone();
+        seq_to_codes(&mut store).unwrap();
+        let mut scratch = EntropyScratch::default();
+        let (fse, meta) = build_entropy_stats_sequences(
+            &store,
+            &FseEntropy::default(),
+            Strategy::Lazy,
+            &mut scratch,
+        )
+        .unwrap();
+        let (ll, ml, of) = derive_codes(&seqs);
+        let mut dst = Vec::new();
+        let result = compress_sub_block_sequences(SubBlockSequencesInput {
+            sequences: &seqs,
+            ll_codes: &ll,
+            ml_codes: &ml,
+            of_codes: &of,
+            fse: &fse,
+            meta: &meta,
+            write_entropy: false,
+            dst: &mut dst,
+            dst_cap: 131_072,
+            entropy: &mut scratch,
+        })
+        .unwrap();
+        assert_eq!(dst.len(), 4);
+        assert_eq!(result, (0, false));
     }
 }

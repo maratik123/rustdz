@@ -21,8 +21,8 @@ use super::params::CParams;
 use super::sequences::{
     CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LONGNBSEQ, ML_DEFAULT_LOG,
     OF_DEFAULT_LOG, RepeatMode, SymbolEncodingType, build_table as build_fse_table, count_codes,
-    cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, resolve_repcode_to_raw_offset,
-    select_encoding_type, update_rep,
+    cross_entropy_cost, demote_offcode_repeat_mode, fse_bit_cost, llcode, mlcode, ofcode,
+    resolve_repcode_to_raw_offset, select_encoding_type, update_rep,
 };
 use crate::common::{REP_START_LEN, RepStartType};
 use crate::consts::{
@@ -515,11 +515,12 @@ fn carry_forward_fse(
     // C reference `ZSTD_compressSuperBlock`: confirm entropy tables only when the
     // compressed block actually beats the raw block by at least minGain.
     if body_len < data_len.saturating_sub(min_gain(data_len, params.strategy))
-        && let Some(mut next) = section.next_fse.clone()
+        && let Some(next) = section.next_fse.clone()
     {
-        next.confirm_after_block();
         shared.fse = next;
     }
+    // C reference shared code after every block outcome: demote the carried offcode.
+    demote_offcode_repeat_mode(&mut shared.fse);
 }
 /// Encode a partition that is not split-boundary-derived: a single block.
 fn encode_single_block(
@@ -666,6 +667,7 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
             if !input.first_block && section.size < RLE_MAX_LENGTH && all_identical {
                 let rle_bytes = u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?;
                 ctx.state.d_rep = d_rep_original;
+                demote_offcode_repeat_mode(&mut ctx.shared.fse);
                 ctx.state.out.extend_from_slice(&encode_rle_block(
                     data[0],
                     rle_bytes,
@@ -692,6 +694,7 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
         }
         Err(_) => {
             ctx.state.d_rep = d_rep_original;
+            demote_offcode_repeat_mode(&mut ctx.shared.fse);
             ctx.state
                 .out
                 .extend_from_slice(&encode_raw_block(data, last_block_flag));

@@ -572,6 +572,8 @@ fn run<C: CancelCheck>(
         prev_rep: rep,
         ldm_rep: rep,
         ldm_next_to_update: prefix_len,
+        row_rep: rep,
+        row_next_to_update: prefix_len,
         ldm_overrides: crate::compress::params::LdmOverrides {
             hash_log: settings.ldm_hash_log,
             bucket_size_log: settings.ldm_bucket_size_log,

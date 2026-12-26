@@ -13,7 +13,9 @@ use super::huffman::{
 };
 use super::match_finding::longest_match;
 use super::params::CParams;
-use super::sequences::{CompressSeq, FseEntropy, RepeatMode, encode_sequences_section};
+use super::sequences::{
+    CompressSeq, FseEntropy, RepeatMode, demote_offcode_repeat_mode, encode_sequences_section,
+};
 use crate::common::RepStartType;
 use crate::compress::ldm::RawSeqStore;
 use crate::compress::params::resolve_row_match_finder;
@@ -253,6 +255,12 @@ pub(crate) struct FrameShared {
     pub(crate) ldm_rep: RepStartType,
     /// Wrapper-owned next-table-update position for the non-opt LDM path.
     pub(crate) ldm_next_to_update: usize,
+    /// Wrapper-owned rep history for the plain row matchfinder (persisted across blocks;
+    /// mirrors C `nextCBlock->rep`).
+    pub(crate) row_rep: RepStartType,
+    /// Wrapper-owned next-table-update position for the plain row matchfinder
+    /// (persisted across blocks; mirrors C `matchState.nextToUpdate`).
+    pub(crate) row_next_to_update: usize,
     /// Flags-only fast/dfast state (tables live in `matcher`).
     pub(crate) fast: FastState,
     pub(crate) dfast: DoubleFastShared,
@@ -431,17 +439,29 @@ fn dfast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
 }
 
 /// Row-based matchfinder dispatch (Greedy/Lazy/Lazy2), 6.8.8.7d/8d: absolute
-/// `frame`, absolute `seg_start`/`seg_end`, persisted `hash_table` (cleared per call).
-fn row_dispatch(
+/// `frame`, absolute `seg_start`/`seg_end`, tables persisted per job.
+struct RowDispatchArgs<'a> {
     params: CParams,
-    shared: &mut FrameShared,
-    frame: &[u8],
+    prefix_len: usize,
+    matcher: &'a mut MatchFinderScratch,
+    frame: &'a [u8],
     block_start: usize,
     block_end: usize,
-    shared_next_to_update: &mut usize,
-    rep: &mut [u32; 3],
-) -> Result<(), Error> {
-    let prefix_len = shared.prefix_len;
+    shared_next_to_update: &'a mut usize,
+    rep: &'a mut [u32; 3],
+}
+
+fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
+    let RowDispatchArgs {
+        params,
+        prefix_len,
+        matcher,
+        frame,
+        block_start,
+        block_end,
+        shared_next_to_update,
+        rep,
+    } = args;
     let strategy = params.strategy;
     match strategy {
         Strategy::Greedy => greedy_row_sequences(
@@ -453,12 +473,12 @@ fn row_dispatch(
                 rep: &mut *rep,
                 next_to_update: shared_next_to_update,
                 params: &params,
-                hash_table: &mut shared.matcher.hash_table,
-                tag_table: &mut shared.matcher.tag_table,
-                hash_cache: &mut shared.matcher.hash_cache,
+                hash_table: &mut matcher.hash_table,
+                tag_table: &mut matcher.tag_table,
+                hash_cache: &mut matcher.hash_cache,
             },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
+            &mut matcher.literals_buf,
+            &mut matcher.seqs,
         )?,
         Strategy::Lazy => lazy_row_sequences(
             crate::compress::strategy::RowSegmentInput {
@@ -469,12 +489,12 @@ fn row_dispatch(
                 rep: &mut *rep,
                 next_to_update: shared_next_to_update,
                 params: &params,
-                hash_table: &mut shared.matcher.hash_table,
-                tag_table: &mut shared.matcher.tag_table,
-                hash_cache: &mut shared.matcher.hash_cache,
+                hash_table: &mut matcher.hash_table,
+                tag_table: &mut matcher.tag_table,
+                hash_cache: &mut matcher.hash_cache,
             },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
+            &mut matcher.literals_buf,
+            &mut matcher.seqs,
         )?,
         Strategy::Lazy2 => lazy2_row_sequences(
             crate::compress::strategy::RowSegmentInput {
@@ -485,12 +505,12 @@ fn row_dispatch(
                 rep: &mut *rep,
                 next_to_update: shared_next_to_update,
                 params: &params,
-                hash_table: &mut shared.matcher.hash_table,
-                tag_table: &mut shared.matcher.tag_table,
-                hash_cache: &mut shared.matcher.hash_cache,
+                hash_table: &mut matcher.hash_table,
+                tag_table: &mut matcher.tag_table,
+                hash_cache: &mut matcher.hash_cache,
             },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
+            &mut matcher.literals_buf,
+            &mut matcher.seqs,
         )?,
         _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
     }
@@ -599,17 +619,11 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             &mut *ctx.shared,
         );
     }
-    // Plain path re-invokes the strategy per segment; tables are
-    // cleared per call and rep/next_to_update restart from the
-    // block start (matches per-call semantics).
     let params = ctx.params;
-    let mut shared_next_to_update = 0usize;
-    let mut rep = [1u32, 4, 8];
     let shared = &mut *ctx.shared;
-    shared.matcher.hash_table.clear();
-    shared.matcher.chain_table.clear();
-    // Row-based matchfinder (6.8.8.7d/8d): absolute frame, absolute
-    // seg_start/seg_end, persisted hash_table (cleared per call).
+    // Row-based matchfinder (Greedy/Lazy/Lazy2): absolute frame, absolute
+    // seg_start/seg_end, tables persisted per job, rep/next_to_update
+    // persisted across blocks (mirrors C matchState).
     let row_enabled =
         resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get()));
     if row_enabled
@@ -618,17 +632,45 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
         )
     {
-        let mut shared_next_to_update = ctx.block_start;
-        return row_dispatch(
+        let FrameShared {
+            prefix_len,
+            matcher,
+            row_rep,
+            row_next_to_update,
+            ..
+        } = shared;
+        // C block loop (zstd_compress.c:4604): clamp the table-update position
+        // to the window low limit.
+        let curr = ctx.block_start;
+        let max_dist = 1usize << params.window_log.get();
+        if curr > max_dist {
+            let new_low = curr - max_dist;
+            if *row_next_to_update < new_low {
+                *row_next_to_update = new_low;
+            }
+        }
+        // C (zstd_compress.c:3262-3266): limit table updates to the last
+        // 384 positions before the block start.
+        if curr > *row_next_to_update + 384 {
+            *row_next_to_update = curr - (192usize).min(curr - *row_next_to_update - 384);
+        }
+        return row_dispatch(RowDispatchArgs {
             params,
-            shared,
-            ctx.frame,
-            ctx.block_start,
-            ctx.block_end,
-            &mut shared_next_to_update,
-            &mut rep,
-        );
+            prefix_len: *prefix_len,
+            matcher,
+            frame: ctx.frame,
+            block_start: ctx.block_start,
+            block_end: ctx.block_end,
+            shared_next_to_update: row_next_to_update,
+            rep: row_rep,
+        });
     }
+    // Column path keeps per-call semantics (tables cleared, rep/next_to_update
+    // restart from the block start).
+    let mut shared_next_to_update = 0usize;
+    let mut rep = [1u32, 4, 8];
+    shared.matcher.hash_table.clear();
+    shared.matcher.chain_table.clear();
     column_dispatch(
         params,
         shared,
@@ -679,6 +721,27 @@ pub(crate) fn build_sequences(ctx: BlockPipelineCtx<'_>) -> Result<(), Error> {
         _ => plain_arm(&mut ctx)?,
     }
     Ok(())
+}
+
+fn restore_row_state(
+    shared: &mut FrameShared,
+    saved_row_rep: [u32; 3],
+    saved_next_to_update: usize,
+) {
+    shared.row_rep = saved_row_rep;
+    shared.row_next_to_update = saved_next_to_update;
+    demote_offcode_repeat_mode(&mut shared.fse);
+}
+
+fn raw_fallback(
+    shared: &mut FrameShared,
+    saved_row_rep: [u32; 3],
+    saved_next_to_update: usize,
+    data: &[u8],
+    last_block: bool,
+) -> Vec<u8> {
+    restore_row_state(shared, saved_row_rep, saved_next_to_update);
+    encode_raw_block(data, last_block)
 }
 
 /// Encodes a compressed block body: literals section (tree header + stream) +
@@ -1242,6 +1305,30 @@ pub(crate) struct EncodeBlockCtx<'a> {
 
 /// Encodes one block: raw/RLE/compressed selection. `first_block` mirrors the
 /// C reference, which suppresses RLE emission for the first frame block.
+fn early_raw_block(shared: &mut FrameShared, data: &[u8], last_block: bool) -> Option<Vec<u8>> {
+    if data.is_empty() || data.len() < MIN_PRESKIP_SIZE {
+        demote_offcode_repeat_mode(&mut shared.fse);
+        return Some(encode_raw_block(data, last_block));
+    }
+    None
+}
+
+fn split_path(
+    input: &super::split::SplitBlockInput,
+    shared: &mut FrameShared,
+    workspace: &mut CompressWorkspace,
+    max_block_size: usize,
+) -> Result<Vec<u8>, Error> {
+    super::split::encode_split_block(
+        input,
+        shared,
+        &mut workspace.block,
+        max_block_size,
+        &mut workspace.entropy,
+        &mut workspace.sequences,
+    )
+}
+
 pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
     let EncodeBlockCtx {
         frame,
@@ -1255,14 +1342,13 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         external_seqs,
     } = ctx;
     let data = &frame[range.clone()];
-    if data.is_empty() {
-        return Ok(encode_raw_block(data, last_block));
-    }
     // C-faithful pre-skip: below the minimum block size, never attempt compression.
-    if data.len() < MIN_PRESKIP_SIZE {
-        return Ok(encode_raw_block(data, last_block));
+    if let Some(raw) = early_raw_block(shared, data, last_block) {
+        return Ok(raw);
     }
     workspace.block.block_body.clear();
+    let saved_row_rep = shared.row_rep;
+    let saved_next_to_update = shared.row_next_to_update;
     build_sequences(BlockPipelineCtx {
         frame,
         block_start: range.start,
@@ -1283,14 +1369,7 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
             first_block,
             params,
         };
-        return super::split::encode_split_block(
-            &input,
-            shared,
-            &mut workspace.block,
-            max_block_size,
-            &mut workspace.entropy,
-            &mut workspace.sequences,
-        );
+        return split_path(&input, shared, workspace, max_block_size);
     }
     let ctx = EncodeBodyCtx {
         params,
@@ -1307,19 +1386,12 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         &mut workspace.block.block_body,
         ctx,
     )?;
-    // Fresh table produced by this block is retained for the next block
-    // (C `confirmRepcodesAndEntropyTables`), carried forward in Check mode.
-    if let Some(table) = section.fresh_table {
-        shared.prev_huf = Some(PrevHufTable {
-            table,
-            repeat_mode: RepeatMode::Check,
-        });
-    }
     let c_size = section.size;
     let all_identical = data.iter().all(|&b| b == data[0]);
     // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`
     // and not the first block).
     if !first_block && c_size < RLE_MAX_LENGTH && all_identical {
+        restore_row_state(shared, saved_row_rep, saved_next_to_update);
         return Ok(encode_rle_block(
             data[0],
             u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
@@ -1329,21 +1401,39 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
     // Savings accounting (C reference: `ZSTD_minGain`).
     let max_c_size = data.len() - min_gain(data.len(), params.strategy);
     if c_size >= max_c_size {
-        return Ok(encode_raw_block(data, last_block));
+        return Ok(raw_fallback(
+            shared,
+            saved_row_rep,
+            saved_next_to_update,
+            data,
+            last_block,
+        ));
     }
     if workspace.block.block_body.len() < data.len() {
         // C reference: the compressed block header stores the compressed
         // body size, not the regenerated size.
         // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
-        if let Some(mut next) = section.next_fse {
-            next.confirm_after_block();
+        if let Some(table) = section.fresh_table {
+            shared.prev_huf = Some(PrevHufTable {
+                table,
+                repeat_mode: RepeatMode::Check,
+            });
+        }
+        if let Some(next) = section.next_fse {
             shared.fse = next;
+            demote_offcode_repeat_mode(&mut shared.fse);
         }
         let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
         out.extend_from_slice(&workspace.block.block_body);
         Ok(out)
     } else {
-        Ok(encode_raw_block(data, last_block))
+        Ok(raw_fallback(
+            shared,
+            saved_row_rep,
+            saved_next_to_update,
+            data,
+            last_block,
+        ))
     }
 }
 

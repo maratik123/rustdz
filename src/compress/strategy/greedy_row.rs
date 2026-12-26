@@ -10,8 +10,8 @@
 //! `ZSTD_loadDictionaryContent`'s row path (`ZSTD_row_update`, useCache=0).
 //!
 //! Tables persist per job: `hash_table` is caller-owned (resized only when
-//! empty); the tag table is caller-owned and structurally fresh per call
-//! (zeroed, reusing the allocation); the 8-entry hash cache is caller-owned.
+//! empty); the tag table and hash cache are caller-owned and persist per job
+//! (mirrors C `matchState`).
 
 use super::common::row_layout;
 use crate::common::{RepStartType, read_le32};
@@ -390,18 +390,14 @@ pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_>
 
     // Prefix seeding, once per job: mirrors C loadDictionaryContent's row
     // path (memset tagTable + ZSTD_row_update(fi_end)), useCache=0.
-    // The tag table is structurally fresh per call (zeroed, reuses the
-    // caller-owned allocation) — mirrors the old fresh-vec behavior.
+    // Tables persist across blocks (mirrors C `matchState`); only the
+    // first-time (was_empty) allocation resizes them zeroed.
     let was_empty = hash_table.is_empty();
     if was_empty {
         hash_table.resize(1usize << layout.hash_log, 0);
     }
     if tag_table.is_empty() {
         tag_table.resize(1usize << layout.hash_log, 0);
-    } else {
-        for t in tag_table.iter_mut() {
-            *t = 0;
-        }
     }
 
     let mut state = RowCtx {

@@ -6,8 +6,8 @@
 //!
 //! Positions are absolute (`start`/`end` are frame indices); the hash/tag
 //! tables live at absolute offsets relative to `base = 0`. The tag table is
-//! caller-owned and structurally fresh per call (zeroed, reusing the
-//! allocation); the 8-entry hash cache is a caller-owned fixed array;
+//! caller-owned and persist per job (mirrors C `matchState`); the 8-entry
+//! hash cache is a caller-owned fixed array;
 //! `hash_table` is caller-owned (resized only when empty).
 //! Prefix seeding mirrors C's row path (`ZSTD_row_update`, useCache=0).
 use crate::compress::match_common::{

@@ -215,9 +215,6 @@ values 3/4/5). Input is the multi-block deterministic 300 KiB payload
 (75 blocks of 4096 B, splitmix64 seed `0x5EED` fresh per fixture, matching
 the in-test regeneration in `tests/golden_row_fixtures.rs`).
 
-**STATUS: pending fix — rustdz is NOT byte-exact against these fixtures.**
-`row_fixtures_byte_exact` is `#[ignore]`d until the row-matchfinder port
-produces byte-identical frames. The failure is a genuine first-divergence
-at the second block (block 1 is byte-identical); do not regenerate the
-fixtures from rustdz output to force green tests. Roundtrip tests stay
-active and green.
+Status: byte-exact green — `row_fixtures_byte_exact` verifies rustdz
+frames byte-identical to these fixtures (Greedy/Lazy/Lazy2, W17, L3, multi-block).
+Do not regenerate these fixtures from rustdz output to force green tests.

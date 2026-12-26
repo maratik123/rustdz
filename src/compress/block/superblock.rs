@@ -16,7 +16,7 @@ use crate::compress::huffman::{
 };
 use crate::compress::sequences::{
     CompressSeq, FseEntropy, LongLengthType, RepeatMode, SeqStore, SymbolEncodingType,
-    build_sequences_statistics, update_rep,
+    build_sequences_statistics, demote_offcode_repeat_mode, update_rep,
 };
 use crate::compress::sequences::{LL_DEFAULT_LOG, ML_DEFAULT_LOG, OF_DEFAULT_LOG};
 use crate::compress::sequences::{
@@ -1091,11 +1091,8 @@ fn compress_bss_path(input: &mut BssAcceptInput<'_>) -> Result<Option<TargetCblo
     }
     let fresh_huf = matches!(build.metadata.huf.h_type, SymbolEncodingType::Compressed);
     let mut fse = build.fse.clone();
-    fse.confirm_after_block();
     // Mirrors C's caller: demote the fresh (now carried) offcode.
-    if fse.offcode_repeat_mode == RepeatMode::Valid {
-        fse.offcode_repeat_mode = RepeatMode::Check;
-    }
+    demote_offcode_repeat_mode(&mut fse);
     *input.next_rep = next_rep;
     Ok(Some(TargetCblockOutput {
         #[cfg(test)]

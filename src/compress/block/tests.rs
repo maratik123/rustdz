@@ -816,3 +816,75 @@ fn plain_path_w17_auto_lazy2_dispatches_row_path() {
     );
     assert_eq!(lit, shared.matcher.literals_buf);
 }
+
+/// Regression (docs/plan row-path multi-block trace): across blocks, rep
+/// codes and `next_to_update` must be carried (C: zstd_compress.c:3263-3267).
+/// `plain_arm` currently resets rep to [1,4,8] and `next_to_update` to the
+/// block start per block, so block 1's first sequence is a plain offset
+/// instead of a repcode drained from block 0's matches. This test fails on
+/// the current code and must pass once the production code carries state.
+#[test]
+fn row_path_carries_rep_across_blocks() {
+    let block_size = 16_384usize;
+    let mut data = Vec::new();
+    while data.len() < 2 * block_size {
+        data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+    }
+    data.truncate(2 * block_size);
+
+    let params = crate::compress::params::params_for_level_and_size(
+        3,
+        data.len() as u64,
+        Some(NonZeroU8::new(17).unwrap()),
+        Some(Strategy::Greedy),
+        0,
+        crate::compress::params::ParamOverrides::default(),
+    )
+    .unwrap();
+    assert!(
+        resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get())),
+        "W17 greedy level 3 must use the row matchfinder"
+    );
+
+    let mut shared = FrameShared::default();
+    let mut workspace = CompressWorkspace::default();
+
+    encode_block(EncodeBlockCtx {
+        frame: &data,
+        range: 0..block_size,
+        last_block: false,
+        first_block: true,
+        params,
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
+    .unwrap();
+
+    encode_block(EncodeBlockCtx {
+        frame: &data,
+        range: block_size..2 * block_size,
+        last_block: true,
+        first_block: false,
+        params,
+        shared: &mut shared,
+        workspace: &mut workspace,
+        max_block_size: 131_072usize,
+        external_seqs: None,
+    })
+    .unwrap();
+
+    let seqs = shared.matcher.seqs.as_slice();
+    assert!(
+        !seqs.is_empty(),
+        "second block must produce at least one sequence"
+    );
+    assert_eq!(
+        seqs[0].off_base, 1,
+        "second block's first sequence must be a repcode (REPCODE1_TO_OFFBASE=1) \
+         carried from block 0; got off_base={} (plain offset), \
+         indicating rep/next_to_update were reset per block",
+        seqs[0].off_base,
+    );
+}

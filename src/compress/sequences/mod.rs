@@ -710,20 +710,14 @@ pub(crate) struct FseEntropy {
     pub matchlength_c_table: CTable,
 }
 
-/// Confirm entropy tables after a successful compressed block (C reference
-/// `confirmRepcodesAndEntropyTables`): demote offcode Valid->Check, promote
-/// litlength/matchlength Check->Valid.
-impl FseEntropy {
-    pub(crate) fn confirm_after_block(&mut self) {
-        if self.offcode_repeat_mode == RepeatMode::Valid {
-            self.offcode_repeat_mode = RepeatMode::Check;
-        }
-        if self.litlength_repeat_mode == RepeatMode::Check {
-            self.litlength_repeat_mode = RepeatMode::Valid;
-        }
-        if self.matchlength_repeat_mode == RepeatMode::Check {
-            self.matchlength_repeat_mode = RepeatMode::Valid;
-        }
+// C reference `ZSTD_blockState_confirmRepcodesAndEntropyTables` is a pure
+// swap of prev/next state (no mode mutation); the Rust port performs the
+// swap at the call site (`shared.fse = next`). C additionally demotes the
+// carried offcode repeatMode Valid->Check after every block outcome in the
+// shared code following the if/else — mirrored by `demote_offcode_repeat_mode`.
+pub(crate) fn demote_offcode_repeat_mode(fse: &mut FseEntropy) {
+    if fse.offcode_repeat_mode == RepeatMode::Valid {
+        fse.offcode_repeat_mode = RepeatMode::Check;
     }
 }
 

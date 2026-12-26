@@ -69,12 +69,6 @@ fn fixture_input(name: &str) -> Vec<u8> {
     fill_deterministic(&mut rng, MULTI_SIZE)
 }
 
-// Byte-exact row fixtures pending fix: rustdz's Greedy/Lazy/Lazy2 row path
-// currently produces a different frame than the C reference (multi-block,
-// window log 17, level 3; first block byte-identical, later blocks diverge).
-// See tests/data/README.md row-fixtures section; re-enable once the row
-// matchfinder port is byte-exact.
-#[ignore = "row-path byte-exact pending fix — see tests/data/README.md"]
 #[test]
 fn row_fixtures_byte_exact() {
     for case in CASES {

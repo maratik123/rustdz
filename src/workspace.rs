@@ -39,7 +39,7 @@ pub(crate) struct MatchFinderScratch {
     /// Greedy/Lazy/Lazy2/BtLazy2 table pair (one strategy runs per frame).
     pub hash_table: Vec<u32>,
     pub chain_table: Vec<u32>,
-    /// Row matchfinder tag table (persisted per job; zeroed per call).
+    /// Row matchfinder tag table (persisted per job; allocated zeroed only on first use).
     pub tag_table: Vec<u8>,
     /// Row matchfinder 8-entry hash cache (persisted per job).
     pub hash_cache: [u32; 8],

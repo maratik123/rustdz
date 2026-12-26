@@ -14,6 +14,7 @@
 - `8.3-zero-allocation.md` — Phase 8.3: zero-allocation / workspace architecture (8.3.1 workspace frames, 8.3.2 stack optimizations < 16 KiB, 8.3.3 EntropyScratch/SequenceScratch, 8.3.4 MatchFinderScratch/BlockScratch, 8.3.5 decompress on DecompressWorkspace, 8.3.6 MT pooling, 8.3.7 streaming/async_io 16 KiB futures, 8.3.8 public zero-allocation API + Criterion benchmarks).
 - `8.2-split-large-files.md` — Phase 8.2: split the largest .rs files (tests extraction + logical submodule split).
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
+- `11-code-review.md` — Code-review findings (перепроверка субагентами, HEAD `50caf1f`): подтверждённые баги, неоднозначные/условные, опровергнутые ложные срабатывания, convention-only; статус: open.
 
 ## Status
 

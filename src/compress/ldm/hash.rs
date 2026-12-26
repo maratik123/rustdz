@@ -386,19 +386,37 @@ impl LdmParams {
     }
 
     /// Applies explicit LDM parameter overrides (`None` = keep derived value).
+    ///
+    /// Mirrors the sequential `ZSTD_ldm_adjustParameters`: an override of
+    /// `hash_log` re-derives `hash_rate_log` from `window_log`, an override of
+    /// `hash_rate_log` re-derives `hash_log` from it, and `bucket_size_log`
+    /// is finally clamped to `hash_log`. Starting from `new()` (strategy-derived
+    /// values), an absent override is already derived, so only the re-derivation
+    /// triggered by the opposite override needs to run.
     pub(crate) fn apply_overrides(&mut self, o: &LdmOverrides) {
+        if let Some(r) = o.hash_rate_log {
+            self.hash_rate_log = u32::from(r.get());
+        } else if let Some(h) = o.hash_log {
+            // C derives hashRateLog only when windowLog > hashLog; saturating_sub
+            // yields 0 in the other case, matching C leaving it unset.
+            self.hash_rate_log = self.window_log.saturating_sub(u32::from(h.get()));
+        }
         if let Some(h) = o.hash_log {
             self.hash_log = u32::from(h.get());
-        }
-        if let Some(b) = o.bucket_size_log {
-            self.bucket_size_log = u32::from(b.get());
+        } else if o.hash_rate_log.is_some() {
+            self.hash_log = if self.window_log <= self.hash_rate_log {
+                6 // ZSTD_HASHLOG_MIN
+            } else {
+                (self.window_log - self.hash_rate_log).clamp(6, 30)
+            };
         }
         if let Some(m) = o.min_match {
             self.min_match_length = m;
         }
-        if let Some(r) = o.hash_rate_log {
-            self.hash_rate_log = u32::from(r.get());
+        if let Some(b) = o.bucket_size_log {
+            self.bucket_size_log = u32::from(b.get());
         }
+        self.bucket_size_log = self.bucket_size_log.min(self.hash_log);
     }
 
     pub(crate) fn with_overrides(c_params: &CParams, o: &LdmOverrides) -> Self {
@@ -423,7 +441,12 @@ impl LdState {
                 };
                 1usize << params.hash_log
             ],
-            bucket_offsets: vec![0; 1usize << (params.hash_log - params.bucket_size_log)],
+            // `apply_overrides`/`new` guarantee bucket_size_log <= hash_log; saturating
+            // keeps manually-built params from underflowing instead of panicking.
+            bucket_offsets: vec![
+                0;
+                1usize << params.hash_log.saturating_sub(params.bucket_size_log)
+            ],
         }
     }
 }

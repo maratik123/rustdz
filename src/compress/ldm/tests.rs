@@ -423,8 +423,10 @@ fn maybe_add_match_push_when_longer_and_under_limit() {
 mod enablement_tests {
     use super::super::super::params::CParams;
     use super::super::*;
+    use crate::compress::params::LdmOverrides;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
+    use std::num::NonZeroU8;
 
     const fn params_for(strategy: Strategy, window_log: u8) -> CParams {
         CParams::new(window_log, 15, 16, 2, MinMatch5, 0, strategy)
@@ -473,6 +475,96 @@ mod enablement_tests {
         let c = params_for(Strategy::BtOpt, 4);
         let p = LdmParams::new(&c);
         assert_eq!(p.hash_log, 6);
+    }
+
+    #[test]
+    fn ldm_override_hash_log_rederives_hash_rate_log() {
+        // BtOpt/w27 defaults: hash_log=22, hash_rate_log=5, bucket_size_log=7.
+        // C: hashRateLog unset, hashLog=10 -> hashRateLog = windowLog - hashLog = 17.
+        let c = params_for(Strategy::BtOpt, 27);
+        let overrides = LdmOverrides {
+            hash_log: Some(NonZeroU8::new(10).unwrap()),
+            ..Default::default()
+        };
+        let p = LdmParams::with_overrides(&c, &overrides);
+        assert_eq!(p.hash_log, 10);
+        assert_eq!(p.hash_rate_log, 17);
+        assert_eq!(p.bucket_size_log, 7);
+        assert_eq!(p.min_match_length, 64);
+    }
+
+    #[test]
+    fn ldm_override_hash_rate_log_rederives_hash_log() {
+        // BtOpt/w27 defaults: hash_log=22, hash_rate_log=5, bucket_size_log=7.
+        // C: hashLog unset, hashRateLog=17 -> hashLog = windowLog - hashRateLog = 10.
+        let c = params_for(Strategy::BtOpt, 27);
+        let overrides = LdmOverrides {
+            hash_rate_log: Some(NonZeroU8::new(17).unwrap()),
+            ..Default::default()
+        };
+        let p = LdmParams::with_overrides(&c, &overrides);
+        assert_eq!(p.hash_log, 10);
+        assert_eq!(p.hash_rate_log, 17);
+        assert_eq!(p.bucket_size_log, 7);
+        assert_eq!(p.min_match_length, 64);
+    }
+
+    #[test]
+    fn ldm_override_bucket_clamped_to_hash_log() {
+        // C: hashLog=6 -> hashRateLog = 27 - 6 = 21; bucketSizeLog=8 -> MIN(8, 6) = 6.
+        let c = params_for(Strategy::BtOpt, 27);
+        let overrides = LdmOverrides {
+            hash_log: Some(NonZeroU8::new(6).unwrap()),
+            bucket_size_log: Some(NonZeroU8::new(8).unwrap()),
+            ..Default::default()
+        };
+        let p = LdmParams::with_overrides(&c, &overrides);
+        assert_eq!(p.hash_log, 6);
+        assert_eq!(p.hash_rate_log, 21);
+        assert_eq!(p.bucket_size_log, 6);
+    }
+
+    #[test]
+    fn ldm_override_both_hash_and_rate_keep_both() {
+        // Both set: C derives neither; bucket is clamped to hashLog.
+        let c = params_for(Strategy::BtOpt, 27);
+        let overrides = LdmOverrides {
+            hash_log: Some(NonZeroU8::new(12).unwrap()),
+            hash_rate_log: Some(NonZeroU8::new(9).unwrap()),
+            ..Default::default()
+        };
+        let p = LdmParams::with_overrides(&c, &overrides);
+        assert_eq!(p.hash_log, 12);
+        assert_eq!(p.hash_rate_log, 9);
+        assert_eq!(p.bucket_size_log, 7);
+    }
+
+    #[test]
+    fn ldm_override_hash_log_at_or_above_window_keeps_rate_zero() {
+        // C derives hashRateLog only when windowLog > hashLog; otherwise it
+        // stays unset (0). windowLog=27, hashLog=30 -> rate 0, bucket clamped to 30.
+        let c = params_for(Strategy::BtOpt, 27);
+        let overrides = LdmOverrides {
+            hash_log: Some(NonZeroU8::new(30).unwrap()),
+            ..Default::default()
+        };
+        let p = LdmParams::with_overrides(&c, &overrides);
+        assert_eq!(p.hash_log, 30);
+        assert_eq!(p.hash_rate_log, 0);
+        assert_eq!(p.bucket_size_log, 7);
+    }
+
+    #[test]
+    fn ldm_override_bucket_only_keeps_derived_hash_and_rate() {
+        let c = params_for(Strategy::BtOpt, 27);
+        let overrides = LdmOverrides {
+            bucket_size_log: Some(NonZeroU8::new(8).unwrap()),
+            ..Default::default()
+        };
+        let p = LdmParams::with_overrides(&c, &overrides);
+        assert_eq!(p.hash_log, 22);
+        assert_eq!(p.hash_rate_log, 5);
+        assert_eq!(p.bucket_size_log, 8);
     }
 
     #[cfg_attr(miri, ignore = "slow under miri")]

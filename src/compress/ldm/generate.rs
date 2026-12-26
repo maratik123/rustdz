@@ -544,7 +544,9 @@ fn generate_sequences_internal(
 ) -> Result<usize, Error> {
     let min_match_length = params.min_match_length as usize;
     let ents_per_bucket = 1usize << params.bucket_size_log;
-    let h_bits = params.hash_log - params.bucket_size_log;
+    // `apply_overrides`/`new` guarantee bucket_size_log <= hash_log; saturating
+    // keeps manually-built params from underflowing instead of panicking.
+    let h_bits = params.hash_log.saturating_sub(params.bucket_size_log);
     let dict_limit = state.dict_limit;
     let lowest_index = dict_limit; // noDict
     let base = state.base;

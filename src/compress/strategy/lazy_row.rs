@@ -29,6 +29,7 @@ struct RowLazyCtx<'a> {
     ilimit: usize,
     iend: usize,
     offset: [u32; 2],
+    lazy_skipping: bool,
 }
 
 fn row_depth1_loop(
@@ -55,7 +56,7 @@ fn row_depth1_loop(
             &mut *start_,
         )?;
         // search at ip
-        let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, false);
+        let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, ctx.lazy_skipping);
         let gain2 = gain(
             ml2,
             4,
@@ -88,7 +89,7 @@ fn row_depth1_loop(
                 }
             }
             // search at ip
-            let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, false);
+            let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, ctx.lazy_skipping);
             let gain2 = gain(
                 ml2,
                 4,
@@ -159,6 +160,7 @@ fn lazy_row_generic(
             ilimit,
             iend,
             offset,
+            lazy_skipping,
         };
         row_depth1_loop(
             &mut state,
@@ -231,4 +233,94 @@ pub(crate) fn lazy2_row_sequences(
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
     lazy_row_generic(input, 2, literals, sequences)
+}
+
+#[cfg(test)]
+mod lazy_row_lazy_skipping_tests {
+    use super::*;
+    use crate::compress::params::CParams;
+    use crate::compress::params::MinMatch::MinMatch5;
+    use crate::compress::strategy::RowSegmentInput;
+    use crate::parameters::Strategy;
+
+    // The first search at `P` finds a short match (20) via `A`; the depth
+    // search at `P + 1` must find the long match (64) via `B + 1`. The
+    // `P` search is in lazy-skipping mode (anchor 1220, `P - anchor >= 2048`),
+    // so the hash cache is stale and the depth search must compute the
+    // hash directly instead of reading the cache. A `false` flag reads a
+    // foreign hash and misses the long match.
+    #[test]
+    fn depth_search_after_lazy_skipping_uses_lazy_skipping() {
+        use rand_core::{Rng, SeedableRng};
+        use rand_xoshiro::SplitMix64;
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let mut frame = Vec::new();
+        while frame.len() < 4000 {
+            frame.extend_from_slice(&rng.next_u64().to_le_bytes());
+        }
+        frame.truncate(4000);
+        let shared: [u8; 19] = [
+            10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+        ];
+        // A: 200, shared, 201
+        frame[100] = 200;
+        frame[101..120].copy_from_slice(&shared);
+        frame[120] = 201;
+        // B: 202, shared, 203, then 30..73
+        frame[1200] = 202;
+        frame[1201..1220].copy_from_slice(&shared);
+        frame[1220] = 203;
+        for (idx, byte) in (30..74u8).enumerate() {
+            frame[1221 + idx] = byte;
+        }
+        frame[1265] = 254;
+        // P: A[0], shared, B[20..64]
+        frame[3373] = 200;
+        frame[3374..3393].copy_from_slice(&shared);
+        frame[3393] = 203;
+        for (idx, byte) in (30..74u8).enumerate() {
+            frame[3394 + idx] = byte;
+        }
+        frame[3439] = 255;
+
+        for strategy in [Strategy::Lazy, Strategy::Lazy2] {
+            let f = if strategy == Strategy::Lazy {
+                lazy_row_sequences
+            } else {
+                lazy2_row_sequences
+            };
+            let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, strategy);
+            let mut literals = Vec::new();
+            let mut sequences = Vec::new();
+            let mut rep = [1u32, 4u32, 8u32];
+            let mut next_to_update = 0usize;
+            f(
+                RowSegmentInput {
+                    frame: &frame,
+                    start: 0,
+                    end: frame.len(),
+                    prefix_len: 0,
+                    rep: &mut rep,
+                    next_to_update: &mut next_to_update,
+                    params: &params,
+                    hash_table: &mut Vec::new(),
+                    tag_table: &mut Vec::new(),
+                    hash_cache: &mut [0u32; 8],
+                },
+                &mut literals,
+                &mut sequences,
+            )
+            .expect("lazy row should succeed");
+            // First sequence: depth match at 1201 via A+1 (19).
+            // Second sequence: depth match at 3374 via B+1 (64), not the
+            // first-search match at 3373 via A (20).
+            assert_eq!(sequences.len(), 2);
+            assert_eq!(sequences[0].literals_length, 1201);
+            assert_eq!(sequences[0].off_base, 1103);
+            assert_eq!(sequences[0].match_length, 19);
+            assert_eq!(sequences[1].literals_length, 2154);
+            assert_eq!(sequences[1].off_base, 2176);
+            assert_eq!(sequences[1].match_length, 64);
+        }
+    }
 }

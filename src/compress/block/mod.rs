@@ -1361,6 +1361,9 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
     })?;
 
     if super::split::splitter_enabled(&params) && shared.matcher.seqs.len() > 4 {
+        // C seeds the split loop's dRep/cRep from prevCBlock->rep (the pre-match
+        // persistent rep), not from the post-matcher write-back. Restore it here.
+        shared.row_rep = saved_row_rep;
         let input = super::split::SplitBlockInput {
             frame,
             block_start: range.start,
@@ -1369,7 +1372,11 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
             first_block,
             params,
         };
-        return split_path(&input, shared, workspace, max_block_size);
+        let result = split_path(&input, shared, workspace, max_block_size);
+        if result.is_err() {
+            restore_row_state(shared, saved_row_rep, saved_next_to_update);
+        }
+        return result;
     }
     let ctx = EncodeBodyCtx {
         params,
@@ -1386,6 +1393,46 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         &mut workspace.block.block_body,
         ctx,
     )?;
+    finish_compressed(FinishCtx {
+        shared,
+        workspace,
+        params,
+        data,
+        section,
+        first_block,
+        last_block,
+        saved_row_rep,
+        saved_next_to_update,
+    })
+}
+
+/// Everything `finish_compressed` needs beyond the encoded body section.
+struct FinishCtx<'a> {
+    shared: &'a mut FrameShared,
+    workspace: &'a CompressWorkspace,
+    params: CParams,
+    data: &'a [u8],
+    section: EncodedLiteralSection,
+    first_block: bool,
+    last_block: bool,
+    saved_row_rep: [u32; 3],
+    saved_next_to_update: usize,
+}
+
+/// RLE suppression + raw fallback + final compressed emission after the body
+/// is encoded. `shared` is updated only on the compressed path.
+fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
+    let FinishCtx {
+        shared,
+        workspace,
+        params,
+        data,
+        section,
+        first_block,
+        last_block,
+        saved_row_rep,
+        saved_next_to_update,
+    } = ctx;
     let c_size = section.size;
     let all_identical = data.iter().all(|&b| b == data[0]);
     // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`

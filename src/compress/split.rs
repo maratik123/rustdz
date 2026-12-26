@@ -9,7 +9,7 @@
 
 use super::block::{
     EncodeBodyCtx, EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH,
-    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
+    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block,
 };
 use super::fse::CTable;
 use super::histogram::histogram;
@@ -490,33 +490,30 @@ fn make_partition_block(
     body: &[u8],
     last_block: bool,
 ) -> Result<Vec<u8>, Error> {
-    let compressed_len = body.len() + 3;
-    let raw_len = data.len() + 3;
-    if compressed_len < raw_len {
-        let mut out = block_header_bytes(
-            last_block,
-            2,
-            u32::try_from(section.size).map_err(|_| Error::InvalidBlock)?,
-        );
-        out.extend_from_slice(body);
-        Ok(out)
-    } else {
-        Ok(encode_raw_block(data, last_block))
+    // C reference `ZSTD_compressSeqStore_singleBlock`: raw only when the entropy
+    // section produced zero output (`cSeqsSize == 0`); RLE only when
+    // `cSeqsSize == 1`; otherwise compressed unconditionally.
+    if section.size == 0 {
+        return Ok(encode_raw_block(data, last_block));
     }
+    if section.size == 1 {
+        let rle_bytes = u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?;
+        return Ok(encode_rle_block(data[0], rle_bytes, last_block));
+    }
+    let mut out = block_header_bytes(
+        last_block,
+        2,
+        u32::try_from(section.size).map_err(|_| Error::InvalidBlock)?,
+    );
+    out.extend_from_slice(body);
+    Ok(out)
 }
 
-fn carry_forward_fse(
-    section: &EncodedLiteralSection,
-    body_len: usize,
-    data_len: usize,
-    params: &CParams,
-    shared: &mut FrameShared,
-) {
-    // C reference `ZSTD_compressSuperBlock`: confirm entropy tables only when the
-    // compressed block actually beats the raw block by at least minGain.
-    if body_len < data_len.saturating_sub(min_gain(data_len, params.strategy))
-        && let Some(next) = section.next_fse.clone()
-    {
+fn carry_forward_fse(section: &EncodedLiteralSection, shared: &mut FrameShared) {
+    // C reference: entropy tables (prevCBlock/nextCBlock) are confirmed whenever
+    // the partition produced a non-empty entropy section (`cSeqsSize != 0`),
+    // regardless of the minGain-based size comparison.
+    if let Some(next) = section.next_fse.clone() {
         shared.fse = next;
     }
     // C reference shared code after every block outcome: demote the carried offcode.
@@ -531,6 +528,8 @@ fn encode_single_block(
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
+    let saved_row_rep = shared.row_rep;
+    let saved_next_to_update = shared.row_next_to_update;
     let data = &input.frame[input.block_start..input.block_end];
     block.block_body.clear();
     let literals = shared.matcher.literals_buf.as_slice();
@@ -543,21 +542,28 @@ fn encode_single_block(
         entropy,
         sequences: seq_scratch,
     };
-    let section = encode_compressed_body(data, literals, sequences, &mut block.block_body, ctx)?;
+    let section =
+        match encode_compressed_body(data, literals, sequences, &mut block.block_body, ctx) {
+            Ok(section) => section,
+            Err(e) => {
+                shared.row_rep = saved_row_rep;
+                shared.row_next_to_update = saved_next_to_update;
+                return Err(e);
+            }
+        };
     if let Some(table) = section.fresh_table.clone() {
         shared.prev_huf = Some(PrevHufTable {
             table,
             repeat_mode: RepeatMode::Check,
         });
     }
-    carry_forward_fse(
-        &section,
-        block.block_body.len(),
-        data.len(),
-        &input.params,
-        shared,
-    );
-    make_partition_block(data, &section, &block.block_body, input.last_block)
+    carry_forward_fse(&section, shared);
+    let result = make_partition_block(data, &section, &block.block_body, input.last_block);
+    if result.is_err() {
+        shared.row_rep = saved_row_rep;
+        shared.row_next_to_update = saved_next_to_update;
+    }
+    result
 }
 
 struct PartitionState<'a> {
@@ -605,7 +611,7 @@ struct PartitionCtx<'a> {
     seq_scratch: &'a mut SequenceScratch,
 }
 
-fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
+fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartType, Error> {
     let boundary = ctx.boundary;
     let last_partition = ctx.last_partition;
     let input = ctx.input;
@@ -665,6 +671,10 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
         Ok(section) => {
             let all_identical = data.iter().all(|&b| b == data[0]);
             if !input.first_block && section.size < RLE_MAX_LENGTH && all_identical {
+                // C reference (zstd_compress.c, ZSTD_compressSeqStore_singleBlock):
+                // `cSeqsSize == 1` (RLE) branch sets `*dRep = dRepOriginal` and
+                // returns without confirming the entropy tables; the shared offcode
+                // demotion below applies to RLE as well.
                 let rle_bytes = u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?;
                 ctx.state.d_rep = d_rep_original;
                 demote_offcode_repeat_mode(&mut ctx.shared.fse);
@@ -680,13 +690,7 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
                         repeat_mode: RepeatMode::Check,
                     });
                 }
-                carry_forward_fse(
-                    &section,
-                    ctx.block.block_body.len(),
-                    data.len(),
-                    &input.params,
-                    ctx.shared,
-                );
+                carry_forward_fse(&section, ctx.shared);
                 let block =
                     make_partition_block(data, &section, &ctx.block.block_body, last_block_flag)?;
                 ctx.state.out.extend_from_slice(&block);
@@ -701,7 +705,7 @@ fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<(), Error> {
         }
     }
     ctx.state.partition_start = boundary;
-    Ok(())
+    Ok(ctx.state.d_rep)
 }
 
 /// Port of C `ZSTD_compressBlock_splitBlock`: splits the block into partitions
@@ -734,15 +738,15 @@ pub(crate) fn encode_split_block(
         out: &mut out,
         src_bytes_total: 0,
         partition_start: 0,
-        d_rep: [0, 0, 0],
-        c_rep: [0, 0, 0],
+        d_rep: shared.row_rep,
+        c_rep: shared.row_rep,
     };
     let splits = shared.matcher.splits.clone();
     let mut ctx = PartitionCtx {
         input,
-        state: &mut state,
         boundary: 0,
         last_partition: false,
+        state: &mut state,
         shared,
         block,
         max_block_size,
@@ -757,7 +761,8 @@ pub(crate) fn encode_split_block(
     }
     ctx.boundary = nb_seq;
     ctx.last_partition = true;
-    encode_partition(&mut ctx)?;
+    let final_d_rep = encode_partition(&mut ctx)?;
+    shared.row_rep = final_d_rep;
     Ok(out)
 }
 

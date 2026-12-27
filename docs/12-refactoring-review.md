@@ -23,30 +23,30 @@ Review — read-only; исправления не применялись. Вкл
 
 ### HIGH
 
-- [ ] `src/compress/block/superblock.rs` (1820) → `superblock/{mod, estimate, encode, target_cblock, entropy, tests}.rs`.
-- [ ] `src/compress/mt.rs` (1722) → `mt/{mod, options, jobs, ldm, dispatch, encode, tests}.rs`.
-- [ ] `src/compress/block/mod.rs` (1488) → `block/{header, dispatch, literals, encode}.rs`.
-- [ ] `src/stream/write/mod.rs` (1245) → `write/{wrappers, encoder, decoder, parallel}.rs` (высокий риск публичного API; `cfg(feature = "parallel")` ветвления сохранить).
-- [ ] `src/dict/mod.rs` (1012) → `dict/{prepared, training, stats, entropy}.rs` (высокий риск публичного API).
-- [ ] `src/compress/frame.rs` (1359) → `frame/{settings, block_loop, core, tests}.rs`.
+- [x] `src/compress/block/superblock.rs` (1820) → `superblock/{mod, estimate, encode, target_cblock, entropy, tests}.rs`.
+- [x] `src/compress/mt.rs` (1722) → `mt/{mod, options, jobs, ldm, dispatch, encode, tests}.rs`.
+- [x] `src/compress/block/mod.rs` (1488) → `block/{header, dispatch, literals, encode}.rs`.
+- [x] `src/stream/write/mod.rs` (1245) → `write/{wrappers, encoder, decoder, parallel}.rs` (высокий риск публичного API; `cfg(feature = "parallel")` ветвления сохранить).
+- [x] `src/dict/mod.rs` (1012) → `dict/{prepared, training, stats, entropy}.rs` (высокий риск публичного API).
+- [x] `src/compress/frame.rs` (1359) → `frame/{settings, block_loop, core, tests}.rs`.
 
 ### MEDIUM
 
-- [ ] `src/compress/strategy/double_fast.rs` (1141) → `double_fast/{hash, match_search, run, tests}.rs`.
-- [ ] `src/compress/sequences/mod.rs` (977) → `sequences/{seq_store, entropy, encode}.rs`.
-- [ ] `src/compress/split.rs` (1447) → `split/{estimate, encode, tests}.rs` (сначала тесты).
-- [ ] `src/bulk/compressor.rs` (1417) → `compressor/{config, compress, tests}.rs` (сначала тесты).
-- [ ] `src/stream/async_io/mod.rs` (939) → `async_io/{encoder, dispatch, decoder}.rs`.
-- [ ] `src/decompress/huffman.rs` (954) → `huffman/{decoder, bit_reader, stream, tests}.rs`.
-- [ ] `src/compress/strategy/btopt_sequences/mod.rs` (976) → `btopt_sequences/{entry, opt, emit}.rs`.
-- [ ] `src/compress/fse.rs` (851) → `fse/{table, encode, tests}.rs`.
+- [x] `src/compress/strategy/double_fast.rs` (1141) → `double_fast/{hash, match_search, run, tests}.rs`.
+- [x] `src/compress/sequences/mod.rs` (977) → `sequences/{seq_store, entropy, encode}.rs`.
+- [x] `src/compress/split.rs` (1447) → `split/{estimate, encode, tests}.rs` (сначала тесты).
+- [x] `src/bulk/compressor.rs` (1417) → `compressor/{config, compress, tests}.rs` (сначала тесты).
+- [x] `src/stream/async_io/mod.rs` (939) → `async_io/{encoder, dispatch, decoder}.rs`.
+- [x] `src/decompress/huffman.rs` (954) → `huffman/{decoder, bit_reader, stream, tests}.rs`.
+- [x] `src/compress/strategy/btopt_sequences/mod.rs` (976) → `btopt_sequences/{entry, opt, emit}.rs`.
+- [x] `src/compress/fse.rs` (851) → `fse/{table, encode, tests}.rs`.
 
 ### LOW
 
-- [ ] `src/decompress/fse.rs` (883) → `fse/{decoder, ncount, tests}.rs`.
-- [ ] `src/compress/strategy/btopt_finder.rs` (892) — только тесты; логическое расщепление рискованно (shared `BtOptFinder`/`MatchSearchCtx`).
-- [ ] `src/compress/ldm/block.rs` (870) → `block/{mod, fill, dispatch, tests}.rs`.
-- [ ] `src/compress/strategy/btopt_price.rs` (845), `src/compress/strategy/btlazy2.rs` (817) — опционально.
+- [x] `src/decompress/fse.rs` (883) → `fse/{decoder, ncount, tests}.rs`.
+- [x] `src/compress/strategy/btopt_finder.rs` (892) — только тесты; логическое расщепление рискованно (shared `BtOptFinder`/`MatchSearchCtx`).
+- [x] `src/compress/ldm/block.rs` (870) → `block/{mod, fill, dispatch, tests}.rs`.
+- [x] `src/compress/strategy/btopt_price.rs` (845), `src/compress/strategy/btlazy2.rs` (817) — опционально.
 
 ### Проверено — не расщеплять
 
@@ -94,18 +94,18 @@ Row vs column, fast vs dfast, encode/decode, `btlazy2` vs `lazy2` — разны
 
 ### HIGH
 
-- [ ] `Strategy` (`compress/strategy/mod.rs:24`) → **вверх** в `src/parameters.rs`.
-- [ ] `compress/match_common.rs` → **вниз** в `compress/strategy/common.rs`.
-- [ ] Shared helpers из `strategy/greedy.rs` (`K_*`, `gain`, `lazy_repcode_at`, `backtrack_offset_match`, `ColumnState`, `write_back`) → `strategy/common.rs`.
+- [x] `Strategy` (`compress/strategy/mod.rs:24`) → **вверх** в `src/parameters.rs`.
+- [x] `compress/match_common.rs` → **вниз** в `compress/strategy/common.rs`.
+- [x] Shared helpers из `strategy/greedy.rs` (`K_*`, `gain`, `lazy_repcode_at`, `backtrack_offset_match`, `ColumnState`, `write_back`) → `strategy/common.rs`.
 
 ### MEDIUM
 
-- [ ] `dict_prefix` + `DictState`/`validate` → новый `src/dict/state.rs`; `from_*`/`train_from_iter` → `src/dict/train.rs` (косметика).
-- [ ] Row-core (`RowCtx`, `init_row_segment`, `hash_ptr_salted`, `ROW_*`) → новый `src/compress/strategy/row.rs`.
+- [x] `dict_prefix` + `DictState`/`validate` → новый `src/dict/state.rs`; `from_*`/`train_from_iter` → `src/dict/train.rs` (косметика).
+- [x] Row-core (`RowCtx`, `init_row_segment`, `hash_ptr_salted`, `ROW_*`) → новый `src/compress/strategy/row.rs`.
 
 ### LOW
 
-- [ ] `src/consts.rs` → `src/compress/consts.rs`; `match_finding.rs` → `block/match_finding.rs`; `sequences/entropy.rs`; `LdmOverrides` → `ldm/mod.rs`.
+- [x] `src/consts.rs` → `src/compress/consts.rs`; `match_finding.rs` → `block/match_finding.rs`; `sequences/entropy.rs`; `LdmOverrides` → `ldm/mod.rs`.
 
 ### Проверено — размещение естественное
 

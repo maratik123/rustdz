@@ -639,6 +639,8 @@ mod row_greedy_tests {
         let mut sequences = Vec::new();
         let mut rep = [1u32, 4u32, 8u32];
         let mut next_to_update = prefix_len;
+        let mut hash_salt = crate::compress::strategy::greedy_row::FIRST_HASH_SALT;
+        let mut hash_salt_entropy = 0u32;
         crate::compress::strategy::greedy_row::greedy_row_sequences(
             crate::compress::strategy::RowSegmentInput {
                 frame: &frame,
@@ -651,6 +653,8 @@ mod row_greedy_tests {
                 hash_table: &mut hash_table,
                 tag_table: &mut Vec::new(),
                 hash_cache: &mut [0u32; 8],
+                hash_salt: &mut hash_salt,
+                hash_salt_entropy: &mut hash_salt_entropy,
             },
             &mut literals,
             &mut sequences,

@@ -238,6 +238,10 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
 
     let mut next_to_update = shared.ldm_next_to_update;
     let mut rep = shared.ldm_rep;
+    // Row salt/entropy are job-level state, like `rep`/`next_to_update`:
+    // carried across this block's segments and written back below.
+    let mut hash_salt = shared.row_hash_salt;
+    let mut hash_salt_entropy = shared.row_hash_salt_entropy;
 
     // DFast's `init_job_state` seeds tables for the prefix on the first call
     // but also resets `offset` to zero. Pre-seed the tables here (replicating
@@ -281,6 +285,8 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
             max_block_size,
             rep: &mut rep,
             next_to_update: &mut next_to_update,
+            hash_salt: &mut hash_salt,
+            hash_salt_entropy: &mut hash_salt_entropy,
             prefix_len,
             row_enabled,
             first_block,
@@ -316,6 +322,8 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
         max_block_size,
         rep: &mut rep,
         next_to_update: &mut next_to_update,
+        hash_salt: &mut hash_salt,
+        hash_salt_entropy: &mut hash_salt_entropy,
         prefix_len,
         row_enabled,
         first_block,
@@ -323,6 +331,8 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
 
     shared.ldm_next_to_update = next_to_update;
     shared.ldm_rep = rep;
+    shared.row_hash_salt = hash_salt;
+    shared.row_hash_salt_entropy = hash_salt_entropy;
 
     Ok(())
 }
@@ -358,6 +368,8 @@ struct SegmentCtx<'a> {
     max_block_size: usize,
     rep: &'a mut RepStartType,
     next_to_update: &'a mut usize,
+    hash_salt: &'a mut u64,
+    hash_salt_entropy: &'a mut u32,
     prefix_len: usize,
     row_enabled: bool,
     /// Per-block, not per-segment: C `isFirstBlock` is cleared after a whole
@@ -479,6 +491,8 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
         shared,
         rep,
         next_to_update,
+        hash_salt,
+        hash_salt_entropy,
         ..
     } = ctx;
     let frame = *frame;
@@ -499,6 +513,8 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
                 hash_table: &mut shared.matcher.hash_table,
                 tag_table: &mut shared.matcher.tag_table,
                 hash_cache: &mut shared.matcher.hash_cache,
+                hash_salt,
+                hash_salt_entropy,
             },
             &mut shared.matcher.literals_buf,
             &mut shared.matcher.seqs,
@@ -515,6 +531,8 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
                 hash_table: &mut shared.matcher.hash_table,
                 tag_table: &mut shared.matcher.tag_table,
                 hash_cache: &mut shared.matcher.hash_cache,
+                hash_salt,
+                hash_salt_entropy,
             },
             &mut shared.matcher.literals_buf,
             &mut shared.matcher.seqs,
@@ -531,6 +549,8 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
                 hash_table: &mut shared.matcher.hash_table,
                 tag_table: &mut shared.matcher.tag_table,
                 hash_cache: &mut shared.matcher.hash_cache,
+                hash_salt,
+                hash_salt_entropy,
             },
             &mut shared.matcher.literals_buf,
             &mut shared.matcher.seqs,

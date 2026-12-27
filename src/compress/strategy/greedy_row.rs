@@ -387,6 +387,8 @@ pub(crate) struct RowInit<'a> {
     pub frame: &'a [u8],
     pub rep: &'a mut RepStartType,
     pub next_to_update: &'a mut usize,
+    pub hash_salt: &'a mut u64,
+    pub hash_salt_entropy: &'a mut u32,
     pub iend: usize,
     pub ilimit: usize,
     pub anchor: usize,
@@ -399,7 +401,10 @@ pub(crate) struct RowInit<'a> {
 }
 
 /// Shared row-matchfinder init: prefix seeding, noDict ip fixup, offset clamp,
-/// initial hash-cache fill. The tables are caller-owned (persisted per job).
+/// initial hash-cache fill. The tables are caller-owned (persisted per job),
+/// and the salt/entropy are the caller's job-level state: the salt is
+/// carried unchanged (C advances it only on a `CCtx` reset) and the entropy
+/// accumulated by previous segments is carried forward.
 pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_> {
     let super::RowSegmentInput {
         frame,
@@ -412,6 +417,8 @@ pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_>
         hash_table,
         tag_table,
         hash_cache,
+        hash_salt,
+        hash_salt_entropy,
     } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
@@ -445,8 +452,8 @@ pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_>
         row_hash_log_plus,
         row_mask: layout.mask,
         next_to_update: 0,
-        hash_salt: FIRST_HASH_SALT,
-        hash_salt_entropy: 0,
+        hash_salt: *hash_salt,
+        hash_salt_entropy: *hash_salt_entropy,
     };
     if was_empty && prefix_len > 0 {
         let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
@@ -491,6 +498,8 @@ pub(crate) fn init_row_segment(input: super::RowSegmentInput<'_>) -> RowInit<'_>
         frame,
         rep,
         next_to_update,
+        hash_salt,
+        hash_salt_entropy,
         iend,
         ilimit,
         anchor,
@@ -541,6 +550,8 @@ pub(crate) fn greedy_row_sequences(
     let frame = init.frame;
     let rep = init.rep;
     let next_to_update = init.next_to_update;
+    let hash_salt = init.hash_salt;
+    let hash_salt_entropy = init.hash_salt_entropy;
     let iend = init.iend;
     let ilimit = init.ilimit;
     let mut anchor = init.anchor;
@@ -635,6 +646,10 @@ pub(crate) fn greedy_row_sequences(
         offset_saved1,
         offset_saved2,
     );
+    // Carry the accumulated entropy (and the unchanged salt) to the next
+    // segment/block of the job, mirroring C `matchState` persistence.
+    *hash_salt = state.hash_salt;
+    *hash_salt_entropy = state.hash_salt_entropy;
     Ok(())
 }
 
@@ -683,6 +698,8 @@ mod greedy_row_unit_tests {
         let mut hash_table = Vec::new();
         let mut tag_table = Vec::new();
         let mut hash_cache = [0u32; 8];
+        let mut hash_salt = FIRST_HASH_SALT;
+        let mut hash_salt_entropy = 0u32;
         let init = init_row_segment(crate::compress::strategy::RowSegmentInput {
             frame: &frame,
             start: 0,
@@ -694,6 +711,8 @@ mod greedy_row_unit_tests {
             hash_table: &mut hash_table,
             tag_table: &mut tag_table,
             hash_cache: &mut hash_cache,
+            hash_salt: &mut hash_salt,
+            hash_salt_entropy: &mut hash_salt_entropy,
         });
         assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
         assert_ne!(init.state.hash_salt, 0);
@@ -716,6 +735,137 @@ mod greedy_row_unit_tests {
     }
 
     #[test]
+    fn init_row_segment_carries_salt_and_entropy_across_segments() {
+        // Two segments sharing one job state (mirrors C `matchState`):
+        // the salt must stay constant and the entropy must be carried,
+        // not reset to 0, for the second segment.
+        let frame = [
+            1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+        ];
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let mut rep = [1u32, 4, 8];
+        let mut next_to_update = 0usize;
+        let mut hash_table = Vec::new();
+        let mut tag_table = Vec::new();
+        let mut hash_cache = [0u32; 8];
+        let mut hash_salt = FIRST_HASH_SALT;
+        let mut hash_salt_entropy = 0u32;
+        // Write the accumulated state back, as the entry point does.
+        let (carried_salt, carried_entropy, expected_entropy) = {
+            let mut first = init_row_segment(crate::compress::strategy::RowSegmentInput {
+                frame: &frame,
+                start: 0,
+                end: frame.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                tag_table: &mut tag_table,
+                hash_cache: &mut hash_cache,
+                hash_salt: &mut hash_salt,
+                hash_salt_entropy: &mut hash_salt_entropy,
+            });
+            assert_eq!(first.state.hash_salt, FIRST_HASH_SALT);
+            assert_eq!(first.state.hash_salt_entropy, 0);
+            let ip = first.ip;
+            let expected_entropy = first.state.compute_hash(ip);
+            assert_ne!(expected_entropy, 0);
+            let _ = first.state.find_best_match(ip, first.iend, false);
+            assert_eq!(first.state.hash_salt_entropy, expected_entropy);
+            (
+                first.state.hash_salt,
+                first.state.hash_salt_entropy,
+                expected_entropy,
+            )
+        };
+        hash_salt = carried_salt;
+        hash_salt_entropy = carried_entropy;
+        let second = init_row_segment(crate::compress::strategy::RowSegmentInput {
+            frame: &frame,
+            start: 0,
+            end: frame.len(),
+            prefix_len: 0,
+            rep: &mut rep,
+            next_to_update: &mut next_to_update,
+            params: &params,
+            hash_table: &mut hash_table,
+            tag_table: &mut tag_table,
+            hash_cache: &mut hash_cache,
+            hash_salt: &mut hash_salt,
+            hash_salt_entropy: &mut hash_salt_entropy,
+        });
+        // C advances the salt only on a CCtx reset, never per segment.
+        assert_eq!(second.state.hash_salt, FIRST_HASH_SALT);
+        // The entropy accumulated by the first segment must be carried,
+        // not reset to 0.
+        assert_eq!(second.state.hash_salt_entropy, expected_entropy);
+    }
+
+    #[test]
+    fn greedy_row_sequences_carries_entropy_across_segments() {
+        // Entry-point write-back: a second segment sharing the job state
+        // must start from the entropy accumulated by the first segment,
+        // with the same salt (C advances the salt only on a CCtx reset).
+        let frame: Vec<u8> = (0..512u32).map(|i| (i % 251) as u8).collect();
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let mut rep = [1u32, 4, 8];
+        let mut next_to_update = 0usize;
+        let mut hash_table = Vec::new();
+        let mut tag_table = Vec::new();
+        let mut hash_cache = [0u32; 8];
+        let mut hash_salt = FIRST_HASH_SALT;
+        let mut hash_salt_entropy = 0u32;
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        greedy_row_sequences(
+            crate::compress::strategy::RowSegmentInput {
+                frame: &frame,
+                start: 0,
+                end: frame.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                tag_table: &mut tag_table,
+                hash_cache: &mut hash_cache,
+                hash_salt: &mut hash_salt,
+                hash_salt_entropy: &mut hash_salt_entropy,
+            },
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("greedy row should succeed");
+        assert_eq!(hash_salt, FIRST_HASH_SALT);
+        let first_entropy = hash_salt_entropy;
+        assert_ne!(first_entropy, 0);
+        literals.clear();
+        sequences.clear();
+        greedy_row_sequences(
+            crate::compress::strategy::RowSegmentInput {
+                frame: &frame,
+                start: 256,
+                end: frame.len(),
+                prefix_len: 0,
+                rep: &mut rep,
+                next_to_update: &mut next_to_update,
+                params: &params,
+                hash_table: &mut hash_table,
+                tag_table: &mut tag_table,
+                hash_cache: &mut hash_cache,
+                hash_salt: &mut hash_salt,
+                hash_salt_entropy: &mut hash_salt_entropy,
+            },
+            &mut literals,
+            &mut sequences,
+        )
+        .expect("greedy row should succeed");
+        assert_eq!(hash_salt, FIRST_HASH_SALT);
+        assert!(hash_salt_entropy >= first_entropy);
+    }
+
+    #[test]
     fn find_best_match_accumulates_hash_salt_entropy() {
         let frame = [
             1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
@@ -726,6 +876,8 @@ mod greedy_row_unit_tests {
         let mut hash_table = Vec::new();
         let mut tag_table = Vec::new();
         let mut hash_cache = [0u32; 8];
+        let mut hash_salt = FIRST_HASH_SALT;
+        let mut hash_salt_entropy = 0u32;
         let mut init = init_row_segment(crate::compress::strategy::RowSegmentInput {
             frame: &frame,
             start: 0,
@@ -737,6 +889,8 @@ mod greedy_row_unit_tests {
             hash_table: &mut hash_table,
             tag_table: &mut tag_table,
             hash_cache: &mut hash_cache,
+            hash_salt: &mut hash_salt,
+            hash_salt_entropy: &mut hash_salt_entropy,
         });
         let ip = init.ip;
         let expected = init.state.compute_hash(ip);

@@ -688,6 +688,8 @@ fn run_row_segment(
     let mut rep = [1u32, 4, 8];
     let mut lit = Vec::new();
     let mut seq = Vec::new();
+    let mut hash_salt = FIRST_HASH_SALT;
+    let mut hash_salt_entropy = 0u32;
     f(
         crate::compress::strategy::RowSegmentInput {
             frame: data,
@@ -700,6 +702,8 @@ fn run_row_segment(
             hash_table: &mut Vec::new(),
             tag_table: &mut Vec::new(),
             hash_cache: &mut [0u32; 8],
+            hash_salt: &mut hash_salt,
+            hash_salt_entropy: &mut hash_salt_entropy,
         },
         &mut lit,
         &mut seq,

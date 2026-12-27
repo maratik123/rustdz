@@ -130,6 +130,8 @@ fn lazy_row_generic(
     let offset_saved1 = init.offset_saved1;
     let offset_saved2 = init.offset_saved2;
     let mut lazy_skipping = init.lazy_skipping;
+    let hash_salt = init.hash_salt;
+    let hash_salt_entropy = init.hash_salt_entropy;
     let mut state = init.state;
 
     while ip < ilimit {
@@ -211,6 +213,10 @@ fn lazy_row_generic(
         offset_saved1,
         offset_saved2,
     );
+    // Carry the accumulated entropy (and the unchanged salt) to the next
+    // segment/block of the job, mirroring C `matchState` persistence.
+    *hash_salt = state.hash_salt;
+    *hash_salt_entropy = state.hash_salt_entropy;
 
     // Return the last literals size (pending run) — not stored in seqs.
     literals.extend_from_slice(&frame[anchor..iend]);
@@ -294,6 +300,8 @@ mod lazy_row_lazy_skipping_tests {
             let mut sequences = Vec::new();
             let mut rep = [1u32, 4u32, 8u32];
             let mut next_to_update = 0usize;
+            let mut hash_salt = crate::compress::strategy::greedy_row::FIRST_HASH_SALT;
+            let mut hash_salt_entropy = 0u32;
             f(
                 RowSegmentInput {
                     frame: &frame,
@@ -306,6 +314,8 @@ mod lazy_row_lazy_skipping_tests {
                     hash_table: &mut Vec::new(),
                     tag_table: &mut Vec::new(),
                     hash_cache: &mut [0u32; 8],
+                    hash_salt: &mut hash_salt,
+                    hash_salt_entropy: &mut hash_salt_entropy,
                 },
                 &mut literals,
                 &mut sequences,

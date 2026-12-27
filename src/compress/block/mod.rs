@@ -26,7 +26,7 @@ use crate::compress::strategy::btopt_sequences::{
 use crate::compress::strategy::double_fast::{DoubleFastShared, double_fast_sequences};
 use crate::compress::strategy::fast::{FastState, fast_sequences};
 use crate::compress::strategy::greedy::greedy_sequences;
-use crate::compress::strategy::greedy_row::greedy_row_sequences;
+use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, greedy_row_sequences};
 use crate::compress::strategy::lazy::lazy_sequences;
 use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
 use crate::compress::strategy::lazy2::lazy2_sequences;
@@ -235,7 +235,6 @@ pub(crate) struct EncodedLiteralSection {
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,
 /// which persists across blocks of a frame so matches may point back into a
 /// previous block within the window.
-#[derive(Default)]
 pub(crate) struct FrameShared {
     /// Matchfinder-owned tables, literals, sequences and scratch buffers.
     pub(crate) matcher: MatchFinderScratch,
@@ -261,11 +260,42 @@ pub(crate) struct FrameShared {
     /// Wrapper-owned next-table-update position for the plain row matchfinder
     /// (persisted across blocks; mirrors C `matchState.nextToUpdate`).
     pub(crate) row_next_to_update: usize,
+    /// Row matchfinder hash salt (persisted across blocks; mirrors C
+    /// `matchState.hashSalt`, constant within a job — C advances it only
+    /// on a `CCtx` reset, so a fresh job starts at `FIRST_HASH_SALT`).
+    pub(crate) row_hash_salt: u64,
+    /// Row matchfinder accumulated hash-salt entropy (persisted across
+    /// blocks; mirrors C `matchState.hashSaltEntropy`).
+    pub(crate) row_hash_salt_entropy: u32,
     /// Flags-only fast/dfast state (tables live in `matcher`).
     pub(crate) fast: FastState,
     pub(crate) dfast: DoubleFastShared,
     /// Explicit LDM parameter overrides (`None` = derived from `CParams`).
     pub(crate) ldm_overrides: crate::compress::params::LdmOverrides,
+}
+
+impl Default for FrameShared {
+    fn default() -> Self {
+        Self {
+            matcher: MatchFinderScratch::default(),
+            fallback_table: None,
+            prev_huf: None,
+            fse: FseEntropy::default(),
+            prev_rep: [0, 0, 0],
+            prefix_len: 0,
+            btopt: None,
+            enable_ldm: None,
+            ldm_rep: [0, 0, 0],
+            ldm_next_to_update: 0,
+            row_rep: [0, 0, 0],
+            row_next_to_update: 0,
+            row_hash_salt: FIRST_HASH_SALT,
+            row_hash_salt_entropy: 0,
+            fast: FastState::default(),
+            dfast: DoubleFastShared::default(),
+            ldm_overrides: crate::compress::params::LdmOverrides::default(),
+        }
+    }
 }
 
 /// Window-aware scaffold match-finder used when a dictionary prefix is present
@@ -457,6 +487,8 @@ struct RowDispatchArgs<'a> {
     block_end: usize,
     shared_next_to_update: &'a mut usize,
     rep: &'a mut [u32; 3],
+    hash_salt: &'a mut u64,
+    hash_salt_entropy: &'a mut u32,
 }
 
 fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
@@ -469,6 +501,8 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
         block_end,
         shared_next_to_update,
         rep,
+        hash_salt,
+        hash_salt_entropy,
     } = args;
     let strategy = params.strategy;
     match strategy {
@@ -484,6 +518,8 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
                 hash_table: &mut matcher.hash_table,
                 tag_table: &mut matcher.tag_table,
                 hash_cache: &mut matcher.hash_cache,
+                hash_salt,
+                hash_salt_entropy,
             },
             &mut matcher.literals_buf,
             &mut matcher.seqs,
@@ -500,6 +536,8 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
                 hash_table: &mut matcher.hash_table,
                 tag_table: &mut matcher.tag_table,
                 hash_cache: &mut matcher.hash_cache,
+                hash_salt,
+                hash_salt_entropy,
             },
             &mut matcher.literals_buf,
             &mut matcher.seqs,
@@ -516,6 +554,8 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
                 hash_table: &mut matcher.hash_table,
                 tag_table: &mut matcher.tag_table,
                 hash_cache: &mut matcher.hash_cache,
+                hash_salt,
+                hash_salt_entropy,
             },
             &mut matcher.literals_buf,
             &mut matcher.seqs,
@@ -645,6 +685,8 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             matcher,
             row_rep,
             row_next_to_update,
+            row_hash_salt,
+            row_hash_salt_entropy,
             ..
         } = shared;
         // C block loop (zstd_compress.c:4604): clamp the table-update position
@@ -671,6 +713,8 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             block_end: ctx.block_end,
             shared_next_to_update: row_next_to_update,
             rep: row_rep,
+            hash_salt: row_hash_salt,
+            hash_salt_entropy: row_hash_salt_entropy,
         });
     }
     // Column path keeps per-call semantics (tables cleared, rep/next_to_update

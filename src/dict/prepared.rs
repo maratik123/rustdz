@@ -84,6 +84,15 @@ impl DDict<'_> {
     }
 }
 
+fn make_dict_inner(bytes: DictBytes<'_>) -> Result<DictInner<'_>, Error> {
+    let info = validate(bytes.bytes())?;
+    Ok(DictInner {
+        bytes,
+        full_magic: info.full_magic,
+        dict_id: info.dict_id,
+    })
+}
+
 /// Prepared dictionary for compression.
 ///
 /// A dictionary can include its own copy of the data (if it is `'static`), or it can merely point
@@ -103,14 +112,9 @@ impl EncoderDictionary<'static> {
     ///
     /// Returns an error if zstd cannot load the dictionary.
     pub fn try_copy(dictionary: &[u8], level: i32) -> Result<Self, Error> {
-        let info = validate(dictionary)?;
         Ok(Self {
             cdict: CDict {
-                inner: DictInner {
-                    bytes: DictBytes::Owned(dictionary.to_vec()),
-                    full_magic: info.full_magic,
-                    dict_id: info.dict_id,
-                },
+                inner: make_dict_inner(DictBytes::Owned(dictionary.to_vec()))?,
                 level,
             },
         })
@@ -127,14 +131,9 @@ impl<'a> EncoderDictionary<'a> {
     ///
     /// Returns an error if zstd cannot load the dictionary.
     pub fn try_new(dictionary: &'a [u8], level: i32) -> Result<Self, Error> {
-        let info = validate(dictionary)?;
         Ok(Self {
             cdict: CDict {
-                inner: DictInner {
-                    bytes: DictBytes::Borrowed(dictionary),
-                    full_magic: info.full_magic,
-                    dict_id: info.dict_id,
-                },
+                inner: make_dict_inner(DictBytes::Borrowed(dictionary))?,
                 level,
             },
         })
@@ -184,14 +183,9 @@ impl DecoderDictionary<'static> {
     ///
     /// Returns an error if zstd cannot load the dictionary.
     pub fn try_copy(dictionary: &[u8]) -> Result<Self, Error> {
-        let info = validate(dictionary)?;
         Ok(Self {
             ddict: DDict {
-                inner: DictInner {
-                    bytes: DictBytes::Owned(dictionary.to_vec()),
-                    full_magic: info.full_magic,
-                    dict_id: info.dict_id,
-                },
+                inner: make_dict_inner(DictBytes::Owned(dictionary.to_vec()))?,
             },
         })
     }
@@ -207,14 +201,9 @@ impl<'a> DecoderDictionary<'a> {
     ///
     /// Returns an error if zstd cannot load the dictionary.
     pub fn try_new(dict: &'a [u8]) -> Result<Self, Error> {
-        let info = validate(dict)?;
         Ok(Self {
             ddict: DDict {
-                inner: DictInner {
-                    bytes: DictBytes::Borrowed(dict),
-                    full_magic: info.full_magic,
-                    dict_id: info.dict_id,
-                },
+                inner: make_dict_inner(DictBytes::Borrowed(dict))?,
             },
         })
     }

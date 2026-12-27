@@ -20,21 +20,18 @@
 //! from the block-compressor output), exactly as C does.
 
 use crate::common::{RepStartType, offset_to_offbase};
-use crate::compress::block::FrameShared;
+use crate::compress::block::{
+    ColumnSegmentDispatch, FrameShared, RowSegmentDispatch, dispatch_column_segment,
+    dispatch_row_segment,
+};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
 use crate::compress::params::resolve_row_match_finder;
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::btlazy2::btlazy2_sequences;
 use crate::compress::strategy::double_fast::double_fast_sequences;
 use crate::compress::strategy::fast::fast_sequences;
-use crate::compress::strategy::greedy::greedy_sequences;
-use crate::compress::strategy::greedy_row::greedy_row_sequences;
-use crate::compress::strategy::lazy::lazy_sequences;
-use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
-use crate::compress::strategy::lazy2::lazy2_sequences;
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::workspace::CompressWorkspace;
@@ -524,168 +521,40 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
 }
 
 fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
-    let SegmentCtx {
-        strategy,
-        frame,
-        seg_start,
-        seg_end,
-        prefix_len,
-        params,
-        shared,
-        rep,
-        next_to_update,
-        hash_salt,
-        hash_salt_entropy,
-        ..
-    } = ctx;
-    let frame = *frame;
-    let params = *params;
-    let seg_start = *seg_start;
-    let seg_end = *seg_end;
-    let prefix_len = *prefix_len;
-    match strategy {
-        Strategy::Greedy => greedy_row_sequences(
-            crate::compress::strategy::row::RowSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table: &mut shared.matcher.hash_table,
-                tag_table: &mut shared.matcher.tag_table,
-                hash_cache: &mut shared.matcher.hash_cache,
-                hash_salt,
-                hash_salt_entropy,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-        Strategy::Lazy => lazy_row_sequences(
-            crate::compress::strategy::row::RowSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table: &mut shared.matcher.hash_table,
-                tag_table: &mut shared.matcher.tag_table,
-                hash_cache: &mut shared.matcher.hash_cache,
-                hash_salt,
-                hash_salt_entropy,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-        Strategy::Lazy2 => lazy2_row_sequences(
-            crate::compress::strategy::row::RowSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table: &mut shared.matcher.hash_table,
-                tag_table: &mut shared.matcher.tag_table,
-                hash_cache: &mut shared.matcher.hash_cache,
-                hash_salt,
-                hash_salt_entropy,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-        _ => unreachable!("btlazy2 is column-only (row matchfinder not supported)"),
-    }
-    Ok(())
+    dispatch_row_segment(RowSegmentDispatch {
+        strategy: ctx.strategy,
+        frame: ctx.frame,
+        start: ctx.seg_start,
+        end: ctx.seg_end,
+        prefix_len: ctx.prefix_len,
+        params: ctx.params,
+        rep: ctx.rep,
+        next_to_update: ctx.next_to_update,
+        hash_table: &mut ctx.shared.matcher.hash_table,
+        tag_table: &mut ctx.shared.matcher.tag_table,
+        hash_cache: &mut ctx.shared.matcher.hash_cache,
+        hash_salt: ctx.hash_salt,
+        hash_salt_entropy: ctx.hash_salt_entropy,
+        literals: &mut ctx.shared.matcher.literals_buf,
+        seqs: &mut ctx.shared.matcher.seqs,
+    })
 }
 
 fn column_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
-    let SegmentCtx {
-        strategy,
-        frame,
-        seg_start,
-        seg_end,
-        prefix_len,
-        params,
-        shared,
-        rep,
-        next_to_update,
-        ..
-    } = ctx;
-    let frame = *frame;
-    let params = *params;
-    let seg_start = *seg_start;
-    let seg_end = *seg_end;
-    let prefix_len = *prefix_len;
-    let hash_table = &mut shared.matcher.hash_table;
-    let chain_table = &mut shared.matcher.chain_table;
-    match strategy {
-        Strategy::Greedy => greedy_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table,
-                chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-        Strategy::Lazy => lazy_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table,
-                chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-        Strategy::Lazy2 => lazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table,
-                chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-        _ => btlazy2_sequences(
-            crate::compress::strategy::ColumnSegmentInput {
-                frame,
-                start: seg_start,
-                end: seg_end,
-                prefix_len,
-                rep,
-                next_to_update,
-                params,
-                hash_table,
-                chain_table,
-            },
-            &mut shared.matcher.literals_buf,
-            &mut shared.matcher.seqs,
-        )?,
-    }
-    Ok(())
+    dispatch_column_segment(ColumnSegmentDispatch {
+        strategy: ctx.strategy,
+        frame: ctx.frame,
+        start: ctx.seg_start,
+        end: ctx.seg_end,
+        prefix_len: ctx.prefix_len,
+        params: ctx.params,
+        rep: ctx.rep,
+        next_to_update: ctx.next_to_update,
+        hash_table: &mut ctx.shared.matcher.hash_table,
+        chain_table: &mut ctx.shared.matcher.chain_table,
+        literals: &mut ctx.shared.matcher.literals_buf,
+        seqs: &mut ctx.shared.matcher.seqs,
+    })
 }
 
 /// Runs the strategy for one segment. Returns `(bytes_appended,

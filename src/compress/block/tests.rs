@@ -1,7 +1,16 @@
+use super::dispatch::scan_block_sequences;
+use super::literals::{HufOutcome, huf_compress};
 use super::*;
+use crate::compress::hash_table::HashTable;
+use crate::compress::histogram::histogram;
+use crate::compress::huffman::build_table;
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch4, MinMatch5};
+use crate::compress::params::{CParams, resolve_row_match_finder};
+use crate::compress::sequences::{CompressSeq, FseEntropy, RepeatMode};
 use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
+use crate::error::Error;
+use crate::parameters::Strategy;
 use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
 use std::num::NonZeroU8;

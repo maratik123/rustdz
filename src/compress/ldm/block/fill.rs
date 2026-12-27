@@ -1,6 +1,6 @@
 use super::SegmentCtx;
 use super::dispatch::call_block_compressor;
-use crate::compress::hash_table::hash_ptr;
+use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
 use crate::error::Error;
@@ -29,12 +29,8 @@ pub(crate) fn dfast_fill_tables(
 ) -> Result<(), Error> {
     let hlog_long = params.hash_log.get();
     let hlog_small = params.chain_log.get();
-    if long_table.is_empty() {
-        long_table.resize(1usize << hlog_long, 0);
-    }
-    if small_table.is_empty() {
-        small_table.resize(1usize << hlog_small, 0);
-    }
+    ensure_table_size(long_table, hlog_long);
+    ensure_table_size(small_table, hlog_small);
     let mut ip = ip_start;
     while ip + 2 <= ip_end {
         let curr = ip;
@@ -70,9 +66,7 @@ pub(crate) fn fill_fast_tables(
     match strategy {
         Strategy::Fast => {
             let hlog = params.hash_log.get();
-            if fast.is_empty() {
-                fast.resize(1usize << hlog, 0);
-            }
+            ensure_table_size(fast, hlog);
             let mut ip = next_to_update;
             while ip + 3 < iend + 2 {
                 let h = hash_ptr(&frame[ip..], hlog, params.min_match);

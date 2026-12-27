@@ -5,7 +5,7 @@ use crate::common::{REP_START, REP_START_LEN, RepStartType};
 use crate::compress::block::{
     EncodeBodyCtx, PrevHufTable, RLE_MAX_LENGTH, encode_compressed_body, min_gain,
 };
-use crate::compress::hash_table::{hash_ptr, hash_value_from_le};
+use crate::compress::hash_table::{ensure_table_size, hash_ptr, hash_value_from_le};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
 use crate::error::Error;
@@ -300,23 +300,15 @@ pub(crate) fn init_double_fast_state<'a, 'b>(
     // forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
     // deterministicRefPrefix=0 (prefix treated as raw content). Only the
     // no-prefix case keeps the repStartValue seeding from `new`.
-    if long_table.is_empty() {
-        long_table.resize(1usize << hlog_long, 0);
-    }
-    if small_table.is_empty() {
-        small_table.resize(1usize << hlog_small, 0);
-    }
+    ensure_table_size(long_table, hlog_long);
+    ensure_table_size(small_table, hlog_small);
     let (dict_hlog_long, dict_hlog_small) = match dict_params {
         Some(d) => (d.hash_log.get(), d.chain_log.get()),
         None => (hlog_long, hlog_small),
     };
     if attach {
-        if dict_long_table.is_empty() {
-            dict_long_table.resize(1usize << dict_hlog_long, 0);
-        }
-        if dict_small_table.is_empty() {
-            dict_small_table.resize(1usize << dict_hlog_small, 0);
-        }
+        ensure_table_size(dict_long_table, dict_hlog_long);
+        ensure_table_size(dict_small_table, dict_hlog_small);
         if !shared.initialized {
             shared.offset = REP_START;
             // Build the dict tables (C `ZSTD_fillDoubleHashTableForCDict`,

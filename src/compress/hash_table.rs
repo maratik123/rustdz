@@ -29,6 +29,20 @@ pub(crate) fn hash_value_from_le(u64_le: u64, u32_le: u32, mls: MinMatch, hlog: 
     }
 }
 
+/// Resize `table` to `1 << log` zeroed slots when it is empty (first use);
+/// return whether it was empty. Non-empty tables are left untouched, so
+/// persisted tables keep their contents across blocks.
+pub(crate) fn ensure_table_size<T>(table: &mut Vec<T>, log: u8) -> bool
+where
+    T: Clone + Default,
+{
+    if table.is_empty() {
+        table.resize(1usize << log, T::default());
+        return true;
+    }
+    false
+}
+
 pub(crate) fn hash_ptr(data: &[u8], h_bits: u8, mls: MinMatch) -> u32 {
     match mls {
         MinMatch::MinMatch3 | MinMatch::MinMatch4 => {
@@ -82,6 +96,27 @@ mod tests {
     use crate::compress::params::MinMatch::{
         MinMatch3, MinMatch4, MinMatch5, MinMatch6, MinMatch7, MinMatch8,
     };
+
+    #[test]
+    fn ensure_table_size_resizes_empty_table_zeroed() {
+        let mut table: Vec<u32> = Vec::new();
+        assert!(ensure_table_size(&mut table, 4));
+        assert_eq!(table, vec![0u32; 16]);
+    }
+
+    #[test]
+    fn ensure_table_size_leaves_non_empty_table_untouched() {
+        let mut table = vec![7u32, 8];
+        assert!(!ensure_table_size(&mut table, 4));
+        assert_eq!(table, vec![7u32, 8]);
+    }
+
+    #[test]
+    fn ensure_table_size_works_for_byte_tables() {
+        let mut table: Vec<u8> = Vec::new();
+        assert!(ensure_table_size(&mut table, 3));
+        assert_eq!(table, vec![0u8; 8]);
+    }
 
     #[test]
     fn empty_lookup_returns_none() {

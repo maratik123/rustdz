@@ -5,6 +5,7 @@
 
 use super::common::{HASH_READ_SIZE, OFFSET_BASE_CANDIDATE, row_layout};
 use crate::common::{RepStartType, count_match, offset_to_offbase, read_le32, read_ne32};
+use crate::compress::hash_table::ensure_table_size;
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
@@ -435,13 +436,8 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
     // path (memset tagTable + ZSTD_row_update(fi_end)), useCache=0.
     // Tables persist across blocks (mirrors C `matchState`); only the
     // first-time (was_empty) allocation resizes them zeroed.
-    let was_empty = hash_table.is_empty();
-    if was_empty {
-        hash_table.resize(1usize << layout.hash_log, 0);
-    }
-    if tag_table.is_empty() {
-        tag_table.resize(1usize << layout.hash_log, 0);
-    }
+    let was_empty = ensure_table_size(hash_table, layout.hash_log);
+    ensure_table_size(tag_table, layout.hash_log);
 
     let mut state = RowCtx {
         data: frame,

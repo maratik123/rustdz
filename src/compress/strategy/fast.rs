@@ -7,7 +7,7 @@
 
 use crate::common::{REP_START, REP_START_LEN, count_match, read_ne32};
 use crate::compress::consts::HASH_READ_SIZE;
-use crate::compress::hash_table::hash_ptr;
+use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::double_fast::clamp_rep_offsets;
@@ -346,9 +346,7 @@ fn init_job_state(
     mls: MinMatch,
     prefix_len: usize,
 ) -> Result<(), Error> {
-    if table.is_empty() {
-        table.resize(1usize << hlog, 0);
-    }
+    ensure_table_size(table, hlog);
     if state.initialized {
         return Ok(());
     }

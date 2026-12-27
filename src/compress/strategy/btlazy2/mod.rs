@@ -19,7 +19,7 @@ use super::common::{
 };
 use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
 use crate::compress::consts::HASH_READ_SIZE;
-use crate::compress::hash_table::hash_ptr;
+use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
@@ -571,13 +571,8 @@ pub(crate) fn btlazy2_sequences(
     let iend = end;
     let ilimit = iend.saturating_sub(8);
 
-    let first_call = hash_table.is_empty();
-    if hash_table.is_empty() {
-        hash_table.resize(1usize << params.hash_log.get(), 0);
-    }
-    if chain_table.is_empty() {
-        chain_table.resize(1usize << params.chain_log.get(), 0);
-    }
+    let first_call = ensure_table_size(hash_table, params.hash_log.get());
+    ensure_table_size(chain_table, params.chain_log.get());
 
     // Prefix seeding, once per job: mirrors C
     // `ZSTD_loadDictionaryContent`'s btlazy2 path (`ZSTD_updateTree`).

@@ -3,7 +3,7 @@
 use crate::common::{
     RepStartType, count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset,
 };
-use crate::compress::hash_table::hash_ptr;
+use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::row::ROW_HASH_TAG_BITS;
@@ -25,12 +25,8 @@ pub(crate) fn seed_prefix_tables(
     next_to_update: &mut usize,
 ) {
     if hash_table.is_empty() && prefix_len > 0 {
-        if chain_table.is_empty() {
-            chain_table.resize(1usize << params.chain_log.get(), 0);
-        }
-        if hash_table.is_empty() {
-            hash_table.resize(1usize << params.hash_log.get(), 0);
-        }
+        ensure_table_size(chain_table, params.chain_log.get());
+        ensure_table_size(hash_table, params.hash_log.get());
         let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
         let mask = (1usize << params.chain_log.get()) - 1;
         let mut idx = 0usize;
@@ -226,12 +222,8 @@ impl<'a> ColumnState<'a> {
         chain_table: &'a mut Vec<u32>,
         next_to_update: usize,
     ) -> Self {
-        if hash_table.is_empty() {
-            hash_table.resize(1usize << params.hash_log.get(), 0);
-        }
-        if chain_table.is_empty() {
-            chain_table.resize(1usize << params.chain_log.get(), 0);
-        }
+        ensure_table_size(hash_table, params.hash_log.get());
+        ensure_table_size(chain_table, params.chain_log.get());
         Self {
             data,
             hash_log: params.hash_log.get(),

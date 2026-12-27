@@ -83,14 +83,19 @@ impl Deref for SlotOutput<'_> {
     }
 }
 
+/// Clear a slot's pooled buffers, retaining capacity.
+fn clear_slot_buffers(buffers: &mut SlotBuffers) {
+    buffers.workspace.clear();
+    buffers.blocks.clear();
+    buffers.output.clear();
+}
+
 /// Clear the slot's pooled buffers and run the job against them.
 fn clear_and_run(
     buffers: &mut SlotBuffers,
     job: impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    buffers.workspace.clear();
-    buffers.blocks.clear();
-    buffers.output.clear();
+    clear_slot_buffers(buffers);
     job(
         &mut buffers.workspace,
         &mut buffers.blocks,
@@ -310,9 +315,7 @@ impl RingBuffer {
         let slot = &self.slots[idx];
         {
             let mut guard = lock(&slot.buffers);
-            guard.workspace.clear();
-            guard.blocks.clear();
-            guard.output.clear();
+            clear_slot_buffers(&mut guard);
         }
         *lock(&slot.data) = None;
         slot.state.store(SlotState::Free.into(), Ordering::Release);

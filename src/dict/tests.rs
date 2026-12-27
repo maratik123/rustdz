@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::Error;
 use std::io;
 
 fn synthetic_full_dict(dict_id: u32) -> Vec<u8> {
@@ -507,6 +508,7 @@ mod dict_type_tests {
 #[cfg(test)]
 mod branch_tests {
     use super::super::*;
+    use crate::error::Error;
     use std::io;
 
     fn build() -> (Vec<u8>, Vec<u8>) {

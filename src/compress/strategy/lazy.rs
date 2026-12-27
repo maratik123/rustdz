@@ -14,15 +14,14 @@
 //! Sequence store happens once per iteration (via the `_storeSequence` path),
 //! after catch-up; the immediate repcode drain is unchanged.
 
-use crate::compress::match_common::{
-    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
+use super::common::{
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE,
+    backtrack_offset_match, drain_repcodes, emit_sequence, gain, lazy_repcode_at,
+    repcode_first_match, write_back,
 };
 use crate::compress::params::MinMatch;
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain,
-    init_segment, lazy_repcode_at, write_back,
-};
+use crate::compress::strategy::greedy::init_segment;
 use crate::error::Error;
 
 /// Lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` with `depth=1`.

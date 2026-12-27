@@ -9,7 +9,6 @@ pub(crate) mod hash_table;
 pub(crate) mod histogram;
 pub(crate) mod huffman;
 pub(crate) mod ldm;
-pub(crate) mod match_common;
 pub(crate) mod match_finding;
 pub(crate) mod mt;
 pub(crate) mod params;

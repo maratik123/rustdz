@@ -13,16 +13,15 @@
 //! empty); the tag table and hash cache are caller-owned and persist per job
 //! (mirrors C `matchState`).
 
-use super::common::row_layout;
+use super::common::{
+    OFFSET_BASE_CANDIDATE, backtrack_offset_match, drain_repcodes, emit_sequence,
+    repcode_first_match, row_layout, write_back,
+};
 use crate::common::{RepStartType, read_le32};
 use crate::common::{count_match, offset_to_offbase, read_ne32};
-use crate::compress::match_common::{
-    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
-};
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::{backtrack_offset_match, write_back};
 use crate::error::Error;
 
 pub(crate) const HASH_READ_SIZE: usize = 8;

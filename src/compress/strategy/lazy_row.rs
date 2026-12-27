@@ -10,14 +10,12 @@
 //! hash cache is a caller-owned fixed array;
 //! `hash_table` is caller-owned (resized only when empty).
 //! Prefix seeding mirrors C's row path (`ZSTD_row_update`, useCache=0).
-use crate::compress::match_common::{
-    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
-};
-use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::{
-    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, gain, lazy_repcode_at,
+use super::common::{
+    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE, backtrack_offset_match,
+    drain_repcodes, emit_sequence, gain, lazy_repcode_at, repcode_first_match, repcode_match_at,
     write_back,
 };
+use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy_row::{REPCODE1_TO_OFFBASE, RowCtx, init_row_segment};
 use crate::error::Error;
 

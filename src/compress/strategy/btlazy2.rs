@@ -13,15 +13,15 @@
 //! Repcodes: `rep[0] = 1`, `rep[1] = 4` (`repStartValue`). Sequences carry raw C
 //! `offBase` values (1..3 for repcodes, `offset + 3` for plain offsets).
 
+use super::common::{
+    K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match,
+    repcode_match_at, write_back,
+};
 use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
 use crate::compress::hash_table::hash_ptr;
-use crate::compress::match_common::{
-    OFFSET_BASE_CANDIDATE, drain_repcodes, emit_sequence, repcode_first_match, repcode_match_at,
-};
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy::{K_SEARCH_STRENGTH, write_back};
 use crate::error::Error;
 
 /// Mirrors C `ZSTD_DUBT_UNSORTED_MARK` (for the btlazy2 strategy, the unsorted

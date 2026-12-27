@@ -1,8 +1,13 @@
 //! Shared helpers for the greedy/lazy chain strategies.
 
+use crate::common::{
+    RepStartType, count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset,
+};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::{CParams, MinMatch};
+use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::greedy_row::ROW_HASH_TAG_BITS;
+use crate::error::Error;
 
 pub(crate) const HASH_READ_SIZE: usize = 8;
 
@@ -58,4 +63,298 @@ pub(crate) fn row_layout(params: &CParams) -> RowLayout {
         hash_log_plus: row_hash_log_plus,
         hash_log: params.hash_log.get(),
     }
+}
+
+/// Sentinel used when no search candidate improved the current match (mirrors the missing-candidate case in the C reference).
+pub(crate) const OFFSET_BASE_CANDIDATE: u32 = 999_999_999;
+
+/// Repcode check at `ip + 1` (depth != 0: does NOT store immediately).
+pub(crate) fn repcode_first_match(data: &[u8], ip: usize, offset_1: u32, iend: usize) -> usize {
+    if offset_1 == 0 || ip + 1 < offset_1 as usize {
+        return 0;
+    }
+    if read_ne32(data, ip + 1 - offset_1 as usize) == read_ne32(data, ip + 1) {
+        count_match(data, ip + 1 + 4, ip + 1 + 4 - offset_1 as usize, iend) + 4
+    } else {
+        0
+    }
+}
+
+/// Appends the literal run and pushes a plain sequence; returns the new `ip`
+/// (`start + match_length`).
+pub(crate) fn emit_sequence(
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+    data: &[u8],
+    anchor: usize,
+    start: usize,
+    offbase: u32,
+    match_length: usize,
+) -> Result<usize, Error> {
+    let lit_length = start - anchor;
+    literals.extend_from_slice(&data[anchor..start]);
+    sequences.push(CompressSeq {
+        literals_length: u32::try_from(lit_length).map_err(|_| Error::InvalidBlock)?,
+        off_base: offbase,
+        match_length: u32::try_from(match_length).map_err(|_| Error::InvalidBlock)?,
+    });
+    Ok(start + match_length)
+}
+
+/// Immediate repcode drain (noDict): pushes repcode sequences while the rep
+/// pattern is still present. Takes `ip` by reference (mutated through the
+/// loop) and returns the final `ip`. The caller sets `anchor = ip`.
+pub(crate) fn drain_repcodes(
+    data: &[u8],
+    ilimit: usize,
+    iend: usize,
+    ip: usize,
+    offset: &mut [u32; 2],
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<usize, Error> {
+    let mut ip = ip;
+    while ip <= ilimit
+        && offset[1] > 0
+        && read_ne32(data, ip) == read_ne32(data, ip.saturating_sub(offset[1] as usize))
+    {
+        let drain_length = count_match(data, ip + 4, ip + 4 - offset[1] as usize, iend) + 4;
+        offset.swap(1, 0);
+        sequences.push(CompressSeq {
+            literals_length: 0,
+            off_base: 1,
+            match_length: u32::try_from(drain_length).map_err(|_| Error::InvalidBlock)?,
+        });
+        ip += drain_length;
+    }
+    Ok(ip)
+}
+
+/// Repcode search at `ip` inside the lazy loops (depth >= 1); returns the
+/// matched length or 0.
+pub(crate) fn repcode_match_at(data: &[u8], ip: usize, offset_1: u32, iend: usize) -> usize {
+    if offset_1 == 0 {
+        return 0;
+    }
+    if read_ne32(data, ip) == read_ne32(data, ip.saturating_sub(offset_1 as usize)) {
+        count_match(data, ip + 4, ip + 4 - offset_1 as usize, iend) + 4
+    } else {
+        0
+    }
+}
+
+pub(crate) const K_SEARCH_STRENGTH: usize = 8;
+pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;
+
+/// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.
+pub(crate) fn gain(len: usize, factor: i32, offbase: u32, base: i32) -> Result<i32, Error> {
+    let len_i = i32::try_from(len).map_err(|_| Error::InvalidBlock)?;
+    Ok(len_i * factor - i32::try_from(highbit32(offbase)).unwrap_or(0) + base)
+}
+
+/// Repcode-based check at `ip` inside a lazy depth loop: seeds `match_length`
+/// and `offbase`/`start` if the rep match at `ip` wins. Used by the lazy
+/// and lazy2 matchfinders' depth-1 loop.
+pub(crate) fn lazy_repcode_at(
+    data: &[u8],
+    ip: usize,
+    offset_1: u32,
+    iend: usize,
+    match_length: &mut usize,
+    offbase: &mut u32,
+    start: &mut usize,
+) -> Result<(), Error> {
+    let ml_rep = repcode_match_at(data, ip, offset_1, iend);
+    if ml_rep > 0 {
+        let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 3;
+        let gain1 = gain(*match_length, 3, *offbase, 1)?;
+        if ml_rep >= 4 && gain2 > gain1 {
+            *match_length = ml_rep;
+            *offbase = 1;
+            *start = ip;
+        }
+    }
+    Ok(())
+}
+
+/// Back-track an offset-based match toward `anchor` and rotate the rep-history
+/// offsets. Shared by `lazy_catch_up` and `catch_up_and_store`.
+pub(crate) const fn backtrack_offset_match(
+    data: &[u8],
+    anchor: usize,
+    start: &mut usize,
+    offbase: u32,
+    match_length: &mut usize,
+    offsets: &mut [u32; 2],
+) {
+    if let Some(offset) = try_offbase_to_offset(offbase) {
+        while *start > anchor
+            && *start - offset as usize > 0
+            && data[*start - 1] == data[*start - offset as usize - 1]
+        {
+            *start -= 1;
+            *match_length += 1;
+        }
+        offsets[1] = offsets[0];
+        offsets[0] = offset;
+    }
+}
+
+/// Column-based chain table matchfinder state, mirroring C `ZSTD_MatchState_t`
+/// fields used by `search_hashChain`.
+pub(crate) struct ColumnState<'a> {
+    /// Absolute frame buffer.
+    pub data: &'a [u8],
+    pub hash_log: u8,
+    pub chain_log: u8,
+    pub hash_table: &'a mut Vec<u32>,
+    pub chain_table: &'a mut Vec<u32>,
+    pub next_to_update: usize,
+    pub lazy_skipping: bool,
+    pub window_log: u8,
+    pub search_log: u8,
+}
+
+impl<'a> ColumnState<'a> {
+    /// Builds a column state. Tables are NOT cleared per call (they persist
+    /// per job for the LDM wrapper): they are resized only when empty, which
+    /// is the plain path / first-call case. The caller clears the tables when
+    /// a fresh per-segment state is wanted (see `build_sequences`).
+    pub(crate) fn new(
+        data: &'a [u8],
+        params: &CParams,
+        hash_table: &'a mut Vec<u32>,
+        chain_table: &'a mut Vec<u32>,
+        next_to_update: usize,
+    ) -> Self {
+        if hash_table.is_empty() {
+            hash_table.resize(1usize << params.hash_log.get(), 0);
+        }
+        if chain_table.is_empty() {
+            chain_table.resize(1usize << params.chain_log.get(), 0);
+        }
+        Self {
+            data,
+            hash_log: params.hash_log.get(),
+            chain_log: params.chain_log.get(),
+            window_log: params.window_log.get(),
+            search_log: params.search_log.get(),
+            hash_table,
+            chain_table,
+            next_to_update,
+            lazy_skipping: false,
+        }
+    }
+
+    pub(crate) const fn chain_mask(&self) -> usize {
+        (1usize << self.chain_log) - 1
+    }
+
+    pub(crate) const fn chain_size(&self) -> usize {
+        1usize << self.chain_log
+    }
+
+    /// Mirrors C `ZSTD_insertAndFindFirstIndex_internal`: catch up positions
+    /// `next_to_update..target-1` into the hash table, then return the hash
+    /// table entry for `ip` (the position is never inserted itself). The
+    /// lazy-skipping mode inserts at most one position.
+    pub(crate) fn insert_and_find_first_index(&mut self, ip: usize, mls: MinMatch) -> usize {
+        let target = ip; // positions are absolute
+        let mask = self.chain_mask();
+        let mut idx = self.next_to_update;
+        while idx < target {
+            let h = hash_ptr(&self.data[idx..], self.hash_log, mls);
+            self.chain_table[idx & mask] = self.hash_table[h as usize];
+            self.hash_table[h as usize] = u32::try_from(idx).unwrap_or(u32::MAX);
+            idx += 1;
+            if self.lazy_skipping {
+                break;
+            }
+        }
+        self.next_to_update = target;
+        let h = hash_ptr(&self.data[ip..], self.hash_log, mls);
+        self.hash_table[h as usize] as usize
+    }
+
+    /// Mirrors C `ZSTD_HcFindBestMatch` (column path). Returns the match length
+    /// and the offset as an offBase (or `u32::MAX` sentinel when nothing improved).
+    pub(crate) fn hc_find_best_match(
+        &mut self,
+        ip: usize,
+        i_limit: usize,
+        ml_init: usize,
+        mls: MinMatch,
+    ) -> (usize, u32) {
+        let curr = ip; // positions are absolute
+        let max_distance = 1usize << self.window_log;
+        let lowest_valid = curr.saturating_sub(max_distance);
+        let within_max_distance = if curr - lowest_valid > max_distance {
+            curr - max_distance
+        } else {
+            lowest_valid
+        };
+        let low_limit = within_max_distance;
+        let min_chain = curr.saturating_sub(self.chain_size());
+        let mut nb_attempts = 1usize << self.search_log;
+        let mut ml = ml_init;
+        let mut offbase_found = u32::MAX;
+
+        let mut match_index = self.insert_and_find_first_index(curr, mls);
+
+        // Hoist loop invariants: data/chain_table slices, masks and limits.
+        let data = self.data;
+        let chain_table = self.chain_table.as_slice();
+        let chain_mask = self.chain_mask();
+
+        while match_index >= low_limit && nb_attempts > 0 {
+            // Column path: match = match_index, no dict.
+            let mut current_ml = 0usize;
+            let match_pos = match_index;
+            if read_ne32(data, match_pos + ml - 3) == read_ne32(data, ip + ml - 3) {
+                current_ml = count_match(data, ip, match_pos, i_limit);
+            }
+            // save best solution
+            if current_ml > ml {
+                ml = current_ml;
+                offbase_found =
+                    offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(u32::MAX));
+                if ip + current_ml == i_limit {
+                    break; // best possible, avoids read overflow
+                }
+            }
+            if match_index <= min_chain {
+                break;
+            }
+            match_index = chain_table[match_index & chain_mask] as usize;
+            nb_attempts -= 1;
+        }
+        (ml, offbase_found)
+    }
+}
+
+/// Write back the wrapper-owned state: save reps for next block and rotate the
+/// saved offsets when `offset_1` became valid again.
+pub(crate) const fn write_back(
+    rep: &mut RepStartType,
+    next_to_update: &mut usize,
+    next_to_update_local: usize,
+    offset: [u32; 2],
+    offset_saved1: u32,
+    offset_saved2: u32,
+) {
+    *next_to_update = next_to_update_local;
+    let offset_saved2 = if offset_saved1 != 0 && offset[0] != 0 {
+        offset_saved1
+    } else {
+        offset_saved2
+    };
+    rep[0] = if offset[0] != 0 {
+        offset[0]
+    } else {
+        offset_saved1
+    };
+    rep[1] = if offset[1] != 0 {
+        offset[1]
+    } else {
+        offset_saved2
+    };
 }

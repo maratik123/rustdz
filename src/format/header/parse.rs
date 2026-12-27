@@ -1,22 +1,14 @@
 //! Frame header parsing.
 
 use crate::error::Error;
-use std::num::NonZeroU32;
 
 use super::super::checksum::checksum_flag;
 use super::super::content_size::parse::parse_content_size;
 use super::FrameHeader;
+use super::common::{decode_window_descriptor, parse_dict_id};
 
-use crate::format::{read_fixed_le8, read_fixed_le16, read_fixed_le32};
 #[cfg(test)]
 use std::assert_matches;
-
-/// C reference `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit.
-const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
-    31
-} else {
-    30
-};
 
 /// Parses a frame header from `bytes` (starting at the frame header descriptor byte).
 ///
@@ -39,32 +31,9 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
         (0u64, bytes)
     } else {
         let ([wl], bytes) = bytes.split_first_chunk().ok_or(Error::InvalidHeader)?;
-        let window_log = 10 + u32::from(wl >> 3);
-        if window_log > WINDOWLOG_MAX {
-            return Err(Error::InvalidHeader);
-        }
-        let window_base = 1u64 << window_log;
-        (
-            window_base + (window_base >> 3) * u64::from(wl & 0x07),
-            bytes,
-        )
+        (decode_window_descriptor(*wl)?, bytes)
     };
-    let (dict_id, bytes) = match dict_code {
-        0 => (None, bytes),
-        1 => {
-            let (v, rest) = read_fixed_le8(bytes).ok_or(Error::InvalidHeader)?;
-            (NonZeroU32::new(u32::from(v)), rest)
-        }
-        2 => {
-            let (v, rest) = read_fixed_le16(bytes).ok_or(Error::InvalidHeader)?;
-            (NonZeroU32::new(u32::from(v)), rest)
-        }
-        3 => {
-            let (v, rest) = read_fixed_le32(bytes).ok_or(Error::InvalidHeader)?;
-            (NonZeroU32::new(v), rest)
-        }
-        _ => return Err(Error::InvalidHeader),
-    };
+    let (dict_id, bytes) = parse_dict_id(dict_code, bytes)?;
 
     let (content_size, bytes) = parse_content_size(single_segment, fcs_id, bytes)?;
 

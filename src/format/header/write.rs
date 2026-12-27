@@ -5,19 +5,10 @@ use crate::error::Error;
 use super::super::content_size::content_size_fcs;
 use super::super::content_size::write::write_content_size;
 use super::FrameHeader;
+use super::common::{dict_id_code, encode_window_descriptor, write_dict_id};
 
 #[cfg(test)]
 use std::assert_matches;
-
-/// C reference `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit.
-const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
-    31
-} else {
-    30
-};
-
-/// Largest representable window size with `window_log <= WINDOWLOG_MAX`.
-const MAX_WINDOW_SIZE: u64 = (1u64 << WINDOWLOG_MAX) + 7 * ((1u64 << WINDOWLOG_MAX) >> 3);
 
 /// Serializes `header` into `out`.
 ///
@@ -39,25 +30,16 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
         if header.window_size != size {
             return Err(Error::InvalidHeader);
         }
-    } else {
-        if !(1024..=MAX_WINDOW_SIZE).contains(&header.window_size) {
-            return Err(Error::InvalidHeader);
-        }
-        let window_log = header.window_size.ilog2();
-        let window_base = 1u64 << window_log;
-        let mantissa_raw = header.window_size - window_base;
-        if !mantissa_raw.is_multiple_of(window_base >> 3) || mantissa_raw / (window_base >> 3) > 7 {
-            return Err(Error::InvalidHeader);
-        }
     }
+    // Validate the window descriptor before pushing anything, as before.
+    let window_descriptor = if header.single_segment {
+        None
+    } else {
+        Some(encode_window_descriptor(header.window_size)?)
+    };
 
     let fcs_code = content_size_fcs(header.content_size, header.single_segment);
-    let dict_code = match header.dict_id {
-        None => 0,
-        Some(id) if id.get() < 256 => 1,
-        Some(id) if id.get() < 65536 => 2,
-        Some(_) => 3,
-    };
+    let dict_code = dict_id_code(header.dict_id);
 
     let descriptor = dict_code
         | (u8::from(header.checksum) << 2)
@@ -65,34 +47,11 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
         | (fcs_code << 6);
     out.push(descriptor);
 
-    if !header.single_segment {
-        let window_log = header.window_size.ilog2();
-        let window_base = 1u64 << window_log;
-        let mantissa = (header.window_size - window_base) / (window_base >> 3);
-        if mantissa > 7 {
-            return Err(Error::InvalidHeader);
-        }
-        out.push(
-            u8::try_from(window_log - 10).map_err(Error::InvalidHeaderConversion)? << 3
-                | u8::try_from(mantissa).map_err(Error::InvalidHeaderConversion)?,
-        );
+    if let Some(byte) = window_descriptor {
+        out.push(byte);
     }
 
-    match header.dict_id {
-        None => {}
-        Some(id) if id.get() < 256 => {
-            out.push(u8::try_from(id.get()).map_err(Error::InvalidHeaderConversion)?);
-        }
-        Some(id) if id.get() < 65536 => {
-            out.extend_from_slice(
-                &u16::try_from(id.get())
-                    .map_err(Error::InvalidHeaderConversion)?
-                    .to_le_bytes(),
-            );
-        }
-        Some(id) => out.extend_from_slice(&id.get().to_le_bytes()),
-    }
-
+    write_dict_id(header.dict_id, out)?;
     write_content_size(header.content_size, header.single_segment, out)?;
     Ok(())
 }

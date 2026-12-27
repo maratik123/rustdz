@@ -2,7 +2,7 @@
 
 use crate::error::Error;
 
-use super::{FCS_2BYTE_MAX, FCS_2BYTE_MIN, FCS_4BYTE_MAX, FCS_4BYTE_MIN};
+use super::{FCS_2BYTE_MIN, FcsKind, fcs_kind_for};
 
 /// Appends the encoded content-size field bytes to `out`.
 ///
@@ -22,24 +22,22 @@ pub fn write_content_size(
     let Some(s) = size else {
         return Ok(());
     };
-    if s < FCS_2BYTE_MIN {
-        if single_segment {
-            out.push(u8::try_from(s).map_err(Error::ContentSizeOutOfRange)?);
+    match fcs_kind_for(s) {
+        FcsKind::One => {
+            if single_segment {
+                out.push(u8::try_from(s).map_err(Error::ContentSizeOutOfRange)?);
+            }
         }
-        return Ok(());
+        FcsKind::Two => {
+            let v = u16::try_from(s - FCS_2BYTE_MIN).map_err(Error::ContentSizeOutOfRange)?;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        FcsKind::Four => {
+            let v = u32::try_from(s).map_err(Error::ContentSizeOutOfRange)?;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        FcsKind::Eight => out.extend_from_slice(&s.to_le_bytes()),
     }
-    if (FCS_2BYTE_MIN..=FCS_2BYTE_MAX).contains(&s) {
-        let v = u16::try_from(s - FCS_2BYTE_MIN).map_err(Error::ContentSizeOutOfRange)?;
-        out.extend_from_slice(&v.to_le_bytes());
-        return Ok(());
-    }
-    if (FCS_4BYTE_MIN..=FCS_4BYTE_MAX).contains(&s) {
-        let v = u32::try_from(s).map_err(Error::ContentSizeOutOfRange)?;
-        out.extend_from_slice(&v.to_le_bytes());
-        return Ok(());
-    }
-    // s >= FCS_8BYTE_MIN (0xFFFF_FFFF): 8-byte field
-    out.extend_from_slice(&s.to_le_bytes());
     Ok(())
 }
 

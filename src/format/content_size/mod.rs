@@ -2,12 +2,53 @@
 
 pub(crate) const FCS_2BYTE_MIN: u64 = 256;
 pub(crate) const FCS_2BYTE_MAX: u64 = 256 + 65535;
-pub(crate) const FCS_4BYTE_MIN: u64 = 65536 + 256;
-pub(crate) const FCS_4BYTE_MAX: u64 = 0xFFFF_FFFE;
 pub(crate) const FCS_8BYTE_MIN: u64 = 0xFFFF_FFFF;
 
 pub mod parse;
 pub mod write;
+
+/// Content-size field kind, by size range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FcsKind {
+    /// FCS 0: 1-byte field (written only for single-segment frames).
+    One,
+    /// FCS 1: 2-byte field, offset 256.
+    Two,
+    /// FCS 2: 4-byte field.
+    Four,
+    /// FCS 3: 8-byte field.
+    Eight,
+}
+
+impl FcsKind {
+    /// FCS ID (bits 6-7 of the frame header descriptor) for this kind.
+    #[must_use]
+    pub(crate) const fn id(self) -> u8 {
+        match self {
+            Self::One => 0,
+            Self::Two => 1,
+            Self::Four => 2,
+            Self::Eight => 3,
+        }
+    }
+}
+
+/// Kind of content-size field for a known `size`.
+///
+/// Matches the C reference (`ZSTD_writeFrameHeader`): < 256 is flag 0,
+/// 256..=65791 is flag 1, 65792..=0xFFFFFFFE is flag 2, >= 0xFFFFFFFF is flag 3.
+#[must_use]
+pub(crate) const fn fcs_kind_for(size: u64) -> FcsKind {
+    if size < FCS_2BYTE_MIN {
+        FcsKind::One
+    } else if size <= FCS_2BYTE_MAX {
+        FcsKind::Two
+    } else if size < FCS_8BYTE_MIN {
+        FcsKind::Four
+    } else {
+        FcsKind::Eight
+    }
+}
 
 /// Returns the FCS ID (bits 6-7 of the frame header descriptor) for a known size.
 ///
@@ -21,15 +62,7 @@ pub mod write;
 #[must_use]
 pub const fn content_size_fcs(size: Option<u64>, _single_segment: bool) -> u8 {
     let Some(s) = size else { return 0 };
-    if s < FCS_2BYTE_MIN {
-        0
-    } else if s <= FCS_2BYTE_MAX {
-        1
-    } else if s < FCS_8BYTE_MIN {
-        2
-    } else {
-        3
-    }
+    fcs_kind_for(s).id()
 }
 
 #[cfg(test)]
@@ -69,6 +102,34 @@ mod tests {
     #[test]
     fn fcs_multi_segment_unknown_is_zero() {
         assert_eq!(content_size_fcs(None, false), 0);
+    }
+
+    #[test]
+    fn fcs_kind_for_boundaries() {
+        assert_eq!(fcs_kind_for(0), FcsKind::One);
+        assert_eq!(fcs_kind_for(255), FcsKind::One);
+        assert_eq!(fcs_kind_for(256), FcsKind::Two);
+        assert_eq!(fcs_kind_for(65535 + 256), FcsKind::Two);
+        assert_eq!(fcs_kind_for(65536 + 256), FcsKind::Four);
+        assert_eq!(fcs_kind_for(0xFFFF_FFFE), FcsKind::Four);
+        assert_eq!(fcs_kind_for(0xFFFF_FFFF), FcsKind::Eight);
+        assert_eq!(fcs_kind_for(u64::MAX), FcsKind::Eight);
+    }
+
+    #[test]
+    fn fcs_kind_id_matches_content_size_fcs() {
+        for size in [
+            0,
+            255,
+            256,
+            65791,
+            65792,
+            0xFFFF_FFFE,
+            0xFFFF_FFFF,
+            u64::MAX,
+        ] {
+            assert_eq!(fcs_kind_for(size).id(), content_size_fcs(Some(size), false));
+        }
     }
 
     #[test]

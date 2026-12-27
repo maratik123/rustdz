@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 
+mod common;
 pub mod parse;
 pub mod write;
 

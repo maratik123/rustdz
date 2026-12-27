@@ -39,11 +39,20 @@ pub fn parse_huffman_tree<'a>(
         }
         let ip = &src[1..];
         weights.reserve(o_size);
-        for n in (0..o_size).step_by(2) {
-            weights.push(ip[n / 2] >> 4);
-            if n + 1 < o_size {
-                weights.push(ip[n / 2] & 15);
-            }
+        let full = o_size / 2;
+        let (chunks, rem) = ip[..full].as_chunks::<2>();
+        for &[first, second] in chunks {
+            weights.push(first >> 4);
+            weights.push(first & 15);
+            weights.push(second >> 4);
+            weights.push(second & 15);
+        }
+        if let Some(&byte) = rem.first() {
+            weights.push(byte >> 4);
+            weights.push(byte & 15);
+        }
+        if o_size % 2 == 1 {
+            weights.push(ip[full] >> 4);
         }
         i_size + 1
     } else {

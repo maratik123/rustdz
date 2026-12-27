@@ -123,14 +123,12 @@ pub(crate) fn write_header(
     scratch
         .huf_header_buf
         .push(128 + u8::try_from(max_symbol_value - 1).map_err(|_| Error::InvalidHuffmanTable)?);
-    for n in (0..max_symbol_value).step_by(2) {
-        let w0 = weights[n] << 4;
-        let w1 = if n + 1 < max_symbol_value {
-            weights[n + 1]
-        } else {
-            0
-        } & 0x0F;
-        scratch.huf_header_buf.push(w0 | w1);
+    let (pairs, rem) = weights[..max_symbol_value].as_chunks::<2>();
+    for &[w0, w1] in pairs {
+        scratch.huf_header_buf.push((w0 << 4) | (w1 & 0x0F));
+    }
+    if let Some(&w0) = rem.first() {
+        scratch.huf_header_buf.push(w0 << 4);
     }
     Ok(())
 }

@@ -151,12 +151,12 @@ impl DoubleFastState<'_> {
             if d < 8 {
                 break;
             }
-            // d >= 8, so both slices always exist — still use .get() to stay
-            // panic-free (no .unwrap()).
+            // `d >= 8` keeps both `ip_e - 8` / `match_pos - 8` at or above
+            // `anchor` / `bound`; callers only pass positions with an 8-byte
+            // read, so the upper bounds hold too.
             let (Some(&a_bytes), Some(&b_bytes)) = (
-                data.get(ip_e - 8..ip_e).and_then(|s| s.first_chunk::<8>()),
-                data.get(match_pos - 8..match_pos)
-                    .and_then(|s| s.first_chunk::<8>()),
+                data[ip_e - 8..ip_e].first_chunk::<8>(),
+                data[match_pos - 8..match_pos].first_chunk::<8>(),
             ) else {
                 break;
             };

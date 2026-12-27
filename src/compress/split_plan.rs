@@ -66,8 +66,8 @@ fn hash2(p: &[u8], hash_log: u32) -> u32 {
 fn record_fingerprint(src: &[u8], sampling_rate: usize, hash_log: u32) -> Fingerprint {
     let mut fp = Fingerprint::default();
     let limit = src.len() - HASHLENGTH + 1;
-    for n in (0..limit).step_by(sampling_rate) {
-        fp.events[hash2(&src[n..], hash_log) as usize] += 1;
+    for window in src.windows(HASHLENGTH).step_by(sampling_rate) {
+        fp.events[hash2(window, hash_log) as usize] += 1;
     }
     fp.nb_events += (limit / sampling_rate) as u64;
     fp

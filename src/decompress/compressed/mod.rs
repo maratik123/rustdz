@@ -24,40 +24,49 @@ pub enum LiteralBlockKind {
 /// Returns `InvalidBlock` if the header is truncated or malformed (reserved
 /// bits set).
 pub fn parse_sequences_header(src: &[u8]) -> Result<(u32, u8, &[u8]), Error> {
-    let Some(&byte0) = src.first() else {
+    let [b0, rest @ ..] = src else {
         return Err(Error::InvalidBlock);
     };
-    if byte0 == 0 {
+    if *b0 == 0 {
         // No sequences: the section stops here.
-        return Ok((0, 0, &src[1..]));
+        return Ok((0, 0, rest));
     }
-    let (number, header_len) = if byte0 < 128 {
-        (u32::from(byte0), 1usize)
-    } else if byte0 < 255 {
-        if src.len() < 2 {
+    if *b0 < 128 {
+        let [modes, after @ ..] = rest else {
+            return Err(Error::InvalidBlock);
+        };
+        if modes & 0x03 != 0 {
             return Err(Error::InvalidBlock);
         }
-        (u32::from(byte0 - 128) << 8 | u32::from(src[1]), 2usize)
-    } else {
-        if src.len() < 3 {
+        return Ok((u32::from(*b0), *modes, after));
+    }
+    if *b0 < 255 {
+        let [b1, after_number @ ..] = rest else {
+            return Err(Error::InvalidBlock);
+        };
+        let number = u32::from(*b0 - 128) << 8 | u32::from(*b1);
+        if number == 0 {
+            return Ok((0, 0, after_number));
+        }
+        let [modes, after @ ..] = after_number else {
+            return Err(Error::InvalidBlock);
+        };
+        if modes & 0x03 != 0 {
             return Err(Error::InvalidBlock);
         }
-        (
-            u32::from(src[1]) + (u32::from(src[2]) << 8) + 0x7F00,
-            3usize,
-        )
-    };
-    if number == 0 {
-        return Ok((0, 0, &src[header_len..]));
+        return Ok((number, *modes, after));
     }
-    if src.len() < header_len + 1 {
+    let [b1, b2, after_number @ ..] = rest else {
         return Err(Error::InvalidBlock);
-    }
-    let modes = src[header_len];
+    };
+    let number = u32::from(*b1) + (u32::from(*b2) << 8) + 0x7F00;
+    let [modes, after @ ..] = after_number else {
+        return Err(Error::InvalidBlock);
+    };
     if modes & 0x03 != 0 {
         return Err(Error::InvalidBlock);
     }
-    Ok((number, modes, &src[header_len + 1..]))
+    Ok((number, *modes, after))
 }
 
 /// Reads `n` bits (LSB-first, little-endian convention) from `src` at bit position `*pos`.

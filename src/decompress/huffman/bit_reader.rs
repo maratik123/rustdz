@@ -36,22 +36,16 @@ impl<'a> StreamBitReader<'a> {
     /// Returns `UnexpectedEof` if `src` is empty, or `InvalidHuffmanCode` if the
     /// last byte is zero (endMark missing).
     pub fn new(src: &'a [u8]) -> Result<Self, Error> {
-        if src.is_empty() {
+        let Some(&last_byte) = src.last() else {
             return Err(Error::UnexpectedEof);
-        }
-        let last_byte = src[src.len() - 1];
+        };
         if last_byte == 0 {
             return Err(Error::InvalidHuffmanCode);
         }
         let highbit = last_byte.ilog2();
         let mut bits_consumed = 8 - highbit;
-        let (ptr, container) = if src.len() >= 8 {
-            let ptr = src.len() - 8;
-            let Some(arr8) = src.get(ptr..).and_then(|s| s.first_chunk::<8>()) else {
-                return Err(Error::UnexpectedEof);
-            };
-            let container = u64::from_le_bytes(*arr8);
-            (ptr, container)
+        let (ptr, container) = if let Some(arr8) = src.last_chunk::<8>() {
+            (src.len() - 8, u64::from_le_bytes(*arr8))
         } else {
             let mut container = 0u64;
             for (i, &b) in src.iter().enumerate() {

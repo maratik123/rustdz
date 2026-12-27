@@ -3,9 +3,8 @@
 //! Fixtures under `tests/data/audit/` are produced by the C reference
 //! implementation (see `tests/data/scripts/generate-11.3.6c.sh`), never by
 //! rustdz. Each test regenerates the exact input the C generator used and
-//! asserts byte-for-byte equality of the rustdz frame, except the
-//! dict+LDM case, which is round-trip only: rustdz does not byte-match the
-//! C golden there (a bug revealed by the audit, see `docs/11.3-strategies-split.md`).
+//! asserts byte-for-byte equality of the rustdz frame. The dict+LDM case
+//! was byte-exact only after the 11.3.7.1 fix (see `docs/11.3-strategies-split.md`).
 //!
 //! The cross-frame `CCtx` `hashSalt` advance and the `CDict` `hashSalt = 0` path
 //! are *not* covered here: rustdz creates a fresh `FrameShared` per frame,
@@ -99,6 +98,34 @@ fn lazy_crafted_input() -> Vec<u8> {
     }
     frame[3439] = 255;
     frame
+}
+
+fn fill_text(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
+    const VOCAB: &[&[u8]] = &[
+        b"alpha", b"beta", b"gamma", b"delta", b"epsilon", b"zeta", b"eta", b"theta", b"iota",
+        b"kappa",
+    ];
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.extend_from_slice(VOCAB[(rng.next_u64() % 10) as usize]);
+        out.push(b' ');
+    }
+    out.truncate(n);
+    out
+}
+
+fn fill_structured(n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut state: u32 = 1;
+    while out.len() < n {
+        for _ in 0..256 {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            out.push(((state >> 16) & 0xff) as u8);
+        }
+        out.extend_from_slice(b"abcd");
+    }
+    out.truncate(n);
+    out
 }
 
 fn encode_simple(input: &[u8], level: i32, window_log: u8, strategy: Option<Strategy>) -> Vec<u8> {
@@ -249,4 +276,113 @@ fn dict_ldm_btopt_single_thread_byte_exact() {
         let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
         assert_eq!(d.decompress(&bytes, input.len()).unwrap(), input);
     }
+}
+
+#[test]
+fn split_single_block_raw_byte_exact() {
+    // 11.3.7.4: second block has 138 sequences and splits_len == 0, so it
+    // goes through `encode_single_block`; its saving is below min_gain, so
+    // it is emitted raw (kind 0, 99000 bytes).
+    let mut rng = SplitMix64::seed_from_u64(1);
+    let mut input = fill_text(&mut rng, 131_072);
+    input.extend_from_slice(&fill_incompressible(98_000));
+    let mut rng = SplitMix64::seed_from_u64(3);
+    input.extend_from_slice(&fill_text(&mut rng, 1_000));
+    let golden = std::fs::read(fixture_path("split-single-block-raw-w17.zst")).unwrap();
+    let bytes = encode_simple(&input, 3, 17, Some(Strategy::BtOpt));
+    assert_eq!(
+        bytes,
+        golden,
+        "split-single-block-raw-w17.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn split_partition_raw_byte_exact() {
+    // 11.3.7.4: second block splits at sequence 275; the first partition is
+    // compressed (368 bytes) and the final partition is raw (kind 0).
+    let mut rng = SplitMix64::seed_from_u64(1);
+    let mut input = fill_text(&mut rng, 131_072);
+    let mut rng = SplitMix64::seed_from_u64(3);
+    input.extend_from_slice(&fill_text(&mut rng, 2_000));
+    input.extend_from_slice(&fill_structured(71_072));
+    let golden = std::fs::read(fixture_path("split-partition-raw-w17.zst")).unwrap();
+    let bytes = encode_simple(&input, 3, 17, Some(Strategy::BtOpt));
+    assert_eq!(
+        bytes,
+        golden,
+        "split-partition-raw-w17.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn mt_dict_ldm_btopt_byte_exact() {
+    // 11.3.7.4: MT dict + LDM golden (nbWorkers=1, dict 4096,
+    // input 1536 KiB deterministic, L17/BtOpt/W27, LDM on).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let dict = fill_deterministic(&mut rng, 4096);
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let input = fill_deterministic(&mut rng, 1536 * 1024);
+    let golden = std::fs::read(fixture_path("dict-ldm-btopt-w27-mt.zst")).unwrap();
+    let mut compressor = Compressor::with_dictionary(17, &dict).unwrap();
+    compressor.window_log(NonZeroU8::new(27)).unwrap();
+    compressor
+        .set_parameter(CParameter::Strategy(Strategy::BtOpt))
+        .unwrap();
+    compressor
+        .set_parameter(CParameter::EnableLongDistanceMatching(true))
+        .unwrap();
+    compressor.multithread(Some(1));
+    let bytes = compressor.compress(&input).unwrap();
+    assert_eq!(
+        bytes,
+        golden,
+        "dict-ldm-btopt-w27-mt.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
+    assert_eq!(d.decompress(&bytes, input.len()).unwrap(), input);
+}
+
+#[test]
+fn second_frame_on_reused_compressor_byte_exact() {
+    // 11.3.7.4: second `compress()` on the same Compressor (Greedy, L5/W17,
+    // two 131072-byte text frames) is byte-exact against the C golden
+    // generated by reusing one ZSTD_CCtx for two `ZSTD_compress2` calls.
+    let mut rng = SplitMix64::seed_from_u64(1);
+    let input1 = fill_text(&mut rng, 131_072);
+    let mut rng = SplitMix64::seed_from_u64(2);
+    let input2 = fill_text(&mut rng, 131_072);
+    let golden1 = std::fs::read(fixture_path("reuse-greedy-w17-1.zst")).unwrap();
+    let golden2 = std::fs::read(fixture_path("reuse-greedy-w17-2.zst")).unwrap();
+    let mut compressor = Compressor::new(5).unwrap();
+    compressor.window_log(NonZeroU8::new(17)).unwrap();
+    compressor
+        .set_parameter(CParameter::Strategy(Strategy::Greedy))
+        .unwrap();
+    let bytes1 = compressor.compress(&input1).unwrap();
+    assert_eq!(
+        bytes1,
+        golden1,
+        "reuse-greedy-w17-1.zst: got {} golden {}",
+        bytes1.len(),
+        golden1.len()
+    );
+    let bytes2 = compressor.compress(&input2).unwrap();
+    assert_eq!(
+        bytes2,
+        golden2,
+        "reuse-greedy-w17-2.zst: got {} golden {}",
+        bytes2.len(),
+        golden2.len()
+    );
+    assert_eq!(decompress(&golden1, input1.len()).unwrap(), input1);
+    assert_eq!(decompress(&golden2, input2.len()).unwrap(), input2);
 }

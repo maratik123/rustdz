@@ -75,6 +75,37 @@ static void fill_incompressible(unsigned char *buf, size_t n) {
     }
 }
 
+static void fill_text(unsigned char *buf, size_t n) {
+    static const char *vocab[10] = {"alpha", "beta", "gamma", "delta",
+                                     "epsilon", "zeta", "eta", "theta",
+                                     "iota", "kappa"};
+    size_t done = 0;
+    while (done < n) {
+        const char *word = vocab[next_u64() % 10];
+        size_t len = strlen(word);
+        size_t want = len + 1;
+        if (done + want > n) want = n - done;
+        memcpy(buf + done, word, want < len ? want : len);
+        if (want > len) buf[done + len] = ' ';
+        done += want;
+    }
+}
+
+static void fill_structured(unsigned char *buf, size_t n) {
+    uint32_t state = 1;
+    size_t done = 0;
+    while (done < n) {
+        for (size_t k = 0; k < 256 && done < n; k++) {
+            state = state * 1103515245u + 12345u;
+            buf[done++] = (unsigned char)((state >> 16) & 0xff);
+        }
+        if (done < n) buf[done++] = 'a';
+        if (done < n) buf[done++] = 'b';
+        if (done < n) buf[done++] = 'c';
+        if (done < n) buf[done++] = 'd';
+    }
+}
+
 static void fill_lazy_crafted(unsigned char *buf, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -140,6 +171,42 @@ static int make_frame_dict(const char *path, const unsigned char *dict, size_t d
         else { if (fwrite(out, 1, out_size, f) != out_size) rc = 1; fclose(f); }
     }
     free(out);
+    ZSTD_freeCCtx(ctx);
+    return rc;
+}
+
+static int make_frame_reuse(const char *path1, const unsigned char *in1, size_t in1_size,
+                           const char *path2, const unsigned char *in2, size_t in2_size,
+                           int level, int window_log, int strategy) {
+    ZSTD_CCtx *ctx = ZSTD_createCCtx();
+    if (!ctx) return 1;
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level);
+    if (window_log >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log);
+    if (strategy >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_strategy, strategy);
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, 0);
+    size_t bound1 = ZSTD_compressBound(in1_size);
+    unsigned char *out1 = malloc(bound1);
+    if (!out1) { ZSTD_freeCCtx(ctx); return 1; }
+    size_t out1_size = ZSTD_compress2(ctx, out1, bound1, in1, in1_size);
+    int rc = (out1_size == (size_t)-1) ? 1 : 0;
+    if (!rc) {
+        FILE *f = fopen(path1, "wb");
+        if (!f) rc = 1;
+        else { if (fwrite(out1, 1, out1_size, f) != out1_size) rc = 1; fclose(f); }
+    }
+    free(out1);
+    if (rc) { ZSTD_freeCCtx(ctx); return 1; }
+    size_t bound2 = ZSTD_compressBound(in2_size);
+    unsigned char *out2 = malloc(bound2);
+    if (!out2) { ZSTD_freeCCtx(ctx); return 1; }
+    size_t out2_size = ZSTD_compress2(ctx, out2, bound2, in2, in2_size);
+    rc = (out2_size == (size_t)-1) ? 1 : 0;
+    if (!rc) {
+        FILE *f = fopen(path2, "wb");
+        if (!f) rc = 1;
+        else { if (fwrite(out2, 1, out2_size, f) != out2_size) rc = 1; fclose(f); }
+    }
+    free(out2);
     ZSTD_freeCCtx(ctx);
     return rc;
 }
@@ -218,6 +285,44 @@ int main(int argc, char **argv) {
         }
         free(dict); free(in);
     }
+    /* 11.3.7.4: encode_single_block raw: text 131072 + incompressible 98000
+       + text 1000, L3/W17/BtOpt (second block: 138 seqs, splits_len == 0,
+       saving < min_gain -> raw) */
+    {
+        unsigned char *in = malloc(230072); if (!in) return 1;
+        s_rng = 1; fill_text(in, 131072);
+        fill_incompressible(in + 131072, 98000);
+        s_rng = 3; fill_text(in + 229072, 1000);
+        if (write_one(outdir, "split-single-block-raw-w17.zst", in, 230072, 3, 17, 7, -1, 0)) return 1;
+        free(in);
+    }
+    /* 11.3.7.4: encode_partition raw: text 131072 + text 2000 + structured
+       71072, L3/W17/BtOpt (second block splits at 275: first partition
+       compressed, final partition raw) */
+    {
+        unsigned char *in = malloc(204144); if (!in) return 1;
+        s_rng = 1; fill_text(in, 131072);
+        s_rng = 3; fill_text(in + 131072, 2000);
+        fill_structured(in + 133072, 71072);
+        if (write_one(outdir, "split-partition-raw-w17.zst", in, 204144, 3, 17, 7, -1, 0)) return 1;
+        free(in);
+    }
+    /* 11.3.7.4: second frame on a reused CCtx: Greedy, L5/W17, two text
+       131072 frames (seed 1, then seed 2) */
+    {
+        unsigned char *in1 = malloc(131072); if (!in1) return 1;
+        unsigned char *in2 = malloc(131072); if (!in2) { free(in1); return 1; }
+        s_rng = 1; fill_text(in1, 131072);
+        s_rng = 2; fill_text(in2, 131072);
+        char path1[1024], path2[1024];
+        snprintf(path1, sizeof(path1), "%s/%s", outdir, "reuse-greedy-w17-1.zst");
+        snprintf(path2, sizeof(path2), "%s/%s", outdir, "reuse-greedy-w17-2.zst");
+        if (make_frame_reuse(path1, in1, 131072, path2, in2, 131072, 5, 17, 3)) {
+            fprintf(stderr, "failed: reuse-greedy-w17\n");
+            free(in1); free(in2); return 1;
+        }
+        free(in1); free(in2);
+    }
     return 0;
 }
 EOF
@@ -229,4 +334,79 @@ gcc -O2 -I"$BUILD/zstd/lib" "$BUILD/zstd.c" "$BUILD/gen.c" \
     -o "$BUILD/gen" -lm
 
 "$BUILD/gen" "$OUT"
+
+cat > "$BUILD/gen_mt.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#define ZSTD_STATIC_LINKING_ONLY
+#include "zstd.h"
+
+static uint64_t s_rng = 0x5EED;
+static uint64_t next_u64(void) {
+    s_rng += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = s_rng;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+static void fill_deterministic(unsigned char *buf, size_t n, size_t block_size) {
+    unsigned char block[4096];
+    for (size_t i = 0; i < sizeof(block); i += 8) {
+        uint64_t v = next_u64();
+        size_t r = sizeof(block) - i < 8 ? sizeof(block) - i : 8;
+        memcpy(block + i, &v, r);
+    }
+    size_t done = 0;
+    size_t counter = 0;
+    while (done < n) {
+        size_t want = block_size;
+        if (done + want > n) want = n - done;
+        memcpy(buf + done, block, want);
+        if (want >= 4) {
+            buf[done + want - 4] = (unsigned char)(counter & 0xff);
+            buf[done + want - 3] = (unsigned char)((counter >> 8) & 0xff);
+            buf[done + want - 2] = (unsigned char)((counter >> 16) & 0xff);
+            buf[done + want - 1] = (unsigned char)((counter >> 24) & 0xff);
+        }
+        counter++;
+        done += want;
+    }
+}
+
+int main(int argc, char **argv) {
+    const char *outdir = argc > 1 ? argv[1] : "tests/data/audit";
+    unsigned char *dict = malloc(4096); if (!dict) return 1;
+    s_rng = 0x5EED; fill_deterministic(dict, 4096, 4096);
+    unsigned char *in = malloc(1536 * 1024); if (!in) { free(dict); return 1; }
+    s_rng = 0x5EED; fill_deterministic(in, 1536 * 1024, 4096);
+    ZSTD_CCtx *ctx = ZSTD_createCCtx(); if (!ctx) { free(dict); free(in); return 1; }
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, 17);
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, 27);
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_strategy, 7);
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_enableLongDistanceMatching, ZSTD_ps_enable);
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, 1);
+    if (ZSTD_isError(ZSTD_CCtx_loadDictionary(ctx, dict, 4096))) { ZSTD_freeCCtx(ctx); free(dict); free(in); return 1; }
+    size_t bound = ZSTD_compressBound(1536 * 1024);
+    unsigned char *out = malloc(bound); if (!out) { ZSTD_freeCCtx(ctx); free(dict); free(in); return 1; }
+    size_t out_size = ZSTD_compress2(ctx, out, bound, in, 1536 * 1024);
+    int rc = (out_size == (size_t)-1) ? 1 : 0;
+    if (!rc) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", outdir, "dict-ldm-btopt-w27-mt.zst");
+        FILE *f = fopen(path, "wb");
+        if (!f) rc = 1;
+        else { if (fwrite(out, 1, out_size, f) != out_size) rc = 1; fclose(f); }
+    }
+    free(out); ZSTD_freeCCtx(ctx); free(dict); free(in);
+    return rc;
+}
+EOF
+
+gcc -O2 -DZSTD_MULTITHREAD -pthread -I"$BUILD/zstd/lib" "$BUILD/zstd.c" "$BUILD/gen_mt.c" \
+    -o "$BUILD/gen_mt" -lm
+
+"$BUILD/gen_mt" "$OUT"
 echo "done. Audit fixtures in $OUT"

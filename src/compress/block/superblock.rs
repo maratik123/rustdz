@@ -1856,6 +1856,73 @@ mod tests {
     }
 
     #[test]
+    fn compress_sub_block_sequences_write_entropy_counts_tables_at_seq_head_plus_4() {
+        // Three identical sequences encode to a 1-byte bitstream, so with a
+        // 2-byte FSE tables buffer `op - seqHead == 1 + 2 + 1 == 4`: the
+        // `write_entropy=true` guard must accept (it counts the tables).
+        // With a 1-byte buffer `op - seqHead == 3` it must still decline.
+        // The meta is fabricated only in the tables buffer/size; the
+        // sequences and codes are the real ones from `build_entropy_stats_sequences`.
+        let seqs = vec![CompressSeq::plain(0, 1, 4).unwrap(); 3];
+        let mut store = SeqStore::new();
+        store.sequences = seqs.clone();
+        seq_to_codes(&mut store).unwrap();
+        let mut scratch = EntropyScratch::default();
+        let (fse, meta) = build_entropy_stats_sequences(
+            &store,
+            &FseEntropy::default(),
+            Strategy::Lazy,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(meta.fse_tables_size, 3);
+        assert_eq!(meta.fse_tables_buffer.len(), 3);
+        let (ll, ml, of) = derive_codes(&seqs);
+
+        let mut meta_with_tables = meta.clone();
+        meta_with_tables.fse_tables_buffer = meta.fse_tables_buffer[..2].to_vec();
+        meta_with_tables.fse_tables_size = 2;
+        meta_with_tables.last_count_size = 0;
+        let mut dst = Vec::new();
+        let result = compress_sub_block_sequences(SubBlockSequencesInput {
+            sequences: &seqs,
+            ll_codes: &ll,
+            ml_codes: &ml,
+            of_codes: &of,
+            fse: &fse,
+            meta: &meta_with_tables,
+            write_entropy: true,
+            dst: &mut dst,
+            dst_cap: 131_072,
+            entropy: &mut scratch,
+        })
+        .unwrap();
+        assert_eq!(dst.len(), 5);
+        assert_eq!(result, (5, true));
+
+        let mut meta_no_tables = meta.clone();
+        meta_no_tables.fse_tables_buffer = meta.fse_tables_buffer[..1].to_vec();
+        meta_no_tables.fse_tables_size = 1;
+        meta_no_tables.last_count_size = 0;
+        let mut dst = Vec::new();
+        let result = compress_sub_block_sequences(SubBlockSequencesInput {
+            sequences: &seqs,
+            ll_codes: &ll,
+            ml_codes: &ml,
+            of_codes: &of,
+            fse: &fse,
+            meta: &meta_no_tables,
+            write_entropy: true,
+            dst: &mut dst,
+            dst_cap: 131_072,
+            entropy: &mut scratch,
+        })
+        .unwrap();
+        assert_eq!(dst.len(), 4);
+        assert_eq!(result, (0, false));
+    }
+
+    #[test]
     fn compress_sub_block_sequences_rejects_seq_head_plus_2_byte_bitstream() {
         // One byte below the probe: op - seqHead == 3, so C still declines.
         let seqs = vec![CompressSeq::plain(0, 1, 4).unwrap(); 4];

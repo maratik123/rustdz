@@ -61,10 +61,10 @@ Review — read-only; исправления не применялись. Вкл
 13 сайтов, 7 макросов:
 
 - [ ] `encoder_set_parameter_method!` (`src/stream/mod.rs:502`) — **KEEP** (trait не убирает 18 полей borrow).
-- [ ] `encoder_toggle_methods!` (`src/stream/mod.rs:549`) — **REPLACE**: plain duplication 7 one-liners.
-- [ ] `encoder_window_log_max_method!` (`src/stream/mod.rs:598`) — **REPLACE**: 3 строки на вызов.
-- [ ] `do_finish!` (`src/stream/write/mod.rs:53`) — **REPLACE**: дублирование 5 строк.
-- [ ] `drain_pending_or_return!` (`src/stream/async_io/mod.rs:392`) — **REPLACE**: дублирование 3-line match.
+- [x] `encoder_toggle_methods!` (`src/stream/mod.rs:549`) — **REPLACE**: plain duplication 7 one-liners.
+- [x] `encoder_window_log_max_method!` (`src/stream/mod.rs:598`) — **REPLACE**: 3 строки на вызов.
+- [x] `do_finish!` (`src/stream/write/mod.rs:53`) — **REPLACE**: дублирование 5 строк.
+- [x] `drain_pending_or_return!` (`src/stream/async_io/mod.rs:392`) — **REPLACE**: дублирование 3-line match.
 - [ ] `pin_project!` (внешний) — **KEEP** (безопасная pin-проекция без `unsafe`).
 - [ ] `cfg_select!` — `common.rs`, `btopt_finder.rs`, `double_fast.rs`: **KEEP ×3** (hot-path, compile-time); `async_io/mod.rs:346`: **REPLACE** `#[cfg]`-дублированием.
 

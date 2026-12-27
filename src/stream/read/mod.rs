@@ -182,7 +182,17 @@ impl<'a, R: BufRead> Decoder<'a, R> {
         crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
     }
 
-    crate::stream::encoder_window_log_max_method!();
+    /// Sets the maximum back-reference distance.
+    ///
+    /// Stored; enforcement happens at decompress time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the log distance is out of range.
+    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
+        use crate::stream;
+        stream::set_window_log_max(&mut self.window_log_max, log_distance)
+    }
 
     /// Enables or disables expecting the 4-byte magic header.
     ///
@@ -438,7 +448,48 @@ impl<'a, R: BufRead> Encoder<'a, R> {
 
     crate::stream::encoder_set_parameter_method!();
 
-    crate::stream::encoder_toggle_methods!();
+    /// Sets the expected size of the input.
+    ///
+    /// The pledged size is validated at flush/finish time: an input whose
+    /// length differs from the pledged size errors.
+    pub const fn set_pledged_src_size(&mut self, size: Option<u64>) {
+        self.pledged_src_size = size;
+    }
+
+    /// Controls whether zstd should include a content checksum at the end of each frame.
+    pub const fn include_checksum(&mut self, include_checksum: bool) {
+        self.toggles.checksum = include_checksum;
+    }
+
+    /// Enables or disables storing of the dict id.
+    pub const fn include_dictid(&mut self, include_dictid: bool) {
+        self.toggles.include_dictid = include_dictid;
+    }
+
+    /// Enables or disables storing of the contentsize.
+    pub const fn include_contentsize(&mut self, include_contentsize: bool) {
+        self.toggles.include_contentsize = include_contentsize;
+    }
+
+    /// Enables or disables long-distance matching.
+    ///
+    /// This overrides the internal default heuristic (which enables LDM for
+    /// BtOpt-and-stronger strategies with window log >= 27).
+    pub const fn long_distance_matching(&mut self, long_distance_matching: bool) {
+        self.enable_ldm = Some(long_distance_matching);
+    }
+
+    /// Sets the target size for compressed blocks.
+    ///
+    /// No value, or a value of zero, results in no constraint for the block sizes.
+    pub const fn set_target_cblock_size(&mut self, target_size: Option<NonZeroU32>) {
+        self.target_cblock_size = target_size;
+    }
+
+    /// Enables or disables the magic bytes at the beginning of each frame.
+    pub const fn include_magicbytes(&mut self, include_magicbytes: bool) {
+        self.toggles.magicbytes = include_magicbytes;
+    }
 
     /// Sets the maximum back-reference distance.
     ///

@@ -106,7 +106,17 @@ impl<'a, W: Write> Decoder<'a, W> {
         self.pledged_src_size = size;
     }
 
-    crate::stream::encoder_window_log_max_method!();
+    /// Sets the maximum back-reference distance.
+    ///
+    /// Stored; enforcement happens at decompress time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the log distance is out of range.
+    pub const fn window_log_max(&mut self, log_distance: Option<NonZeroU8>) -> Result<(), Error> {
+        use crate::stream;
+        stream::set_window_log_max(&mut self.window_log_max, log_distance)
+    }
 
     /// Enables or disables expecting the 4-byte magic header.
     ///

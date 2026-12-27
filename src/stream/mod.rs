@@ -68,7 +68,7 @@ pub(crate) fn apply_cparam(
             *params.level = level;
         }
         CParameter::WindowLog(log) => {
-            if log > 31 {
+            if log > parameters::WINDOWLOG_MAX {
                 return Err(Error::InvalidArgument("invalid window log"));
             }
             *params.window_log = if log == 0 {
@@ -180,7 +180,7 @@ pub(crate) const fn apply_dparam(
 ) -> Result<(), Error> {
     match parameter {
         DParameter::WindowLogMax(log) => {
-            if log > 31 {
+            if log > parameters::WINDOWLOG_MAX {
                 return Err(Error::InvalidArgument("invalid window log max"));
             }
             *params.window_log_max = if log == 0 {
@@ -188,7 +188,7 @@ pub(crate) const fn apply_dparam(
             } else {
                 #[expect(
                     clippy::cast_possible_truncation,
-                    reason = "log is validated <= 31; never truncates"
+                    reason = "log is validated <= WINDOWLOG_MAX (<= 31); never truncates"
                 )]
                 {
                     NonZeroU8::new(log as u8)
@@ -213,13 +213,14 @@ pub(crate) fn logical_dictionary_state<'a>(state: &'a DictState<'a>) -> DictStat
     }
 }
 
-/// Sets the maximum back-reference distance bound; rejects `log > 31`.
+/// Sets the maximum back-reference distance bound; rejects
+/// `log > WINDOWLOG_MAX` (31 on 64-bit, 30 on 32-bit).
 pub(crate) const fn set_window_log_max(
     slot: &mut Option<NonZeroU8>,
     log_distance: Option<NonZeroU8>,
 ) -> Result<(), Error> {
     if let Some(log) = log_distance
-        && log.get() > 31
+        && (log.get() as u32) > parameters::WINDOWLOG_MAX
     {
         return Err(Error::InvalidArgument("invalid window log max"));
     }
@@ -666,13 +667,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(window_log_max, NonZeroU8::new(28));
+        let max = parameters::WINDOWLOG_MAX;
+        apply_dparam_to(
+            &mut window_log_max,
+            &mut magicbytes,
+            DParameter::WindowLogMax(max),
+        )
+        .unwrap();
+        assert_eq!(window_log_max, NonZeroU8::new(u8::try_from(max).unwrap()));
         let err = apply_dparam_to(
             &mut window_log_max,
             &mut magicbytes,
-            DParameter::WindowLogMax(32),
+            DParameter::WindowLogMax(max + 1),
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log max");
+    }
+
+    #[test]
+    fn set_window_log_max_rejects_above_platform_max() {
+        let max = parameters::WINDOWLOG_MAX;
+        let max_u8 = u8::try_from(max).unwrap();
+        let mut slot = None;
+        set_window_log_max(&mut slot, NonZeroU8::new(max_u8)).unwrap();
+        assert_eq!(slot, NonZeroU8::new(max_u8));
+        let err = set_window_log_max(&mut slot, NonZeroU8::new(max_u8 + 1)).unwrap_err();
+        assert_eq!(err.to_string(), "invalid argument: invalid window log max");
+        set_window_log_max(&mut slot, None).unwrap();
+        assert_eq!(slot, None);
     }
 
     fn window_log_after(log: u32) -> Result<Option<NonZeroU8>, Error> {
@@ -723,7 +745,12 @@ mod tests {
         assert_eq!(window_log_after(9).unwrap(), NonZeroU8::new(9));
         assert_eq!(window_log_after(1).unwrap(), NonZeroU8::new(1));
         assert_eq!(window_log_after(0).unwrap(), None);
-        let err = window_log_after(32).unwrap_err();
+        let max = parameters::WINDOWLOG_MAX;
+        assert_eq!(
+            window_log_after(max).unwrap(),
+            NonZeroU8::new(u8::try_from(max).unwrap())
+        );
+        let err = window_log_after(max + 1).unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log");
     }
 }

@@ -662,15 +662,20 @@ mod tests {
 
     #[test]
     fn set_parameter_window_log_low_values_accepted() {
+        let max = if cfg!(target_pointer_width = "64") {
+            31u32
+        } else {
+            30u32
+        };
         let mut c = Compressor::new(3).unwrap();
         c.set_parameter(crate::parameters::CParameter::WindowLog(1))
             .unwrap();
         c.set_parameter(crate::parameters::CParameter::WindowLog(9))
             .unwrap();
-        c.set_parameter(crate::parameters::CParameter::WindowLog(31))
+        c.set_parameter(crate::parameters::CParameter::WindowLog(max))
             .unwrap();
         let err = c
-            .set_parameter(crate::parameters::CParameter::WindowLog(32))
+            .set_parameter(crate::parameters::CParameter::WindowLog(max + 1))
             .unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log");
     }

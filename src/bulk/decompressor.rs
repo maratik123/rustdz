@@ -22,6 +22,15 @@ pub struct Decompressor<'a> {
 }
 
 impl<'a> Decompressor<'a> {
+    /// Creates a new zstd decompressor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dictionary cannot be loaded.
+    pub fn new() -> Result<Self, Error> {
+        Self::with_dictionary(&[])
+    }
+
     /// Creates a new zstd decompressor, using the given dictionary.
     ///
     /// # Errors
@@ -330,6 +339,48 @@ mod tests {
             bytes.push(u8::try_from((container >> (i * 8)) & 0xFF).unwrap());
         }
         bytes
+    }
+
+    #[test]
+    fn new_decompresses_without_dictionary() {
+        let frame = raw_frame(b"hello world", false);
+        let mut d = Decompressor::new().unwrap();
+        let out = d.decompress(&frame, 11).unwrap();
+        assert_eq!(out, b"hello world");
+    }
+
+    #[test]
+    fn new_matches_with_dictionary_empty_roundtrip() {
+        use crate::bulk::Compressor;
+        let data = b"hello via new".to_vec();
+        let mut c = Compressor::new(3).unwrap();
+        let frame = c.compress(&data).unwrap();
+        let mut d = Decompressor::new().unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+        let mut d_empty = Decompressor::with_dictionary(&[]).unwrap();
+        let out_empty = d_empty.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out_empty, data);
+    }
+
+    #[test]
+    fn with_owned_dictionary_roundtrip() {
+        use crate::bulk::Compressor;
+        let dict = b"some dictionary context that appears in the data too";
+        let data = b"some dictionary context that appears in the data too";
+        let mut c = Compressor::with_dictionary(3, dict).unwrap();
+        let frame = c.compress(data).unwrap();
+        let mut d = Decompressor::with_owned_dictionary(dict.to_vec()).unwrap();
+        let out = d.decompress(&frame, data.len()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn with_owned_dictionary_empty_decompresses() {
+        let frame = raw_frame(b"hello world", false);
+        let mut d = Decompressor::with_owned_dictionary(Vec::new()).unwrap();
+        let out = d.decompress(&frame, 11).unwrap();
+        assert_eq!(out, b"hello world");
     }
 
     #[test]

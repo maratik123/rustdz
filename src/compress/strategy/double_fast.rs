@@ -29,6 +29,29 @@ fn hash_small(data: &[u8], hlog: u8, mls: MinMatch) -> usize {
     usize::try_from(hash_ptr(data, hlog, mls)).unwrap_or(0)
 }
 
+/// Tagged dict-table lookup (C `ZSTD_SHORT_CACHE_TAG_BITS`): bucket is the
+/// top `hlog` bits of the `hlog + 8` hash, tag is its low 8 bits. Returns 0
+/// when the stored tag does not match, mirroring `dictTagsMatch*` checks.
+fn dict_long_lookup(table: &[u32], u64_le: u64, dict_hlog: u8) -> usize {
+    let full = hash_long_from_le(u64_le, dict_hlog + 8);
+    let bucket = full >> 8;
+    let entry = table.get(bucket & table.len().saturating_sub(1)).copied().unwrap_or(0);
+    if (entry as usize & 255) != (full & 255) {
+        return 0;
+    }
+    (entry >> 8) as usize
+}
+
+fn dict_small_lookup(table: &[u32], u64_le: u64, u32_le: u32, mls: MinMatch, dict_hlog: u8) -> usize {
+    let full = hash_small_from_le(u64_le, u32_le, mls, dict_hlog + 8);
+    let bucket = full >> 8;
+    let entry = table.get(bucket & table.len().saturating_sub(1)).copied().unwrap_or(0);
+    if (entry as usize & 255) != (full & 255) {
+        return 0;
+    }
+    (entry >> 8) as usize
+}
+
 /// Native-endian fixed-width reads: identical to `common::read_ne32` /
 /// `read_ne64` (0 on out-of-bounds), inlined. Hot-path positions are always
 /// within `data`, but keep the bounds check instead of direct indexing so a
@@ -100,6 +123,11 @@ pub(crate) struct DoubleFastSegmentInput<'a> {
     /// prefix: C keeps the dictionary valid while `iend - window <= prefix_len`,
     /// using the extDict bounds instead of the noDict `iend - window` bound.
     pub(crate) dict_prefix: bool,
+    /// AttachDict path: dict tables are built separately (CDict params).
+    pub(crate) attach: bool,
+    pub(crate) dict_params: Option<CParams>,
+    pub(crate) dict_long_table: &'a mut Vec<u32>,
+    pub(crate) dict_small_table: &'a mut Vec<u32>,
 }
 
 /// Shared match-search context for the `check_*_match` arms: the mutable
@@ -136,6 +164,11 @@ struct DoubleFastState<'a> {
     ilimit: usize,
     prefix_len: usize,
     dict_valid: bool,
+    attach: bool,
+    dict_hlog_long: u8,
+    dict_hlog_small: u8,
+    dict_long: &'a mut Vec<u32>,
+    dict_small: &'a mut Vec<u32>,
 }
 
 impl DoubleFastState<'_> {
@@ -316,9 +349,15 @@ impl DoubleFastState<'_> {
         &mut self,
         ctx: &mut MatchSearchCtx<'_>,
         long_idx0: usize,
+        dict_idx0: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if (self.dict_valid || long_idx0 > ctx.prefix_start) && ne64(data, long_idx0) == ctx.cur64 {
+        let main_ok = if self.attach {
+            long_idx0 >= self.prefix_len
+        } else {
+            self.dict_valid || long_idx0 > ctx.prefix_start
+        };
+        if main_ok && ne64(data, long_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let match_pos = long_idx0;
@@ -353,6 +392,38 @@ impl DoubleFastState<'_> {
             *ctx.ip = self.anchor;
             return Ok(true);
         }
+        if self.attach && dict_idx0 > 0 && ne64(data, dict_idx0) == ctx.cur64 {
+            let mut m_length = count_match(data, *ctx.ip + 8, dict_idx0 + 8, self.iend) + 8;
+            let offset = u32::try_from(*ctx.ip - dict_idx0).map_err(|_| Error::InvalidBlock)?;
+            let (new_ip_e, new_m_length) = Self::extend_backward(
+                data,
+                *ctx.ip,
+                dict_idx0,
+                m_length,
+                self.anchor,
+                self.backward_bound(dict_idx0, ctx.prefix_start),
+            );
+            *ctx.ip = new_ip_e;
+            m_length = new_m_length;
+            self.store_seq(
+                ctx.sequences,
+                ctx.literals,
+                *ctx.ip,
+                offset.saturating_add(3),
+                m_length,
+            )?;
+            self.offset[1] = self.offset[0];
+            self.offset[0] = offset;
+            if ctx.step < 4 {
+                self.hash_long[ctx.hl1] =
+                    u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
+            }
+            self.anchor = *ctx.ip + m_length;
+            *ctx.ip = self.anchor;
+            self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
+            *ctx.ip = self.anchor;
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -362,9 +433,35 @@ impl DoubleFastState<'_> {
         ctx: &mut MatchSearchCtx<'_>,
         small_idx0: usize,
         idx_l1: usize,
+        dict_small_idx0: usize,
+        dict_idx_l1: usize,
+    ) -> Result<bool, Error> {
+        if self.try_short_match(ctx, small_idx0, idx_l1, false)? {
+            return Ok(true);
+        }
+        if self.attach {
+            return self.try_short_match(ctx, dict_small_idx0, dict_idx_l1, true);
+        }
+        Ok(false)
+    }
+
+    /// Short match attempt for one candidate pair.
+    fn try_short_match(
+        &mut self,
+        ctx: &mut MatchSearchCtx<'_>,
+        small_idx0: usize,
+        idx_l1: usize,
+        is_dict: bool,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if (self.dict_valid || small_idx0 > ctx.prefix_start) && ne32(data, small_idx0) == ctx.cur32
+        let small_ok = if is_dict {
+            small_idx0 > 0
+        } else if self.attach {
+            small_idx0 >= self.prefix_len
+        } else {
+            self.dict_valid || small_idx0 > ctx.prefix_start
+        };
+        if small_ok && ne32(data, small_idx0) == ctx.cur32
         {
             let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
             let mut offset =
@@ -373,8 +470,14 @@ impl DoubleFastState<'_> {
             let mut ip_e = *ctx.ip;
             let ip1 = ctx.ip1;
 
-            if (self.dict_valid || idx_l1 > ctx.prefix_start)
-                && ne64(data, idx_l1) == ctx.ip1_native
+            let l1_ok = if is_dict {
+                idx_l1 > 0
+            } else if self.attach {
+                idx_l1 >= self.prefix_len
+            } else {
+                self.dict_valid || idx_l1 > ctx.prefix_start
+            };
+            if l1_ok && ne64(data, idx_l1) == ctx.ip1_native
             {
                 let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
                 if l1_len > m_length {
@@ -588,9 +691,10 @@ fn run_outer(
 
             let hl0 = hash_long_from_le(cur_le, hlog_long);
             let long_idx0 = state.hash_long[hl0 & long_mask] as usize;
-
+            let dict_long_idx0 = dict_long_lookup(&state.dict_long, cur_le, state.dict_hlog_long);
             let hs0 = hash_small_from_le(cur_le, u32_le, state.mls, state.hlog_small);
             let small_idx0 = state.hash_small[hs0 & small_mask] as usize;
+            let dict_small_idx0 = dict_small_lookup(&state.dict_small, cur_le, u32_le, state.mls, state.dict_hlog_small);
             let curr = *ip;
 
             // curr <= ilimit <= iend < u32::MAX (checked above).
@@ -626,13 +730,15 @@ fn run_outer(
                 ip1_native,
             };
 
-            if state.check_long_match(&mut match_ctx, long_idx0)? {
+            if state.check_long_match(&mut match_ctx, long_idx0, dict_long_idx0)? {
                 continue 'outer;
             }
 
             let idx_l1 = state.hash_long[hl1 & long_mask] as usize;
+            let dict_idx_l1 =
+                dict_long_lookup(&state.dict_long, u64::from_le_bytes(ip1_bytes), state.dict_hlog_long);
 
-            if state.check_short_match(&mut match_ctx, small_idx0, idx_l1)? {
+            if state.check_short_match(&mut match_ctx, small_idx0, idx_l1, dict_small_idx0, dict_idx_l1)? {
                 continue 'outer;
             }
 
@@ -667,6 +773,10 @@ fn init_double_fast_state<'a, 'b>(
     params: &'b CParams,
     long_table: &'a mut Vec<u32>,
     small_table: &'a mut Vec<u32>,
+    dict_long_table: &'a mut Vec<u32>,
+    dict_small_table: &'a mut Vec<u32>,
+    dict_params: Option<&'b CParams>,
+    attach: bool,
     shared: &'b mut DoubleFastShared,
 ) -> Result<(DoubleFastState<'a>, usize, usize, u8, usize), Error> {
     let hlog_long = params.hash_log.get();
@@ -685,7 +795,46 @@ fn init_double_fast_state<'a, 'b>(
     if small_table.is_empty() {
         small_table.resize(1usize << hlog_small, 0);
     }
-    if !shared.initialized {
+    let (dict_hlog_long, dict_hlog_small) = match dict_params {
+        Some(d) => (d.hash_log.get(), d.chain_log.get()),
+        None => (hlog_long, hlog_small),
+    };
+    if attach {
+        if dict_long_table.is_empty() {
+            dict_long_table.resize(1usize << dict_hlog_long, 0);
+        }
+        if dict_small_table.is_empty() {
+            dict_small_table.resize(1usize << dict_hlog_small, 0);
+        }
+        if !shared.initialized {
+            shared.offset = REP_START;
+            // Build the dict tables (C `ZSTD_fillDoubleHashTableForCDict`,
+            // dtlm_full: every position, tagged indices via `ZSTD_writeTaggedIndex`).
+            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+            let mut ip = 0usize;
+            while ip + 2 <= fi_end {
+                for i in 0..3 {
+                    let lg_full = hash_ptr(&data[ip + i..], dict_hlog_long + 8, MinMatch::MinMatch8);
+                    let lg_bucket = (lg_full >> 8) as usize;
+                    if i == 0 {
+                        let sm_full = hash_ptr(&data[ip + i..], dict_hlog_small + 8, mls);
+                        dict_small_table[(sm_full >> 8) as usize] =
+                            u32::try_from(ip + i).map_err(|_| Error::InvalidBlock)?
+                                .checked_shl(8)
+                                .map_or(0, |v| v | (sm_full & 255));
+                    }
+                    if i == 0 || dict_long_table[lg_bucket] == 0 {
+                        dict_long_table[lg_bucket] = u32::try_from(ip + i)
+                            .map_err(|_| Error::InvalidBlock)?
+                            .checked_shl(8)
+                            .map_or(0, |v| v | (lg_full & 255));
+                    }
+                }
+                ip += 3;
+            }
+            shared.initialized = true;
+        }
+    } else if !shared.initialized {
         if prefix_len > 0 {
             shared.offset = [0; REP_START_LEN as usize];
             // Seed the hash tables with prefix positions (C fill loop,
@@ -725,6 +874,11 @@ fn init_double_fast_state<'a, 'b>(
         ilimit,
         prefix_len,
         dict_valid,
+        attach,
+        dict_hlog_long,
+        dict_hlog_small,
+        dict_long: dict_long_table,
+        dict_small: dict_small_table,
     };
     let ip = if dict_valid {
         block_start
@@ -761,6 +915,10 @@ pub(crate) fn double_fast_sequences(
         prev_fse,
         first_block,
         dict_prefix,
+        attach,
+        dict_params,
+        dict_long_table,
+        dict_small_table,
     } = input;
     if block_end <= block_start {
         return Ok(());
@@ -775,6 +933,10 @@ pub(crate) fn double_fast_sequences(
         params,
         long_table,
         small_table,
+        dict_long_table,
+        dict_small_table,
+        dict_params.as_ref(),
+        attach,
         shared,
     )?;
 
@@ -839,6 +1001,8 @@ fn run_block_explicit(
     let mut sequences_scratch = SequenceScratch::default();
     let mut long_table = Vec::new();
     let mut small_table = Vec::new();
+    let mut dict_long_table = Vec::new();
+    let mut dict_small_table = Vec::new();
     let mut probe_body = Vec::new();
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
@@ -860,6 +1024,10 @@ fn run_block_explicit(
             prev_fse,
             first_block,
             dict_prefix: false,
+            attach: false,
+            dict_params: None,
+            dict_long_table: &mut dict_long_table,
+            dict_small_table: &mut dict_small_table,
         },
         &mut literals,
         &mut sequences,

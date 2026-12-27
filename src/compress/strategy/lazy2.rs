@@ -21,84 +21,12 @@
 use super::common::{
     ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE,
     backtrack_offset_match, drain_repcodes, emit_sequence, gain, lazy_repcode_at,
-    repcode_first_match, repcode_match_at, seed_prefix_tables, write_back,
+    repcode_first_match, repcode_match_at, write_back,
 };
-use crate::common::RepStartType;
-use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
-use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
+use crate::compress::strategy::greedy::init_segment;
 use crate::error::Error;
-
-/// Seed the prefix tables, compute the initial `ip` and clamp the repcode
-/// `lazy2_prepare` inputs: segment start, prefix length and the tables to seed.
-struct Lazy2PrepareInput<'a, 'b> {
-    frame: &'a [u8],
-    start: usize,
-    prefix_len: usize,
-    params: &'a CParams,
-    hash_table: &'a mut Vec<u32>,
-    chain_table: &'a mut Vec<u32>,
-    next_to_update: &'b mut usize,
-    rep: &'a RepStartType,
-}
-
-/// offsets against the window (C init fixup, noDict). Returns
-/// `(ip, offset, offset_saved1, offset_saved2, ColumnState)`.
-fn lazy2_prepare<'a>(
-    input: Lazy2PrepareInput<'a, '_>,
-) -> (usize, [u32; 2], u32, u32, ColumnState<'a>) {
-    let Lazy2PrepareInput {
-        frame,
-        start,
-        prefix_len,
-        params,
-        hash_table,
-        chain_table,
-        next_to_update,
-        rep,
-    } = input;
-    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
-    let window_size = 1usize << params.window_log.get();
-
-    seed_prefix_tables(
-        frame,
-        params,
-        prefix_len,
-        mls,
-        hash_table,
-        chain_table,
-        next_to_update,
-    );
-
-    // Initial noDict fixup (before the match loop). C:
-    // `ip = istart + (dictAndPrefixLength == 0)` — only the first segment of a
-    // job (start == prefix_len) skips one byte.
-    let ip = if start == prefix_len {
-        start + 1
-    } else {
-        start
-    };
-    let mut offset = [rep[0], rep[1]];
-
-    // C init clamp (noDict): save the pre-clamp offsets that fall outside the
-    // window, then null them out.
-    let mut offset_saved1 = 0u32;
-    let mut offset_saved2 = 0u32;
-    let window_low = ip.saturating_sub(window_size);
-    let max_rep = ip - window_low;
-    if offset[1] as usize > max_rep {
-        offset_saved2 = offset[1];
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset_saved1 = offset[0];
-        offset[0] = 0;
-    }
-
-    let state = ColumnState::new(frame, params, hash_table, chain_table, *next_to_update);
-    (ip, offset, offset_saved1, offset_saved2, state)
-}
 
 /// Repcodes + search in the depth-2 lazy loop. Returns the updated
 /// `(match_length, offbase, start)`.
@@ -214,32 +142,17 @@ pub(crate) fn lazy2_sequences(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let super::ColumnSegmentInput {
-        frame,
-        start,
-        end,
-        prefix_len,
-        rep,
-        next_to_update,
-        params,
-        hash_table,
-        chain_table,
-    } = input;
-    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
-    let iend = end;
-    let ilimit = iend.saturating_sub(8);
-    let mut anchor = start;
-    let (mut ip, mut offset, offset_saved1, offset_saved2, mut state) =
-        lazy2_prepare(Lazy2PrepareInput {
-            frame,
-            start,
-            prefix_len,
-            params,
-            hash_table,
-            chain_table,
-            next_to_update: &mut *next_to_update,
-            rep: &*rep,
-        });
+    let init = init_segment(input);
+    let frame = init.frame;
+    let mls = init.mls;
+    let iend = init.iend;
+    let ilimit = init.ilimit;
+    let mut anchor = init.anchor;
+    let mut ip = init.ip;
+    let mut offset = init.offset;
+    let offset_saved1 = init.offset_saved1;
+    let offset_saved2 = init.offset_saved2;
+    let mut state = init.state;
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
@@ -310,8 +223,8 @@ pub(crate) fn lazy2_sequences(
     literals.extend_from_slice(&frame[anchor..iend]);
 
     write_back(
-        rep,
-        next_to_update,
+        init.rep,
+        init.next_to_update,
         state.next_to_update,
         offset,
         offset_saved1,

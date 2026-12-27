@@ -1,12 +1,26 @@
-use super::*;
+#[cfg(feature = "parallel")]
+use super::JOB_SIZE;
+use super::decoder::{AsyncDecoder, DecoderFinish};
+#[cfg(feature = "parallel")]
+use super::dispatch::drain_ready_slots;
+use super::encoder::{AsyncEncoder, EncoderState, drain_pending};
+#[cfg(feature = "parallel")]
+use crate::error::Error;
 #[cfg(feature = "parallel")]
 use crate::parallel::queue::RingBuffer;
 #[cfg(feature = "parallel")]
 use crate::parallel::{BlockExecutor, SequentialExecutor};
+use futures_io::{AsyncRead, AsyncWrite};
+#[cfg(feature = "parallel")]
+use std::collections::VecDeque;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
 #[cfg(feature = "parallel")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Waker;
+use std::task::{Context, Poll};
 
 enum TestWriterKind {
     Fixed,

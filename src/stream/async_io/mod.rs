@@ -321,10 +321,7 @@ impl<W: AsyncWrite> AsyncEncoder<W> {
 /// How one poll over a slice over a writer concluded.
 enum PollWriteSlice {
     /// The writer waited; `usize` is the number of bytes already written.
-    Pending {
-        #[cfg(feature = "parallel")]
-        written: usize,
-    },
+    Pending { written: usize },
     /// The attempt finished: `Done(Ok(()))` on full write, `Done(Err(e))` otherwise.
     Done(io::Result<()>),
 }
@@ -342,12 +339,7 @@ fn poll_write_slice<W: AsyncWrite>(
             return PollWriteSlice::Done(Ok(()));
         }
         match inner.as_mut().poll_write(cx, &slice[off..]) {
-            Poll::Pending => {
-                return cfg_select! {
-                    feature = "parallel" => PollWriteSlice::Pending { written: off },
-                    _ => PollWriteSlice::Pending {}
-                };
-            }
+            Poll::Pending => return PollWriteSlice::Pending { written: off },
             Poll::Ready(Err(e)) => return PollWriteSlice::Done(Err(e)),
             Poll::Ready(Ok(0)) => {
                 return PollWriteSlice::Done(Err(io::Error::new(
@@ -362,9 +354,9 @@ fn poll_write_slice<W: AsyncWrite>(
 
 /// Writes the pending output bytes taken earlier into the inner writer.
 ///
-/// The `off` from `PollWriteSlice::Pending` is deliberately discarded: the
-/// `AsyncWrite` contract guarantees that no bytes are written when `Pending`
-/// is returned, so the retry comes back to offset 0.
+/// A `Pending` result may already have written some bytes, so the pending
+/// buffer is advanced by `written` before retrying; otherwise the written
+/// prefix would be sent again.
 fn drain_pending<W: AsyncWrite>(
     inner: Pin<&mut W>,
     state: &mut EncoderState,
@@ -375,7 +367,10 @@ fn drain_pending<W: AsyncWrite>(
         return Poll::Ready(Ok(()));
     }
     match poll_write_slice(inner, state.output_pending.as_slice(), cx) {
-        PollWriteSlice::Pending { .. } => Poll::Pending,
+        PollWriteSlice::Pending { written } => {
+            state.output_pending.drain(..written);
+            Poll::Pending
+        }
         PollWriteSlice::Done(Err(e)) => Poll::Ready(Err(e)),
         PollWriteSlice::Done(Ok(())) => {
             state.output_pending.clear();

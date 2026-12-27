@@ -115,6 +115,44 @@ impl AsyncRead for PendingOnceReader {
     }
 }
 
+struct PartialPendingWriter {
+    calls: usize,
+    recorded: Vec<u8>,
+}
+
+impl AsyncWrite for PartialPendingWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        this.calls += 1;
+        match this.calls {
+            1 => {
+                this.recorded.push(buf[0]);
+                Poll::Ready(Ok(1))
+            }
+            2 => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            _ => {
+                this.recorded.extend_from_slice(buf);
+                Poll::Ready(Ok(buf.len()))
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
 fn cx() -> Context<'static> {
     Context::from_waker(Waker::noop())
 }
@@ -155,6 +193,27 @@ fn drain_pending_zero_bytes_is_write_zero() {
     };
     assert_eq!(e.kind(), io::ErrorKind::WriteZero);
     assert_eq!(state.output_pending, vec![1, 2, 3]);
+}
+
+#[test]
+fn drain_pending_partial_write_then_pending_advances() {
+    let queue = test_queue();
+    let mut writer = PartialPendingWriter {
+        calls: 0,
+        recorded: Vec::new(),
+    };
+    let mut state = EncoderState::new(0, None);
+    state.output_pending = vec![1, 2, 3];
+    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    assert!(matches!(r, Poll::Pending));
+    assert_eq!(state.output_pending, vec![2, 3]);
+    assert_eq!(writer.recorded, vec![1]);
+    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let Poll::Ready(Ok(())) = r else {
+        panic!("expected Ready(Ok)")
+    };
+    assert_eq!(writer.recorded, vec![1, 2, 3]);
+    assert_eq!(state.output_pending, []);
 }
 
 #[test]

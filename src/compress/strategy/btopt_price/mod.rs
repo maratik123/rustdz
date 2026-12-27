@@ -3,22 +3,21 @@
 //! `ZSTD_freqFromBitCost`, `ZSTD_rescaleFreqs` (noDict path) and the
 //! `optStatePtr->priceTable` stretch DP over matches + literals
 //! (`zstd-rs/zstd-safe/zstd-sys/zstd/lib/compress/zstd_opt.c`, noDict only;
-//! dictionary-seeded entropy tables are NOT ported — see the module docs note
-//! at the end).
+//! dictionary-seeded entropy tables are not ported).
 //!
 //! Mirrors the C reference `ZSTD_optimal_t` priceTable entries: each
 //! stretch is "a match followed by N literals" and stores `price`, `off`
 //! (offBase), `mlen` (match length of the match ending this stretch),
 //! `litlen` (literals since the previous match), and `rep` (offset
 //! history). The repcode history is NOT updated here — repcodes and the
-//! rep-history-dependent price updates belong to 3.1.8.7c. `rep` is kept
+//! rep-history-dependent price updates live in `btopt_sequences`. `rep` is kept
 //! for the layout but starts at `[1, 4, 8]` (`repStartValue`) and is never
 //! written by this module.
 //!
-//! What is NOT ported (3.1.8.7c+): `ZSTD_newRep` / repcode updates,
-//! `ZSTD_optLdm_*` LDM helpers, `_shortestPath` rewrite of the price table
-//! into sequences, and dispatch. Large-match immediate-encoding and the
-//! `with1literal` match+1-literal improvement are also out of scope.
+//! `ZSTD_newRep` / repcode updates and the `_shortestPath` rewrite of the
+//! price table into sequences live in `btopt_sequences` (`opt`/`emit`).
+//! `ZSTD_optLdm_*` LDM helpers are not ported: they are no-ops on the
+//! noDict path.
 
 use crate::common::{REP_START, RepStartType, highbit32};
 use crate::compress::consts::{BLOCKSIZE_MAX, ZSTD_OPT_NUM};
@@ -310,9 +309,10 @@ impl OptPriceState {
 
     /// Mirrors `ZSTD_getMatchPrice`.
     pub(crate) fn get_match_price(&self, off_base: u32, match_length: u32, opt_level: i32) -> u32 {
-        debug_assert!(match_length >= MINMATCH);
         let off_code = highbit32(off_base);
-        let ml_base = match_length - MINMATCH;
+        // Callers pass `match_length >= min_match >= MINMATCH`; saturating_sub
+        // keeps an underflow impossible without changing valid-input results.
+        let ml_base = match_length.saturating_sub(MINMATCH);
 
         if self.price_type == PriceType::Predef {
             return weight(ml_base, opt_level) + (16 + off_code) * BITCOST_MULTIPLIER;
@@ -473,8 +473,8 @@ impl<'a> PriceTable<'a> {
     }
 
     /// Mirrors the "Fix current position with one literal if cheaper" block
-    /// (WITHOUT the repcode history update / `with1literal` improvement —
-    /// those are 3.1.8.7c). Returns `Some(prevMatch)` (the stretch at `cur`
+    /// (without the repcode history update / `with1literal` improvement,
+    /// which live in `btopt_sequences::opt`). Returns `Some(prevMatch)` (the stretch at `cur`
     /// before the update) if the literal improved the price at `cur`.
     pub(crate) fn literal_step(
         &mut self,

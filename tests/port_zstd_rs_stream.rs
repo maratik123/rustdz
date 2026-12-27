@@ -777,7 +777,7 @@ fn issue_251_single_frame_stays_finished_after_finish_frame() {
     // of a single-frame decoder.
     let mut surplus = Vec::new();
     decoder.read_to_end(&mut surplus).unwrap();
-    assert!(surplus.is_empty(), "read() went on past the frame");
+    assert_eq!(surplus, [], "read() went on past the frame");
 
     let reader = decoder.finish();
     assert_eq!(usize::try_from(reader.position()).unwrap(), frame.len());

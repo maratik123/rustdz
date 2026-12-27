@@ -1,7 +1,7 @@
 //! Compress and decompress data in bulk.
 
-pub mod compressor;
-pub mod decompressor;
+mod compressor;
+mod decompressor;
 
 use crate::error::Error;
 use crate::write_buf::WriteBuf;

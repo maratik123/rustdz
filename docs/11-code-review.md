@@ -168,14 +168,14 @@
 
 ## Convention-only
 
-- [ ] `pub mod compressor`/`decompressor` в `src/bulk/mod.rs:3-4` — zstd-rs приватные (`bulk/mod.rs:7-8`); тесты используют путь `rustdz::bulk::decompressor::Decompressor`.
-- [ ] `debug_assert!` в продуктивном коде — единственный экземпляр `src/compress/strategy/btopt_price.rs:322`
-  (`debug_assert!(match_length >= MINMATCH)`); `docs/conventions.md:22` запрещает.
-- [ ] Stale комментарии: `greedy.rs:5-11,612`, `lazy.rs:323-326`, `lazy2.rs:454-457` утверждают, что row-модуль
+- [x] `pub mod compressor`/`decompressor` в `src/bulk/mod.rs:3-4` — zstd-rs приватные (`bulk/mod.rs:7-8`); тесты используют путь `rustdz::bulk::decompressor::Decompressor`. Исправлено в 11.6.1 (`docs/11.6-convention.md`): модули приватные, re-export `rustdz::bulk::{Compressor, Decompressor}` сохранён, 2 теста переведены на re-export.
+- [x] `debug_assert!` в продуктивном коде — единственный экземпляр `src/compress/strategy/btopt_price.rs:322`
+  (`debug_assert!(match_length >= MINMATCH)`); `docs/conventions.md:22` запрещает. Исправлено в 11.6.1: `saturating_sub` вместо guard.
+- [x] Stale комментарии: `greedy.rs:5-11,612`, `lazy.rs:323-326`, `lazy2.rs:454-457` утверждают, что row-модуль
   не портирован / `INTENTIONALLY fails to compile` — `greedy_row.rs`/`lazy_row.rs` существуют и используются.
-  `btopt_price.rs:18-21` — частично: `ZSTD_newRep`/`_shortestPath` теперь в `btopt_sequences/mod.rs:37,899`.
+  `btopt_price.rs:18-21` — частично: `ZSTD_newRep`/`_shortestPath` теперь в `btopt_sequences/{opt,emit}.rs`. Исправлено в 11.6.1.
 - [ ] Тест-конвенции: `is_empty`/`is_err` вместо `assert_eq!(x, [])`/`assert_matches!` (50 мест в `tests/`, напр.
-  `tests/empty_frame_roundtrip.rs`, `tests/async_parallel_stress.rs`); `assert_matches!` без `e.to_string() == ...`.
+  `tests/empty_frame_roundtrip.rs`, `tests/async_parallel_stress.rs`); `assert_matches!` без `e.to_string() == ...`. Частично исправлено в 11.6.1 (representative set: 5 `is_empty`, 9 `is_err`, 16 `assert_matches!` + 8 новых); осталось в `tests/`: 30 `is_err()`, 10 `is_empty()` (7 negated, 2 `bulk_parity` диагностических — `assert_eq!(failures, [])` даёт E0282/E0283, 1 control-flow), 19 `assert_matches!` без message-guard — см. Gaps в `docs/11.6-convention.md`.
 
 ## Приоритет исправления
 

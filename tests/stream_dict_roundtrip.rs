@@ -98,9 +98,11 @@ fn try_with_dictionary_returns_reader_and_err_on_invalid_dict() {
     let corrupt = 0xEC30_A437u32.to_le_bytes();
     let compressed = b"scrambled payload";
     let result = Decoder::try_with_dictionary(&compressed[..], &corrupt);
-    assert!(result.is_err());
     let (reader, err) = result.err().expect("invalid dict should fail");
-    assert_matches!(err, Error::InvalidDictionary);
+    assert_matches!(
+        err,
+        Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+    );
     assert_eq!(reader, &compressed[..]);
 }
 

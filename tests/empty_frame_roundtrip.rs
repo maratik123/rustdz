@@ -10,7 +10,7 @@ fn empty_input_roundtrip_at_several_levels() {
     for level in [0, 1, 3, 7, 10, 19, 22] {
         let frame = compress(&[], level).unwrap();
         let out = decompress(&frame, 0).unwrap();
-        assert!(out.is_empty(), "expected empty output (level {level})");
+        assert_eq!(out, [], "expected empty output (level {level})");
     }
 }
 
@@ -21,7 +21,7 @@ fn empty_input_roundtrip_via_compressor_and_decompressor() {
         let frame = c.compress(&[]).unwrap();
         let mut d = Decompressor::default();
         let out = d.decompress(&frame, 0).unwrap();
-        assert!(out.is_empty(), "expected empty output (level {level})");
+        assert_eq!(out, [], "expected empty output (level {level})");
     }
 }
 

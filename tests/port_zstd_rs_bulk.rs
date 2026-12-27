@@ -88,7 +88,10 @@ fn compress_to_buffer_too_small_errors() {
     let data = b"bulk to-buffer too-small destination check";
     let mut dest = [0u8; 4];
     let err = compress_to_buffer(data, &mut dest, 3).unwrap_err();
-    assert_matches!(err, Error::DestinationTooSmall);
+    assert_matches!(
+        err,
+        Error::DestinationTooSmall if err.to_string() == "destination buffer is too small"
+    );
 }
 
 #[test]
@@ -97,11 +100,17 @@ fn decompress_to_buffer_too_small_errors() {
     let frame = compress(data, 3).unwrap();
     let mut dest = [0u8; 4];
     let err = decompress_to_buffer(&frame, &mut dest).unwrap_err();
-    assert_matches!(err, Error::DestinationTooSmall);
+    assert_matches!(
+        err,
+        Error::DestinationTooSmall if err.to_string() == "destination buffer is too small"
+    );
     let err2 = Decompressor::default()
         .decompress_to_buffer(&frame, &mut dest)
         .unwrap_err();
-    assert_matches!(err2, Error::DestinationTooSmall);
+    assert_matches!(
+        err2,
+        Error::DestinationTooSmall if err2.to_string() == "destination buffer is too small"
+    );
 }
 
 // ---- include_checksum / contentsize / dictid ----
@@ -189,7 +198,11 @@ fn pledged_src_size_mismatch_errors() {
     let mut c = Compressor::new(3).unwrap();
     c.set_pledged_src_size(Some(data.len() as u64 + 1));
     let err = c.compress(data).unwrap_err();
-    assert_matches!(err, Error::InvalidArgument(_));
+    assert_matches!(
+        err,
+        Error::InvalidArgument(_)
+            if err.to_string() == "invalid argument: pledged size does not match actual size"
+    );
 }
 
 // ---- compressor reuse after a failed job (zstd-rs: test_compressor_is_reusable_after_a_failed_job) ----

@@ -2,7 +2,9 @@
 //! a valid raw-content dict round-trips through bulk compress/decompress.
 //! Ported in spirit from zstd-rs `tests/invalid_dictionary.rs`.
 
+use rustdz::Error;
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
+use std::assert_matches;
 
 const CORRUPT: [u8; 16] = [
     0x37, 0xa4, 0x30, 0xec, 0x03, 0x47, 0x2f, 0x23, 0x5b, 0x2d, 0x10, 0x05, 0, 0, 0, 0,
@@ -10,18 +12,34 @@ const CORRUPT: [u8; 16] = [
 
 #[test]
 fn try_copy_rejects_an_invalid_dictionary() {
-    assert!(EncoderDictionary::try_copy(&CORRUPT, 3).is_err());
-    assert!(DecoderDictionary::try_copy(&CORRUPT).is_err());
+    assert_matches!(
+        EncoderDictionary::try_copy(&CORRUPT, 3),
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
+    );
+    assert_matches!(
+        DecoderDictionary::try_copy(&CORRUPT),
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
+    );
 }
 
 #[test]
 fn try_new_rejects_an_invalid_encoder_dictionary() {
-    assert!(EncoderDictionary::try_new(&CORRUPT, 3).is_err());
+    assert_matches!(
+        EncoderDictionary::try_new(&CORRUPT, 3),
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
+    );
 }
 
 #[test]
 fn try_new_rejects_an_invalid_decoder_dictionary() {
-    assert!(DecoderDictionary::try_new(&CORRUPT).is_err());
+    assert_matches!(
+        DecoderDictionary::try_new(&CORRUPT),
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
+    );
 }
 
 #[test]

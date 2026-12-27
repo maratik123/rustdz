@@ -3,13 +3,10 @@
 //! `ZSTD_noDict`), i.e. the column-based chain-table matchfinder, parameterized
 //! by `depth` (0 = greedy, 1 = lazy, 2 = lazy2).
 //!
-//! The row-based matchfinder (`search_rowHash`) is not ported: for level-3
-//! parameters (W17/W23, `windowLog > 14`) the C reference actually dispatches
-//! through the row path, so byte-exact parity for level-3 output requires
-//! the row path as well. This column port is used for plain greedy output and
-//! pins the deterministic matchfinder behavior on a W17 block with the C
-//! reference as the oracle; the level-3 parity fixtures remain expected to
-//! fail at the entropy coding step (see docs/3.1.8-parity-port.md).
+//! The row-based matchfinder (`search_rowHash`) lives in `greedy_row` and is
+//! dispatched by `block::dispatch` for level-3 parameters (W17/W23,
+//! `windowLog > 14`). This column port pins the deterministic matchfinder
+//! behavior on a W17 block with the C reference as the oracle.
 //!
 //! Repcodes: `rep[0] = 1`, `rep[1] = 4` (repStartValue). Rep history is not
 //! propagated across blocks (matches Fast/DoubleFast scaffold behavior).
@@ -464,16 +461,12 @@ mod tests {
     }
 }
 
-/// 6.8.8.7b — failing TDD tests for the row-greedy path (`search_rowHash`).
-///
-/// INTENTIONALLY fails to compile: the row module
-/// `crate::compress::strategy::greedy_row` does not exist yet (6.8.8.7c).
-/// The tests below pin the expected shape:
-///  - `greedy_row_sequences(...)` signature (absolute positions, prefix, rep
-///    history, `next_to_update` write-back, hash/chain persistence),
-///  - the C row-greedy semantics asserted against the audit appendix
-///    (fillHashCache index `idx & 7`, salted hash, rowHashLog = hashLog -
-///    rowLog, `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
+/// Tests for the row-greedy path (`search_rowHash`) in `greedy_row`:
+/// `greedy_row_sequences(...)` signature (absolute positions, prefix, rep
+/// history, `next_to_update` write-back, hash/chain persistence) and the C
+/// row-greedy semantics from the audit appendix (fillHashCache index
+/// `idx & 7`, salted hash, rowHashLog = hashLog - rowLog,
+/// `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_greedy_tests {
     use crate::compress::consts::HASH_READ_SIZE;

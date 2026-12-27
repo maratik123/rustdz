@@ -4,8 +4,8 @@
 
 use std::io::{Cursor, Read};
 
+use rustdz::bulk::Decompressor;
 use rustdz::bulk::decompress;
-use rustdz::bulk::decompressor::Decompressor;
 use rustdz::stream::read::Decoder;
 
 const EMPTY_BLOCK: &[u8] = include_bytes!(concat!(

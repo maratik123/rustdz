@@ -51,12 +51,12 @@ fn golden_empty_stream_frame_decodes_via_stream() {
     let mut decoder = rustdz::stream::read::Decoder::new(std::io::Cursor::new(bytes));
     let mut out = Vec::new();
     decoder.read_to_end(&mut out).unwrap();
-    assert!(out.is_empty(), "empty frame must decode to zero bytes");
+    assert_eq!(out, [], "empty frame must decode to zero bytes");
 }
 
 #[test]
 fn golden_empty_stream_frame_decodes_via_bulk() {
     let bytes = EMPTY_L3_W17;
     let out = rustdz::bulk::decompress(bytes, 0).unwrap();
-    assert!(out.is_empty(), "empty frame must decode to zero bytes");
+    assert_eq!(out, [], "empty frame must decode to zero bytes");
 }

@@ -10,8 +10,8 @@ use std::io::{Cursor, Read};
 
 use common::{compressed_frame, raw_frame, raw_frame_with_header, rle_frame, skippable_frame};
 use rustdz::Error;
+use rustdz::bulk::Decompressor;
 use rustdz::bulk::decompress;
-use rustdz::bulk::decompressor::Decompressor;
 use rustdz::stream::read::Decoder;
 
 #[test]

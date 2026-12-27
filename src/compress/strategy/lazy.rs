@@ -147,17 +147,12 @@ mod tests {
     }
 }
 
-/// 6.8.8.8b — failing TDD tests for the row-lazy path (`search_rowHash`, depth=1).
-///
-/// INTENTIONALLY fails to compile: the row module
-/// `crate::compress::strategy::lazy_row` does not exist yet (6.8.8.8c).
-/// The tests below pin the expected shape:
-///  - `lazy_row_sequences(...)` signature (absolute positions, prefix,
-///    rep history, `next_to_update` write-back, hash persistence),
-///  - the C row-lazy semantics asserted against the audit appendix
-///    (fillHashCache index `idx & 7`, salted hash, rowHashLog = hashLog -
-///    rowLog, `relRow = (hash >> 8) << rowLog`,
-///    `ilimit = iend - HASH_READ_SIZE - 8`).
+/// Tests for the row-lazy path (`search_rowHash`, depth=1) in `lazy_row`:
+/// `lazy_row_sequences(...)` signature (absolute positions, prefix, rep
+/// history, `next_to_update` write-back, hash persistence) and the C
+/// row-lazy semantics from the audit appendix (fillHashCache index
+/// `idx & 7`, salted hash, rowHashLog = hashLog - rowLog,
+/// `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_lazy_tests {
     use crate::compress::consts::HASH_READ_SIZE;

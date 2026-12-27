@@ -99,7 +99,11 @@ fn different_levels_produce_different_frames() {
 #[test]
 fn out_of_range_level_errors() {
     let err = encode_frame(b"hello", false, 23).unwrap_err();
-    assert_matches!(err, rustdz::error::Error::InvalidLevel(23));
+    assert_matches!(
+        err,
+        rustdz::error::Error::InvalidLevel(23)
+            if err.to_string() == "invalid compression level: 23"
+    );
 }
 
 #[test]

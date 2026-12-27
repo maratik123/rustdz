@@ -1,4 +1,5 @@
 //! Format-layer integration tests.
+use rustdz::Error;
 use rustdz::format::checksum::{checksum, parse_checksum, verify_checksum, write_checksum};
 use rustdz::format::content_size::content_size_fcs;
 use rustdz::format::content_size::parse::parse_content_size;
@@ -7,6 +8,7 @@ use rustdz::format::header::FrameHeader;
 use rustdz::format::header::parse::parse_header;
 use rustdz::format::header::write::write_header;
 use rustdz::format::magic::{check_magic, write_magic};
+use std::assert_matches;
 use std::num::NonZeroU32;
 
 #[test]
@@ -56,7 +58,10 @@ fn checksum_roundtrip() {
     write_checksum(c, &mut out);
     assert_eq!(parse_checksum(&out).unwrap(), c);
     assert!(verify_checksum(data, c).is_ok());
-    assert!(verify_checksum(data, c ^ 1).is_err());
+    assert_matches!(
+        verify_checksum(data, c ^ 1),
+        Err(e) if matches!(e, Error::ChecksumMismatch) && e.to_string() == "checksum mismatch"
+    );
 }
 
 #[test]

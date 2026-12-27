@@ -12,12 +12,14 @@ mod datagen;
 use std::io::{Read, Write};
 use std::num::NonZeroU8;
 
+use rustdz::Error;
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::decompressed_size;
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
 use rustdz::parameters::CParameter;
 use rustdz::stream::read::Decoder;
 use rustdz::stream::write::Encoder;
+use std::assert_matches;
 
 fn decode_all(compressed: &[u8]) -> Vec<u8> {
     let mut d = Decoder::new(compressed);
@@ -221,8 +223,16 @@ fn dict_paths_raw_and_prepared_roundtrip() {
 fn window_log_32bit_limit_errors_not_panics() {
     // window_log out of [10, 31] is a clean error (not panic/overflow).
     let mut c = Compressor::new(3).unwrap();
-    assert!(c.window_log(Some(NonZeroU8::new(32).unwrap())).is_err());
-    assert!(c.window_log(Some(NonZeroU8::new(9).unwrap())).is_err());
+    assert_matches!(
+        c.window_log(Some(NonZeroU8::new(32).unwrap())),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: invalid window log"
+    );
+    assert_matches!(
+        c.window_log(Some(NonZeroU8::new(9).unwrap())),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: invalid window log"
+    );
     // In-range values are accepted and compress cleanly; the maximum is
     // platform-dependent (31 on 64-bit, 30 on 32-bit).
     let max = if cfg!(target_pointer_width = "64") {
@@ -242,7 +252,11 @@ fn window_log_32bit_limit_errors_not_panics() {
     }
     // Decompressor path: window_log_max out of range errors cleanly.
     let mut d = Decompressor::default();
-    assert!(d.window_log_max(Some(NonZeroU8::new(32).unwrap())).is_err());
+    assert_matches!(
+        d.window_log_max(Some(NonZeroU8::new(32).unwrap())),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: invalid window log max"
+    );
 }
 
 #[test]

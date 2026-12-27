@@ -22,8 +22,7 @@
 //! Each job's chunk is encoded in 512 KiB sub-chunks (C reference worker:
 //! 4 * `ZSTD_BLOCKSIZE_MAX`), producing a flush block at each sub-chunk boundary.
 
-#[cfg(feature = "parallel")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::cancel::CancelCheck;
 #[cfg(feature = "parallel")]
@@ -51,6 +50,56 @@ use super::frame::{
 use super::params::{cycle_log, params_for_level_and_size};
 use crate::dict::DictState;
 use crate::workspace::CompressWorkspace;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Per-job row hash-salt state, mirroring the C `CCtx` pool: each MT job
+/// runs on its own `CCtx` (`ZSTDMT_compressionJob` borrows one from the
+/// pool created once in `ZSTDMT_createCCtxPool`), and each
+/// `compressBegin` advances that `CCtx`'s `hashSalt` from its previous
+/// salt and accumulated entropy. Jobs are keyed by job index — distinct
+/// concurrent jobs always use distinct entries, so no two jobs share a
+/// slot; a reused pool (same `Compressor` across calls) advances each
+/// job's entry from its previous frame instead of starting from zero.
+pub(crate) struct MtSaltPool {
+    states: Mutex<Vec<(u64, u32)>>,
+}
+
+impl MtSaltPool {
+    pub(crate) const fn new() -> Self {
+        Self {
+            states: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The `(hashSalt, hashSaltEntropy)` a job starts from: a fresh
+    /// `CCtx` (zeroed) for a job index never seen, otherwise the state
+    /// the previous frame left for this job.
+    pub(crate) fn initial(&self, job_index: usize) -> (u64, u32) {
+        let mut guard = lock(&self.states);
+        while guard.len() <= job_index {
+            guard.push((0, 0));
+        }
+        guard[job_index]
+    }
+
+    /// Records the `(hashSalt, hashSaltEntropy)` a job left after its
+    /// `compressBegin` advance and its searches, for the next frame.
+    pub(crate) fn store(&self, job_index: usize, state: (u64, u32)) {
+        let mut guard = lock(&self.states);
+        while guard.len() <= job_index {
+            guard.push((0, 0));
+        }
+        guard[job_index] = state;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn states(&self) -> Vec<(u64, u32)> {
+        lock(&self.states).clone()
+    }
+}
 
 /// C reference `ZSTDMT_JOBSIZE_MIN`: explicit-size floor for jobSize.
 const JOBSIZE_MIN: usize = 512 * 1024;
@@ -175,6 +224,7 @@ pub(crate) fn compress_mt_single_job(
     chunk: &[u8],
     opts: &MTOptions,
     cancel: impl CancelCheck + Copy,
+    salt_pool: &Arc<MtSaltPool>,
 ) -> Result<Vec<u8>, Error> {
     if chunk.len() <= JOBSIZE_MIN {
         if let Some(dict) = opts.dictionary.as_deref() {
@@ -238,7 +288,7 @@ pub(crate) fn compress_mt_single_job(
             cancel,
         );
     }
-    multi_job_compress(chunk, opts, cancel)
+    multi_job_compress(chunk, opts, cancel, salt_pool)
 }
 
 /// MT multi-job path (in-memory, sequential — used for tier-1 `multithread(1)`
@@ -247,9 +297,10 @@ fn multi_job_compress(
     chunk: &[u8],
     opts: &MTOptions,
     cancel: impl CancelCheck + Copy,
+    salt_pool: &Arc<MtSaltPool>,
 ) -> Result<Vec<u8>, Error> {
     let mut built = build_mt_jobs(chunk, opts)?;
-    run_mt_jobs(chunk, &mut built, opts.level, cancel)
+    run_mt_jobs(chunk, &mut built, opts.level, cancel, salt_pool)
 }
 
 /// Inputs for building an [`MTOptions`]: the toggles/window/level/target-block
@@ -591,6 +642,7 @@ fn run_mt_jobs(
     jobs: &mut BuiltJobs,
     level: i32,
     cancel: impl CancelCheck + Copy,
+    salt_pool: &Arc<MtSaltPool>,
 ) -> Result<Vec<u8>, Error> {
     let n_jobs = jobs.jobs.len();
     let mut out = jobs.header_bytes.clone();
@@ -611,6 +663,7 @@ fn run_mt_jobs(
         } else {
             Some(&mut jobs.serial_ldm[i])
         };
+        let (row_hash_salt, row_hash_salt_entropy) = salt_pool.initial(i);
         encode_job_blocks_into_out(
             JobBlocksInput {
                 data: job_chunk,
@@ -633,10 +686,16 @@ fn run_mt_jobs(
                 ldm_min_match: jobs.ldm_min_match,
                 ldm_hash_rate_log: jobs.ldm_hash_rate_log,
                 external_seqs,
+                row_hash_salt,
+                row_hash_salt_entropy,
             },
             &mut workspace,
             &mut blocks,
         )?;
+        salt_pool.store(
+            i,
+            (workspace.row_hash_salt, workspace.row_hash_salt_entropy),
+        );
         out.extend_from_slice(&blocks);
     }
     if jobs.checksum {
@@ -657,8 +716,9 @@ fn compress_mt_parallel(
     cancel: &Arc<CancelFlag>,
     executor: Arc<dyn BlockExecutor>,
     custom_executor: bool,
+    salt_pool: &Arc<MtSaltPool>,
 ) -> Result<Vec<u8>, Error> {
-    let jobs = &built.jobs;
+    let jobs = built.jobs.clone();
     let n_jobs = jobs.len();
     let ring = RingBuffer::with_cancel_flag(executor, Arc::clone(cancel));
     let mut handles: Vec<usize> = Vec::with_capacity(n_jobs);
@@ -676,76 +736,128 @@ fn compress_mt_parallel(
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let job_last = i == n_jobs - 1;
-        let job_first = i == 0;
-        let cancel_arc = Arc::clone(cancel);
         let Some(handle) = ring.wait_free_slot_sync() else {
             return Err(Error::Cancelled);
         };
-        let ctx = JobDispatch {
-            level,
-            window_log: built.window_log_eff,
-            strategy: built.strategy,
-            target_cblock_size: built.target_cblock_size,
-            hash_log: built.hash_log,
-            chain_log: built.chain_log,
-            search_log: built.search_log,
-            min_match: built.min_match,
-            target_length: built.target_length,
-            ldm_hash_log: built.ldm_hash_log,
-            ldm_bucket_size_log: built.ldm_bucket_size_log,
-            ldm_min_match: built.ldm_min_match,
-            ldm_hash_rate_log: built.ldm_hash_rate_log,
-            job_last,
-            job_first,
-            cancel_arc,
+        let spec = MtJobSpec {
+            ctx: JobDispatch {
+                level,
+                window_log: built.window_log_eff,
+                strategy: built.strategy,
+                target_cblock_size: built.target_cblock_size,
+                hash_log: built.hash_log,
+                chain_log: built.chain_log,
+                search_log: built.search_log,
+                min_match: built.min_match,
+                target_length: built.target_length,
+                ldm_hash_log: built.ldm_hash_log,
+                ldm_bucket_size_log: built.ldm_bucket_size_log,
+                ldm_min_match: built.ldm_min_match,
+                ldm_hash_rate_log: built.ldm_hash_rate_log,
+                job_last: i == n_jobs - 1,
+                job_first: i == 0,
+                cancel_arc: Arc::clone(cancel),
+                owned_chunk: owned.as_ref().map(Arc::clone),
+                owned_dict: owned_dict.as_ref().map(Arc::clone),
+            },
+            index: i,
+            offset,
+            len,
         };
-        if let Some(owned_chunk) = owned.as_ref() {
-            let prefix_len = if i == 0 {
-                0
-            } else {
-                built.overlap_size.min(offset)
-            };
-            let owned_chunk = Arc::clone(owned_chunk);
-            let owned_dict_inner = owned_dict.as_ref().map(Arc::clone);
-            let owned_seqs = built.serial_ldm.get(i).cloned();
-            ring.dispatch_pooled(handle, move |workspace, _, out| {
-                let job_chunk = &owned_chunk[offset..offset + len];
-                let prefix = if i == 0 {
-                    owned_dict_inner.as_deref().unwrap_or(&[][..])
-                } else {
-                    &owned_chunk[offset - prefix_len..offset]
-                };
-                let mut owned_seqs = owned_seqs;
-                encode_job_blocks_into_out(
-                    job_blocks_input(&ctx, job_chunk, prefix, owned_seqs.as_mut()),
-                    workspace,
-                    out,
-                )
-            });
-        } else {
-            let job_chunk = &chunk[offset..offset + len];
-            let prefix = if i == 0 {
-                built.dictionary.unwrap_or(&[][..])
-            } else {
-                &chunk[offset.saturating_sub(built.overlap_size)..offset]
-            };
-            let scoped_seqs = if built.serial_ldm.is_empty() {
-                None
-            } else {
-                Some(&mut built.serial_ldm[i])
-            };
-            ring.dispatch_pooled_scoped(handle, move |workspace, _, out| {
-                encode_job_blocks_into_out(
-                    job_blocks_input(&ctx, job_chunk, prefix, scoped_seqs),
-                    workspace,
-                    out,
-                )
-            });
-        }
+        dispatch_mt_job(&ring, handle, spec, built, chunk, salt_pool);
         handles.push(handle);
     }
     assemble_mt_output(built, &ring, &handles, chunk)
+}
+
+/// Dispatches one MT job on a claimed ring slot. Custom executors may run
+/// the job later on spawned threads, so owned data is `Arc`-cloned; the
+/// default executors run jobs synchronously, so they borrow the source
+/// bytes directly (no input-byte copies).
+#[cfg(feature = "parallel")]
+fn dispatch_mt_job(
+    ring: &RingBuffer,
+    handle: usize,
+    spec: MtJobSpec,
+    built: &mut BuiltJobs,
+    chunk: &[u8],
+    salt_pool: &Arc<MtSaltPool>,
+) {
+    let (ctx, i, offset, len) = (spec.ctx, spec.index, spec.offset, spec.len);
+    if let Some(owned_chunk) = ctx.owned_chunk.clone() {
+        let prefix_len = if i == 0 {
+            0
+        } else {
+            built.overlap_size.min(offset)
+        };
+        let owned_dict_inner = ctx.owned_dict.clone();
+        let owned_seqs = built.serial_ldm.get(i).cloned();
+        let salt_pool = Arc::clone(salt_pool);
+        ring.dispatch_pooled(handle, move |workspace, _, out| {
+            let job_chunk = &owned_chunk[offset..offset + len];
+            let prefix = if i == 0 {
+                owned_dict_inner.as_deref().unwrap_or(&[][..])
+            } else {
+                &owned_chunk[offset - prefix_len..offset]
+            };
+            let mut owned_seqs = owned_seqs;
+            let (row_hash_salt, row_hash_salt_entropy) = salt_pool.initial(i);
+            let result = encode_job_blocks_into_out(
+                job_blocks_input(
+                    &ctx,
+                    job_chunk,
+                    prefix,
+                    owned_seqs.as_mut(),
+                    row_hash_salt,
+                    row_hash_salt_entropy,
+                ),
+                workspace,
+                out,
+            );
+            if result.is_ok() {
+                salt_pool.store(
+                    i,
+                    (workspace.row_hash_salt, workspace.row_hash_salt_entropy),
+                );
+            }
+            result
+        });
+    } else {
+        let job_chunk = &chunk[offset..offset + len];
+        let prefix = if i == 0 {
+            built.dictionary.unwrap_or(&[][..])
+        } else {
+            &chunk[offset.saturating_sub(built.overlap_size)..offset]
+        };
+        let scoped_seqs = if built.serial_ldm.is_empty() {
+            None
+        } else {
+            Some(&mut built.serial_ldm[i])
+        };
+        let salt_pool = Arc::clone(salt_pool);
+        ring.dispatch_pooled_scoped(handle, move |workspace, _, out| {
+            let (row_hash_salt, row_hash_salt_entropy) = salt_pool.initial(i);
+            let result = encode_job_blocks_into_out(
+                job_blocks_input(
+                    &ctx,
+                    job_chunk,
+                    prefix,
+                    scoped_seqs,
+                    row_hash_salt,
+                    row_hash_salt_entropy,
+                ),
+                workspace,
+                out,
+            );
+            if result.is_ok() {
+                salt_pool.store(
+                    i,
+                    (workspace.row_hash_salt, workspace.row_hash_salt_entropy),
+                );
+            }
+            result
+        });
+    }
 }
 
 /// Assembles the full MT output: copies the pre-built header, concatenates the
@@ -790,6 +902,19 @@ struct JobDispatch {
     job_last: bool,
     job_first: bool,
     cancel_arc: Arc<CancelFlag>,
+    /// Owned frame data for custom executors (run later on spawned
+    /// threads); `None` for the synchronous default executors.
+    owned_chunk: Option<Arc<[u8]>>,
+    owned_dict: Option<Arc<[u8]>>,
+}
+
+/// One dispatched MT job: its context plus its position in the frame.
+#[cfg(feature = "parallel")]
+struct MtJobSpec {
+    ctx: JobDispatch,
+    index: usize,
+    offset: usize,
+    len: usize,
 }
 
 #[cfg(feature = "parallel")]
@@ -798,6 +923,8 @@ const fn job_blocks_input<'a>(
     data: &'a [u8],
     prefix: &'a [u8],
     external_seqs: Option<&'a mut crate::compress::ldm::RawSeqStore>,
+    row_hash_salt: u64,
+    row_hash_salt_entropy: u32,
 ) -> JobBlocksInput<'a, &'a Arc<CancelFlag>> {
     JobBlocksInput {
         data,
@@ -820,19 +947,35 @@ const fn job_blocks_input<'a>(
         ldm_min_match: ctx.ldm_min_match,
         ldm_hash_rate_log: ctx.ldm_hash_rate_log,
         external_seqs,
+        row_hash_salt,
+        row_hash_salt_entropy,
     }
 }
 
 /// Sequential MT emission for tier-1/3 in non-`parallel` builds (and tier 1 in
-/// every build): identical slicing, no executor.
+/// every build): identical slicing, no executor. `salt_pool` is the
+/// caller's persistent MT salt pool (a fresh pool starts every job at
+/// a zeroed `CCtx`).
 #[cfg(not(feature = "parallel"))]
-pub(crate) fn mt_encode(
+pub(crate) fn mt_encode_with_pool(
     chunk: &[u8],
     opts: &MTOptions,
     _nb_workers: u32,
     cancel: impl CancelCheck + Copy,
+    salt_pool: &Arc<MtSaltPool>,
 ) -> Result<Vec<u8>, Error> {
-    compress_mt_single_job(chunk, opts, cancel)
+    compress_mt_single_job(chunk, opts, cancel, salt_pool)
+}
+
+#[cfg(not(feature = "parallel"))]
+pub(crate) fn mt_encode(
+    chunk: &[u8],
+    opts: &MTOptions,
+    nb_workers: u32,
+    cancel: impl CancelCheck + Copy,
+) -> Result<Vec<u8>, Error> {
+    let pool = Arc::new(MtSaltPool::new());
+    mt_encode_with_pool(chunk, opts, nb_workers, cancel, &pool)
 }
 
 #[cfg(feature = "parallel")]
@@ -847,17 +990,19 @@ fn default_executor() -> Arc<dyn BlockExecutor> {
 /// sequential dispatch (byte-exact with the `-T1` fixtures); `nb_workers`
 /// of 0 or > 1 uses the resolved executor (custom from `with_executor` when
 /// set, else `RayonExecutor` under `rayon`, else `SequentialExecutor`) with
-/// the same MT-slicing.
+/// the same MT-slicing. `salt_pool` is the caller's persistent MT salt
+/// pool (a fresh pool starts every job at a zeroed `CCtx`).
 #[cfg(feature = "parallel")]
-pub(crate) fn mt_encode(
+pub(crate) fn mt_encode_with_pool(
     chunk: &[u8],
     opts: &MTOptions,
     nb_workers: u32,
     custom: Option<&Arc<dyn BlockExecutor>>,
     cancel: &Arc<CancelFlag>,
+    salt_pool: &Arc<MtSaltPool>,
 ) -> Result<Vec<u8>, Error> {
     if nb_workers == 1 || chunk.len() <= JOBSIZE_MIN {
-        return compress_mt_single_job(chunk, opts, cancel);
+        return compress_mt_single_job(chunk, opts, cancel, salt_pool);
     }
     let custom_executor = custom.is_some();
     let executor = custom.map_or_else(default_executor, Clone::clone);
@@ -869,7 +1014,20 @@ pub(crate) fn mt_encode(
         cancel,
         executor,
         custom_executor,
+        salt_pool,
     )
+}
+
+#[cfg(feature = "parallel")]
+pub(crate) fn mt_encode(
+    chunk: &[u8],
+    opts: &MTOptions,
+    nb_workers: u32,
+    custom: Option<&Arc<dyn BlockExecutor>>,
+    cancel: &Arc<CancelFlag>,
+) -> Result<Vec<u8>, Error> {
+    let pool = Arc::new(MtSaltPool::new());
+    mt_encode_with_pool(chunk, opts, nb_workers, custom, cancel, &pool)
 }
 
 #[cfg(test)]
@@ -942,7 +1100,8 @@ mod tests {
 
     fn golden_compress(name: &str, data: &[u8], opts: &MTOptions) {
         let golden = std::fs::read(mt_fixture_path(name)).unwrap();
-        let ours = compress_mt_single_job(data, opts, NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(data, opts, NeverCancelled, &Arc::new(MtSaltPool::new()))
+            .unwrap();
         assert_eq!(ours, golden);
     }
 
@@ -989,6 +1148,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1061,6 +1221,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1101,6 +1262,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1137,6 +1299,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1171,6 +1334,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1194,7 +1358,13 @@ mod tests {
     fn checksum_flag_in_header_and_tail() {
         let data = fill_deterministic(100 * 1024);
         let golden = std::fs::read(mt_fixture_path("mt-small-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, &l3_opts(true, true), NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &l3_opts(true, true),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         // header checksum flag (bit 2 of descriptor, offset 4)
         assert!(crate::format::checksum::checksum_flag(ours[4]));
         // trailing 4-byte checksum verifies against FULL uncompressed data
@@ -1212,7 +1382,13 @@ mod tests {
     #[test]
     fn empty_frame_magicless_byte_exact() {
         let golden = std::fs::read(mt_fixture_path("mt-empty-magicless-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&[], &l3_opts(false, false), NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(
+            &[],
+            &l3_opts(false, false),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         assert_eq!(ours, golden);
         assert!(!ours.starts_with(&MAGIC));
     }
@@ -1226,7 +1402,13 @@ mod tests {
         let data = fill_deterministic_with(&mut rng, 1536 * 1024);
         let golden =
             std::fs::read(mt_fixture_path("mt-multi-job-magicless-l3-w17-t1.zst")).unwrap();
-        let ours = compress_mt_single_job(&data, &l3_opts(false, false), NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &l3_opts(false, false),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         assert_eq!(ours, golden);
         assert!(!ours.starts_with(&MAGIC));
     }
@@ -1234,7 +1416,13 @@ mod tests {
     #[test]
     fn single_job_magicless_decodes_to_original() {
         let data = fill_deterministic(100 * 1024);
-        let ours = compress_mt_single_job(&data, &l3_opts(false, false), NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(
+            &data,
+            &l3_opts(false, false),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         assert!(!ours.starts_with(&MAGIC));
         let decoded = crate::bulk::decompress(&ours, data.len()).unwrap();
         assert_eq!(decoded, data);
@@ -1242,7 +1430,13 @@ mod tests {
 
     #[test]
     fn empty_frame_magicless_header_still_valid() {
-        let ours = compress_mt_single_job(&[], &l3_opts(false, false), NeverCancelled).unwrap();
+        let ours = compress_mt_single_job(
+            &[],
+            &l3_opts(false, false),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         // no magic prefix; frame header still written (descriptor byte 0)
         assert!(ours.len() >= 2);
         assert_eq!(ours[0] & 0x20, 0x20); // single_segment flag
@@ -1282,6 +1476,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1322,6 +1517,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         assert_eq!(ours, golden);
@@ -1356,6 +1552,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         let header = crate::format::header::parse::parse_header(&ours[4..])
@@ -1393,6 +1590,7 @@ mod tests {
                 enable_ldm: None,
             },
             NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
         )
         .unwrap();
         let decoded = crate::bulk::decompress(&ours, 0).unwrap();
@@ -1692,10 +1890,20 @@ mod job_size_overlap_tests {
         let mut rng = SplitMix64::seed_from_u64(0x5EED);
         let _small = fill_deterministic_with(&mut rng, 1536 * 1024);
         let chunk = fill_deterministic_with(&mut rng, 1536 * 1024);
-        let ours1 =
-            compress_mt_single_job(&chunk, &opts_with(1024 * 1024, 0), NeverCancelled).unwrap();
-        let ours2 =
-            compress_mt_single_job(&chunk, &opts_with(1024 * 1024, 0), NeverCancelled).unwrap();
+        let ours1 = compress_mt_single_job(
+            &chunk,
+            &opts_with(1024 * 1024, 0),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
+        let ours2 = compress_mt_single_job(
+            &chunk,
+            &opts_with(1024 * 1024, 0),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         assert_eq!(ours1, ours2);
         let decoded = crate::bulk::decompress(&ours1, chunk.len()).unwrap();
         assert_eq!(decoded, chunk);
@@ -1708,9 +1916,20 @@ mod job_size_overlap_tests {
         let mut default_opts = opts_with(0, 0);
         default_opts.job_size = None;
         default_opts.overlap_log = None;
-        let explicit_zero =
-            compress_mt_single_job(&chunk, &opts_with(0, 0), NeverCancelled).unwrap();
-        let default = compress_mt_single_job(&chunk, &default_opts, NeverCancelled).unwrap();
+        let explicit_zero = compress_mt_single_job(
+            &chunk,
+            &opts_with(0, 0),
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
+        let default = compress_mt_single_job(
+            &chunk,
+            &default_opts,
+            NeverCancelled,
+            &Arc::new(MtSaltPool::new()),
+        )
+        .unwrap();
         assert_eq!(explicit_zero, default);
     }
 }

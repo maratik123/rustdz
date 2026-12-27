@@ -2,7 +2,7 @@
 
 use crate::cancel::NeverCancelled;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-use crate::compress::mt::resolve_worker_count;
+use crate::compress::mt::{MtSaltPool, resolve_worker_count};
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::compress::{FrameCoreInput, FrameSettings, dict_content_size, encode_frame_into_out};
 use crate::dict::{DictState, EncoderDictionary, validate};
@@ -14,7 +14,6 @@ use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU8;
 use std::num::NonZeroU32;
-#[cfg(feature = "parallel")]
 use std::sync::Arc;
 
 /// A bulk compressor.
@@ -40,6 +39,9 @@ pub struct Compressor<'a> {
     pledged_src_size: Option<u64>,
     nb_workers: Option<NonZeroU32>,
     workspace: CompressWorkspace,
+    /// Persistent MT salt pool: each MT job's `CCtx` salt/entropy, advanced
+    /// on each `mt_compress` call like the C `mtctx` `CCtx` pool.
+    mt_salt_pool: Arc<MtSaltPool>,
     blocks: Vec<u8>,
     out: Vec<u8>,
 }
@@ -80,6 +82,7 @@ impl Default for Compressor<'static> {
             pledged_src_size: None,
             nb_workers: None,
             workspace: CompressWorkspace::new(),
+            mt_salt_pool: Arc::new(MtSaltPool::new()),
             blocks: Vec::new(),
             out: Vec::new(),
         }
@@ -344,10 +347,23 @@ impl<'a> Compressor<'a> {
         #[cfg(feature = "parallel")]
         let frame = {
             let cancel = Arc::default();
-            crate::compress::mt::mt_encode(data, &opts, n_workers, None, &cancel)?
+            crate::compress::mt::mt_encode_with_pool(
+                data,
+                &opts,
+                n_workers,
+                None,
+                &cancel,
+                &self.mt_salt_pool,
+            )?
         };
         #[cfg(not(feature = "parallel"))]
-        let frame = crate::compress::mt::mt_encode(data, &opts, n_workers, NeverCancelled)?;
+        let frame = crate::compress::mt::mt_encode_with_pool(
+            data,
+            &opts,
+            n_workers,
+            NeverCancelled,
+            &self.mt_salt_pool,
+        )?;
         Ok(frame)
     }
 
@@ -983,6 +999,79 @@ mod tests {
             advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)
         );
         assert_ne!(c.workspace.row_hash_salt_entropy, entropy_after_first);
+    }
+
+    #[test]
+    fn second_mt_compress_on_same_compressor_advances_pool_hash_salt() {
+        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        let mut data = Vec::new();
+        while data.len() < 600_000 {
+            data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+        }
+        data.truncate(600_000);
+        let mut c = Compressor::new(5).unwrap();
+        c.window_log(Some(NonZeroU8::new(17).unwrap())).unwrap();
+        c.set_parameter(crate::parameters::CParameter::Strategy(
+            crate::parameters::Strategy::Greedy,
+        ))
+        .unwrap();
+        c.multithread(Some(1));
+        let first = c.compress(&data).unwrap();
+        let pool_after_first = c.mt_salt_pool.states();
+        assert_ne!(pool_after_first, []);
+        for (salt, entropy) in &pool_after_first {
+            assert_eq!(*salt, FIRST_HASH_SALT);
+            assert_ne!(*entropy, 0);
+        }
+        let second = c.compress(&data).unwrap();
+        assert_eq!(crate::test_util::decompress_golden(&first, None), data);
+        assert_eq!(crate::test_util::decompress_golden(&second, None), data);
+        let pool_after_second = c.mt_salt_pool.states();
+        assert_eq!(pool_after_second.len(), pool_after_first.len());
+        for ((salt, entropy), (first_salt, first_entropy)) in
+            pool_after_second.iter().zip(&pool_after_first)
+        {
+            assert_eq!(*first_salt, FIRST_HASH_SALT);
+            assert_eq!(*salt, advance_hash_salt(FIRST_HASH_SALT, *first_entropy));
+            assert_ne!(*entropy, *first_entropy);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn second_mt_compress_parallel_advances_pool_hash_salt() {
+        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        let mut data = Vec::new();
+        while data.len() < 600_000 {
+            data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+        }
+        data.truncate(600_000);
+        let mut c = Compressor::new(5).unwrap();
+        c.window_log(Some(NonZeroU8::new(17).unwrap())).unwrap();
+        c.set_parameter(crate::parameters::CParameter::Strategy(
+            crate::parameters::Strategy::Greedy,
+        ))
+        .unwrap();
+        c.multithread(Some(2));
+        let first = c.compress(&data).unwrap();
+        let pool_after_first = c.mt_salt_pool.states();
+        assert_ne!(pool_after_first, []);
+        for (salt, entropy) in &pool_after_first {
+            assert_eq!(*salt, FIRST_HASH_SALT);
+            assert_ne!(*entropy, 0);
+        }
+        let second = c.compress(&data).unwrap();
+        assert_eq!(crate::test_util::decompress_golden(&first, None), data);
+        assert_eq!(crate::test_util::decompress_golden(&second, None), data);
+        let pool_after_second = c.mt_salt_pool.states();
+        assert_eq!(pool_after_second.len(), pool_after_first.len());
+        for ((salt, entropy), (first_salt, first_entropy)) in
+            pool_after_second.iter().zip(&pool_after_first)
+        {
+            assert_eq!(*first_salt, FIRST_HASH_SALT);
+            assert_eq!(*salt, advance_hash_salt(FIRST_HASH_SALT, *first_entropy));
+            assert_ne!(*entropy, *first_entropy);
+        }
     }
 
     #[test]

@@ -813,6 +813,13 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
     /// consumes this store instead of generating sequences internally.
     pub external_seqs: Option<&'a mut RawSeqStore>,
+    /// The job's `CCtx` row hash-salt state before its `compressBegin`
+    /// advance (MT salt pool entry for this job; a fresh `CCtx` is
+    /// `(0, 0)`).
+    pub row_hash_salt: u64,
+    /// The job's accumulated row hash-salt entropy before its
+    /// `compressBegin` advance.
+    pub row_hash_salt_entropy: u32,
 }
 
 /// Encodes the blocks/frame of `data` into `out` (cleared by the caller).
@@ -861,6 +868,8 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         ldm_min_match,
         ldm_hash_rate_log,
         external_seqs,
+        row_hash_salt,
+        row_hash_salt_entropy,
     } = input;
     let settings = FrameSettings {
         block_size_max: DEFAULT_MAX_BLOCK_SIZE,
@@ -884,9 +893,11 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
     };
     out.clear();
     workspace.clear();
-    // Each MT job runs on its own `CCtx` in C, so it starts from a fresh
-    // salt/entropy instead of inheriting the previous job's state.
-    workspace.reset_row_hash_salt();
+    // Seed the job's `CCtx` salt/entropy from the MT salt pool entry for
+    // this job (a fresh `CCtx` is `(0, 0)`); `run()` advances it on
+    // `compressBegin` and leaves the updated state in the workspace.
+    workspace.row_hash_salt = row_hash_salt;
+    workspace.row_hash_salt_entropy = row_hash_salt_entropy;
     let _header = encode_frame_core(
         FrameCoreInput {
             data,

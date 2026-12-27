@@ -99,7 +99,7 @@ pub(crate) struct CompressWorkspace {
     /// accumulated entropy. `clear()` deliberately does not reset it.
     pub(crate) row_hash_salt: u64,
     /// CCtx-level accumulated row hash-salt entropy (`hashSaltEntropy`).
-    /// Persisted across frames; never cleared except for a fresh MT job.
+    /// Persisted across frames; MT jobs seed it from the MT salt pool.
     pub(crate) row_hash_salt_entropy: u32,
 }
 
@@ -133,14 +133,6 @@ impl CompressWorkspace {
             row_hash_salt: 0,
             row_hash_salt_entropy: 0,
         }
-    }
-
-    /// Resets the CCtx-level row hash-salt state to a fresh `CCtx` (zeroed
-    /// struct). Used for MT jobs, which each run on their own `CCtx` in C
-    /// and must not inherit the previous job's salt/entropy.
-    pub(crate) const fn reset_row_hash_salt(&mut self) {
-        self.row_hash_salt = 0;
-        self.row_hash_salt_entropy = 0;
     }
 
     /// Clears all per-job output buffers while retaining capacity. Safe to call

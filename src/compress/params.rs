@@ -518,6 +518,52 @@ pub(crate) fn cdict_params_for_level(
     Ok(adjust_cparams(clamp_params(c_params), 513, dict_size))
 }
 
+/// `AttachDict` cutoff for a strategy (C `attachDictSizeCutoffs`).
+pub(crate) const fn attach_dict_cutoff(strategy: Strategy) -> u64 {
+    match strategy {
+        Strategy::DFast => 16 * 1024,
+        Strategy::Fast | Strategy::BtUltra | Strategy::BtUltra2 => 8 * 1024,
+        _ => 32 * 1024,
+    }
+}
+
+/// Main-context parameters for the attachDict path (C
+/// `ZSTD_resetCCtx_byAttachingCDict`): start from the `CDict` parameters,
+/// then adjust for the source only (`dictSize = 0` in `ZSTD_cpm_attachDict`).
+/// C restores `windowLog` from the pre-attach `params.cParams` after the
+/// adjust, so the CDict-derived (dict-size) window must not leak into the
+/// main context.
+pub(crate) fn attach_main_params_for_level(
+    level: i32,
+    pledged_src_size: u64,
+    dict_size: u64,
+    window_log_override: Option<NonZeroU8>,
+    strategy_override: Option<Strategy>,
+    overrides: ParamOverrides,
+) -> Result<CParams, Error> {
+    let cdict = cdict_params_for_level(
+        level,
+        dict_size,
+        window_log_override,
+        strategy_override,
+        overrides,
+    )?;
+    let mut main = adjust_cparams(clamp_params(cdict), pledged_src_size, 0);
+    // Restore `windowLog` as in `ZSTD_resetCCtx_byAttachingCDict`
+    // (`params.cParams.windowLog`): the source-only parameters (dictSize
+    // = 0, as in `ZSTD_cpm_attachDict`) for the pledged source size.
+    let restored = params_for_level_and_size(
+        level,
+        pledged_src_size,
+        window_log_override,
+        strategy_override,
+        0,
+        overrides,
+    )?;
+    main.window_log = restored.window_log;
+    Ok(main)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,5 +805,54 @@ mod tests {
         assert!(!row_match_finder_supported(Strategy::BtLazy2));
         assert!(!row_match_finder_supported(Strategy::Fast));
         assert!(!row_match_finder_supported(Strategy::DFast));
+    }
+
+    #[test]
+    fn attach_main_restores_window_log_from_source_only_params() {
+        // L3/DFast, dict 4096, pledged 16384, window override 17: the
+        // CDict window is 13 (dict-size adjust), but C
+        // `ZSTD_resetCCtx_byAttachingCDict` restores the source-only
+        // window (16384 -> srcLog 14) after the adjust.
+        let main = attach_main_params_for_level(
+            3,
+            16384,
+            4096,
+            Some(nz(17)),
+            Some(Strategy::DFast),
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(main.window_log, nz(14));
+        // Hash/chain/min-match stay CDict-derived.
+        assert_eq!(main.hash_log, nz(14));
+        assert_eq!(main.chain_log, nz(13));
+        assert_eq!(main.min_match, MinMatch4);
+    }
+
+    #[test]
+    fn attach_main_min_match_equals_dict_min_match() {
+        // `adjust_cparams` never changes `min_match`, and the main
+        // attach parameters are derived from the CDict parameters, so
+        // the dict and main `min_match` always agree in the attach path
+        // (C `dictMatchState` lookups use the main `mls` against
+        // CDict tables built with the same value).
+        let dict = cdict_params_for_level(
+            3,
+            4096,
+            Some(nz(17)),
+            Some(Strategy::DFast),
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let main = attach_main_params_for_level(
+            3,
+            16384,
+            4096,
+            Some(nz(17)),
+            Some(Strategy::DFast),
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(main.min_match, dict.min_match);
     }
 }

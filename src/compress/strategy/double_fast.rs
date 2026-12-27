@@ -35,17 +35,29 @@ fn hash_small(data: &[u8], hlog: u8, mls: MinMatch) -> usize {
 fn dict_long_lookup(table: &[u32], u64_le: u64, dict_hlog: u8) -> usize {
     let full = hash_long_from_le(u64_le, dict_hlog + 8);
     let bucket = full >> 8;
-    let entry = table.get(bucket & table.len().saturating_sub(1)).copied().unwrap_or(0);
+    let entry = table
+        .get(bucket & table.len().saturating_sub(1))
+        .copied()
+        .unwrap_or(0);
     if (entry as usize & 255) != (full & 255) {
         return 0;
     }
     (entry >> 8) as usize
 }
 
-fn dict_small_lookup(table: &[u32], u64_le: u64, u32_le: u32, mls: MinMatch, dict_hlog: u8) -> usize {
+fn dict_small_lookup(
+    table: &[u32],
+    u64_le: u64,
+    u32_le: u32,
+    mls: MinMatch,
+    dict_hlog: u8,
+) -> usize {
     let full = hash_small_from_le(u64_le, u32_le, mls, dict_hlog + 8);
     let bucket = full >> 8;
-    let entry = table.get(bucket & table.len().saturating_sub(1)).copied().unwrap_or(0);
+    let entry = table
+        .get(bucket & table.len().saturating_sub(1))
+        .copied()
+        .unwrap_or(0);
     if (entry as usize & 255) != (full & 255) {
         return 0;
     }
@@ -123,7 +135,7 @@ pub(crate) struct DoubleFastSegmentInput<'a> {
     /// prefix: C keeps the dictionary valid while `iend - window <= prefix_len`,
     /// using the extDict bounds instead of the noDict `iend - window` bound.
     pub(crate) dict_prefix: bool,
-    /// AttachDict path: dict tables are built separately (CDict params).
+    /// `AttachDict` path: dict tables are built separately (`CDict` params).
     pub(crate) attach: bool,
     pub(crate) dict_params: Option<CParams>,
     pub(crate) dict_long_table: &'a mut Vec<u32>,
@@ -687,10 +699,16 @@ fn run_outer(
 
             let hl0 = hash_long_from_le(cur_le, hlog_long);
             let long_idx0 = state.hash_long[hl0 & long_mask] as usize;
-            let dict_long_idx0 = dict_long_lookup(&state.dict_long, cur_le, state.dict_hlog_long);
+            let dict_long_idx0 = dict_long_lookup(state.dict_long, cur_le, state.dict_hlog_long);
             let hs0 = hash_small_from_le(cur_le, u32_le, state.mls, state.hlog_small);
             let small_idx0 = state.hash_small[hs0 & small_mask] as usize;
-            let dict_small_idx0 = dict_small_lookup(&state.dict_small, cur_le, u32_le, state.mls, state.dict_hlog_small);
+            let dict_small_idx0 = dict_small_lookup(
+                state.dict_small,
+                cur_le,
+                u32_le,
+                state.mls,
+                state.dict_hlog_small,
+            );
             let curr = *ip;
 
             // curr <= ilimit <= iend < u32::MAX (checked above).
@@ -731,10 +749,19 @@ fn run_outer(
             }
 
             let idx_l1 = state.hash_long[hl1 & long_mask] as usize;
-            let dict_idx_l1 =
-                dict_long_lookup(&state.dict_long, u64::from_le_bytes(ip1_bytes), state.dict_hlog_long);
+            let dict_idx_l1 = dict_long_lookup(
+                state.dict_long,
+                u64::from_le_bytes(ip1_bytes),
+                state.dict_hlog_long,
+            );
 
-            if state.check_short_match(&mut match_ctx, small_idx0, idx_l1, dict_small_idx0, dict_idx_l1)? {
+            if state.check_short_match(
+                &mut match_ctx,
+                small_idx0,
+                idx_l1,
+                dict_small_idx0,
+                dict_idx_l1,
+            )? {
                 continue 'outer;
             }
 
@@ -810,14 +837,15 @@ fn init_double_fast_state<'a, 'b>(
             let mut ip = 0usize;
             while ip + 2 <= fi_end {
                 for i in 0..3 {
-                    let lg_full = hash_ptr(&data[ip + i..], dict_hlog_long + 8, MinMatch::MinMatch8);
+                    let lg_full =
+                        hash_ptr(&data[ip + i..], dict_hlog_long + 8, MinMatch::MinMatch8);
                     let lg_bucket = (lg_full >> 8) as usize;
                     if i == 0 {
                         let sm_full = hash_ptr(&data[ip + i..], dict_hlog_small + 8, mls);
-                        dict_small_table[(sm_full >> 8) as usize] =
-                            u32::try_from(ip + i).map_err(|_| Error::InvalidBlock)?
-                                .checked_shl(8)
-                                .map_or(0, |v| v | (sm_full & 255));
+                        dict_small_table[(sm_full >> 8) as usize] = u32::try_from(ip + i)
+                            .map_err(|_| Error::InvalidBlock)?
+                            .checked_shl(8)
+                            .map_or(0, |v| v | (sm_full & 255));
                     }
                     if i == 0 || dict_long_table[lg_bucket] == 0 {
                         dict_long_table[lg_bucket] = u32::try_from(ip + i)

@@ -251,6 +251,10 @@ pub(crate) struct FrameShared {
     /// prefix: C's `dictLimit` then points at the first content position.
     pub(crate) dict_prefix: bool,
     pub(crate) btopt: Option<BtOptShared>,
+    /// `AttachDict` path: separate `CDict` finder for the dictionary.
+    pub(crate) attach_dict: bool,
+    /// `CDict` parameters for the dict finder (attachDict only).
+    pub(crate) dict_params: Option<CParams>,
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
     /// Wrapper-owned rep history for the non-opt LDM path (persisted across blocks).
@@ -292,6 +296,8 @@ impl Default for FrameShared {
             prefix_len: 0,
             dict_prefix: false,
             btopt: None,
+            attach_dict: false,
+            dict_params: None,
             enable_ldm: None,
             ldm_rep: [0, 0, 0],
             ldm_next_to_update: 0,
@@ -321,9 +327,14 @@ fn btopt_branch(
     let dict_prefix = shared.dict_prefix;
     let strategy = params.strategy;
     if prefix_len > 0 {
-        let shared_btopt = shared
-            .btopt
-            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
+        let shared_btopt = shared.btopt.get_or_insert_with(|| {
+            BtOptShared::new(
+                params,
+                &shared.ldm_overrides,
+                shared.attach_dict,
+                shared.dict_params,
+            )
+        });
         if !shared_btopt.seeded {
             shared_btopt.seed_prefix(frame, prefix_len, params, dict_prefix)?;
         }
@@ -332,17 +343,27 @@ fn btopt_branch(
         || strategy == Strategy::BtUltra
         || strategy == Strategy::BtUltra2
     {
-        let shared_btopt = shared
-            .btopt
-            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
+        let shared_btopt = shared.btopt.get_or_insert_with(|| {
+            BtOptShared::new(
+                params,
+                &shared.ldm_overrides,
+                shared.attach_dict,
+                shared.dict_params,
+            )
+        });
         shared_btopt.enforce_window_low_limit(params, block_start);
     }
     if strategy == Strategy::BtOpt || strategy == Strategy::BtUltra {
         let opt_level = if strategy == Strategy::BtUltra { 2 } else { 0 };
         let enable_ldm = shared.enable_ldm;
-        let shared_btopt = shared
-            .btopt
-            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
+        let shared_btopt = shared.btopt.get_or_insert_with(|| {
+            BtOptShared::new(
+                params,
+                &shared.ldm_overrides,
+                shared.attach_dict,
+                shared.dict_params,
+            )
+        });
         btopt_sequences_frame(
             crate::compress::strategy::btopt_sequences::BtoptFrameInput {
                 data: frame,
@@ -361,9 +382,14 @@ fn btopt_branch(
     }
     if strategy == Strategy::BtUltra2 {
         let enable_ldm = shared.enable_ldm;
-        let shared_btopt = shared
-            .btopt
-            .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
+        let shared_btopt = shared.btopt.get_or_insert_with(|| {
+            BtOptShared::new(
+                params,
+                &shared.ldm_overrides,
+                shared.attach_dict,
+                shared.dict_params,
+            )
+        });
         btultra2_sequences_frame(
             crate::compress::strategy::btopt_sequences::BtUltra2FrameInput {
                 data: frame,
@@ -447,6 +473,10 @@ fn dfast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             prev_fse: &shared.fse,
             first_block,
             dict_prefix: shared.dict_prefix,
+            attach: shared.attach_dict,
+            dict_params: shared.dict_params,
+            dict_long_table: &mut shared.matcher.dict_long,
+            dict_small_table: &mut shared.matcher.dict_small,
         },
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,

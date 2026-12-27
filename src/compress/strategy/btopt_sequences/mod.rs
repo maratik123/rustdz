@@ -46,6 +46,7 @@ const fn new_rep(mut rep: RepStartType, off_base: u32, ll0: u32) -> RepStartType
 /// hash state). Only per-block stores/tables are rebuilt.
 pub(crate) struct BtOptShared {
     pub(crate) finder: BtOptFinder,
+    pub(crate) attach: bool,
     pub(crate) state: OptPriceState,
     pub(crate) rep: RepStartType,
     pub(crate) ldm_state: LdState,
@@ -69,9 +70,17 @@ pub(crate) struct BtOptShared {
 }
 
 impl BtOptShared {
-    pub(crate) fn new(params: &CParams, ldm_overrides: &LdmOverrides) -> Self {
+    pub(crate) fn new(
+        params: &CParams,
+        ldm_overrides: &LdmOverrides,
+        attach: bool,
+        dict_params: Option<CParams>,
+    ) -> Self {
+        let mut finder = BtOptFinder::new(params);
+        finder.dict_finder = dict_params.map(|p: CParams| Box::new(BtOptFinder::new(&p)));
         Self {
-            finder: BtOptFinder::new(params),
+            finder,
+            attach,
             state: OptPriceState::new(true),
             rep: REP_START,
             // Window base = frame_start - ZSTD_WINDOW_START_INDEX; the frame slice
@@ -121,7 +130,6 @@ impl BtOptShared {
         dict_prefix: bool,
     ) -> Result<(), Error> {
         const HASH_READ_SIZE: usize = 8;
-        self.rep = [0, 0, 0];
         self.seeded = true;
         self.prefix_len = prefix_len;
         self.dict_prefix = dict_prefix;
@@ -131,6 +139,27 @@ impl BtOptShared {
         let prefix_i64 = i64::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
         self.ldm_state.loaded_dict_end =
             u32::try_from(prefix_i64 - self.ldm_state.base).map_err(|_| Error::InvalidBlock)?;
+        if self.attach {
+            // AttachDict: main finder starts at the first content position
+            // (window.dictLimit), dict finder holds the dictionary only.
+            self.rep = REP_START;
+            self.finder.set_next_to_update_c_referential(prefix_len + 2);
+            self.finder.set_window_low_limit(prefix_len + 2);
+            if let Some(dict_finder) = self.finder.dict_finder.as_mut() {
+                if prefix_len > HASH_READ_SIZE {
+                    let mls = dict_finder.min_match_clamp();
+                    dict_finder.update_tree(
+                        frame,
+                        prefix_len.saturating_sub(HASH_READ_SIZE),
+                        prefix_len,
+                        mls,
+                    );
+                }
+                dict_finder.set_next_to_update_c_referential(prefix_len + 2);
+            }
+            return Ok(());
+        }
+        self.rep = [0, 0, 0];
         if prefix_len <= HASH_READ_SIZE {
             return Ok(());
         }
@@ -552,6 +581,7 @@ fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) {
         length_to_beat: min_match,
         mls,
         matches,
+        prefix_len: ctx.prefix_len,
     }));
     #[expect(
         clippy::cast_possible_truncation,
@@ -667,6 +697,7 @@ fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> ForwardOutcome {
 struct OptCtx<'a, 'b> {
     data: &'a [u8],
     block_start: usize,
+    prefix_len: usize,
     opt: &'a mut PriceTable<'b>,
     state: &'a mut OptPriceState,
     finder: &'a mut BtOptFinder,
@@ -708,6 +739,7 @@ impl OptCtx<'_, '_> {
                 length_to_beat: self.min_match,
                 mls: self.mls,
                 matches: self.matches,
+                prefix_len: self.prefix_len,
             }));
         #[expect(
             clippy::cast_possible_truncation,
@@ -932,6 +964,7 @@ fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     let mut ctx2 = OptCtx {
         data,
         block_start,
+        prefix_len: ctx.prefix_len,
         opt,
         state,
         finder,

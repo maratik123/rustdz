@@ -27,7 +27,7 @@ fn btopt_sequences_match_c_reference_fixture() {
 
     let parsed = parse_fixture(SEQ_FIXTURE);
 
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btopt_sequences(&data, &params, 0, &mut shared, &mut scratch).expect("btopt should succeed");
     let literals = scratch.literals_buf.as_slice();
@@ -60,7 +60,7 @@ fn btopt_sequences_with_ldm_enabled_smoke() {
     )]
     let data: Vec<u8> = (0..131_072usize).map(|i| (i / 64) as u8).collect();
 
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btopt_sequences(&data, &params, 0, &mut shared, &mut scratch)
         .expect("btopt with LDM should succeed");
@@ -94,7 +94,7 @@ fn btultra_sequences_match_c_reference_fixture() {
 
     let parsed = parse_fixture(fixture);
 
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btopt_sequences(&data, &params, 2, &mut shared, &mut scratch).expect("btultra should succeed");
     let literals = scratch.literals_buf.as_slice();
@@ -122,7 +122,7 @@ fn btultra2_sequences_match_c_reference_fixture() {
 
     let parsed = parse_fixture(fixture);
 
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btultra2_sequences(&data, &params, &mut shared, &mut scratch).expect("btultra2 should succeed");
     let literals = scratch.literals_buf.as_slice();
@@ -162,7 +162,7 @@ const fn two_block_params(strategy: Strategy) -> CParams {
 fn btopt_block1_first_sequence_has_zero_litlen() {
     let params = two_block_params(Strategy::BtOpt);
     let data = w27_two_block_data();
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btopt_sequences_frame(BtoptFrameInput {
         data: &data,
@@ -206,7 +206,7 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
 fn btultra_block1_first_sequence_has_zero_litlen() {
     let params = two_block_params(Strategy::BtUltra);
     let data = w27_two_block_data();
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btopt_sequences_frame(BtoptFrameInput {
         data: &data,
@@ -250,7 +250,7 @@ fn btultra_block1_first_sequence_has_zero_litlen() {
 fn btultra2_block1_first_sequence_has_zero_litlen() {
     let params = two_block_params(Strategy::BtUltra2);
     let data = w27_two_block_data();
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     btultra2_sequences_frame(BtUltra2FrameInput {
         data: &data,
@@ -299,7 +299,7 @@ fn btopt_first_content_block_with_dict_skips_first_position() {
     frame.extend_from_slice(&block);
     frame.extend_from_slice(&block);
     let dict_len = 512usize;
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     shared
         .seed_prefix(&frame, dict_len, &params, true)
@@ -343,7 +343,7 @@ fn btopt_two_blocks_with_dict_first_sequences() {
     frame.extend_from_slice(&dict_part);
     frame.extend_from_slice(&input_part);
     let dict_len = 4096usize;
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     shared
         .seed_prefix(&frame, dict_len, &params, true)
@@ -400,7 +400,7 @@ fn ldm_block256_final_stretch_matches_golden_split() {
     let block_size = 131_072usize;
     let start = 256 * block_size;
     let end = (start + block_size).min(data.len());
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     // replay blocks 0..255 (frame-persistent state), then run block 256
     for b in 0..256 {
@@ -460,7 +460,7 @@ fn ldm_override_controls_store() {
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
     )]
     let data: Vec<u8> = (0..4096usize).map(|i| (i / 37) as u8).collect();
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     let store = ldm_store_for(LdmStoreInput {
         data: &data,
@@ -495,7 +495,7 @@ fn ldm_override_controls_store() {
         window_log: nz(31),
         ..w17_params()
     };
-    let mut shared = BtOptShared::new(&params_on, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params_on, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     let store = ldm_store_for(LdmStoreInput {
         data: &data,
@@ -539,7 +539,7 @@ fn btopt_ldm_store_uses_dictionary_entries() {
     frame.extend_from_slice(&block);
     frame.extend_from_slice(&block);
     let dict_len = 512usize;
-    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     shared
         .seed_prefix(&frame, dict_len, &params, true)

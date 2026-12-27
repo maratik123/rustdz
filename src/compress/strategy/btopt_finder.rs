@@ -59,6 +59,7 @@ pub(crate) struct BtOptFinder {
     window_log: u8,
     search_log: u8,
     target_length: u32,
+    min_match: MinMatch,
     hash_table: Vec<u32>,
     chain_table: Vec<u32>,
     hash_log3: u8,
@@ -74,6 +75,8 @@ pub(crate) struct BtOptFinder {
     /// cumulative offset; tree entries from before the shift are stale but
     /// filtered by `window_low_limit` (mirrors "forget the history").
     base_shift: usize,
+    /// Separate CDict finder for the attachDict path (dictMatchState).
+    pub(crate) dict_finder: Option<Box<BtOptFinder>>,
 }
 
 /// Per-iteration state for the byte-comparison step shared by the two
@@ -181,6 +184,9 @@ pub(crate) struct MatchSearchCtx<'a> {
     best_length: usize,
     matches: &'a mut Vec<Match>,
     mnum: usize,
+    prefix_len: usize,
+    dict_limit: usize,
+    dict_active: bool,
 }
 
 /// Inputs to construct a [`MatchSearchCtx`]: the frame slice and position/
@@ -194,6 +200,7 @@ pub(crate) struct MatchSearchInput<'a> {
     pub length_to_beat: u32,
     pub mls: MinMatch,
     pub matches: &'a mut Vec<Match>,
+    pub prefix_len: usize,
 }
 
 impl<'a> MatchSearchCtx<'a> {
@@ -207,6 +214,7 @@ impl<'a> MatchSearchCtx<'a> {
             length_to_beat,
             mls,
             matches,
+            prefix_len,
         } = input;
         Self {
             data,
@@ -216,6 +224,9 @@ impl<'a> MatchSearchCtx<'a> {
             ll0,
             length_to_beat,
             mls,
+            prefix_len,
+            dict_limit: WINDOW_START_INDEX,
+            dict_active: false,
             curr: 0,
             bt_mask: 0,
             bt_low: 0,
@@ -301,6 +312,7 @@ impl BtOptFinder {
             window_log: params.window_log.get(),
             search_log: params.search_log.get(),
             target_length: params.target_length,
+            min_match: params.min_match,
             hash_table: vec![0; 1usize << params.hash_log.get()],
             chain_table: vec![0; 1usize << params.chain_log.get()],
             hash_log3,
@@ -313,11 +325,16 @@ impl BtOptFinder {
             next_to_update3: WINDOW_START_INDEX,
             window_low_limit: WINDOW_START_INDEX,
             base_shift: 0,
+            dict_finder: None,
         }
     }
 
     pub(crate) const fn base_shift(&self) -> usize {
         self.base_shift
+    }
+
+    pub(crate) fn min_match_clamp(&self) -> MinMatch {
+        self.min_match.clamp(MinMatch3, MinMatch::MinMatch6)
     }
 
     /// Mirrors the four `ZSTD_initStats_ultra` window mutations for a seed pass
@@ -537,6 +554,25 @@ impl BtOptFinder {
                     ctx.ip_idx + ctx.min_match as usize - rep_offset as usize,
                     ctx.i_limit,
                 ) + ctx.min_match as usize
+            } else if ctx.dict_active
+                && rep_index < ctx.dict_limit
+                && rep_index >= WINDOW_START_INDEX + self.base_shift
+                && rep_index <= ctx.dict_limit.saturating_sub(4)
+                && read_min_match(ctx.data, ctx.ip_idx, ctx.min_match)
+                    == read_min_match(
+                        ctx.data,
+                        rep_index.saturating_sub(WINDOW_START_INDEX + self.base_shift),
+                        ctx.min_match,
+                    )
+            {
+                // dictMatchState repcode: match in the dictionary.
+                count_match(
+                    ctx.data,
+                    ctx.ip_idx + ctx.min_match as usize,
+                    rep_index.saturating_sub(WINDOW_START_INDEX + self.base_shift)
+                        + ctx.min_match as usize,
+                    ctx.i_limit,
+                ) + ctx.min_match as usize
             } else {
                 0 // noDict: the else branch leaves rep_len = 0
             };
@@ -616,7 +652,9 @@ impl BtOptFinder {
     }
 
     /// BT-chain walk: iterates the candidate tree updating matches.
-    fn bt_chain_walk(&mut self, ctx: &mut MatchSearchCtx<'_>) {
+    /// Returns the remaining `nbCompares` (0 when a match exceeds
+    /// `ZSTD_OPT_NUM`, so the dict search is skipped as in C).
+    fn bt_chain_walk(&mut self, ctx: &mut MatchSearchCtx<'_>) -> usize {
         let mut nb_compares = ctx.nb_compares;
         while nb_compares > 0 && ctx.match_index >= ctx.match_low {
             nb_compares -= 1;
@@ -650,7 +688,10 @@ impl BtOptFinder {
                     len: match_length as u32,
                 });
                 ctx.mnum += 1;
-                if match_length > ZSTD_OPT_NUM || ctx.ip_idx + match_length == ctx.i_limit {
+                if match_length > ZSTD_OPT_NUM {
+                    return 0;
+                }
+                if ctx.ip_idx + match_length == ctx.i_limit {
                     break;
                 }
             }
@@ -679,6 +720,7 @@ impl BtOptFinder {
                 break;
             }
         }
+        nb_compares
     }
 
     /// Mirrors C `ZSTD_insertBtAndGetAllMatches` (noDict, mls != 3). `ip_idx`
@@ -730,7 +772,7 @@ impl BtOptFinder {
             self.hash_table[h] = ctx.curr as u32;
         }
 
-        self.bt_chain_walk(ctx);
+        let remaining = self.bt_chain_walk(ctx);
 
         self.zero_chain_tail(
             ctx.smaller_ptr,
@@ -739,9 +781,93 @@ impl BtOptFinder {
             ctx.larger_dummy,
         );
 
+        if ctx.dict_active && remaining > 0 {
+            self.dict_chain_walk(ctx, remaining);
+        }
+
         self.next_to_update = (ctx.match_end_idx as usize)
             .saturating_sub(8)
             .max(WINDOW_START_INDEX);
+    }
+
+    /// Second search over the CDict finder tables (C `dictMatchState`
+    /// block in `ZSTD_insertBtAndGetAllMatches`). Appends dict matches
+    /// after the main walk when `nbCompares` remains.
+    fn dict_chain_walk(&mut self, ctx: &mut MatchSearchCtx<'_>, mut nb_compares: usize) {
+        let Some(dict) = self.dict_finder.as_ref() else {
+            return;
+        };
+        let dms_high_limit = ctx.prefix_len + WINDOW_START_INDEX + self.base_shift;
+        let dms_low_limit = WINDOW_START_INDEX;
+        let dms_index_delta = ctx.window_low.saturating_sub(dms_high_limit);
+        let dms_bt_mask = (1usize << (dict.chain_log - 1)) - 1;
+        let dms_bt_low = if dms_bt_mask < dms_high_limit - dms_low_limit {
+            dms_high_limit - dms_bt_mask
+        } else {
+            dms_low_limit
+        };
+        let h = hash_ptr(&ctx.data[ctx.ip_idx..], dict.hash_log, ctx.mls) as usize;
+        let mut dict_match_index = dict.hash_table[h] as usize;
+        ctx.common_smaller = 0;
+        ctx.common_larger = 0;
+        while nb_compares > 0 && dict_match_index > dms_low_limit {
+            nb_compares -= 1;
+            let next_ptr = 2 * (dict_match_index & dms_bt_mask);
+            let mut match_length = ctx.common_smaller.min(ctx.common_larger);
+            let match_idx = dict_match_index - WINDOW_START_INDEX - self.base_shift;
+            match_length += count_match(
+                ctx.data,
+                ctx.ip_idx + match_length,
+                match_idx + match_length,
+                ctx.i_limit,
+            );
+            if match_length > ctx.best_length {
+                if match_length
+                    > (ctx.match_end_idx as usize)
+                        .saturating_sub(dict_match_index + dms_index_delta)
+                {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                    )]
+                    {
+                        ctx.match_end_idx =
+                            (dict_match_index + dms_index_delta) as u32 + match_length as u32;
+                    }
+                }
+                ctx.best_length = match_length;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
+                )]
+                ctx.matches.push(Match {
+                    off: offset_to_offbase(
+                        (ctx.curr - (dict_match_index + dms_index_delta)) as u32,
+                    ),
+                    len: match_length as u32,
+                });
+                ctx.mnum += 1;
+                if match_length > ZSTD_OPT_NUM || ctx.ip_idx + match_length == ctx.i_limit {
+                    break;
+                }
+            }
+            if dict_match_index <= dms_bt_low {
+                break;
+            }
+            if ctx.data.get(match_idx + match_length).copied().unwrap_or(0)
+                < ctx
+                    .data
+                    .get(ctx.ip_idx + match_length)
+                    .copied()
+                    .unwrap_or(0)
+            {
+                ctx.common_smaller = match_length;
+                dict_match_index = dict.chain_table[next_ptr + 1] as usize;
+            } else {
+                ctx.common_larger = match_length;
+                dict_match_index = dict.chain_table[next_ptr] as usize;
+            }
+        }
     }
 
     /// Mirrors C `ZSTD_btGetAllMatches_internal` (noDict). `i_limit` is the
@@ -749,6 +875,13 @@ impl BtOptFinder {
     /// (frame-relative positions).
     pub(crate) fn get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) {
         ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
+        ctx.dict_active = self.dict_finder.is_some()
+            && ctx.i_limit <= ctx.prefix_len + (1usize << self.window_log);
+        ctx.dict_limit = if ctx.dict_active {
+            ctx.prefix_len + WINDOW_START_INDEX + self.base_shift
+        } else {
+            WINDOW_START_INDEX + self.base_shift
+        };
         if ctx.curr < self.next_to_update {
             ctx.matches.clear(); // skipped area
             return;
@@ -867,6 +1000,7 @@ mod tests {
                 length_to_beat: blk.length_to_beat,
                 mls,
                 matches: &mut matches,
+                prefix_len: 0,
             });
             finder.get_all_matches(&mut ctx);
             assert_eq!(

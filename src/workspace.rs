@@ -48,6 +48,9 @@ pub(crate) struct MatchFinderScratch {
     /// `DoubleFast` history tables.
     pub hash_long: Vec<u32>,
     pub hash_small: Vec<u32>,
+    /// `DoubleFast` dict tables (attachDict only).
+    pub dict_long: Vec<u32>,
+    pub dict_small: Vec<u32>,
     /// Output literal bytes (strategies write here).
     pub literals_buf: Vec<u8>,
     /// Output sequences (strategies write here).

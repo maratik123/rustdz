@@ -29,8 +29,8 @@ use super::block::{
 };
 use super::huffman::HuffmanTable;
 use super::params::{
-    adjust_cparams, cdict_params_for_level, clamp_params, params_for_level_and_size,
-    resolve_row_match_finder,
+    adjust_cparams, attach_dict_cutoff, attach_main_params_for_level, cdict_params_for_level,
+    clamp_params, params_for_level_and_size, resolve_row_match_finder,
 };
 use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
@@ -438,46 +438,79 @@ struct ResolvedFrame {
     target: Option<usize>,
     /// Prefix+data window contents (empty when no dictionary prefix).
     full: Vec<u8>,
+    /// `AttachDict` path (C `ZSTD_resetCCtx_byAttachingCDict`): main finder
+    /// searches only the input and a separate `CDict` finder searches the dict.
+    attach_dict: bool,
+    /// `CDict` parameters used for the separate dict finder, when attaching.
+    dict_params: Option<super::params::CParams>,
 }
 
-/// Raw dictionary + `BtOpt` with a large input: C creates a local `CDict`
-/// and copies it into the `CCtx` (`ZSTD_resetCCtx_byCopyingCDict`), so the
-/// match finder uses the `CDict` parameters (window log kept from the
-/// main selection). Small inputs take the attach path, which Rust does
-/// not model; keep the prefix model there.
-fn apply_cdict_params(
+/// Dictionary parameters: attachDict for opt/DFast small inputs (C
+/// `ZSTD_resetCCtx_byAttachingCDict`), copy for large `BtOpt` inputs
+/// (C `ZSTD_resetCCtx_byCopyingCDict`), otherwise the main params.
+fn resolve_dict_params(
     params: super::params::CParams,
     data_len: usize,
     level: i32,
     dict_size: u64,
     window_log: Option<NonZeroU8>,
     settings: &FrameSettings<'_>,
-) -> Result<super::params::CParams, Error> {
-    if params.strategy != Strategy::BtOpt
-        || !matches!(settings.dictionary, Some(DictState::Raw(_)))
-        || data_len as u64 <= 32 * 1024
+) -> Result<(super::params::CParams, bool, Option<super::params::CParams>), Error> {
+    let overrides = crate::compress::params::ParamOverrides {
+        hash_log: settings.hash_log,
+        chain_log: settings.chain_log,
+        search_log: settings.search_log,
+        min_match: settings.min_match,
+        target_length: settings.target_length,
+        ldm_hash_log: settings.ldm_hash_log,
+        ldm_bucket_size_log: settings.ldm_bucket_size_log,
+        ldm_min_match: settings.ldm_min_match,
+        ldm_hash_rate_log: settings.ldm_hash_rate_log,
+    };
+    if matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && matches!(
+            params.strategy,
+            Strategy::BtOpt | Strategy::BtUltra | Strategy::BtUltra2 | Strategy::DFast
+        )
+        && data_len as u64 <= attach_dict_cutoff(params.strategy)
     {
-        return Ok(params);
+        let dict_params =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        let main = attach_main_params_for_level(
+            level,
+            data_len as u64,
+            dict_size,
+            window_log,
+            settings.strategy,
+            overrides,
+        )?;
+        return Ok((main, true, Some(dict_params)));
     }
-    let mut cdict = cdict_params_for_level(
-        level,
-        dict_size,
-        window_log,
-        settings.strategy,
-        crate::compress::params::ParamOverrides {
-            hash_log: settings.hash_log,
-            chain_log: settings.chain_log,
-            search_log: settings.search_log,
-            min_match: settings.min_match,
-            target_length: settings.target_length,
-            ldm_hash_log: settings.ldm_hash_log,
-            ldm_bucket_size_log: settings.ldm_bucket_size_log,
-            ldm_min_match: settings.ldm_min_match,
-            ldm_hash_rate_log: settings.ldm_hash_rate_log,
-        },
-    )?;
-    cdict.window_log = params.window_log;
-    Ok(cdict)
+    if params.strategy == Strategy::BtOpt
+        && matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && data_len as u64 > 32 * 1024
+    {
+        let mut cdict =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        cdict.window_log = params.window_log;
+        return Ok((cdict, false, None));
+    }
+    // `DFast` above the attach cutoff but inside the CDict range
+    // (`ZSTD_compressBegin_internal`: pledged < 128 KiB or < dict*6):
+    // C copies the CDict into the CCtx (`ZSTD_resetCCtx_byCopyingCDict`),
+    // so the matchfinder uses CDict hash/chain/min-match, with the
+    // window restored from the pre-copy parameters.
+    if params.strategy == Strategy::DFast
+        && matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && data_len as u64 > attach_dict_cutoff(params.strategy)
+        && ((data_len as u64) < 128 * 1024 || (data_len as u64) < dict_size.saturating_mul(6))
+    {
+        let mut cdict =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        cdict.window_log = params.window_log;
+        return Ok((cdict, false, None));
+    }
+    Ok((params, false, None))
 }
 
 /// Determination stage: derives params, header and fhSize from the input.
@@ -514,7 +547,7 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         };
         params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
     }
-    params = apply_cdict_params(
+    let (params, attach_dict, dict_params) = resolve_dict_params(
         params,
         data.len(),
         input.level,
@@ -580,6 +613,8 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         block_size_max,
         target,
         full,
+        attach_dict,
+        dict_params,
     })
 }
 
@@ -623,6 +658,8 @@ fn run<C: CancelCheck>(
     };
     let mut shared = FrameShared {
         prefix_len,
+        attach_dict: resolved.attach_dict,
+        dict_params: resolved.dict_params,
         dict_prefix: job_first && prefix_len > 0,
         enable_ldm: settings.enable_ldm,
         prev_rep: rep,

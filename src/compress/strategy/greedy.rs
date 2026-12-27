@@ -1,6 +1,7 @@
-//! Greedy matchfinder — faithful port of the C reference
-//! `ZSTD_compressBlock_lazy_generic` (`zstd_lazy.c`, `depth=0`, `search_hashChain`,
-//! `ZSTD_noDict`), i.e. the column-based chain-table matchfinder.
+//! Column lazy matchfinder — faithful port of the C reference
+//! `ZSTD_compressBlock_lazy_generic` (`zstd_lazy.c`, `search_hashChain`,
+//! `ZSTD_noDict`), i.e. the column-based chain-table matchfinder, parameterized
+//! by `depth` (0 = greedy, 1 = lazy, 2 = lazy2).
 //!
 //! The row-based matchfinder (`search_rowHash`) is not ported: for level-3
 //! parameters (W17/W23, `windowLog > 14`) the C reference actually dispatches
@@ -16,48 +17,15 @@
 //! for plain offsets).
 
 use super::common::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, drain_repcodes,
-    emit_sequence, repcode_first_match, seed_prefix_tables, write_back,
+    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE,
+    backtrack_offset_match, drain_repcodes, emit_sequence, gain, lazy_repcode_at,
+    repcode_first_match, repcode_match_at, seed_prefix_tables, write_back,
 };
 use crate::common::RepStartType;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
 use crate::error::Error;
-
-/// Store context for the catch-up-and-store arm.
-pub(crate) struct StoreCtx<'a> {
-    literals: &'a mut Vec<u8>,
-    sequences: &'a mut Vec<CompressSeq>,
-    data: &'a [u8],
-    anchor: usize,
-    start: &'a mut usize,
-    offbase: u32,
-    match_length: &'a mut usize,
-    offset: &'a mut [u32; 2],
-}
-
-/// Catch-up (offset-based only) and emits the sequence; returns the new anchor
-/// (start of the match). The caller advances past it and drains repcodes.
-fn finish_iteration(ctx: &mut StoreCtx<'_>) -> Result<usize, Error> {
-    backtrack_offset_match(
-        ctx.data,
-        ctx.anchor,
-        ctx.start,
-        ctx.offbase,
-        ctx.match_length,
-        ctx.offset,
-    );
-    emit_sequence(
-        ctx.literals,
-        ctx.sequences,
-        ctx.data,
-        ctx.anchor,
-        *ctx.start,
-        ctx.offbase,
-        *ctx.match_length,
-    )
-}
 
 /// Per-segment init state shared by the column greedy/lazy/lazy2
 /// matchfinders: the clamp range, offset save markers, state cursor and the
@@ -156,22 +124,119 @@ pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<
     }
 }
 
-/// Greedy matchfinder: ported `ZSTD_compressBlock_greedy`.
-/// Operates on the absolute segment `frame[start..end]`; tables persist across
-/// calls (per job). `rep` and `next_to_update` are wrapper-owned: `rep` seeds
-/// the repcode offsets (post-segment write-back into `rep`), and
-/// `next_to_update` tracks the absolute insert cursor (written back at the end).
-/// On the first call per job (tables empty), the prefix region is inserted into
-/// the hash/chain tables up to `prefix_len - HASH_READ_SIZE` — mirrors C
+/// Depth-1 lazy-loop context: limits, rep offset, and the depth deciding
+/// whether the extra depth-2 step runs.
+struct LazySearchCtx<'a> {
+    frame: &'a [u8],
+    ilimit: usize,
+    iend: usize,
+    mls: MinMatch,
+    offset_1: u32,
+    depth: u32,
+}
+
+/// Depth >= 1 lazy loop: probe positions ahead of `ip`, keeping the best gain.
+/// The depth-2 extra step (repcode factor 4 / search gain base 7) runs only
+/// when `depth == 2`; otherwise the loop breaks after the first failed probe.
+/// Returns the updated `(match_length, offbase, start)`. `ip` is advanced
+/// only for probing; the caller overwrites it with the stored match end.
+fn lazy_search(
+    ctx: &LazySearchCtx<'_>,
+    state: &mut ColumnState<'_>,
+    ip: &mut usize,
+    match_length: usize,
+    offbase: u32,
+    start: usize,
+) -> Result<(usize, u32, usize), Error> {
+    let mut match_length = match_length;
+    let mut offbase = offbase;
+    let mut start = start;
+    while *ip < ctx.ilimit {
+        *ip += 1;
+        lazy_repcode_at(
+            ctx.frame,
+            *ip,
+            ctx.offset_1,
+            ctx.iend,
+            &mut match_length,
+            &mut offbase,
+            &mut start,
+        )?;
+        let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, ctx.iend, 3, ctx.mls);
+        let gain2 = gain(
+            ml2,
+            4,
+            if ofb_candidate == u32::MAX {
+                OFFSET_BASE_CANDIDATE
+            } else {
+                ofb_candidate
+            },
+            0,
+        )?;
+        let gain1 = gain(match_length, 4, offbase, 4)?;
+        if ml2 >= 4 && gain2 > gain1 {
+            match_length = ml2;
+            offbase = ofb_candidate;
+            start = *ip;
+            continue;
+        }
+        // depth == 2: one extra step inside the same loop.
+        if ctx.depth == 2 && *ip < ctx.ilimit {
+            *ip += 1;
+            let ml_rep = repcode_match_at(ctx.frame, *ip, ctx.offset_1, ctx.iend);
+            if ml_rep > 0 {
+                let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
+                let gain1 = gain(match_length, 4, offbase, 1)?;
+                if ml_rep >= 4 && gain2 > gain1 {
+                    match_length = ml_rep;
+                    offbase = 1;
+                    start = *ip;
+                }
+            }
+            let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, ctx.iend, 3, ctx.mls);
+            let gain2 = gain(
+                ml2,
+                4,
+                if ofb_candidate == u32::MAX {
+                    OFFSET_BASE_CANDIDATE
+                } else {
+                    ofb_candidate
+                },
+                0,
+            )?;
+            let gain1 = gain(match_length, 4, offbase, 7)?;
+            if ml2 >= 4 && gain2 > gain1 {
+                match_length = ml2;
+                offbase = ofb_candidate;
+                start = *ip;
+                continue;
+            }
+        }
+        break;
+    }
+    Ok((match_length, offbase, start))
+}
+
+/// Column lazy matchfinder: ported `ZSTD_compressBlock_lazy_generic` for
+/// `depth` 0 (greedy), 1 (lazy) or 2 (lazy2). Operates on the absolute
+/// segment `frame[start..end]`; tables persist across calls (per job). `rep`
+/// and `next_to_update` are wrapper-owned: `rep` seeds the repcode offsets
+/// (post-segment write-back into `rep`), and `next_to_update` tracks the
+/// absolute insert cursor (written back at the end). On the first call per
+/// job (tables empty), the prefix region is inserted into the hash/chain
+/// tables up to `prefix_len - HASH_READ_SIZE` — mirrors C
 /// `ZSTD_loadDictionaryContent`'s greedy chain path (dict load), which runs
 /// before the compress loop. Tables persist across segment calls and are
-/// never re-filled.
-/// Returns `(literals, sequences)` where literals include the final pending
-/// literal run, mirroring the Fast/DoubleFast scaffold contract.
-/// Runs the column greedy matchfinder on `frame[start..end]`. The segment
-/// inputs are grouped in `ColumnSegmentInput`; the out-parameters (literals,
-/// sequences) are passed by reference.
-pub(crate) fn greedy_sequences(
+/// never re-filled. Returns `(literals, sequences)` where literals include
+/// the final pending literal run, mirroring the Fast/DoubleFast scaffold
+/// contract. The segment inputs are grouped in `ColumnSegmentInput`; the
+/// out-parameters (literals, sequences) are passed by reference.
+///
+/// The only `depth` differences are: depth 0 stores a repcode match
+/// immediately (no catch-up), depths >= 1 seed it and run the lazy loop,
+/// and depth 2 adds the extra step inside that loop.
+pub(crate) fn column_lazy_sequences(
+    depth: u32,
     input: crate::compress::strategy::ColumnSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
@@ -194,27 +259,9 @@ pub(crate) fn greedy_sequences(
 
         // check repCode (noDict)
         let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
-        if match_length > 0 {
-            // depth == 0: store immediately
-            let ctx = StoreCtx {
-                literals,
-                sequences,
-                data: frame,
-                anchor,
-                start: &mut start_,
-                offbase: 1,
-                match_length: &mut match_length,
-                offset: &mut offset,
-            };
-            anchor = emit_sequence(
-                ctx.literals,
-                ctx.sequences,
-                ctx.data,
-                ctx.anchor,
-                *ctx.start,
-                ctx.offbase,
-                *ctx.match_length,
-            )?;
+        if depth == 0 && match_length > 0 {
+            // depth == 0: store immediately (no catch-up)
+            anchor = emit_sequence(literals, sequences, frame, anchor, start_, 1, match_length)?;
             ip = anchor;
             if state.lazy_skipping {
                 state.lazy_skipping = false;
@@ -239,18 +286,40 @@ pub(crate) fn greedy_sequences(
             continue;
         }
 
-        let mut ctx = StoreCtx {
+        if depth >= 1 {
+            let ctx = LazySearchCtx {
+                frame,
+                ilimit,
+                iend,
+                mls,
+                offset_1: offset[0],
+                depth,
+            };
+            let (match_length_out, offbase_out, start_out) =
+                lazy_search(&ctx, &mut state, &mut ip, match_length, offbase, start_)?;
+            match_length = match_length_out;
+            offbase = offbase_out;
+            start_ = start_out;
+        }
+
+        // catch up (offset-based only)
+        backtrack_offset_match(
+            frame,
+            anchor,
+            &mut start_,
+            offbase,
+            &mut match_length,
+            &mut offset,
+        );
+        anchor = emit_sequence(
             literals,
             sequences,
-            data: frame,
+            frame,
             anchor,
-            start: &mut start_,
+            start_,
             offbase,
-            match_length: &mut match_length,
-            offset: &mut offset,
-        };
-        anchor = finish_iteration(&mut ctx)?;
-
+            match_length,
+        )?;
         ip = anchor;
         if state.lazy_skipping {
             state.lazy_skipping = false;
@@ -273,6 +342,15 @@ pub(crate) fn greedy_sequences(
         offset_saved2,
     );
     Ok(())
+}
+
+/// Greedy matchfinder: `column_lazy_sequences` with `depth = 0`.
+pub(crate) fn greedy_sequences(
+    input: crate::compress::strategy::ColumnSegmentInput<'_>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
+    column_lazy_sequences(0, input, literals, sequences)
 }
 
 #[cfg(test)]

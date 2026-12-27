@@ -9,10 +9,22 @@ use super::FrameHeader;
 #[cfg(test)]
 use std::assert_matches;
 
+/// C reference `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit.
+const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    31
+} else {
+    30
+};
+
+/// Largest representable window size with `window_log <= WINDOWLOG_MAX`.
+const MAX_WINDOW_SIZE: u64 = (1u64 << WINDOWLOG_MAX) + 7 * ((1u64 << WINDOWLOG_MAX) >> 3);
+
 /// Serializes `header` into `out`.
 ///
 /// `window_size` must be representable as `base + mantissa * (base >> 3)` with
-/// `base = 1 << ilog2(window_size)` and `mantissa <= 7`; otherwise an error is returned.
+/// `base = 1 << ilog2(window_size)` and `mantissa <= 7`, and `ilog2(window_size)`
+/// must not exceed `WINDOWLOG_MAX` (31 on 64-bit, 30 on 32-bit); otherwise an
+/// error is returned.
 /// `single_segment` with a content size < 256 is the common case (FCS 0, 1 byte).
 /// A multi-segment frame with a content size below 256 encodes it as FCS 0
 /// (unknown) with no field, matching the C reference.
@@ -28,7 +40,7 @@ pub fn write_header(header: &FrameHeader, out: &mut Vec<u8>) -> Result<(), Error
             return Err(Error::InvalidHeader);
         }
     } else {
-        if !(1024..=(1u64 << 41) + 7 * (1u64 << 38)).contains(&header.window_size) {
+        if !(1024..=MAX_WINDOW_SIZE).contains(&header.window_size) {
             return Err(Error::InvalidHeader);
         }
         let window_log = header.window_size.ilog2();
@@ -150,6 +162,46 @@ mod tests {
         let h = header_non_single((1u64 << 41) + 8 * (1u64 << 38), None, None, false);
         let mut out = Vec::new();
         assert_matches!(write_header(&h, &mut out), Err(Error::InvalidHeader));
+    }
+
+    #[test]
+    fn write_rejects_window_log_above_max() {
+        // Representable window sizes with windowLog 32 and 41, above
+        // ZSTD_WINDOWLOG_MAX on both 64-bit (31) and 32-bit (30).
+        for window_size in [1u64 << 32, (1u64 << 32) + 7 * (1u64 << 29), 1u64 << 41] {
+            let h = header_non_single(window_size, None, None, false);
+            let mut out = Vec::new();
+            assert_matches!(
+                write_header(&h, &mut out),
+                Err(e) if matches!(e, Error::InvalidHeader)
+                    && e.to_string() == "invalid frame header"
+            );
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn write_accepts_window_log_31_max_mantissa() {
+        // (1<<31) + 7*(1<<28): windowLog 31 with maximal mantissa.
+        let window_size = (1u64 << 31) + 7 * (1u64 << 28);
+        let h = header_non_single(window_size, None, None, false);
+        let mut out = Vec::new();
+        write_header(&h, &mut out).unwrap();
+        let (parsed, rest) = crate::format::header::parse::parse_header(&out).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.window_size, window_size);
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn write_rejects_window_log_31() {
+        let h = header_non_single(1u64 << 31, None, None, false);
+        let mut out = Vec::new();
+        assert_matches!(
+            write_header(&h, &mut out),
+            Err(e) if matches!(e, Error::InvalidHeader)
+                && e.to_string() == "invalid frame header"
+        );
     }
 
     #[test]

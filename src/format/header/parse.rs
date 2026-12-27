@@ -11,6 +11,13 @@ use crate::format::{read_fixed_le8, read_fixed_le16, read_fixed_le32};
 #[cfg(test)]
 use std::assert_matches;
 
+/// C reference `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit.
+const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    31
+} else {
+    30
+};
+
 /// Parses a frame header from `bytes` (starting at the frame header descriptor byte).
 ///
 /// Returns the parsed header and the remaining bytes. `single_segment` with FCS > 0
@@ -33,6 +40,9 @@ pub fn parse_header(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), Error> {
     } else {
         let ([wl], bytes) = bytes.split_first_chunk().ok_or(Error::InvalidHeader)?;
         let window_log = 10 + u32::from(wl >> 3);
+        if window_log > WINDOWLOG_MAX {
+            return Err(Error::InvalidHeader);
+        }
         let window_base = 1u64 << window_log;
         (
             window_base + (window_base >> 3) * u64::from(wl & 0x07),
@@ -88,5 +98,39 @@ mod tests {
     fn parse_rejects_short() {
         assert_matches!(parse_header(&[]), Err(Error::InvalidHeader));
         assert_matches!(parse_header(&[0x00]), Err(Error::InvalidHeader)); // missing window descriptor
+    }
+
+    #[test]
+    fn parse_rejects_window_log_above_max() {
+        // Window descriptor encodes windowLog 32..=41, above ZSTD_WINDOWLOG_MAX
+        // on both 64-bit (31) and 32-bit (30).
+        for window_log in 32..=41u32 {
+            let bytes = [0x00, u8::try_from((window_log - 10) << 3).unwrap()];
+            assert_matches!(
+                parse_header(&bytes),
+                Err(e) if matches!(e, Error::InvalidHeader)
+                    && e.to_string() == "invalid frame header"
+            );
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn parse_accepts_window_log_31() {
+        let bytes = [0x00, u8::try_from((31 - 10) << 3).unwrap()];
+        let (parsed, rest) = parse_header(&bytes).unwrap();
+        assert_eq!(rest, []);
+        assert_eq!(parsed.window_size, 1u64 << 31);
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn parse_rejects_window_log_31() {
+        let bytes = [0x00, u8::try_from((31 - 10) << 3).unwrap()];
+        assert_matches!(
+            parse_header(&bytes),
+            Err(e) if matches!(e, Error::InvalidHeader)
+                && e.to_string() == "invalid frame header"
+        );
     }
 }

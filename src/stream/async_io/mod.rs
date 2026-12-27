@@ -411,7 +411,10 @@ fn drain_ready_slots<W: AsyncWrite>(
         };
         match queue.poll_ready(idx, cx) {
             Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
+            Poll::Ready(Err(e)) => {
+                release_slot(queue, idx, state);
+                return Poll::Ready(Err(e.into()));
+            }
             Poll::Ready(Ok(chunk)) => {
                 // Write while the guard borrow is alive; release the slot
                 // only after the guard is dropped (the buffers lock must be

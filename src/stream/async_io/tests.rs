@@ -489,6 +489,32 @@ fn drain_ready_slots_queue_error_breaks() {
 
 #[cfg(feature = "parallel")]
 #[test]
+fn drain_ready_slots_poll_ready_error_releases_slot() {
+    let queue = test_queue();
+    let capacity = queue.capacity();
+    let first = queue
+        .submit(|| Err(Error::InvalidState))
+        .expect("free slot");
+    let mut dispatched = VecDeque::from([first]);
+    for _ in 1..capacity {
+        dispatched.push_back(queue.submit(|| Ok(vec![1u8; 4])).expect("free slot"));
+    }
+    let mut state = EncoderState::new(0, None);
+    state.dispatched = dispatched;
+    let mut writer = TestWriter::fixed();
+    let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let Poll::Ready(Err(e)) = r else {
+        panic!("expected Ready(Err)")
+    };
+    assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(e.to_string(), "invalid state");
+    assert_eq!(state.dispatched.len(), capacity - 1);
+    assert_ne!(state.dispatched.front(), Some(&first));
+    assert!(queue.poll_free_slot(&cx()).is_ready());
+}
+
+#[cfg(feature = "parallel")]
+#[test]
 fn drain_ready_slots_pending_job_defers() {
     let release = Arc::new(AtomicBool::new(false));
     let executor = Arc::new(ParkedExecutor {

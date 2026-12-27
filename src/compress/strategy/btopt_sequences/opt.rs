@@ -473,11 +473,7 @@ pub(crate) fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     let ilimit = iend.saturating_sub(8);
     let mls = params.min_match.clamp(MinMatch3, MinMatch6);
     let min_match = if params.min_match == MinMatch3 { 3 } else { 4 };
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-    )]
-    let sufficient_len = params.target_length.min(ZSTD_OPT_NUM as u32 - 1);
+    let sufficient_len = params.target_length.min(4095);
 
     state.rescale_freqs(&data[block_start..block_end], opt_level);
     state.set_base_prices(opt_level);

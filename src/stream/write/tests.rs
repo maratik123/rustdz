@@ -861,12 +861,7 @@ fn encoder_flush_between_finish_attempts() {
     let input: Vec<u8> = (0..100_000)
         .map(|_| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "test pattern, matches zstd-rs"
-            )]
-            let b = (seed >> 16) as u8;
-            b
+            u8::try_from((seed >> 16) % 256).unwrap()
         })
         .collect();
     let blocked_encoder = || {

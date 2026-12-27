@@ -111,7 +111,11 @@ fn n_count_cost(
     fse_log: u32,
     scratch: &mut EntropyScratch,
 ) -> Result<usize, Error> {
-    let table_log = optimal_table_log(fse_log, nb_seq, max);
+    let table_log = optimal_table_log(
+        fse_log,
+        u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?,
+        u32::try_from(max).map_err(|_| Error::InvalidBlock)?,
+    );
     let use_low_prob = use_low_prob_count(nb_seq);
     let nb_seq32 = u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?;
     normalize_count(
@@ -341,7 +345,11 @@ pub(crate) fn build_table(
             if nb_seq_1 < 2 {
                 return Err(Error::InvalidHuffmanTable);
             }
-            let table_log = optimal_table_log(fse_log, nb_seq, max);
+            let table_log = optimal_table_log(
+                fse_log,
+                u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?,
+                u32::try_from(max).map_err(|_| Error::InvalidBlock)?,
+            );
             let use_low_prob = use_low_prob_count(nb_seq_1);
             normalize_count(
                 &mut scratch.fse_normalized,

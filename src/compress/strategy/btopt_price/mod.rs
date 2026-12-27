@@ -246,13 +246,7 @@ impl OptPriceState {
             self.lit_length_sum = sum_u32(&self.lit_length_freq);
 
             self.match_length_freq = [1; MAX_ML + 1];
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-            )]
-            {
-                self.match_length_sum = (MAX_ML + 1) as u32;
-            }
+            self.match_length_sum = 53;
 
             self.off_code_freq = BASE_OFC_FREQS;
             self.off_code_sum = sum_u32(&self.off_code_freq);

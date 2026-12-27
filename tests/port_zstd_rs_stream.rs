@@ -284,12 +284,7 @@ fn stream_flush_between_finish_attempts_does_not_complete_frame() {
     let input: Vec<u8> = (0..100_000)
         .map(|_| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "test pattern, matches zstd-rs"
-            )]
-            let b = (seed >> 16) as u8;
-            b
+            u8::try_from((seed >> 16) % 256).unwrap()
         })
         .collect();
 
@@ -556,11 +551,7 @@ fn stream_compress_sized_records_size_and_roundtrips() {
 #[test]
 fn stream_encode_all_records_short_sizes() {
     const MAX: usize = 128 << 10;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "test pattern, matches zstd-rs"
-    )]
-    let data: Vec<u8> = (0..=MAX).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0..=MAX).map(|i| u8::try_from(i % 251).unwrap()).collect();
 
     for (len, recorded) in [
         (0usize, true),

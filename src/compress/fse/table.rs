@@ -15,34 +15,18 @@ fn check_fse_table_log(table_log: u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn min_table_log(src_size: usize, max_symbol_value: usize) -> u32 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "src_size is bounded to u32 by callers"
-    )]
-    let min_bits_src = highbit32(src_size as u32) + 1;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "max_symbol_value is bounded to u32 by callers"
-    )]
-    let min_bits_symbols = highbit32(max_symbol_value as u32) + 2;
+fn min_table_log(src_size: u32, max_symbol_value: u32) -> u32 {
+    let min_bits_src = highbit32(src_size) + 1;
+    let min_bits_symbols = highbit32(max_symbol_value) + 2;
     min_bits_src.min(min_bits_symbols)
 }
 
 /// Mirrors C `FSE_optimalTableLog` (minus = 2).
-pub(crate) fn optimal_table_log(
-    max_table_log: u32,
-    src_size: usize,
-    max_symbol_value: usize,
-) -> u8 {
+pub(crate) fn optimal_table_log(max_table_log: u32, src_size: u32, max_symbol_value: u32) -> u8 {
     if src_size < 2 {
         return FSE_MIN_TABLELOG;
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "src_size is bounded to u32 by callers"
-    )]
-    let max_bits_src = highbit32(src_size as u32 - 1).saturating_sub(2);
+    let max_bits_src = highbit32(src_size - 1).saturating_sub(2);
     let mut table_log = max_table_log;
     if table_log == 0 {
         table_log = u32::from(FSE_DEFAULT_TABLELOG);
@@ -92,7 +76,12 @@ pub(crate) fn normalize_count(
         0, 473_195, 504_333, 520_860, 550_000, 700_000, 750_000, 830_000,
     ];
     check_fse_table_log(table_log)?;
-    if u32::from(table_log) < min_table_log(total as usize, max_symbol_value) {
+    if u32::from(table_log)
+        < min_table_log(
+            total,
+            u32::try_from(max_symbol_value).map_err(|_| Error::InvalidHuffmanTable)?,
+        )
+    {
         return Err(Error::InvalidHuffmanTable);
     }
 

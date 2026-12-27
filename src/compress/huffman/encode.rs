@@ -59,8 +59,8 @@ pub(crate) fn write_header(
         {
             let table_log = optimal_table_log(
                 MAX_FSE_TABLELOG_FOR_HUFF_HEADER.into(),
-                wt_size,
-                largest_present,
+                u32::try_from(wt_size).map_err(|_| Error::InvalidHuffmanTable)?,
+                u32::try_from(largest_present).map_err(|_| Error::InvalidHuffmanTable)?,
             );
             normalize_count(
                 &mut scratch.fse_normalized,

@@ -378,10 +378,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "i < start = 30, always < 256"
-    )]
     fn copy_match_matches_naive_overlapping() {
         for offset in [1usize, 2, 3, 5, 7, 13] {
             for match_len in [
@@ -391,7 +387,7 @@ mod tests {
                 let start = 30usize;
                 let mut a = vec![0xABu8; start + match_len];
                 for (i, b) in a.iter_mut().enumerate().take(start) {
-                    *b = (i % 256) as u8;
+                    *b = u8::try_from(i % 256).unwrap();
                 }
                 let mut b = a.clone();
                 copy_match(&mut a, start, offset, match_len);
@@ -440,17 +436,13 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "(i % 256) < 256 by construction"
-    )]
     fn copy_match_non_overlapping_matches_naive() {
         for match_len in [3usize, 8, 16, 100, 257] {
             let offset = match_len + 2;
             let start = offset;
             let mut a = vec![0xABu8; start + match_len];
             for (i, b) in a.iter_mut().enumerate().take(start) {
-                *b = (i % 256) as u8;
+                *b = u8::try_from(i % 256).unwrap();
             }
             let mut b = a.clone();
             copy_match(&mut a, start, offset, match_len);

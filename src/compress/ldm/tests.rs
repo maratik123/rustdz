@@ -654,29 +654,13 @@ mod ldm_c_behavior_tests {
         // Repetitive data: bytes 2..66 == bytes 100..164.
         let mut data = vec![0u8; 200];
         for i in 0..min_match {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            {
-                data[2 + i] = (i % 251) as u8;
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            {
-                data[100 + i] = (i % 251) as u8;
-            }
+            data[2 + i] = u8::try_from(i % 251).unwrap();
+            data[100 + i] = u8::try_from(i % 251).unwrap();
         }
 
         let xxhash = xxh64(&data[2..66], 0);
         let h_bits = params.hash_log - params.bucket_size_log;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "seq store positions and lengths are window-relative and fit in u32"
-        )]
-        let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+        let hash = u32::try_from(xxhash & ((1u64 << h_bits) - 1)).unwrap();
 
         let mut state = LdState::new(-2, &params);
         // Insert a manually crafted entry at the lowest legal window position
@@ -716,13 +700,7 @@ mod ldm_c_behavior_tests {
         let min_match = params.min_match_length as usize;
         let mut data = vec![0u8; 128];
         for i in 0..min_match {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            {
-                data[10 + i] = (i % 241) as u8;
-            }
+            data[10 + i] = u8::try_from(i % 241).unwrap();
         }
         for i in 0..8usize {
             data[2 + i] = data[10 + i];

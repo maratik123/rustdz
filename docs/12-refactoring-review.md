@@ -135,10 +135,10 @@ Row vs column, fast vs dfast, encode/decode, `btlazy2` vs `lazy2` — разны
 
 Всего 97 атрибутов (91 `#[expect]` в `src/`, 4 `#![allow]` в `tests/`), ~89 — `cast_possible_truncation`, все с reason.
 
-- [ ] **Убрать без риска (12 тест-only):** `ldm/tests.rs`, `btopt_sequences/tests.rs`, `decompress/literals.rs`, `stream/write/tests.rs`, `port_zstd_rs_stream.rs` (`try_from().unwrap()` в тестах).
-- [ ] **Тривиально (2):** `btopt_price.rs:252` (`53`), `btopt_sequences/mod.rs:837` (`4095`).
-- [ ] **Условно:** `sequences/mod.rs` `highbit32_u8` (проверка `const TryFrom` на rust 1.100); `fse.rs` `min_table_log`/`optimal_table_log` → `u32` (частичный выигрыш).
-- [ ] **KEEP — всё остальное:** bounded `u32`-цепочки в hot-path, `FrameToggles` bools, `inline_modules` в parity-fixtures, `dead_code`/`similar_names` в тестах.
+- [x] **Убрать без риска (12 тест-only):** `ldm/tests.rs`, `btopt_sequences/tests.rs`, `decompress/literals.rs`, `stream/write/tests.rs`, `port_zstd_rs_stream.rs` (`try_from().unwrap()` в тестах). — done in 12.7 (`docs/12.7-expect-allow.md`); all 12 replaced, `% 256` where the original `as` truncated modulo 256.
+- [x] **Тривиально (2):** `btopt_price.rs:252` (`53`), `btopt_sequences/mod.rs:837` (`4095`). — done in 12.7: literals `53` / `4095` in `btopt_price/mod.rs` / `btopt_sequences/opt.rs`.
+- [x] **Условно:** `sequences/mod.rs` `highbit32_u8` (проверка `const TryFrom` на rust 1.100); `fse.rs` `min_table_log`/`optimal_table_log` → `u32` (частичный выигрыш). — decided in 12.7: FSE inputs `usize` → `u32` done (3 `#[expect]` removed, internal callers only); `highbit32` KEEP — `const TryFrom` is unstable on rustc 1.100.1 (verified `E0658`), `seq_store.rs` casts stay.
+- [ ] **KEEP — всё остальное:** bounded `u32`-цепочки в hot-path, `FrameToggles` bools, `inline_modules` в parity-fixtures, `dead_code`/`similar_names` в тестах. — verdict documented in `docs/12.7-expect-allow.md` (kept, not removed; checkbox left open as a KEEP verdict).
 
 ## 12.8 — Идиоматичность / экосистема
 

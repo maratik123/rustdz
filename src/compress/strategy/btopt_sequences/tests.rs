@@ -55,11 +55,9 @@ fn btopt_sequences_with_ldm_enabled_smoke() {
         window_log: nz(27),
         ..w17_params()
     };
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-    )]
-    let data: Vec<u8> = (0..131_072usize).map(|i| (i / 64) as u8).collect();
+    let data: Vec<u8> = (0..131_072usize)
+        .map(|i| u8::try_from((i / 64) % 256).unwrap())
+        .collect();
 
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
@@ -137,11 +135,9 @@ fn btultra2_sequences_match_c_reference_fixture() {
 
 fn w27_two_block_data() -> Vec<u8> {
     // 2 blocks of 1024 bytes: repeated 64-byte period, identical intra-block structure
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "test helper values fit in the target type"
-    )]
-    (0..2048usize).map(|i| (i % 64) as u8).collect()
+    (0..2048usize)
+        .map(|i| u8::try_from(i % 64).unwrap())
+        .collect()
 }
 
 const fn w27_btopt_params() -> CParams {
@@ -456,11 +452,9 @@ fn ldm_override_controls_store() {
         window_log: nz(20),
         ..w17_params()
     };
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-    )]
-    let data: Vec<u8> = (0..4096usize).map(|i| (i / 37) as u8).collect();
+    let data: Vec<u8> = (0..4096usize)
+        .map(|i| u8::try_from(i / 37).unwrap())
+        .collect();
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     let store = ldm_store_for(LdmStoreInput {

@@ -126,7 +126,7 @@ pub(crate) const LDM_HASHRATELOG_MAX: u32 = WINDOWLOG_MAX - 6;
 /// (`zstd.h`; maxima follow the platform-dependent `WINDOWLOG_MAX`).
 /// `0` is the default value for all of them in C (not rejected);
 /// `TargetLength` bounds include 0.
-pub(crate) const fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Result<(), Error> {
+pub(crate) fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Result<(), Error> {
     if value == 0 {
         // 0 = default for all of the above parameters in C.
         return Ok(());
@@ -148,7 +148,7 @@ pub(crate) const fn validate_cparam_bounds(parameter: CParameter, value: u32) ->
             ));
         }
     };
-    if value < min || value > max {
+    if !(min..=max).contains(&value) {
         return Err(Error::InvalidArgument("param out of bounds"));
     }
     Ok(())

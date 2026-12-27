@@ -146,11 +146,11 @@ Hot-path manual loops (matchfinders, FSE/Huffman, `count_match`, `histogram`) �
 
 Cold-path (medium-low):
 
-- [ ] Push-loops → `collect()` (`superblock.rs:913`, `split.rs:298`).
-- [ ] Range-check `x < min || x > max` → `!(min..=max).contains(&x)` (`parameters.rs:106`).
-- [ ] `literal_offsets` → `scan` (`split.rs:364`).
-- [ ] `dict/mod.rs:32-38` — `first_chunk` вместо ручного `[dict[0..3]]`.
-- [ ] `is_rle` → `.all()` (`superblock.rs:948-958`); `mt.rs:459-465` job loop → `step_by`.
+- [x] Push-loops → `collect()` (`superblock.rs:913`, `split.rs:298`). — done in 12.8.1 (`docs/12.8-idiomatic.md`): `superblock/encode.rs` `codes_from_seqs`, `split/estimate.rs` `estimate_sequences`.
+- [x] Range-check `x < min || x > max` → `!(min..=max).contains(&x)` (`parameters.rs:106`). — done in 12.8.1: `parameters.rs` `validate_cparam_bounds` (dropped `const` — `contains` not const-stable on rustc 1.100.1).
+- [x] `literal_offsets` → `scan` (`split.rs:364`). — done in 12.8.1: `split/estimate.rs` `literal_offsets`.
+- [x] `dict/mod.rs:32-38` — `first_chunk` вместо ручного `[dict[0..3]]`. — already done before 12.8.1 (verified in 12.8.1): `dict/state.rs` `validate` uses `split_first_chunk` + `as_chunks`.
+- [x] `is_rle` → `.all()` (`superblock.rs:948-958`); `mt.rs:459-465` job loop → `step_by`. — done in 12.8.1: `superblock/encode.rs` `is_rle`, `mt/jobs.rs` `build_mt_jobs`.
 
 ## 12.9 — Bound-check: явные, implicit, slice+index, ctx, циклы
 

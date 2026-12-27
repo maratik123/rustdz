@@ -281,17 +281,17 @@ pub(crate) fn estimate_sequences(
         return Ok(nb_seq_header_bytes(nb_seq));
     }
 
-    let mut ll_codes = Vec::with_capacity(nb_seq);
-    let mut of_codes = Vec::with_capacity(nb_seq);
-    let mut ml_codes = Vec::with_capacity(nb_seq);
-    for seq in seqs {
-        ll_codes.push(llcode(seq.literals_length));
-        of_codes.push(ofcode(seq.off_base));
-        ml_codes.push(mlcode(
-            seq.match_length
-                .saturating_sub(super::super::sequences::MINMATCH),
-        ));
-    }
+    let ll_codes: Vec<u8> = seqs.iter().map(|seq| llcode(seq.literals_length)).collect();
+    let of_codes: Vec<u8> = seqs.iter().map(|seq| ofcode(seq.off_base)).collect();
+    let ml_codes: Vec<u8> = seqs
+        .iter()
+        .map(|seq| {
+            mlcode(
+                seq.match_length
+                    .saturating_sub(super::super::sequences::MINMATCH),
+            )
+        })
+        .collect();
 
     let mut fse_tables_size = 0usize;
     let mut section_size = 0usize;
@@ -351,9 +351,10 @@ fn estimate_chunk(
 pub(crate) fn literal_offsets(sequences: &[CompressSeq], out: &mut Vec<usize>) {
     out.clear();
     out.push(0usize);
-    for seq in sequences {
-        out.push(out.last().copied().unwrap_or(0) + seq.literals_length as usize);
-    }
+    out.extend(sequences.iter().scan(0usize, |acc, seq| {
+        *acc += seq.literals_length as usize;
+        Some(*acc)
+    }));
 }
 
 /// Literal bytes covered by sequences `[start_idx, end_idx)` (cumulative literals

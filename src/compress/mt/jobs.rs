@@ -102,13 +102,10 @@ pub(super) fn build_mt_jobs<'a>(
         .filter(|s| *s != 0)
         .map_or_else(|| 1usize << job_log, |s| s.clamp(JOBSIZE_MIN, JOBSIZE_MAX))
         .max(overlap_size);
-    let mut jobs: Vec<(usize, usize)> = Vec::new();
-    let mut offset = 0usize;
-    while offset < total {
-        let len = job_size.min(total - offset);
-        jobs.push((offset, len));
-        offset += len;
-    }
+    let jobs: Vec<(usize, usize)> = (0..total)
+        .step_by(job_size)
+        .map(|offset| (offset, job_size.min(total - offset)))
+        .collect();
     let window_size = 1u64 << params.window_log.get();
     let single_segment = window_size >= total as u64;
     let header = FrameHeader {

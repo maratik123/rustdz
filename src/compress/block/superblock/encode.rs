@@ -12,8 +12,8 @@ use crate::compress::block::{block_header_bytes, encode_stream_with, write_raw_l
 use crate::compress::consts::{MAXLL, MAXML};
 use crate::compress::huffman::HuffmanTable;
 use crate::compress::sequences::{
-    CompressSeq, FseEntropy, LongLengthType, SeqStore, SymbolEncodingType, encode_sequences_body,
-    llcode, mlcode, ofcode, update_rep,
+    CompressSeq, FseEntropy, LongLengthType, MINMATCH, SeqStore, SymbolEncodingType,
+    encode_sequences_body, llcode, mlcode, ofcode, update_rep,
 };
 use crate::error::Error;
 use crate::workspace::EntropyScratch;
@@ -575,17 +575,15 @@ fn store_codes(store: &SeqStore, seqs: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec
 }
 
 fn codes_from_seqs(sequences: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut ll = Vec::with_capacity(sequences.len());
-    let mut ml = Vec::with_capacity(sequences.len());
-    let mut of = Vec::with_capacity(sequences.len());
-    for seq in sequences {
-        ll.push(llcode(seq.literals_length));
-        ml.push(mlcode(
-            seq.match_length
-                .saturating_sub(crate::compress::sequences::MINMATCH),
-        ));
-        of.push(ofcode(seq.off_base));
-    }
+    let ll: Vec<u8> = sequences
+        .iter()
+        .map(|seq| llcode(seq.literals_length))
+        .collect();
+    let ml: Vec<u8> = sequences
+        .iter()
+        .map(|seq| mlcode(seq.match_length.saturating_sub(MINMATCH)))
+        .collect();
+    let of: Vec<u8> = sequences.iter().map(|seq| ofcode(seq.off_base)).collect();
     (ll, ml, of)
 }
 
@@ -608,18 +606,9 @@ pub(crate) fn derive_codes(sequences: &[CompressSeq]) -> (Vec<u8>, Vec<u8>, Vec<
     codes_from_seqs(sequences)
 }
 
-// Mirrors C `ZSTD_isRLE`; simple loop, no SIMD.
+// Mirrors C `ZSTD_isRLE`; simple check, no SIMD.
 pub(crate) fn is_rle(data: &[u8]) -> bool {
-    if data.is_empty() {
-        return false;
-    }
-    let value = data[0];
-    for &b in &data[1..] {
-        if b != value {
-            return false;
-        }
-    }
-    true
+    !data.is_empty() && data.iter().all(|&b| b == data[0])
 }
 
 // Mirrors C `ZSTD_maybeRLE` (heuristic; may false-positive/negative).

@@ -233,13 +233,13 @@ pub(crate) fn compress_mt_single_job(
             let settings = FrameSettings {
                 block_size_max: super::block::DEFAULT_MAX_BLOCK_SIZE,
                 magicbytes: opts.magicbytes,
-                content_size: Some(chunk.len() as u64),
+                content_size: Some(opts.pledged_src_size.unwrap_or(chunk.len() as u64)),
                 dictionary,
                 include_dictid: true,
                 enable_ldm: opts.enable_ldm,
-                target_cblock_size: None,
+                target_cblock_size: opts.target_cblock_size,
                 dict_id: None,
-                strategy: None,
+                strategy: opts.strategy,
                 hash_log: opts.hash_log,
                 chain_log: opts.chain_log,
                 search_log: opts.search_log,
@@ -262,13 +262,13 @@ pub(crate) fn compress_mt_single_job(
         let settings = FrameSettings {
             block_size_max: super::block::DEFAULT_MAX_BLOCK_SIZE,
             magicbytes: opts.magicbytes,
-            content_size: Some(chunk.len() as u64),
+            content_size: Some(opts.pledged_src_size.unwrap_or(chunk.len() as u64)),
             dictionary: None,
             include_dictid: true,
             enable_ldm: opts.enable_ldm,
-            target_cblock_size: None,
+            target_cblock_size: opts.target_cblock_size,
             dict_id: None,
-            strategy: None,
+            strategy: opts.strategy,
             hash_log: opts.hash_log,
             chain_log: opts.chain_log,
             search_log: opts.search_log,
@@ -1561,6 +1561,141 @@ mod tests {
         assert_eq!(header.content_size, Some(data.len() as u64));
         let decoded = crate::bulk::decompress(&ours, data.len()).unwrap();
         assert_eq!(decoded, data);
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn mt_floor_honors_strategy_target_cblock_and_pledged_src_size() {
+        // Exactly at the 512 KiB job floor: nbWorkers is forced to 0, but
+        // C still calls ZSTD_compressBegin_internal with the full params.
+        // Window (2^17) < data len and pledged (999_999) > window, so the
+        // pledged content size is observable in the header.
+        let data = fill_deterministic(512 * 1024);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: Some(NonZeroU32::new(1024).unwrap()),
+            strategy: Some(Strategy::BtUltra2),
+            pledged_src_size: Some(999_999),
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
+            dictionary: None,
+            enable_ldm: None,
+        };
+        let floor =
+            compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new()))
+                .unwrap();
+        let expected = encode_frame_with_settings(
+            &data,
+            false,
+            3,
+            Some(NonZeroU8::new(17).unwrap()),
+            &FrameSettings {
+                block_size_max: crate::compress::block::DEFAULT_MAX_BLOCK_SIZE,
+                magicbytes: true,
+                content_size: Some(999_999),
+                dictionary: None,
+                include_dictid: true,
+                enable_ldm: None,
+                target_cblock_size: Some(NonZeroU32::new(1024).unwrap()),
+                dict_id: None,
+                strategy: Some(Strategy::BtUltra2),
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
+        assert_eq!(floor, expected);
+        let header = crate::format::header::parse::parse_header(&floor[4..])
+            .unwrap()
+            .0;
+        assert_eq!(header.content_size, Some(999_999));
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn mt_floor_with_dictionary_honors_strategy_target_cblock_and_pledged_src_size() {
+        // Dictionary branch of the floor path: the same three parameters
+        // must be forwarded, not dropped.
+        let dict = fill_deterministic(1024);
+        let data = fill_deterministic(256 * 1024);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: Some(NonZeroU32::new(1024).unwrap()),
+            strategy: Some(Strategy::BtUltra2),
+            pledged_src_size: Some(999_999),
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
+            dictionary: Some(dict.clone()),
+            enable_ldm: None,
+        };
+        let floor =
+            compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new()))
+                .unwrap();
+        let expected = encode_frame_with_settings(
+            &data,
+            false,
+            3,
+            Some(NonZeroU8::new(17).unwrap()),
+            &FrameSettings {
+                block_size_max: crate::compress::block::DEFAULT_MAX_BLOCK_SIZE,
+                magicbytes: true,
+                content_size: Some(999_999),
+                dictionary: Some(DictState::Raw(std::borrow::Cow::Borrowed(&dict))),
+                include_dictid: true,
+                enable_ldm: None,
+                target_cblock_size: Some(NonZeroU32::new(1024).unwrap()),
+                dict_id: None,
+                strategy: Some(Strategy::BtUltra2),
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
+            },
+            NeverCancelled,
+        )
+        .unwrap();
+        assert_eq!(floor, expected);
+        let header = crate::format::header::parse::parse_header(&floor[4..])
+            .unwrap()
+            .0;
+        assert_eq!(header.content_size, Some(999_999));
     }
 
     #[test]

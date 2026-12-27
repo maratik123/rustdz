@@ -228,6 +228,9 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
     let iend = block_end;
     let min_match = params.min_match as u32;
     let prefix_len = shared.prefix_len;
+    // Per-block: the frame loop starts the first block of a job at `prefix_len`.
+    // Every LDM segment of this block shares this value.
+    let first_block = block_start == prefix_len;
     // Row matchfinder resolution (auto mode). Currently unsupported in the
     // Rust port: call_block_compressor falls back to the column path with an
     // explicit TODO (see below). btlazy2 is column-only in C and in Rust.
@@ -280,6 +283,7 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
             next_to_update: &mut next_to_update,
             prefix_len,
             row_enabled,
+            first_block,
         })?;
         ip += sequence.lit_length as usize;
 
@@ -314,6 +318,7 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
         next_to_update: &mut next_to_update,
         prefix_len,
         row_enabled,
+        first_block,
     })?;
 
     shared.ldm_next_to_update = next_to_update;
@@ -355,6 +360,13 @@ struct SegmentCtx<'a> {
     next_to_update: &'a mut usize,
     prefix_len: usize,
     row_enabled: bool,
+    /// Per-block, not per-segment: C `isFirstBlock` is cleared after a whole
+    /// block (`ZSTD_compressBlock_internal` / `ZSTD_compressSeqStore_singleBlock`
+    /// apply it to the block's `src`/`srcSize`), while LDM segments are only
+    /// `blockCompressor` calls inside `ZSTD_ldm_blockCompress`. Deriving it
+    /// from `seg_start == prefix_len` would mark later segments of the first
+    /// block as non-first.
+    first_block: bool,
 }
 
 /// Runs the strategy for one segment. Returns `(bytes_appended,
@@ -412,6 +424,7 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
         workspace,
         max_block_size,
         rep,
+        first_block,
         ..
     } = ctx;
     let frame = *frame;
@@ -437,6 +450,9 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
             entropy: &mut workspace.entropy,
             seq_scratch: &mut workspace.sequences,
             probe_body: &mut workspace.block.probe_body,
+            prev_huf: shared.prev_huf.as_ref(),
+            prev_fse: &shared.fse,
+            first_block: *first_block,
         },
         &mut temp_literals,
         &mut temp_seqs,

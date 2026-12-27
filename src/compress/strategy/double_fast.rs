@@ -9,7 +9,9 @@
 //! (1..3 for repcodes, `offset + 3` for plain offsets).
 
 use crate::common::{REP_START, REP_START_LEN, RepStartType, count_match};
-use crate::compress::block::{EncodeBodyCtx, RLE_MAX_LENGTH, encode_compressed_body, min_gain};
+use crate::compress::block::{
+    EncodeBodyCtx, PrevHufTable, RLE_MAX_LENGTH, encode_compressed_body, min_gain,
+};
 use crate::compress::hash_table::{hash_long_from_le, hash_ptr, hash_small_from_le};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
@@ -86,6 +88,14 @@ pub(crate) struct DoubleFastSegmentInput<'a> {
     pub(crate) entropy: &'a mut EntropyScratch,
     pub(crate) seq_scratch: &'a mut SequenceScratch,
     pub(crate) probe_body: &'a mut Vec<u8>,
+    /// Previous-block entropy tables, as `finish_compressed` would use them
+    /// for this block. The probe replays the same encoding, so it must see
+    /// the same tables instead of `None`/`default`.
+    pub(crate) prev_huf: Option<&'a PrevHufTable>,
+    pub(crate) prev_fse: &'a FseEntropy,
+    /// Per-block (not per-segment) first-block flag: C `isFirstBlock` is
+    /// cleared after a whole block, not after an LDM segment.
+    pub(crate) first_block: bool,
 }
 
 /// Shared match-search context for the `check_*_match` arms: the mutable
@@ -408,13 +418,15 @@ struct BlockEncodingCtx<'a> {
     data: &'a [u8],
     block_start: usize,
     block_end: usize,
-    prefix_len: usize,
     params: CParams,
     iend: usize,
     max_block_size: usize,
     literals: &'a mut Vec<u8>,
     sequences: &'a mut [CompressSeq],
     probe_body: &'a mut Vec<u8>,
+    prev_huf: Option<&'a PrevHufTable>,
+    prev_fse: &'a FseEntropy,
+    first_block: bool,
 }
 
 /// Finalizes the block: appends trailing literals, runs the decode-simulation
@@ -442,14 +454,16 @@ fn finish_block(
     // emission). The matcher doesn't know whether the caller will compress this
     // block, so it replays `finish_compressed`'s decision: `Ok` alone is not
     // enough, since `encode_compressed_body` also returns `Ok` for the
-    // raw-fallback section. The first block starts at `prefix_len` in the
-    // frame loop, so `block_start == prefix_len` identifies it here.
+    // raw-fallback section. The probe must use the same previous entropy
+    // tables and per-block `first_block` as `finish_compressed` — a repeat
+    // table changes `section.size`/`probe_body.len()` (mintc, Huffman/FSE
+    // reuse), so `None`/`default` can flip the compressed/raw/RLE decision.
     let block_data = &ctx.data[ctx.block_start..ctx.block_end];
-    let first_block = ctx.block_start == ctx.prefix_len;
+    let first_block = ctx.first_block;
     let body_ctx = EncodeBodyCtx {
         params: ctx.params,
-        prev_huf: None,
-        prev_fse: &FseEntropy::default(),
+        prev_huf: ctx.prev_huf,
+        prev_fse: ctx.prev_fse,
         max_block_size: ctx.max_block_size,
         entropy,
         sequences: seq_scratch,
@@ -634,6 +648,9 @@ pub(crate) fn double_fast_sequences(
         entropy,
         seq_scratch,
         probe_body,
+        prev_huf,
+        prev_fse,
+        first_block,
     } = input;
     if block_end <= block_start {
         return Ok(());
@@ -718,13 +735,15 @@ pub(crate) fn double_fast_sequences(
             data,
             block_start,
             block_end,
-            prefix_len,
             params: *params,
             iend,
             max_block_size,
             literals,
             sequences,
             probe_body,
+            prev_huf,
+            prev_fse,
+            first_block,
         },
         entropy,
         seq_scratch,
@@ -734,13 +753,20 @@ pub(crate) fn double_fast_sequences(
 }
 
 #[cfg(test)]
-fn run_block(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors DoubleFastSegmentInput"
+)]
+fn run_block_explicit(
     data: &[u8],
     base: usize,
     block_end: usize,
     params: &CParams,
     max_block_size: usize,
     shared: &mut DoubleFastShared,
+    prev_huf: Option<&PrevHufTable>,
+    prev_fse: &FseEntropy,
+    first_block: bool,
 ) -> (Vec<u8>, Vec<CompressSeq>) {
     let mut entropy = EntropyScratch::default();
     let mut sequences_scratch = SequenceScratch::default();
@@ -763,6 +789,9 @@ fn run_block(
             entropy: &mut entropy,
             seq_scratch: &mut sequences_scratch,
             probe_body: &mut probe_body,
+            prev_huf,
+            prev_fse,
+            first_block,
         },
         &mut literals,
         &mut sequences,
@@ -772,12 +801,38 @@ fn run_block(
 }
 
 #[cfg(test)]
+fn run_block(
+    data: &[u8],
+    base: usize,
+    block_end: usize,
+    params: &CParams,
+    max_block_size: usize,
+    shared: &mut DoubleFastShared,
+) -> (Vec<u8>, Vec<CompressSeq>) {
+    run_block_explicit(
+        data,
+        base,
+        block_end,
+        params,
+        max_block_size,
+        shared,
+        None,
+        &FseEntropy::default(),
+        base == 0,
+    )
+}
+
+#[cfg(test)]
 mod tests {
-    use super::run_block;
+    use super::{run_block, run_block_explicit};
     use crate::common::{REP_START, RepStartType};
-    use crate::compress::block::{EncodeBodyCtx, encode_compressed_body, max_block_size};
+    use crate::compress::block::{
+        EncodeBodyCtx, PrevHufTable, encode_compressed_body, max_block_size,
+    };
     use crate::compress::params::{ParamOverrides, params_for_level_and_size};
-    use crate::compress::sequences::{CompressSeq, FseEntropy};
+    use crate::compress::sequences::{
+        CompressSeq, FseEntropy, RepeatMode, demote_offcode_repeat_mode,
+    };
     use crate::compress::split_plan::optimal_block_size;
     use crate::test_util::text_data;
     use std::num::NonZeroU8;
@@ -792,6 +847,49 @@ mod tests {
         }
         buf.truncate(n);
         buf
+    }
+
+    /// Derive the entropy tables `finish_compressed` would carry forward
+    /// after encoding a block: a fresh Huffman table as `Check`, and the
+    /// next FSE state demoted (`Valid -> Check` for offcode).
+    fn carried_tables(
+        data: &[u8],
+        base: usize,
+        block_end: usize,
+        literals: &[u8],
+        sequences: &[CompressSeq],
+        params: crate::compress::params::CParams,
+    ) -> (Option<PrevHufTable>, FseEntropy) {
+        let mut body = Vec::new();
+        let mut entropy = crate::workspace::EntropyScratch::default();
+        let mut seq_scratch = crate::workspace::SequenceScratch::default();
+        let section = encode_compressed_body(
+            &data[base..block_end],
+            literals,
+            sequences,
+            &mut body,
+            EncodeBodyCtx {
+                params,
+                prev_huf: None,
+                prev_fse: &FseEntropy::default(),
+                max_block_size: 131_072,
+                entropy: &mut entropy,
+                sequences: &mut seq_scratch,
+            },
+        )
+        .unwrap();
+        let mut fse = FseEntropy::default();
+        if let Some(next) = section.next_fse {
+            fse = next;
+            demote_offcode_repeat_mode(&mut fse);
+        }
+        (
+            section.fresh_table.map(|table| PrevHufTable {
+                table,
+                repeat_mode: RepeatMode::Check,
+            }),
+            fse,
+        )
     }
 
     /// Init state with offsets far beyond the window, forcing the init clamp.
@@ -941,6 +1039,154 @@ mod tests {
             shared.offset[..2],
             REP_START[..2],
             "raw block must reset dRep to its original value, not advance it"
+        );
+    }
+
+    /// `first_block` is per-block, not per-segment: a later segment of the
+    /// first block (starting at `block_start != prefix_len`) must still be
+    /// `first_block`, so the RLE promotion suppression applies. The all-`A`
+    /// segment below would be classified as RLE (history kept) under the old
+    /// `block_start == prefix_len` proxy; with `first_block = true` it is
+    /// compressed and history advances to `dRep`.
+    #[test]
+    fn probe_treats_later_segment_of_first_block_as_first() {
+        let mut data = repeat_data(4096);
+        data.extend_from_slice(&[b'A'; 1000]);
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            None,
+            0,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = super::DoubleFastShared::default();
+        run_block(&data, 0, 4096, &params, 131_072usize, &mut shared);
+        let before = shared.offset;
+        let (_literals, sequences) = run_block_explicit(
+            &data,
+            4096,
+            5096,
+            &params,
+            131_072usize,
+            &mut shared,
+            None,
+            &FseEntropy::default(),
+            true,
+        );
+        assert!(
+            !sequences.is_empty(),
+            "first-block segment fixture must emit a sequence that would advance dRep if compressed"
+        );
+        assert_ne!(
+            shared.offset[..2],
+            before[..2],
+            "later segment of the first block must be first_block: RLE suppression applies, so history advances"
+        );
+    }
+
+    /// The probe must use the entropy tables `finish_compressed` would use
+    /// for the next block, not `None`/`default`: a carried Huffman table
+    /// (`Check`) makes the second block's encoding reuse the table
+    /// (no fresh tree header), so its section beats `data.len() - min_gain`
+    /// while the `None`/`default` probe falls back to raw
+    /// (`section.size = 509 >= 512 - min_gain`). The plain match in the
+    /// second block would advance `dRep` to `[400, 2636]` if compressed,
+    /// so the history must advance only when the real tables are used.
+    #[test]
+    fn probe_uses_carried_entropy_tables_to_advance_history() {
+        // First block: 50% 'A' / 50% random (full range), so literals are
+        // skewed enough to build a fresh Huffman table covering all symbols.
+        let mut data = Vec::new();
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..8192 {
+            state = state.wrapping_mul(1_000_000_009).wrapping_add(12345);
+            if state.is_multiple_of(2) {
+                data.push(b'A');
+            } else {
+                data.push(u8::try_from((state >> 32) & 0xff).unwrap());
+            }
+        }
+        // Second block: 500 bytes, 20% 'A', plus a 12-byte repeat of
+        // bytes 100..112 (a plain match at offset 400).
+        let mut second = Vec::new();
+        for i in 0..500usize {
+            state = state.wrapping_mul(1_000_000_009).wrapping_add(12345);
+            if i.is_multiple_of(5) {
+                second.push(b'A');
+            } else {
+                second.push(u8::try_from((state >> 32) & 0xff).unwrap());
+            }
+        }
+        let chunk = second[100..112].to_vec();
+        second.extend_from_slice(&chunk);
+        data.extend_from_slice(&second);
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            None,
+            0,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = super::DoubleFastShared::default();
+        let (literals, sequences) = run_block(&data, 0, 8192, &params, 131_072usize, &mut shared);
+        let (prev_huf, prev_fse) = carried_tables(&data, 0, 8192, &literals, &sequences, params);
+        assert_eq!(
+            prev_huf.as_ref().map(|p| p.repeat_mode),
+            Some(RepeatMode::Check),
+            "fixture must carry a fresh Huffman table (Check)"
+        );
+        let before = shared.offset;
+
+        let mut default_shared = shared;
+        let (_lit, seqs) = run_block_explicit(
+            &data,
+            8192,
+            8192 + 512,
+            &params,
+            131_072usize,
+            &mut default_shared,
+            None,
+            &FseEntropy::default(),
+            false,
+        );
+        assert!(
+            !seqs.is_empty(),
+            "fixture must emit a plain match that would advance dRep if compressed"
+        );
+        assert_eq!(
+            default_shared.offset[..2],
+            before[..2],
+            "with None/default tables the probe must classify the block as raw and keep history"
+        );
+
+        let mut real_shared = shared;
+        let (_lit, seqs) = run_block_explicit(
+            &data,
+            8192,
+            8192 + 512,
+            &params,
+            131_072usize,
+            &mut real_shared,
+            prev_huf.as_ref(),
+            &prev_fse,
+            false,
+        );
+        assert!(
+            !seqs.is_empty(),
+            "fixture must emit a plain match that would advance dRep if compressed"
+        );
+        assert_ne!(
+            real_shared.offset[..2],
+            before[..2],
+            "with the carried tables the probe must classify the block as compressed and advance history"
+        );
+        assert_eq!(
+            real_shared.offset[0], 400,
+            "compressed block must advance dRep to the plain match offset"
         );
     }
 

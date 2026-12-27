@@ -418,6 +418,11 @@ fn dfast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
     let params = ctx.params;
     let prefix_len = ctx.shared.prefix_len;
     let shared = &mut *ctx.shared;
+    // Plain path: one call per whole block, so `block_start == prefix_len`
+    // is the per-block first-block flag (first block of the job starts at
+    // `prefix_len` in the frame loop). The probe also needs the entropy
+    // tables `finish_compressed` will use for this block.
+    let first_block = ctx.block_start == prefix_len;
     double_fast_sequences(
         crate::compress::strategy::double_fast::DoubleFastSegmentInput {
             data: ctx.frame,
@@ -432,6 +437,9 @@ fn dfast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             entropy: &mut ctx.workspace.entropy,
             seq_scratch: &mut ctx.workspace.sequences,
             probe_body: &mut ctx.workspace.block.probe_body,
+            prev_huf: shared.prev_huf.as_ref(),
+            prev_fse: &shared.fse,
+            first_block,
         },
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,

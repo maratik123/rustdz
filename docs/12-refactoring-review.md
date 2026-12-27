@@ -126,10 +126,10 @@ Row vs column, fast vs dfast, encode/decode, `btlazy2` vs `lazy2` — разны
 
 ## 12.6 — Dead code
 
-- [ ] **HIGH:** `compress/split.rs:496-502` — `section.size == 0`/`== 1` мёртвые ветки (`EncodedLiteralSection.size` всегда ≥2; `data[0]` при size==1 был бы unsafe).
-- [ ] **MEDIUM:** `Error::NotYetImplemented` (`error.rs:55`) — никогда не конструируется в продуктивном коде; решение — API (сохранить как intentional parity или удалить + правки docs).
-- [ ] **LOW:** dead locals (`block/mod.rs:691-692`, `superblock.rs:878`), пустой `if` (`superblock.rs:868`), `Decompressor::with_owned_dictionary` без call site и теста, `release_slot` stub в `not(parallel)`.
-- [ ] `unreachable!` — все 17 сайтов guarded у вызывающих (проверено).
+- [x] **HIGH:** `compress/split.rs:496-502` — `section.size == 0`/`== 1` мёртвые ветки (`EncodedLiteralSection.size` всегда ≥2; `data[0]` при size==1 был бы unsafe). — fixed in 11.3.2 (`ce8430a`), re-verified in 12.6.
+- [x] **MEDIUM:** `Error::NotYetImplemented` (`error.rs:55`) — никогда не конструируется в продуктивном коде; решение — API (сохранить как intentional parity или удалить + правки docs). — KEEP by owner decision (verdict, not removal; verified never constructed in product code in 12.6).
+- [x] **LOW:** dead locals (`block/mod.rs:691-692`, `superblock.rs:878`), пустой `if` (`superblock.rs:868`), `Decompressor::with_owned_dictionary` без call site и теста, `release_slot` stub в `not(parallel)`. — dead locals and empty `if` removed in 12.6; `with_owned_dictionary` already tested in 11.5.4; `release_slot` stub kept (load-bearing for the shared call site, documented in 12.6).
+- [x] `unreachable!` — все 17 сайтов guarded у вызывающих (проверено). — re-verified in 12.6: 16 sites, all with reason strings.
 
 ## 12.7 — `#[expect]` / `#[allow]`
 

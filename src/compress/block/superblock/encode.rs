@@ -533,9 +533,6 @@ pub(crate) fn compress_sub_block_multi(mut input: SubBlockMultiInput<'_>) -> Res
         }
     }
 
-    if state.write_lit_entropy {
-        // Literal entropy tables were never written; caller copies prev state.
-    }
     if state.write_seq_entropy && needs_sequence_entropy_tables(&input.meta.fse) {
         // Sequence entropy tables were never written => cancel the whole super-block.
         input.dst.truncate(ostart);
@@ -543,7 +540,6 @@ pub(crate) fn compress_sub_block_multi(mut input: SubBlockMultiInput<'_>) -> Res
     }
 
     if state.ip < src_size {
-        let _ = src_size - state.ip;
         no_compress_block(
             &mut *input.dst,
             input.dst_cap,

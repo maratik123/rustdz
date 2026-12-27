@@ -296,5 +296,7 @@ pub(super) fn release_slot(queue: &QueueType, idx: usize, state: &mut EncoderSta
     }
 }
 
+// `QueueType` is `()` without `parallel`, so the real impl cannot compile
+// there; this no-op keeps the shared `drain_pending` call site uniform.
 #[cfg(not(feature = "parallel"))]
 pub(super) const fn release_slot(_queue: &QueueType, _idx: usize, _state: &mut EncoderState) {}

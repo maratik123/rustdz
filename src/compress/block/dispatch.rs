@@ -494,8 +494,6 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
 pub(crate) fn build_sequences(ctx: BlockPipelineCtx<'_>) -> Result<(), Error> {
     let mut ctx = ctx;
     ctx.shared.matcher.clear_outputs();
-    let prefix_len = ctx.shared.prefix_len;
-    let _ = prefix_len;
     // Non-opt LDM path: when the worker is handed a per-job external sequence
     // store (MT multi-job path), consume it instead of re-generating sequences.
     if let Some(seqs) = &mut ctx.external_seqs

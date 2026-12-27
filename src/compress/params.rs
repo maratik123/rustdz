@@ -224,15 +224,24 @@ const CLEVEL_TABLE: [[CParams; 23]; 4] = [
     ],
 ];
 
-// Bound constants (zstd.h / zstd_internal.h, 64-bit size_t).
+// Bound constants (zstd.h); maxima follow the platform-dependent
+// `WINDOWLOG_MAX` via `cfg!(target_pointer_width)`.
 pub(crate) const WINDOWLOG_MIN: u32 = 10;
-pub(crate) const WINDOWLOG_MAX: u32 = 31;
+pub(crate) const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    31
+} else {
+    30
+};
 const HASHLOG_MIN: u32 = 6;
-const HASHLOG_MAX: u32 = 30;
+const HASHLOG_MAX: u32 = 30; // min(WINDOWLOG_MAX, 30): 30 on both platforms
 const CHAINLOG_MIN: u32 = 6;
-const CHAINLOG_MAX: u32 = 30;
+const CHAINLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    30
+} else {
+    29
+};
 const SEARCHLOG_MIN: u32 = 1;
-const SEARCHLOG_MAX: u32 = 30; // WINDOWLOG_MAX - 1
+const SEARCHLOG_MAX: u32 = WINDOWLOG_MAX - 1;
 const MINMATCH_MIN: MinMatch = MinMatch3;
 const MINMATCH_MAX: MinMatch = MinMatch7;
 const TARGETLENGTH_MIN: u32 = 0;
@@ -567,6 +576,40 @@ pub(crate) fn attach_main_params_for_level(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_constants_follow_target_pointer_width() {
+        // C zstd.h: WINDOWLOG_MAX 31/30, CHAINLOG_MAX 30/29,
+        // SEARCHLOG_MAX = WINDOWLOG_MAX - 1, HASHLOG_MAX 30 on both.
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(WINDOWLOG_MAX, 31);
+            assert_eq!(CHAINLOG_MAX, 30);
+            assert_eq!(SEARCHLOG_MAX, 30);
+        } else {
+            assert_eq!(WINDOWLOG_MAX, 30);
+            assert_eq!(CHAINLOG_MAX, 29);
+            assert_eq!(SEARCHLOG_MAX, 29);
+        }
+        assert_eq!(HASHLOG_MAX, 30); // 30 on both platforms
+    }
+
+    #[test]
+    fn clamp_params_clamps_to_platform_maxima() {
+        let clamped = clamp_params(CParams::new(31, 30, 30, 30, MinMatch3, 0, Strategy::Fast));
+        assert_eq!(
+            clamped.window_log,
+            nz(u8::try_from(WINDOWLOG_MAX).unwrap_or(1))
+        );
+        assert_eq!(
+            clamped.chain_log,
+            nz(u8::try_from(CHAINLOG_MAX).unwrap_or(1))
+        );
+        assert_eq!(clamped.hash_log, nz(u8::try_from(HASHLOG_MAX).unwrap_or(1)));
+        assert_eq!(
+            clamped.search_log,
+            nz(u8::try_from(SEARCHLOG_MAX).unwrap_or(1))
+        );
+    }
 
     #[test]
     fn cparams_new_sets_all_fields() {

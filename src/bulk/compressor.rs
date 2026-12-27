@@ -558,11 +558,19 @@ mod tests {
 
     #[test]
     fn window_log_validates_range() {
+        let max = if cfg!(target_pointer_width = "64") {
+            31u8
+        } else {
+            30u8
+        };
         let mut c = Compressor::new(3).unwrap();
         assert!(c.window_log(Some(NonZeroU8::new(9).unwrap())).is_err());
-        assert!(c.window_log(Some(NonZeroU8::new(32).unwrap())).is_err());
+        assert!(
+            c.window_log(Some(NonZeroU8::new(max + 1).unwrap()))
+                .is_err()
+        );
         assert!(c.window_log(Some(NonZeroU8::new(10).unwrap())).is_ok());
-        assert!(c.window_log(Some(NonZeroU8::new(31).unwrap())).is_ok());
+        assert!(c.window_log(Some(NonZeroU8::new(max).unwrap())).is_ok());
     }
 
     #[test]
@@ -1184,13 +1192,18 @@ mod tests {
 
     #[test]
     fn set_parameter_ldm_hash_rate_log_bounds_ok_and_errors() {
+        let max = if cfg!(target_pointer_width = "64") {
+            25
+        } else {
+            24
+        };
         let mut c = Compressor::new(3).unwrap();
         c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(0))
             .unwrap();
-        c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(25))
+        c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(max))
             .unwrap();
         assert!(
-            c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(100))
+            c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(max + 1))
                 .is_err()
         );
     }
@@ -1226,34 +1239,44 @@ mod tests {
 
     #[test]
     fn set_parameter_chain_log_bounds_ok_and_errors() {
+        let max = if cfg!(target_pointer_width = "64") {
+            30
+        } else {
+            29
+        };
         let mut c = Compressor::new(3).unwrap();
         c.set_parameter(crate::parameters::CParameter::ChainLog(0))
             .unwrap();
         c.set_parameter(crate::parameters::CParameter::ChainLog(6))
             .unwrap();
-        c.set_parameter(crate::parameters::CParameter::ChainLog(30))
+        c.set_parameter(crate::parameters::CParameter::ChainLog(max))
             .unwrap();
         assert!(
             c.set_parameter(crate::parameters::CParameter::ChainLog(5))
                 .is_err()
         );
         assert!(
-            c.set_parameter(crate::parameters::CParameter::ChainLog(31))
+            c.set_parameter(crate::parameters::CParameter::ChainLog(max + 1))
                 .is_err()
         );
     }
 
     #[test]
     fn set_parameter_search_log_bounds_ok_and_errors() {
+        let max = if cfg!(target_pointer_width = "64") {
+            30
+        } else {
+            29
+        };
         let mut c = Compressor::new(3).unwrap();
         c.set_parameter(crate::parameters::CParameter::SearchLog(0))
             .unwrap();
         c.set_parameter(crate::parameters::CParameter::SearchLog(1))
             .unwrap();
-        c.set_parameter(crate::parameters::CParameter::SearchLog(30))
+        c.set_parameter(crate::parameters::CParameter::SearchLog(max))
             .unwrap();
         assert!(
-            c.set_parameter(crate::parameters::CParameter::SearchLog(31))
+            c.set_parameter(crate::parameters::CParameter::SearchLog(max + 1))
                 .is_err()
         );
     }

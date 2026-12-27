@@ -223,9 +223,15 @@ fn window_log_32bit_limit_errors_not_panics() {
     let mut c = Compressor::new(3).unwrap();
     assert!(c.window_log(Some(NonZeroU8::new(32).unwrap())).is_err());
     assert!(c.window_log(Some(NonZeroU8::new(9).unwrap())).is_err());
-    // In-range values are accepted and compress cleanly (on i686 too).
+    // In-range values are accepted and compress cleanly; the maximum is
+    // platform-dependent (31 on 64-bit, 30 on 32-bit).
+    let max = if cfg!(target_pointer_width = "64") {
+        31u32
+    } else {
+        30
+    };
     let data = datagen::noise_data(0.0, 8 * 1024);
-    for &log in &[29u32, 31u32] {
+    for &log in &[29u32, max] {
         let mut c = Compressor::new(3).unwrap();
         c.window_log(NonZeroU8::new(log.try_into().unwrap()))
             .unwrap();

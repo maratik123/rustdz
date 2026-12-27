@@ -77,26 +77,47 @@ pub enum DParameter {
     Format(FrameFormat),
 }
 
+/// C `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit (`zstd.h`).
+pub(crate) const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    31
+} else {
+    30
+};
+/// C `ZSTD_HASHLOG_MAX`: `min(WINDOWLOG_MAX, 30)` — 30 on both platforms.
+pub(crate) const HASHLOG_MAX: u32 = 30;
+/// C `ZSTD_CHAINLOG_MAX`: 30 on 64-bit, 29 on 32-bit (`zstd.h`).
+pub(crate) const CHAINLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    30
+} else {
+    29
+};
+/// C `ZSTD_SEARCHLOG_MAX`: `WINDOWLOG_MAX - 1`.
+pub(crate) const SEARCHLOG_MAX: u32 = WINDOWLOG_MAX - 1;
+/// C `ZSTD_LDM_HASHRATELOG_MAX`: `WINDOWLOG_MAX - ZSTD_HASHLOG_MIN` (6).
+pub(crate) const LDM_HASHRATELOG_MAX: u32 = WINDOWLOG_MAX - 6;
+
 /// Bounds for the [`HashLog`]/[`ChainLog`]/[`SearchLog`]/[`MinMatch`]/[`TargetLength`]/
 /// [`LdmHashLog`]/[`LdmMinMatch`]/[`LdmBucketSizeLog`]/[`LdmHashRateLog`] parameters,
 /// mirroring C [`ZSTD_cParam_getBounds`](https://github.com/facebook/zstd)
-/// (`zstd.h`, 64-bit `size_t`). `0` is the default value for all of them in C
-/// (not rejected); `TargetLength` bounds include 0.
+/// (`zstd.h`; maxima follow the platform-dependent `WINDOWLOG_MAX`).
+/// `0` is the default value for all of them in C (not rejected);
+/// `TargetLength` bounds include 0.
 pub(crate) const fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Result<(), Error> {
     if value == 0 {
         // 0 = default for all of the above parameters in C.
         return Ok(());
     }
     let (min, max) = match parameter {
-        CParameter::HashLog(_) | CParameter::ChainLog(_) | CParameter::LdmHashLog(_) => {
-            (6, 30) // ZSTD_HASHLOG_MIN / MAX (LDM shares the bounds)
+        CParameter::HashLog(_) | CParameter::LdmHashLog(_) => {
+            (6, HASHLOG_MAX) // ZSTD_HASHLOG_MIN / MAX (LDM shares the bounds)
         }
-        CParameter::SearchLog(_) => (1, 30), // ZSTD_SEARCHLOG_MIN / MAX
+        CParameter::ChainLog(_) => (6, CHAINLOG_MAX), // ZSTD_CHAINLOG_MIN / MAX
+        CParameter::SearchLog(_) => (1, SEARCHLOG_MAX), // ZSTD_SEARCHLOG_MIN / MAX
         CParameter::MinMatch(_) => (3, 7), // ZSTD_MINMATCH_MIN / MAX (strategy-dependent bounds not enforced)
         CParameter::TargetLength(_) => (0, 131_072), // ZSTD_TARGETLENGTH_MIN / MAX (= ZSTD_BLOCKSIZE_MAX)
         CParameter::LdmMinMatch(_) => (4, 4096),     // ZSTD_LDM_MINMATCH_MIN / MAX
         CParameter::LdmBucketSizeLog(_) => (1, 8),   // ZSTD_LDM_BUCKETSIZELOG_MIN / MAX
-        CParameter::LdmHashRateLog(_) => (0, 25), // ZSTD_LDM_HASHRATELOG_MIN / MAX (WINDOWLOG_MAX - HASHLOG_MIN)
+        CParameter::LdmHashRateLog(_) => (0, LDM_HASHRATELOG_MAX), // ZSTD_LDM_HASHRATELOG_MIN / MAX
         _ => {
             return Err(Error::InvalidArgument(
                 "unknown cparam for bounds validation",
@@ -120,6 +141,98 @@ pub(crate) fn validate_level(level: i32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
+
+    #[test]
+    fn bound_constants_follow_target_pointer_width() {
+        // C zstd.h: 31/30 (window), 30/29 (chain), WINDOWLOG_MAX-1 (search),
+        // WINDOWLOG_MAX-6 (LDM hash rate); HASHLOG_MAX is 30 on both.
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(WINDOWLOG_MAX, 31);
+            assert_eq!(CHAINLOG_MAX, 30);
+            assert_eq!(SEARCHLOG_MAX, 30);
+            assert_eq!(LDM_HASHRATELOG_MAX, 25);
+        } else {
+            assert_eq!(WINDOWLOG_MAX, 30);
+            assert_eq!(CHAINLOG_MAX, 29);
+            assert_eq!(SEARCHLOG_MAX, 29);
+            assert_eq!(LDM_HASHRATELOG_MAX, 24);
+        }
+        assert_eq!(HASHLOG_MAX, 30); // 30 on both platforms
+    }
+
+    #[test]
+    fn validate_cparam_bounds_chainlog_max_is_platform_dependent() {
+        let max = if cfg!(target_pointer_width = "64") {
+            30
+        } else {
+            29
+        };
+        assert_matches!(
+            validate_cparam_bounds(CParameter::ChainLog(max), max),
+            Ok(())
+        );
+        assert_matches!(
+            validate_cparam_bounds(CParameter::ChainLog(max + 1), max + 1),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: param out of bounds"
+        );
+    }
+
+    #[test]
+    fn validate_cparam_bounds_searchlog_max_is_platform_dependent() {
+        let max = if cfg!(target_pointer_width = "64") {
+            30
+        } else {
+            29
+        };
+        assert_matches!(
+            validate_cparam_bounds(CParameter::SearchLog(max), max),
+            Ok(())
+        );
+        assert_matches!(
+            validate_cparam_bounds(CParameter::SearchLog(max + 1), max + 1),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: param out of bounds"
+        );
+    }
+
+    #[test]
+    fn validate_cparam_bounds_ldm_hash_rate_log_max_is_platform_dependent() {
+        let max = if cfg!(target_pointer_width = "64") {
+            25
+        } else {
+            24
+        };
+        assert_matches!(
+            validate_cparam_bounds(CParameter::LdmHashRateLog(max), max),
+            Ok(())
+        );
+        assert_matches!(
+            validate_cparam_bounds(CParameter::LdmHashRateLog(max + 1), max + 1),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: param out of bounds"
+        );
+    }
+
+    #[test]
+    fn validate_cparam_bounds_hashlog_max_is_30_on_both_platforms() {
+        assert_matches!(validate_cparam_bounds(CParameter::HashLog(30), 30), Ok(()));
+        assert_matches!(
+            validate_cparam_bounds(CParameter::HashLog(31), 31),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: param out of bounds"
+        );
+        assert_matches!(
+            validate_cparam_bounds(CParameter::LdmHashLog(30), 30),
+            Ok(())
+        );
+        assert_matches!(
+            validate_cparam_bounds(CParameter::LdmHashLog(31), 31),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: param out of bounds"
+        );
+    }
 
     #[test]
     fn parameters_are_copy_debug_eq() {

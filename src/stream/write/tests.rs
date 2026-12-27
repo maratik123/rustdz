@@ -1447,22 +1447,32 @@ fn encoder_set_parameter_hash_log_bounds() {
 
 #[test]
 fn encoder_set_parameter_chain_log_bounds() {
+    let max = if cfg!(target_pointer_width = "64") {
+        30
+    } else {
+        29
+    };
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
     enc.set_parameter(CParameter::ChainLog(0)).unwrap();
     enc.set_parameter(CParameter::ChainLog(6)).unwrap();
-    enc.set_parameter(CParameter::ChainLog(30)).unwrap();
+    enc.set_parameter(CParameter::ChainLog(max)).unwrap();
     assert!(enc.set_parameter(CParameter::ChainLog(5)).is_err());
-    assert!(enc.set_parameter(CParameter::ChainLog(31)).is_err());
+    assert!(enc.set_parameter(CParameter::ChainLog(max + 1)).is_err());
 }
 
 #[test]
 fn encoder_set_parameter_search_log_bounds() {
+    let max = if cfg!(target_pointer_width = "64") {
+        30
+    } else {
+        29
+    };
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
     enc.set_parameter(CParameter::SearchLog(0)).unwrap();
     enc.set_parameter(CParameter::SearchLog(1)).unwrap();
-    enc.set_parameter(CParameter::SearchLog(30)).unwrap();
+    enc.set_parameter(CParameter::SearchLog(max)).unwrap();
     assert!(enc.set_parameter(CParameter::SearchLog(0)).is_ok());
-    assert!(enc.set_parameter(CParameter::SearchLog(31)).is_err());
+    assert!(enc.set_parameter(CParameter::SearchLog(max + 1)).is_err());
 }
 
 #[test]
@@ -1519,10 +1529,18 @@ fn encoder_set_parameter_ldm_bucket_size_log_bounds() {
 
 #[test]
 fn encoder_set_parameter_ldm_hash_rate_log_bounds() {
+    let max = if cfg!(target_pointer_width = "64") {
+        25
+    } else {
+        24
+    };
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
     enc.set_parameter(CParameter::LdmHashRateLog(0)).unwrap();
-    enc.set_parameter(CParameter::LdmHashRateLog(25)).unwrap();
-    assert!(enc.set_parameter(CParameter::LdmHashRateLog(100)).is_err());
+    enc.set_parameter(CParameter::LdmHashRateLog(max)).unwrap();
+    assert!(
+        enc.set_parameter(CParameter::LdmHashRateLog(max + 1))
+            .is_err()
+    );
 }
 
 #[test]

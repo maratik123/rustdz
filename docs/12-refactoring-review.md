@@ -116,13 +116,13 @@ Row vs column, fast vs dfast, encode/decode, `btlazy2` vs `lazy2` — разны
 
 ## 12.5 — Дополнительные цели
 
-- [ ] **Feature-gated дублирование:** конструкторы `stream/write` — 4 пары `cfg` (только `Ok(...)` vs нет); `async_io` `build`/`dispatch_full_chunk`; `mt_encode` — две сигнатуры. Унификация конструкторов — low risk; полная унификация `Encoder` state — invasive (`enum Mode`).
-- [ ] **Dispatch стратегии:** `row_input`/`column_input` helpers для `block/mod.rs` и `ldm/block.rs` — medium; trait-dispatch — low.
-- [ ] **Workspace:** `ensure_table_size` (9 сайтов), `clear_slot_buffers` (`queue.rs` — 2 сайта); `FrameShared` в `CompressWorkspace` — **не делать** (per-frame state).
-- [ ] **Hot-path allocations:** `decompress/frame/mod.rs:364-365` `window.to_vec()` — добавить `window: Vec<u8>` в `DecompressWorkspace` (high); `mt.rs:722-727` `Arc<[u8]>` — intentional, не трогать.
-- [ ] **Parse/write симметрия:** `header/{parse,write}.rs` — общие `decode/encode_window_descriptor`, `dict_id_code`/`write_dict_id`/`parse_dict_id`; `content_size` — `fcs_kind_for`.
-- [ ] **Public surface:** утечек нет (широкая `decompress/*` — intentional parity); только `pub(crate)` на полях `workspace.rs`/`frame.rs`.
-- [ ] **Error:** `error.rs` централизован; `map_err` идиоматичен, не трогать.
+- [x] **Feature-gated дублирование:** конструкторы `stream/write` — 4 пары `cfg` (только `Ok(...)` vs нет); `async_io` `build`/`dispatch_full_chunk`; `mt_encode` — две сигнатуры. Унификация конструкторов — low risk; полная унификация `Encoder` state — invasive (`enum Mode`). — done / KEEP (12.5.3 audit): macros removed in 11.4.6 (`9306716`), `write` split in 11.4.9a (`2dbe078`), `Mode` enum + single `new_state` in 11.4.9b (`722c138`); async `dispatch_full_chunk` is one definition with cfg branches inside and `build` shares `assemble()` (11.4.8, `ee3b289`); `mt_encode` / async `build` cfg variants KEEP (different cancel/executor/`QueueType` types per build, preserved in 11.4.7 `b476657`).
+- [x] **Dispatch стратегии:** `row_input`/`column_input` helpers для `block/mod.rs` и `ldm/block.rs` — medium; trait-dispatch — low. — done in 12.1.6 (`1559e84`): shared `dispatch_row_segment`/`dispatch_column_segment` in `block/dispatch.rs`, used by both `block` and `ldm/block/dispatch.rs`; `row_input`/`column_input` names not introduced (superseded).
+- [x] **Workspace:** `ensure_table_size` (9 сайтов), `clear_slot_buffers` (`queue.rs` — 2 сайта); `FrameShared` в `CompressWorkspace` — **не делать** (per-frame state). — done / KEEP (12.5.1, `86ecd69`): `ensure_table_size` (16 sites) and `clear_slot_buffers` (2 sites) unified; `FrameShared` → `CompressWorkspace` KEEP (per-frame state).
+- [x] **Hot-path allocations:** `decompress/frame/mod.rs:364-365` `window.to_vec()` — добавить `window: Vec<u8>` в `DecompressWorkspace` (high); `mt.rs:722-727` `Arc<[u8]>` — intentional, не трогать. — done / KEEP: `window.to_vec()` removed in 11.5.5b (`c43619f`) via `DecompressWorkspace.window`; `Arc<[u8]>` in `mt/dispatch.rs` KEEP (one per frame, custom executors only).
+- [x] **Parse/write симметрия:** `header/{parse,write}.rs` — общие `decode/encode_window_descriptor`, `dict_id_code`/`write_dict_id`/`parse_dict_id`; `content_size` — `fcs_kind_for`. — done in 11.5.5a (`f337fbb`): shared `format/header/common.rs` and single `fcs_kind_for`.
+- [x] **Public surface:** утечек нет (широкая `decompress/*` — intentional parity); только `pub(crate)` на полях `workspace.rs`/`frame.rs`. — done in 12.5.2 (`2d4c468`): 88 field demotions to `pub(crate)`; no reachable leaks found.
+- [ ] **Error:** `error.rs` централизован; `map_err` идиоматичен, не трогать. — KEEP verdict (12.5.3 audit): centralized, `map_err` idiomatic; checkbox left open as a KEEP verdict, not an open gap.
 
 ## 12.6 — Dead code
 

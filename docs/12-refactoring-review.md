@@ -72,19 +72,19 @@ Review — read-only; исправления не применялись. Вкл
 
 ### P1
 
-- [ ] `set_parameter` в `bulk/compressor.rs:440-541` и `bulk/decompressor.rs:224-262` дублирует `apply_cparam`/`apply_dparam` (`stream/mod.rs:61-148, 153-199`). Caveat: bulk `WindowLog` отклоняет 1..=9, stream — нет (решение о семантике — до унификации).
-- [ ] `dict_prefix` в `compress/frame.rs:145` и `decompress/frame/mod.rs:173` — один `dict_prefix(&DictState)` в `dict/mod.rs`.
-- [ ] `cycle_log` дублируется в `compress/params.rs:258` и `compress/mt.rs:73` — один `pub(crate) fn` в `params.rs`.
-- [ ] `lazy2_prepare` (`strategy/lazy2.rs:51-107`) дублирует `init_segment` (`strategy/greedy.rs:142-208`) — использовать `init_segment`.
-- [ ] Dispatch `row_dispatch`/`run_column_segment` (`block/mod.rs:454-557`) и `ldm/block.rs:455-527` — общие `dispatch_row_segment`/`dispatch_column_segment`.
-- [ ] Константы: `BLOCKSIZE_MAX=131072` (9+ сайтов), `WINDOWLOG_MIN/MAX`, `HASH_READ_SIZE=8`, `K_SEARCH_STRENGTH`, `ZSTD_OPT_NUM`, `WINDOW_START_INDEX`, `FSE_*_TABLELOG` — в `src/consts.rs` / `strategy/common.rs`.
+- [x] `set_parameter` в `bulk/compressor.rs:440-541` и `bulk/decompressor.rs:224-262` дублирует `apply_cparam`/`apply_dparam` (`stream/mod.rs:61-148, 153-199`). Caveat: bulk `WindowLog` отклоняет 1..=9, stream — нет (решение о семантике — до унификации).
+- [x] `dict_prefix` в `compress/frame.rs:145` и `decompress/frame/mod.rs:173` — один `dict_prefix(&DictState)` в `dict/mod.rs`.
+- [x] `cycle_log` дублируется в `compress/params.rs:258` и `compress/mt.rs:73` — один `pub(crate) fn` в `params.rs`.
+- [x] `lazy2_prepare` (`strategy/lazy2.rs:51-107`) дублирует `init_segment` (`strategy/greedy.rs:142-208`) — использовать `init_segment`.
+- [x] Dispatch `row_dispatch`/`run_column_segment` (`block/mod.rs:454-557`) и `ldm/block.rs:455-527` — общие `dispatch_row_segment`/`dispatch_column_segment`.
+- [x] Константы: `BLOCKSIZE_MAX=131072` (9+ сайтов), `WINDOWLOG_MIN/MAX`, `HASH_READ_SIZE=8`, `K_SEARCH_STRENGTH`, `ZSTD_OPT_NUM`, `WINDOW_START_INDEX`, `FSE_*_TABLELOG` — в `src/consts.rs` / `strategy/common.rs`.
 
 ### P2
 
-- [ ] `hash_ptr`/`hash_long`/`hash_small` (`hash_table.rs:6-79`) — единый `hash_value_from_le`; `ne32/ne64` → `common::read_*`.
-- [ ] `confirm_entropy_state` для plain/split/superblock (только `prev_huf`/`fse` + demotion; решения — отдельно).
-- [ ] `CDict`/`DDict` конструкторы (`dict/mod.rs:160-320`) → `make_dict_inner`.
-- [ ] Колонки `greedy`/`lazy`/`lazy2` — единый `column_lazy_sequences(depth)` (C `ZSTD_compressBlock_lazy_generic(depth)`).
+- [x] `hash_ptr`/`hash_long`/`hash_small` (`hash_table.rs:6-79`) — единый `hash_value_from_le`; `ne32/ne64` → `common::read_*`.
+- [x] `confirm_entropy_state` для plain/split/superblock (только `prev_huf`/`fse` + demotion; решения — отдельно).
+- [x] `CDict`/`DDict` конструкторы (`dict/mod.rs:160-320`) → `make_dict_inner`.
+- [x] Колонки `greedy`/`lazy`/`lazy2` — единый `column_lazy_sequences(depth)` (C `ZSTD_compressBlock_lazy_generic(depth)`).
 
 ### Не сливать
 

@@ -230,16 +230,14 @@ impl DoubleFastState<'_> {
                 u32::try_from(ip - 1).map_err(|_| Error::InvalidBlock)?;
         }
         // Immediate repcode drain
-        while ip <= self.ilimit
-            && self.offset[1] > 0
-            && ne32(self.data, ip) == ne32(self.data, ip - self.offset[1] as usize)
-        {
-            let r_length = count_match(
-                self.data,
-                ip + 4,
-                ip + 4 - self.offset[1] as usize,
-                self.iend,
-            ) + 4;
+        while ip <= self.ilimit && self.offset[1] > 0 {
+            let Some(target) = ip.checked_sub(self.offset[1] as usize) else {
+                break;
+            };
+            if !self.repcode_target_ok(target) || ne32(self.data, ip) != ne32(self.data, target) {
+                break;
+            }
+            let r_length = count_match(self.data, ip + 4, target + 4, self.iend) + 4;
             self.offset.swap(1, 0);
             self.hash_small[hash_small(&self.data[ip..], self.hlog_small, self.mls)] =
                 u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
@@ -327,6 +325,15 @@ impl DoubleFastState<'_> {
         (ip_e, m_length)
     }
 
+    /// A repcode target in the last 4 bytes of the dictionary segment is
+    /// rejected: C `ZSTD_index_overlap_check` requires the 4-byte read at
+    /// the target to stay inside the (non-contiguous) dictionary buffer.
+    /// The merged Rust window is contiguous, so the read would silently
+    /// cross into the input and must be rejected to match C.
+    const fn repcode_target_ok(&self, target: usize) -> bool {
+        !(target < self.prefix_len && target + 4 > self.prefix_len)
+    }
+
     /// Repcode check (`offset_1`): emit a `REPCODE1` match.
     fn check_repcode(
         &mut self,
@@ -336,15 +343,14 @@ impl DoubleFastState<'_> {
         ip: &mut usize,
         curr: usize,
     ) -> Result<bool, Error> {
+        let Some(target) = (*ip + 1).checked_sub(self.offset[0] as usize) else {
+            return Ok(false);
+        };
         if self.offset[0] > 0
-            && ne32(data, *ip + 1 - self.offset[0] as usize) == ne32(data, *ip + 1)
+            && self.repcode_target_ok(target)
+            && ne32(data, target) == ne32(data, *ip + 1)
         {
-            let m_length = count_match(
-                data,
-                *ip + 1 + 4,
-                *ip + 1 + 4 - self.offset[0] as usize,
-                self.iend,
-            ) + 4;
+            let m_length = count_match(data, *ip + 1 + 4, target + 4, self.iend) + 4;
             *ip += 1;
             self.store_seq(sequences, literals, *ip, 1, m_length)?; // REPCODE1_TO_OFFBASE = 1
             self.anchor = *ip + m_length;
@@ -1809,6 +1815,172 @@ mod tests {
             dict_small_lookup(&flipped_small, u64_le, u32_le, mls, hlog_small),
             0
         );
+    }
+
+    /// Runs one attach (`dictMatchState`) block with a pre-initialized shared
+    /// state, so the preset rep offsets are preserved (the dict tables are
+    /// resized but not filled — repcode checks do not need them).
+    fn run_block_attach(
+        data: &[u8],
+        base: usize,
+        block_end: usize,
+        params: &crate::compress::params::CParams,
+        shared: &mut super::DoubleFastShared,
+    ) -> (Vec<u8>, Vec<CompressSeq>) {
+        let mut entropy = crate::workspace::EntropyScratch::default();
+        let mut seq_scratch = crate::workspace::SequenceScratch::default();
+        let mut long_table = Vec::new();
+        let mut small_table = Vec::new();
+        let mut dict_long_table = Vec::new();
+        let mut dict_small_table = Vec::new();
+        let mut probe_body = Vec::new();
+        let mut literals = Vec::new();
+        let mut sequences = Vec::new();
+        super::double_fast_sequences(
+            super::DoubleFastSegmentInput {
+                data,
+                block_start: base,
+                block_end,
+                prefix_len: base,
+                params,
+                long_table: &mut long_table,
+                small_table: &mut small_table,
+                shared,
+                max_block_size: 131_072,
+                entropy: &mut entropy,
+                seq_scratch: &mut seq_scratch,
+                probe_body: &mut probe_body,
+                prev_huf: None,
+                prev_fse: &FseEntropy::default(),
+                first_block: true,
+                dict_prefix: true,
+                attach: true,
+                dict_params: Some(*params),
+                dict_long_table: &mut dict_long_table,
+                dict_small_table: &mut dict_small_table,
+            },
+            &mut literals,
+            &mut sequences,
+        )
+        .unwrap();
+        (literals, sequences)
+    }
+
+    /// In attach mode C `ZSTD_index_overlap_check` rejects a repcode whose
+    /// target lies in the last 4 bytes of the dictionary: the 4-byte read at
+    /// the target would cross into the non-contiguous input buffer. The Rust
+    /// merged window is contiguous, so without the guard a repcode target at
+    /// `prefix_len - 2` (all `A`) would emit a REPCODE1 sequence instead of
+    /// continuing the search.
+    #[test]
+    fn attach_repcode_target_in_dict_tail_is_rejected() {
+        let data = vec![b'A'; 512];
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            Some(Strategy::DFast),
+            256u64,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = super::DoubleFastShared {
+            offset: [3, 1, 8],
+            offset_saved: [0, 0],
+            initialized: true,
+        };
+        // ip = 256, offset_1 = 3 => repcode target = 256 + 1 - 3 = 254,
+        // two bytes before the dictionary end.
+        let (_literals, sequences) = run_block_attach(&data, 256, 512, &params, &mut shared);
+        assert!(!sequences.is_empty(), "fixture must emit a sequence");
+        assert!(
+            sequences[0].off_base >= 4,
+            "dict-tail repcode must be rejected (C overlap check); first sequence must be a plain match, got off_base={}",
+            sequences[0].off_base
+        );
+    }
+
+    /// The immediate repcode drain in `finish_match` uses the same dict-tail
+    /// guard as `check_repcode`: a target in the last 4 bytes of the
+    /// dictionary must not emit a REPCODE1 sequence.
+    #[test]
+    fn finish_match_immediate_repcode_target_in_dict_tail_is_rejected() {
+        let data = vec![b'A'; 512];
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            Some(Strategy::DFast),
+            256u64,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut hash_long = vec![0u32; 1usize << params.hash_log.get()];
+        let mut hash_small = vec![0u32; 1usize << params.chain_log.get()];
+        let mut dict_long = vec![0u32; 1usize << params.hash_log.get()];
+        let mut dict_small = vec![0u32; 1usize << params.chain_log.get()];
+        let mut state = super::DoubleFastState {
+            data: &data,
+            hash_long: &mut hash_long,
+            hash_small: &mut hash_small,
+            anchor: 256,
+            // offset_2 = 4: ip = 258 => target = 258 - 4 = 254 (dict tail).
+            offset: [1, 4],
+            offset_saved: [0, 0],
+            hlog_long: params.hash_log.get(),
+            hlog_small: params.chain_log.get(),
+            mls: params.min_match,
+            iend: 512,
+            ilimit: 504,
+            prefix_len: 256,
+            dict_valid: true,
+            attach: true,
+            dict_hlog_long: params.hash_log.get(),
+            dict_hlog_small: params.chain_log.get(),
+            dict_long: &mut dict_long,
+            dict_small: &mut dict_small,
+        };
+        let mut sequences = Vec::new();
+        state.finish_match(&mut sequences, 256, 258).unwrap();
+        assert_eq!(
+            sequences,
+            [],
+            "dict-tail immediate repcode must be rejected"
+        );
+    }
+
+    /// Boundary case: a repcode target exactly 4 bytes before the dictionary
+    /// end (`target + 4 == prefix_len`) passes the C overlap check, so the
+    /// repcode is accepted. Pins the guard's inclusivity.
+    #[test]
+    fn attach_repcode_target_at_dict_end_minus_four_is_accepted() {
+        let data = vec![b'A'; 512];
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            Some(Strategy::DFast),
+            256u64,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let mut shared = super::DoubleFastShared {
+            offset: [5, 1, 8],
+            offset_saved: [0, 0],
+            initialized: true,
+        };
+        // ip = 256, offset_1 = 5 => repcode target = 256 + 1 - 5 = 252.
+        let (_literals, sequences) = run_block_attach(&data, 256, 512, &params, &mut shared);
+        assert_eq!(
+            sequences.len(),
+            1,
+            "fixture must emit exactly one repcode sequence"
+        );
+        assert_eq!(
+            sequences[0].off_base, 1,
+            "target at prefix_len - 4 must emit REPCODE1"
+        );
+        assert_eq!(sequences[0].literals_length, 1);
     }
 }
 

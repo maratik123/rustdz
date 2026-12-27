@@ -25,6 +25,14 @@ pub(crate) fn read_le64(data: &[u8], index: usize) -> u64 {
     }
 }
 
+pub(crate) fn read_ne64(data: &[u8], index: usize) -> u64 {
+    if let Some(bytes) = data.get(index..).and_then(|data| data.first_chunk()) {
+        u64::from_ne_bytes(*bytes)
+    } else {
+        0
+    }
+}
+
 /// Mirrors C `ZSTD_count` (64-bit fast path then tail). `p_in_limit` is
 /// `iLimit` (or `iend` for the repcode paths).
 pub(crate) fn count_match(data: &[u8], ins: usize, match_pos: usize, p_in_limit: usize) -> usize {
@@ -120,6 +128,24 @@ pub(crate) const fn repcode_value(rep: &RepStartType, rep_code: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ne32_and_ne64_out_of_bounds_return_zero() {
+        let data = [1u8, 2, 3];
+        assert_eq!(read_ne32(&data, 0), 0);
+        assert_eq!(read_ne64(&data, 0), 0);
+        assert_eq!(read_ne32(&data, 10), 0);
+        assert_eq!(read_ne64(&data, 10), 0);
+        let full = [0x04, 0x03, 0x02, 0x01, 0x08, 0x07, 0x06, 0x05];
+        assert_eq!(
+            read_ne32(&full, 0),
+            u32::from_ne_bytes([0x04, 0x03, 0x02, 0x01])
+        );
+        assert_eq!(
+            read_ne64(&full, 0),
+            u64::from_ne_bytes([0x04, 0x03, 0x02, 0x01, 0x08, 0x07, 0x06, 0x05])
+        );
+    }
 
     #[test]
     fn count_match_full_and_partial() {

@@ -1,5 +1,5 @@
-use super::hash::{hash_long, hash_small, ne32, ne64};
-use crate::common::count_match;
+use super::hash::{hash_long, hash_small};
+use crate::common::{count_match, read_ne32, read_ne64};
 use crate::compress::params::MinMatch;
 use crate::compress::sequences::CompressSeq;
 use crate::error::Error;
@@ -96,7 +96,9 @@ impl DoubleFastState<'_> {
             let Some(target) = ip.checked_sub(self.offset[1] as usize) else {
                 break;
             };
-            if !self.repcode_target_ok(target) || ne32(self.data, ip) != ne32(self.data, target) {
+            if !self.repcode_target_ok(target)
+                || read_ne32(self.data, ip) != read_ne32(self.data, target)
+            {
                 break;
             }
             let r_length = count_match(self.data, ip + 4, target + 4, self.iend) + 4;
@@ -210,7 +212,7 @@ impl DoubleFastState<'_> {
         };
         if self.offset[0] > 0
             && self.repcode_target_ok(target)
-            && ne32(data, target) == ne32(data, *ip + 1)
+            && read_ne32(data, target) == read_ne32(data, *ip + 1)
         {
             let m_length = count_match(data, *ip + 1 + 4, target + 4, self.iend) + 4;
             *ip += 1;
@@ -237,7 +239,7 @@ impl DoubleFastState<'_> {
         } else {
             self.dict_valid || long_idx0 > ctx.prefix_start
         };
-        if main_ok && ne64(data, long_idx0) == ctx.cur64 {
+        if main_ok && read_ne64(data, long_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let match_pos = long_idx0;
@@ -272,7 +274,7 @@ impl DoubleFastState<'_> {
             *ctx.ip = self.anchor;
             return Ok(true);
         }
-        if self.attach && dict_idx0 > 0 && ne64(data, dict_idx0) == ctx.cur64 {
+        if self.attach && dict_idx0 > 0 && read_ne64(data, dict_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, dict_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - dict_idx0).map_err(|_| Error::InvalidBlock)?;
             let (new_ip_e, new_m_length) = Self::extend_backward(
@@ -327,9 +329,12 @@ impl DoubleFastState<'_> {
         } else {
             self.dict_valid || small_idx0 > ctx.prefix_start
         };
-        let short_idx = if main_small_ok && ne32(data, small_idx0) == ctx.cur32 {
+        let short_idx = if main_small_ok && read_ne32(data, small_idx0) == ctx.cur32 {
             small_idx0
-        } else if self.attach && dict_small_idx0 > 0 && ne32(data, dict_small_idx0) == ctx.cur32 {
+        } else if self.attach
+            && dict_small_idx0 > 0
+            && read_ne32(data, dict_small_idx0) == ctx.cur32
+        {
             dict_small_idx0
         } else {
             return Ok(false);
@@ -346,7 +351,7 @@ impl DoubleFastState<'_> {
             self.dict_valid || idx_l1 > ctx.prefix_start
         };
         let mut long_selected = false;
-        if main_l1_ok && ne64(data, idx_l1) == ctx.ip1_native {
+        if main_l1_ok && read_ne64(data, idx_l1) == ctx.ip1_native {
             let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
             if self.attach || l1_len > m_length {
                 ip_e = ip1;
@@ -356,7 +361,7 @@ impl DoubleFastState<'_> {
                 long_selected = true;
             }
         }
-        if !long_selected && dict_idx_l1 > 0 && ne64(data, dict_idx_l1) == ctx.ip1_native {
+        if !long_selected && dict_idx_l1 > 0 && read_ne64(data, dict_idx_l1) == ctx.ip1_native {
             let l1_len = count_match(data, ip1 + 8, dict_idx_l1 + 8, self.iend) + 8;
             if self.attach || l1_len > m_length {
                 ip_e = ip1;

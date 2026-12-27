@@ -5,7 +5,7 @@ use crate::common::{REP_START, REP_START_LEN, RepStartType};
 use crate::compress::block::{
     EncodeBodyCtx, PrevHufTable, RLE_MAX_LENGTH, encode_compressed_body, min_gain,
 };
-use crate::compress::hash_table::{hash_long_from_le, hash_ptr, hash_small_from_le};
+use crate::compress::hash_table::{hash_ptr, hash_value_from_le};
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
 use crate::error::Error;
@@ -180,10 +180,10 @@ pub(crate) fn run_outer(
             let cur_le = u64::from_le_bytes(cur_bytes);
             let u32_le = u32::from_le_bytes(*cur_bytes.first_chunk::<4>().unwrap_or(&[0; 4]));
 
-            let hl0 = hash_long_from_le(cur_le, hlog_long);
+            let hl0 = hash_value_from_le(cur_le, 0, MinMatch::MinMatch8, hlog_long) as usize;
             let long_idx0 = state.hash_long[hl0 & long_mask] as usize;
             let dict_long_idx0 = dict_long_lookup(state.dict_long, cur_le, state.dict_hlog_long);
-            let hs0 = hash_small_from_le(cur_le, u32_le, state.mls, state.hlog_small);
+            let hs0 = hash_value_from_le(cur_le, u32_le, state.mls, state.hlog_small) as usize;
             let small_idx0 = state.hash_small[hs0 & small_mask] as usize;
             let dict_small_idx0 = dict_small_lookup(
                 state.dict_small,
@@ -210,7 +210,12 @@ pub(crate) fn run_outer(
             let Some(&ip1_bytes) = data.get(ip1..).and_then(|s| s.first_chunk::<8>()) else {
                 break;
             };
-            let hl1 = hash_long_from_le(u64::from_le_bytes(ip1_bytes), hlog_long);
+            let hl1 = hash_value_from_le(
+                u64::from_le_bytes(ip1_bytes),
+                0,
+                MinMatch::MinMatch8,
+                hlog_long,
+            ) as usize;
             let ip1_native = u64::from_ne_bytes(ip1_bytes);
 
             let mut match_ctx = MatchSearchCtx {

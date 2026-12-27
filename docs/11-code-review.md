@@ -113,7 +113,7 @@
 
 ### 11.5 — Format / параметры / API
 
-- [ ] **HIGH — window-log >31 принимается в `parse`/`write`.** `src/format/header/parse.rs:34-40`:
+- [x] **HIGH — window-log >31 принимается в `parse`/`write`.** `src/format/header/parse.rs:34-40`:
   `window_log = 10 + (wl >> 3)` (10..41), нет guard; `src/format/header/write.rs:31-40` допускает до
   `(1<<41) + 7*(1<<38)`. C `zstd_decompress.c:529-534`: `windowLog > ZSTD_WINDOWLOG_MAX` (31 на 64-bit,
   30 на 32-bit) → `frameParameter_windowTooLarge`; encoder `ZSTD_writeFrameHeader` (`:4674-4676`)
@@ -121,21 +121,21 @@
   `(1<<41) + 8*(1<<38)` — дизайн вокруг representability, не `WINDOWLOG_MAX`. Downstream
   `decompress/frame/mod.rs:193-203` `check_window_log_max` — только при `Some` (default `None` везде),
   поэтому crafted windowLog 32–41 кадр декодируется.
-- [ ] **MEDIUM — `Compressor::set_parameter(WindowLog(0))` отклоняется в bulk.**
+- [x] **MEDIUM — `Compressor::set_parameter(WindowLog(0))` отклоняется в bulk.**
   `src/bulk/compressor.rs:446-450`: `!(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&log)`.
   `src/stream/mod.rs:70-78` `apply_cparam`: `0 → None`; C `zstd_compress.c:812-815`:
   `if (value != 0) BOUNDCHECK` — `0` = default.
-- [ ] **MEDIUM — `WindowLogMax(0)`/default unbounded.** `src/bulk/decompressor.rs:229-243`, `src/stream/mod.rs:178-192`:
+- [x] **MEDIUM — `WindowLogMax(0)`/default unbounded.** `src/bulk/decompressor.rs:229-243`, `src/stream/mod.rs:178-192`:
   `0 → None`, default `None`. C `zstd_decompress.c:1985-1987`: `0 → ZSTD_WINDOWLOG_LIMIT_DEFAULT (27)`,
   `maxWindowSize = 1 << value`; default `(1<<27)+1` (`:40, 236-240`). Bulk-default — faithful
   (`ZSTD_decompressDCtx` не проверяет `maxWindowSize`, `zstd.h:1387-1391`); stream-default — баг
   (`ZSTD_decompressStream` проверяет `windowSize > maxWindowSize`, `:2331`).
-- [ ] **MEDIUM — 64-bit bounds hard-coded на i686.** `src/parameters.rs:91-99`, `src/compress/params.rs:228-235`:
+- [x] **MEDIUM — 64-bit bounds hard-coded на i686.** `src/parameters.rs:91-99`, `src/compress/params.rs:228-235`:
   `WINDOWLOG_MAX=31`, `CHAINLOG_MAX=30`, `SEARCHLOG_MAX=30`, `LdmHashRateLog 0..=25`;
   C на 32-bit (`zstd.h:1363-1373,1402`): `WINDOWLOG_MAX=30`, `CHAINLOG_MAX=29`, `SEARCHLOG_MAX=29`,
   `LdmHashRateLog max=24`. `checks.sh` гоняет `i686-unknown-linux-gnu`; `cfg!(target_pointer_width)` нет
   (в отличие от `lib.rs:102-105`/`mt.rs:59-70`). `HASHLOG_MAX=30` совпадает на обеих платформах.
-- [ ] **LOW — `Decompressor::new()` отсутствует.** `src/bulk/decompressor.rs:15-22`: только `#[derive(Default)]`;
+- [x] **LOW — `Decompressor::new()` отсутствует.** `src/bulk/decompressor.rs:15-22`: только `#[derive(Default)]`;
   zstd-rs `new() -> io::Result<Self>` делегирует `with_dictionary(&[])`. `Default()` — функциональный workaround,
   но именованный API и docs (`5.4.1:51`, `7.1.1:138`) ошибочно утверждают паритет.
 

@@ -41,15 +41,11 @@ const SKIPPABLE_MAGIC_MIN: u32 = 0x184D_2A50;
 const SKIPPABLE_MAGIC_MAX: u32 = 0x184D_2A5F;
 
 pub(crate) fn skippable_magic(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    if (SKIPPABLE_MAGIC_MIN..=SKIPPABLE_MAGIC_MAX).contains(&magic) {
-        Some(magic)
-    } else {
-        None
-    }
+    let magic_bytes = bytes.first_chunk::<4>()?;
+    let magic = u32::from_le_bytes(*magic_bytes);
+    (SKIPPABLE_MAGIC_MIN..=SKIPPABLE_MAGIC_MAX)
+        .contains(&magic)
+        .then_some(magic)
 }
 
 /// Parses the frame header from `data`, returning the header and the bytes after
@@ -101,14 +97,16 @@ fn skip_skippable(rest: &[u8]) -> Result<Option<&[u8]>, Error> {
     if skippable_magic(rest).is_none() {
         return Ok(None);
     }
-    if rest.len() < 8 {
+    // Magic present implies at least 4 bytes, but the 8-byte size prefix
+    // is still required; non-skippable short inputs were handled above.
+    let Some((header, payload)) = rest.split_first_chunk::<8>() else {
         return Err(Error::InvalidHeader);
-    }
-    let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-    if rest.len() < 8 + size {
+    };
+    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    let Some((_, after)) = payload.split_at_checked(size) else {
         return Err(Error::InvalidHeader);
-    }
-    Ok(Some(&rest[8 + size..]))
+    };
+    Ok(Some(after))
 }
 
 // Effective window size: single-segment frames carry no window descriptor, so
@@ -260,16 +258,15 @@ fn decode_sequences_into<'a>(
 }
 
 /// Decodes a compressed block: literals, sequences, and match expansion.
-/// `window` starts with the reference window (dictionary prefix plus the
-/// output accumulated so far in this frame); block output is appended to it.
-/// Returns the stream after this block.
+/// `workspace.window` starts with the reference window (dictionary prefix
+/// plus the output accumulated so far in this frame); block output is
+/// appended to it. Returns the stream after this block.
 fn decode_compressed_block<'a>(
     rest: &'a [u8],
     consumed: usize,
     header: &crate::format::header::FrameHeader,
     workspace: &mut DecompressWorkspace,
     last: &mut Option<RepeatTables>,
-    window: &mut Vec<u8>,
 ) -> Result<&'a [u8], Error> {
     let block_src = &rest[..consumed];
     let seq_rest = decode_literals_into(block_src, workspace)?;
@@ -277,9 +274,9 @@ fn decode_compressed_block<'a>(
     if !rest_after.is_empty() {
         return Err(Error::InvalidBlock);
     }
-    let reference = window.len();
+    let reference = workspace.window.len();
     execute_with_prev(
-        window,
+        &mut workspace.window,
         &workspace.literals_buf,
         &workspace.sequences,
         effective_window(header),
@@ -342,29 +339,35 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
         None => &[],
     };
     let prefix_len = prefix.len();
-    let mut window = prefix.to_vec();
-    window.extend_from_slice(out);
+    // Reuse the workspace window instead of allocating a fresh copy per
+    // frame; `clear` retains capacity and the explicit reset here makes
+    // the reuse safe for direct callers that did not clear first.
+    workspace.window.clear();
+    workspace.window.extend_from_slice(prefix);
+    workspace.window.extend_from_slice(out);
     let mut last: Option<RepeatTables> = None;
     let rest_after = walk_frame_body(&header, rest, |block, consumed, r| {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         match block.kind {
-            BlockKind::Raw => window.extend_from_slice(&r[..consumed]),
+            BlockKind::Raw => workspace.window.extend_from_slice(&r[..consumed]),
             BlockKind::Rle => {
                 let Some(&byte) = r.first() else {
                     return Err(Error::InvalidBlock);
                 };
-                window.extend(std::iter::repeat_n(byte, block.size as usize));
+                workspace
+                    .window
+                    .extend(std::iter::repeat_n(byte, block.size as usize));
             }
             BlockKind::Compressed => {
-                decode_compressed_block(r, consumed, &header, workspace, &mut last, &mut window)?;
+                decode_compressed_block(r, consumed, &header, workspace, &mut last)?;
             }
         }
         Ok(())
     })?;
     out.clear();
-    out.extend_from_slice(&window[prefix_len..]);
+    out.extend_from_slice(&workspace.window[prefix_len..]);
     let mut rest = rest_after;
     if header.checksum {
         let expected = parse_checksum(rest)?;

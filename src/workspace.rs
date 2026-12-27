@@ -172,6 +172,8 @@ pub(crate) struct DecompressWorkspace {
     pub sequences: Vec<Sequence>,
     /// Small byte scratch (e.g. partial match copies).
     pub scratch_u8: Vec<u8>,
+    /// Reference window (dictionary prefix plus decoded output) for one frame.
+    pub window: Vec<u8>,
 }
 
 impl DecompressWorkspace {
@@ -182,6 +184,7 @@ impl DecompressWorkspace {
             literals_buf: Vec::new(),
             sequences: Vec::new(),
             scratch_u8: Vec::new(),
+            window: Vec::new(),
         }
     }
 
@@ -191,6 +194,7 @@ impl DecompressWorkspace {
         self.literals_buf.clear();
         self.sequences.clear();
         self.scratch_u8.clear();
+        self.window.clear();
     }
 }
 
@@ -236,5 +240,16 @@ mod tests {
         assert_eq!(ws.literals_buf, Vec::<u8>::new());
         assert_eq!(ws.literals_buf.capacity(), cap);
         assert_eq!(ws.sequences, Vec::<Sequence>::new());
+    }
+
+    #[test]
+    fn decompress_workspace_window_clear_keeps_capacity() {
+        let mut ws = DecompressWorkspace::new();
+        ws.window.extend_from_slice(b"previous frame");
+        ws.window.reserve(32);
+        let cap = ws.window.capacity();
+        ws.clear();
+        assert_eq!(ws.window, Vec::<u8>::new());
+        assert_eq!(ws.window.capacity(), cap);
     }
 }

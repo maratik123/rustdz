@@ -346,6 +346,75 @@ fn cancelled_flag_aborts_multi_block_decode() {
 }
 
 #[test]
+fn reused_workspace_window_does_not_leak_previous_frame() {
+    let first_data: Vec<u8> = std::iter::repeat_n(b'a', 200_000).collect();
+    let second_data: Vec<u8> = std::iter::repeat_n(b'b', 200_000).collect();
+    let first_frame = crate::compress::encode_frame(&first_data, false, 3).unwrap();
+    let second_frame = crate::compress::encode_frame(&second_data, false, 3).unwrap();
+    let mut workspace = DecompressWorkspace::new();
+    let mut first_out = Vec::new();
+    decompress_frame_with_dict(
+        DecompressInput {
+            data: &first_frame,
+            out: &mut first_out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
+        &mut workspace,
+    )
+    .unwrap();
+    assert_eq!(first_out, first_data);
+    let mut second_out = Vec::new();
+    decompress_frame_with_dict(
+        DecompressInput {
+            data: &second_frame,
+            out: &mut second_out,
+            expected_dict_id: None,
+            dict: None,
+            window_log_max: None,
+            magicbytes: None,
+            cancel: NeverCancelled,
+        },
+        &mut workspace,
+    )
+    .unwrap();
+    assert_eq!(second_out, second_data);
+}
+
+#[test]
+fn skippable_magic_short_and_out_of_range() {
+    assert_eq!(skippable_magic(&[]), None);
+    assert_eq!(skippable_magic(&[1, 2, 3]), None);
+    assert_eq!(skippable_magic(&0x184D_2A4F_u32.to_le_bytes()), None);
+    assert_eq!(skippable_magic(&0x184D_2A60_u32.to_le_bytes()), None);
+    assert_eq!(
+        skippable_magic(&0x184D_2A50_u32.to_le_bytes()),
+        Some(0x184D_2A50)
+    );
+    assert_eq!(
+        skippable_magic(&0x184D_2A5F_u32.to_le_bytes()),
+        Some(0x184D_2A5F)
+    );
+}
+
+#[test]
+fn skip_skippable_short_and_truncated() {
+    assert_matches!(skip_skippable(&[1, 2]), Ok(None));
+    assert_matches!(
+        skip_skippable(&0x184D_2A50_u32.to_le_bytes()),
+        Err(Error::InvalidHeader)
+    );
+    let mut truncated = Vec::new();
+    truncated.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
+    truncated.extend_from_slice(&10u32.to_le_bytes());
+    truncated.extend_from_slice(&[0x01, 0x02]);
+    assert_matches!(skip_skippable(&truncated), Err(Error::InvalidHeader));
+}
+
+#[test]
 fn never_flag_decodes_multi_block_frame_normally() {
     let mut data = Vec::new();
     for i in 0..200_000u32 {

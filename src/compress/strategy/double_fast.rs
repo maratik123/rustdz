@@ -1056,16 +1056,20 @@ fn run_block(
 
 #[cfg(test)]
 mod tests {
-    use super::{run_block, run_block_explicit};
+    use super::{
+        dict_long_lookup, dict_small_lookup, hash_ptr, init_double_fast_state, run_block,
+        run_block_explicit,
+    };
     use crate::common::{REP_START, RepStartType};
     use crate::compress::block::{
         EncodeBodyCtx, PrevHufTable, encode_compressed_body, max_block_size,
     };
-    use crate::compress::params::{ParamOverrides, params_for_level_and_size};
+    use crate::compress::params::{MinMatch, ParamOverrides, params_for_level_and_size};
     use crate::compress::sequences::{
         CompressSeq, FseEntropy, RepeatMode, demote_offcode_repeat_mode,
     };
     use crate::compress::split_plan::optimal_block_size;
+    use crate::parameters::Strategy;
     use crate::test_util::text_data;
     use std::num::NonZeroU8;
 
@@ -1672,6 +1676,111 @@ mod tests {
             base = block_end;
             block_index += 1;
         }
+    }
+
+    /// `AttachDict` dict fill must write tagged indices (C
+    /// `ZSTD_writeTaggedIndex`): `hlog + 8` hash, bucket `>> 8`, low 8
+    /// bits the tag, index in the high bits. Every stored position must
+    /// round-trip through `dict_long_lookup` / `dict_small_lookup`, and
+    /// flipping the stored tag must make the lookup reject it.
+    #[test]
+    fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
+        let prefix_len = 256usize;
+        let data: Vec<u8> = (0..prefix_len + 512)
+            .map(|i| u8::try_from((i * 31 + 7) & 255).unwrap())
+            .collect();
+        let params = params_for_level_and_size(
+            3,
+            data.len() as u64,
+            Some(NonZeroU8::new(13).unwrap()),
+            Some(Strategy::DFast),
+            prefix_len as u64,
+            ParamOverrides::default(),
+        )
+        .unwrap();
+        let hlog_long = params.hash_log.get();
+        let hlog_small = params.chain_log.get();
+        let mls = params.min_match;
+
+        let mut long_table = Vec::new();
+        let mut small_table = Vec::new();
+        let mut dict_long_table = Vec::new();
+        let mut dict_small_table = Vec::new();
+        let mut shared = super::DoubleFastShared::default();
+        init_double_fast_state(
+            &data,
+            prefix_len,
+            data.len(),
+            prefix_len,
+            true,
+            &params,
+            &mut long_table,
+            &mut small_table,
+            &mut dict_long_table,
+            &mut dict_small_table,
+            Some(&params),
+            true,
+            &mut shared,
+        )
+        .unwrap();
+
+        assert_eq!(dict_long_table.len(), 1usize << hlog_long);
+        assert_eq!(dict_small_table.len(), 1usize << hlog_small);
+        assert!(dict_long_table.iter().any(|&entry| entry != 0));
+        assert!(dict_small_table.iter().any(|&entry| entry != 0));
+
+        for (bucket, &entry) in dict_long_table.iter().enumerate() {
+            if entry == 0 {
+                continue;
+            }
+            let position = (entry >> 8) as usize;
+            assert!(position < prefix_len);
+            let full = hash_ptr(&data[position..], hlog_long + 8, MinMatch::MinMatch8);
+            assert_eq!((full >> 8) as usize, bucket);
+            assert_eq!(full & 255, entry & 255);
+            let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
+            assert_eq!(
+                dict_long_lookup(&dict_long_table, u64_le, hlog_long),
+                position
+            );
+        }
+        for (bucket, &entry) in dict_small_table.iter().enumerate() {
+            if entry == 0 {
+                continue;
+            }
+            let position = (entry >> 8) as usize;
+            assert!(position < prefix_len);
+            assert_eq!(position % 3, 0);
+            let full = hash_ptr(&data[position..], hlog_small + 8, mls);
+            assert_eq!((full >> 8) as usize, bucket);
+            assert_eq!(full & 255, entry & 255);
+            let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
+            let u32_le = u32::from_le_bytes(data[position..position + 4].try_into().unwrap());
+            assert_eq!(
+                dict_small_lookup(&dict_small_table, u64_le, u32_le, mls, hlog_small),
+                position
+            );
+        }
+
+        // Tag rejection: flipping the low tag bit of a stored entry must
+        // make the lookup for its position return 0.
+        let mut flipped_long = dict_long_table.clone();
+        let first_long = flipped_long.iter().position(|&entry| entry != 0).unwrap();
+        let position = (flipped_long[first_long] >> 8) as usize;
+        flipped_long[first_long] ^= 1;
+        let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
+        assert_eq!(dict_long_lookup(&flipped_long, u64_le, hlog_long), 0);
+
+        let mut flipped_small = dict_small_table.clone();
+        let first_small = flipped_small.iter().position(|&entry| entry != 0).unwrap();
+        let position = (flipped_small[first_small] >> 8) as usize;
+        flipped_small[first_small] ^= 1;
+        let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
+        let u32_le = u32::from_le_bytes(data[position..position + 4].try_into().unwrap());
+        assert_eq!(
+            dict_small_lookup(&flipped_small, u64_le, u32_le, mls, hlog_small),
+            0
+        );
     }
 }
 

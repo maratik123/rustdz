@@ -21,11 +21,22 @@ pub(crate) use hash::{LDM_BATCH_SIZE, LdEntry, gear_feed, gear_init, insert_entr
 pub(crate) use hash::{LdState, LdmParams};
 #[cfg(test)]
 pub(crate) use search::{BucketSearchParams, find_best};
+use std::num::NonZeroU8;
 
 mod block;
 mod generate;
 mod hash;
 mod search;
+
+/// Explicit LDM parameter overrides (`None` = derived from `CParams`).
+/// Bounds come from C `ZSTD_cParam_getBounds` (see `docs/9.1.2-bounds-audit.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LdmOverrides {
+    pub hash_log: Option<NonZeroU8>,
+    pub bucket_size_log: Option<NonZeroU8>,
+    pub min_match: Option<u32>,
+    pub hash_rate_log: Option<NonZeroU8>,
+}
 
 /// mirrors C `ZSTD_resolveEnableLdm` (`zstd_compress.c`).
 pub(crate) fn resolve_enable_ldm(strategy: Strategy, window_log: u32) -> bool {

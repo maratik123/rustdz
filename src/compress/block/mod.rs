@@ -11,7 +11,6 @@ use super::huffman::{
     HuffmanTable, build_table, encode_stream, encode_stream_4, estimate_compressed_size,
     optimal_huff_log, validate_c_table, write_header,
 };
-use super::match_finding::longest_match;
 use super::params::CParams;
 use super::sequences::{
     CompressSeq, FseEntropy, RepeatMode, demote_offcode_repeat_mode, encode_sequences_section,
@@ -34,8 +33,10 @@ use crate::compress::strategy::row::FIRST_HASH_SALT;
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::workspace::{CompressWorkspace, EntropyScratch, MatchFinderScratch, SequenceScratch};
+use match_finding::longest_match;
 pub(crate) use superblock::{TargetCblockCtx, TargetCblockFlags, target_cblock_encode_block};
 
+pub(crate) mod match_finding;
 pub(crate) mod superblock;
 
 /// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
@@ -279,7 +280,7 @@ pub(crate) struct FrameShared {
     pub(crate) fast: FastState,
     pub(crate) dfast: DoubleFastShared,
     /// Explicit LDM parameter overrides (`None` = derived from `CParams`).
-    pub(crate) ldm_overrides: crate::compress::params::LdmOverrides,
+    pub(crate) ldm_overrides: crate::compress::ldm::LdmOverrides,
     /// Persistent LDM hash state for the single-thread non-opt path (one
     /// `LdState` per job, mirroring C `zc->ldmState`; lazily created on the
     /// first LDM block of a job).
@@ -308,7 +309,7 @@ impl Default for FrameShared {
             row_hash_salt_entropy: 0,
             fast: FastState::default(),
             dfast: DoubleFastShared::default(),
-            ldm_overrides: crate::compress::params::LdmOverrides::default(),
+            ldm_overrides: crate::compress::ldm::LdmOverrides::default(),
             ldm_state: None,
         }
     }

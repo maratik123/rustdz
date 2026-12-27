@@ -1,6 +1,6 @@
 use super::*;
+use crate::compress::consts::WINDOW_START_INDEX;
 use crate::compress::strategy::btopt_price::Match;
-use crate::consts::WINDOW_START_INDEX;
 
 fn test_params(rate: u32) -> LdmParams {
     LdmParams {
@@ -423,7 +423,7 @@ fn maybe_add_match_push_when_longer_and_under_limit() {
 mod enablement_tests {
     use super::super::super::params::CParams;
     use super::super::*;
-    use crate::compress::params::LdmOverrides;
+    use crate::compress::ldm::LdmOverrides;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
     use std::num::NonZeroU8;

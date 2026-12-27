@@ -1,0 +1,530 @@
+//! Entropy table selection for the sequences section: cost models,
+//! encoding-type selection, and LL/OF/ML table construction
+//! (C `ZSTD_entropyCost` / `ZSTD_selectEncodingType` / `ZSTD_buildCTable`).
+
+use super::{
+    DEFAULTMAXOF, LL_DEFAULT_LOG, ML_DEFAULT_LOG, OF_DEFAULT_LOG, RepeatMode, SeqStore,
+    SymbolEncodingType,
+};
+use crate::compress::consts::{LL_FSE_LOG, MAXLL, MAXML, MAXOF, ML_FSE_LOG, OF_FSE_LOG};
+use crate::compress::fse::{
+    CState, CTable, bit_cost, build_c_table, init_c_state, normalize_count, optimal_table_log,
+    rle_c_table, write_ncount_body,
+};
+use crate::decompress::sequences::{LL_DEFAULT_NORM, ML_DEFAULT_NORM, OF_DEFAULT_NORM};
+use crate::error::Error;
+use crate::parameters::Strategy;
+use crate::workspace::EntropyScratch;
+
+const ZSTD_USE_LOW_PROB_COUNT: usize = 2048;
+
+/// -log2(x / 256) lookup table for x in [0, 256).
+/// If x == 0: Return 0
+/// Else: Return floor(-log2(x / 256) * 256).
+const K_INVERSE_PROBABILITY_LOG_256: &[u32; 256] = &[
+    0, 2048, 1792, 1642, 1536, 1453, 1386, 1329, 1280, 1236, 1197, 1162, 1130, 1100, 1073, 1047,
+    1024, 1001, 980, 960, 941, 923, 906, 889, 874, 859, 844, 830, 817, 804, 791, 779, 768, 756,
+    745, 734, 724, 714, 704, 694, 685, 676, 667, 658, 650, 642, 633, 626, 618, 610, 603, 595, 588,
+    581, 574, 567, 561, 554, 548, 542, 535, 529, 523, 517, 512, 506, 500, 495, 489, 484, 478, 473,
+    468, 463, 458, 453, 448, 443, 438, 434, 429, 424, 420, 415, 411, 407, 402, 398, 394, 390, 386,
+    382, 377, 373, 370, 366, 362, 358, 354, 350, 347, 343, 339, 336, 332, 329, 325, 322, 318, 315,
+    311, 308, 305, 302, 298, 295, 292, 289, 286, 282, 279, 276, 273, 270, 267, 264, 261, 258, 256,
+    253, 250, 247, 244, 241, 239, 236, 233, 230, 228, 225, 222, 220, 217, 215, 212, 209, 207, 204,
+    202, 199, 197, 194, 192, 190, 187, 185, 182, 180, 178, 175, 173, 171, 168, 166, 164, 162, 159,
+    157, 155, 153, 151, 149, 146, 144, 142, 140, 138, 136, 134, 132, 130, 128, 126, 123, 121, 119,
+    117, 115, 114, 112, 110, 108, 106, 104, 102, 100, 98, 96, 94, 93, 91, 89, 87, 85, 83, 82, 80,
+    78, 76, 74, 73, 71, 69, 67, 66, 64, 62, 61, 59, 57, 55, 54, 52, 50, 49, 47, 46, 44, 42, 41, 39,
+    37, 36, 34, 33, 31, 30, 28, 26, 25, 23, 22, 20, 19, 17, 16, 14, 13, 11, 10, 8, 7, 5, 4, 2, 1,
+];
+
+/// Mirrors C `ZSTD_useLowProbCount`.
+const fn use_low_prob_count(nb_seq: usize) -> bool {
+    nb_seq >= ZSTD_USE_LOW_PROB_COUNT
+}
+
+/// Mirrors C `ZSTD_entropyCost` (bits; caller multiplies by 8 for bytes).
+fn entropy_cost(count: &[u32], max: usize, total: usize) -> usize {
+    let total = total as u64;
+    let mut cost = 0u64;
+    for &count_s in count.iter().take(max + 1) {
+        let norm_raw = 256 * u64::from(count_s) / total;
+        let norm = u32::try_from(norm_raw).unwrap_or(0);
+        let norm = if count_s != 0 && norm == 0 { 1 } else { norm };
+        cost += u64::from(count_s) * u64::from(K_INVERSE_PROBABILITY_LOG_256[norm as usize]);
+    }
+    (cost >> 8) as usize
+}
+
+/// Mirrors C `ZSTD_crossEntropyCost`.
+pub(crate) fn cross_entropy_cost(
+    norm: &[i16],
+    accuracy_log: u32,
+    count: &[u32],
+    max: usize,
+) -> usize {
+    let shift = 8 - accuracy_log;
+    let mut cost = 0u64;
+    for (&norm_s, &count_s) in norm.iter().zip(count.iter()).take(max + 1) {
+        let norm_acc = if norm_s == -1 {
+            1u32
+        } else {
+            u32::try_from(norm_s).unwrap_or(0)
+        };
+        let norm_256 = norm_acc << shift;
+        cost += u64::from(count_s)
+            * u64::from(K_INVERSE_PROBABILITY_LOG_256[(norm_256 & 0xFF) as usize]);
+    }
+    (cost >> 8) as usize
+}
+
+/// Mirrors C `ZSTD_fseBitCost`. Returns `Err` when the repeat table cannot
+/// represent the distribution (mirrors C GENERIC error).
+pub(crate) fn fse_bit_cost(ct: &CTable, count: &[u32], max: usize) -> Result<usize, Error> {
+    const K_ACCURACY_LOG: u32 = 8;
+    if usize::from(ct.max_symbol_value) < max {
+        return Err(Error::InvalidHuffmanTable);
+    }
+    let mut state = CState::default();
+    init_c_state(&mut state, ct);
+    let table_log = u32::from(state.table_log);
+    let mut cost = 0u64;
+    for (s, &count_s) in count.iter().take(max + 1).enumerate() {
+        if count_s == 0 {
+            continue;
+        }
+        let s32 = u32::try_from(s).map_err(|_| Error::InvalidHuffmanTable)?;
+        let bad_cost = (table_log + 1) << K_ACCURACY_LOG;
+        let bit_cost_val = bit_cost(ct, table_log, s32, K_ACCURACY_LOG);
+        if bit_cost_val >= bad_cost {
+            return Err(Error::InvalidHuffmanTable);
+        }
+        cost += u64::from(count_s) * u64::from(bit_cost_val);
+    }
+    Ok((cost >> K_ACCURACY_LOG) as usize)
+}
+
+/// Mirrors C `ZSTD_NCountCost` (bit cost of the `NCount` header, in bits).
+fn n_count_cost(
+    count: &[u32],
+    max: usize,
+    nb_seq: usize,
+    fse_log: u32,
+    scratch: &mut EntropyScratch,
+) -> Result<usize, Error> {
+    let table_log = optimal_table_log(fse_log, nb_seq, max);
+    let use_low_prob = use_low_prob_count(nb_seq);
+    let nb_seq32 = u32::try_from(nb_seq).map_err(|_| Error::InvalidBlock)?;
+    normalize_count(
+        &mut scratch.fse_normalized,
+        count,
+        max,
+        nb_seq32,
+        table_log,
+        use_low_prob,
+    )?;
+    write_ncount_body(
+        &mut scratch.huf_stream_temp,
+        &scratch.fse_normalized,
+        max,
+        table_log,
+    )?;
+    Ok(scratch.huf_stream_temp.len())
+}
+
+/// Mirrors C `HIST_countFast_wksp` (fast path): counts codes in `codes`,
+/// trims `maxSymbolValue` down to the highest present symbol, writes the
+/// counts [0..=max] into `count`, and returns (trimmed max, most frequent).
+pub(crate) fn count_codes(
+    codes: &[u8],
+    max_symbol_value: usize,
+) -> Result<([u32; 256], usize, usize), Error> {
+    if max_symbol_value >= 258 {
+        return Err(Error::InvalidBlock);
+    }
+    if codes.is_empty() {
+        return Ok(([0u32; 256], 0, 0));
+    }
+    let hist = crate::compress::histogram::histogram(codes);
+    let mut max = max_symbol_value.min(255);
+    while max > 0 && hist[max] == 0 {
+        max -= 1;
+    }
+    let most_frequent = hist[..=max].iter().copied().max().unwrap_or(0) as usize;
+    Ok((hist, max, most_frequent))
+}
+
+/// Shared entropy-context args for the LL/OF/ML table construction
+/// (counts, table bounds, FSE log, previous table and default metadata).
+pub(crate) struct EntropyContext<'a> {
+    pub count: &'a [u32],
+    pub max: usize,
+    pub nb_seq: usize,
+    pub fse_log: u32,
+    pub prev_ctable: &'a CTable,
+    pub default_norm: &'a [i16],
+    pub default_log: u32,
+}
+
+/// Locals extracted from an `EntropyContext` (shared by `select_encoding_type`
+/// and `build_table`).
+struct EntropyLocals<'a> {
+    count: &'a [u32],
+    max: usize,
+    nb_seq: usize,
+    fse_log: u32,
+    prev_ctable: &'a CTable,
+    default_norm: &'a [i16],
+    default_log: u32,
+}
+
+const fn entropy_locals<'a>(ctx: &'a EntropyContext<'a>) -> EntropyLocals<'a> {
+    EntropyLocals {
+        count: ctx.count,
+        max: ctx.max,
+        nb_seq: ctx.nb_seq,
+        fse_log: ctx.fse_log,
+        prev_ctable: ctx.prev_ctable,
+        default_norm: ctx.default_norm,
+        default_log: ctx.default_log,
+    }
+}
+
+/// Mirrors C `ZSTD_selectEncodingType`.
+pub(crate) fn select_encoding_type(
+    ctx: &EntropyContext<'_>,
+    repeat_mode: &mut RepeatMode,
+    most_frequent: usize,
+    default_allowed: bool,
+    strategy: Strategy,
+    scratch: &mut EntropyScratch,
+) -> Result<SymbolEncodingType, Error> {
+    let l = entropy_locals(ctx);
+    let count = l.count;
+    let max = l.max;
+    let nb_seq = l.nb_seq;
+    let fse_log = l.fse_log;
+    let prev_ctable = l.prev_ctable;
+    let default_norm = l.default_norm;
+    let default_log = l.default_log;
+    if most_frequent == nb_seq {
+        *repeat_mode = RepeatMode::None;
+        if default_allowed && nb_seq <= 2 {
+            return Ok(SymbolEncodingType::Basic);
+        }
+        return Ok(SymbolEncodingType::Rle);
+    }
+    if strategy < Strategy::Lazy
+    /* ZSTD_lazy */
+    {
+        if default_allowed {
+            const STATIC_FSE_NB_SEQ_MAX: usize = 1000;
+            const BASE_LOG: usize = 3;
+            let mult =
+                9usize - usize::try_from(strategy as u32).map_err(|_| Error::InvalidBlock)?;
+            let dynamic_fse_nb_seq_min = ((1usize << default_log) * mult) >> BASE_LOG;
+            if *repeat_mode == RepeatMode::Valid
+                && nb_seq < STATIC_FSE_NB_SEQ_MAX
+                && usize::from(prev_ctable.max_symbol_value) >= max
+            {
+                return Ok(SymbolEncodingType::Repeat);
+            }
+            if nb_seq < dynamic_fse_nb_seq_min || most_frequent < (nb_seq >> (default_log - 1)) {
+                *repeat_mode = RepeatMode::None;
+                return Ok(SymbolEncodingType::Basic);
+            }
+        }
+    } else {
+        let basic_cost = if default_allowed {
+            cross_entropy_cost(default_norm, default_log, count, max)
+        } else {
+            usize::MAX
+        };
+        let repeat_cost = if *repeat_mode == RepeatMode::None {
+            usize::MAX
+        } else {
+            let rc = fse_bit_cost(prev_ctable, count, max);
+            rc.unwrap_or(usize::MAX)
+        };
+        let n_count_cost_val = n_count_cost(count, max, nb_seq, fse_log, scratch)?;
+        let compressed_cost =
+            (n_count_cost_val << 3).saturating_add(entropy_cost(count, max, nb_seq));
+
+        if basic_cost <= repeat_cost && basic_cost <= compressed_cost {
+            *repeat_mode = RepeatMode::None;
+            return Ok(SymbolEncodingType::Basic);
+        }
+        if repeat_cost <= compressed_cost {
+            return Ok(SymbolEncodingType::Repeat);
+        }
+    }
+    *repeat_mode = RepeatMode::Check;
+    Ok(SymbolEncodingType::Compressed)
+}
+
+/// Mirrors C `ZSTD_buildCTable` (`set_rle` / `set_basic` / `set_repeat` / `set_compressed`).
+///
+/// On success, `next` holds the table and the serialized table description
+/// (1 byte for `set_rle`, 0 bytes for basic/repeat, the `NCount` header for
+/// `set_compressed`) is written into `scratch.huf_header_buf`. Returns its length.
+pub(crate) fn build_table(
+    ctx: &EntropyContext<'_>,
+    type_: SymbolEncodingType,
+    code_table: &[u8],
+    default_max: usize,
+    next: &mut CTable,
+    scratch: &mut EntropyScratch,
+) -> Result<usize, Error> {
+    let l = entropy_locals(ctx);
+    let count = l.count;
+    let max = l.max;
+    let nb_seq = l.nb_seq;
+    let fse_log = l.fse_log;
+    let prev_ctable = l.prev_ctable;
+    let default_norm = l.default_norm;
+    let default_log = l.default_log;
+    let header = &mut scratch.huf_header_buf;
+    match type_ {
+        SymbolEncodingType::Rle => {
+            let table = rle_c_table(u8::try_from(max).map_err(|_| Error::InvalidBlock)?);
+            *next = table;
+            if code_table.is_empty() {
+                return Err(Error::InvalidBlock);
+            }
+            header.clear();
+            header.push(code_table[0]);
+            Ok(1)
+        }
+        SymbolEncodingType::Basic => {
+            build_c_table(
+                default_norm,
+                default_max,
+                u8::try_from(default_log).map_err(|_| Error::InvalidBlock)?,
+                next,
+                &mut scratch.fse_cumul,
+                &mut scratch.fse_table_symbol,
+                &mut scratch.fse_cumul_copy,
+            )?;
+            header.clear();
+            Ok(0)
+        }
+        SymbolEncodingType::Repeat => {
+            if usize::from(prev_ctable.max_symbol_value) < max {
+                // Fit-check failed: fall back to a fresh Basic table instead of cloning.
+                build_c_table(
+                    default_norm,
+                    default_max,
+                    u8::try_from(default_log).map_err(|_| Error::InvalidBlock)?,
+                    next,
+                    &mut scratch.fse_cumul,
+                    &mut scratch.fse_table_symbol,
+                    &mut scratch.fse_cumul_copy,
+                )?;
+                header.clear();
+                return Ok(0);
+            }
+            *next = prev_ctable.clone();
+            header.clear();
+            Ok(0)
+        }
+        SymbolEncodingType::Compressed => {
+            if nb_seq == 0 {
+                return Err(Error::InvalidBlock);
+            }
+            let code_last = code_table[nb_seq - 1] as usize;
+            let mut count_work = [0u32; 258];
+            count_work[..=max].copy_from_slice(count);
+            let mut nb_seq_1 = nb_seq;
+            if count_work[code_last] > 1 {
+                count_work[code_last] -= 1;
+                nb_seq_1 -= 1;
+            }
+            if nb_seq_1 < 2 {
+                return Err(Error::InvalidHuffmanTable);
+            }
+            let table_log = optimal_table_log(fse_log, nb_seq, max);
+            let use_low_prob = use_low_prob_count(nb_seq_1);
+            normalize_count(
+                &mut scratch.fse_normalized,
+                &count_work[..=max],
+                max,
+                u32::try_from(nb_seq_1).map_err(|_| Error::InvalidBlock)?,
+                table_log,
+                use_low_prob,
+            )?;
+            header.clear();
+            write_ncount_body(header, &scratch.fse_normalized, max, table_log)?;
+            build_c_table(
+                &scratch.fse_normalized,
+                max,
+                table_log,
+                next,
+                &mut scratch.fse_cumul,
+                &mut scratch.fse_table_symbol,
+                &mut scratch.fse_cumul_copy,
+            )?;
+            Ok(header.len())
+        }
+    }
+}
+
+struct TableJob<'a> {
+    codes: &'a [u8],
+    count_max: usize,
+    default_max: usize,
+    nb_seq: usize,
+    fse_log: u32,
+    default_norm: &'a [i16],
+    default_log: u32,
+    prev_table: &'a CTable,
+    next_table: &'a mut CTable,
+    repeat_mode: RepeatMode,
+    default_allowed: Option<bool>,
+    strategy: Strategy,
+}
+
+/// Mirrors one LL/OF/ML table construction: count, encode type selection,
+/// table build, header append, and the `last_count_size` bookkeeping.
+fn build_one_table(
+    job: &mut TableJob<'_>,
+    out: &mut Vec<u8>,
+    last_count_size: &mut usize,
+    entropy: &mut EntropyScratch,
+) -> Result<SymbolEncodingType, Error> {
+    let (count, max, most_frequent) = count_codes(job.codes, job.count_max)?;
+    let count_slice = &count[..=max];
+    let default_allowed = job.default_allowed.unwrap_or(max <= DEFAULTMAXOF);
+    let ctx = EntropyContext {
+        count: count_slice,
+        max,
+        nb_seq: job.nb_seq,
+        fse_log: job.fse_log,
+        prev_ctable: job.prev_table,
+        default_norm: job.default_norm,
+        default_log: job.default_log,
+    };
+    let type_ = select_encoding_type(
+        &ctx,
+        &mut job.repeat_mode,
+        most_frequent,
+        default_allowed,
+        job.strategy,
+        entropy,
+    )?;
+    let size = build_table(
+        &ctx,
+        type_,
+        job.codes,
+        job.default_max,
+        job.next_table,
+        entropy,
+    )?;
+    if type_ == SymbolEncodingType::Compressed {
+        *last_count_size = size;
+    }
+    out.extend_from_slice(&entropy.huf_header_buf[..size]);
+    Ok(type_)
+}
+
+/// Mirrors C `ZSTD_buildSequencesStatistics` (`MEM_64bits`; writes LL/OF/ML table
+/// bodies into `out` and updates `next` tables + repeat modes).
+pub(crate) fn build_sequences_statistics(
+    store: &SeqStore,
+    nb_seq: usize,
+    prev: &FseEntropy,
+    next: &mut FseEntropy,
+    strategy: Strategy,
+    out: &mut Vec<u8>,
+    entropy: &mut EntropyScratch,
+) -> Result<
+    (
+        SymbolEncodingType,
+        SymbolEncodingType,
+        SymbolEncodingType,
+        usize,
+    ),
+    Error,
+> {
+    let ll_codes = &store.ll_code;
+    let of_codes = &store.of_code;
+    let ml_codes = &store.ml_code;
+
+    let mut last_count_size = 0usize;
+
+    // Literal length
+    let mut job = TableJob {
+        codes: ll_codes,
+        count_max: MAXLL,
+        default_max: MAXLL,
+        nb_seq,
+        fse_log: LL_FSE_LOG,
+        default_norm: LL_DEFAULT_NORM,
+        default_log: LL_DEFAULT_LOG,
+        default_allowed: Some(true),
+        prev_table: &prev.litlength_c_table,
+        next_table: &mut next.litlength_c_table,
+        repeat_mode: prev.litlength_repeat_mode,
+        strategy,
+    };
+    let ll_type = build_one_table(&mut job, out, &mut last_count_size, entropy)?;
+    next.litlength_repeat_mode = job.repeat_mode;
+
+    // Offset bits
+    let mut job = TableJob {
+        codes: of_codes,
+        count_max: MAXOF,
+        default_max: DEFAULTMAXOF,
+        nb_seq,
+        fse_log: OF_FSE_LOG,
+        default_norm: OF_DEFAULT_NORM,
+        default_log: OF_DEFAULT_LOG,
+        default_allowed: None,
+        prev_table: &prev.offcode_c_table,
+        next_table: &mut next.offcode_c_table,
+        repeat_mode: prev.offcode_repeat_mode,
+        strategy,
+    };
+    let of_type = build_one_table(&mut job, out, &mut last_count_size, entropy)?;
+    next.offcode_repeat_mode = job.repeat_mode;
+
+    // Match length
+    let mut job = TableJob {
+        codes: ml_codes,
+        count_max: MAXML,
+        default_max: MAXML,
+        nb_seq,
+        fse_log: ML_FSE_LOG,
+        default_norm: ML_DEFAULT_NORM,
+        default_log: ML_DEFAULT_LOG,
+        default_allowed: Some(true),
+        prev_table: &prev.matchlength_c_table,
+        next_table: &mut next.matchlength_c_table,
+        repeat_mode: prev.matchlength_repeat_mode,
+        strategy,
+    };
+    let ml_type = build_one_table(&mut job, out, &mut last_count_size, entropy)?;
+    next.matchlength_repeat_mode = job.repeat_mode;
+
+    Ok((ll_type, of_type, ml_type, last_count_size))
+}
+
+/// FSE tables state (mirror C `ZSTD_fseCTables_t`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FseEntropy {
+    pub litlength_repeat_mode: RepeatMode,
+    pub offcode_repeat_mode: RepeatMode,
+    pub matchlength_repeat_mode: RepeatMode,
+    pub litlength_c_table: CTable,
+    pub offcode_c_table: CTable,
+    pub matchlength_c_table: CTable,
+}
+
+// C reference `ZSTD_blockState_confirmRepcodesAndEntropyTables` is a pure
+// swap of prev/next state (no mode mutation); the Rust port performs the
+// swap at the call site (`shared.fse = next`). C additionally demotes the
+// carried offcode repeatMode Valid->Check after every block outcome in the
+// shared code following the if/else — mirrored by `demote_offcode_repeat_mode`.
+pub(crate) fn demote_offcode_repeat_mode(fse: &mut FseEntropy) {
+    if fse.offcode_repeat_mode == RepeatMode::Valid {
+        fse.offcode_repeat_mode = RepeatMode::Check;
+    }
+}

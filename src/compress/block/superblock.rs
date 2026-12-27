@@ -10,6 +10,7 @@ use crate::common::RepStartType;
 use crate::compress::block::{
     block_header_bytes, encode_rle_block, encode_stream_with, min_gain, write_raw_literals,
 };
+use crate::compress::consts::{MAXLL, MAXML, MAXOF};
 use crate::compress::histogram::histogram;
 use crate::compress::huffman::{
     HuffmanTable, estimate_compressed_size, optimal_huff_log, validate_c_table, write_header,
@@ -24,7 +25,6 @@ use crate::compress::sequences::{
 };
 #[cfg(test)]
 use crate::compress::sequences::{encode_sequences_section, seq_to_codes};
-use crate::consts::{MAXLL, MAXML, MAXOF};
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_DEFAULT_NORM,
 };

@@ -17,13 +17,14 @@
 //! the raw C `offBase` (1..3 for repcodes, `offset + 3` for plain offsets).
 
 use crate::common::{REP_START, RepStartType};
+use crate::compress::ldm::LdmOverrides;
 use crate::compress::ldm::{
     LdState, LdmParams, OptLdm, RawSeqStore, fill_dict_hash_table, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
     opt_ldm_skip_raw_seq_store_bytes, resolve_enable_ldm, window_update,
 };
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch6};
-use crate::compress::params::{CParams, LdmOverrides, MinMatch};
+use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, update_rep};
 use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx, MatchSearchInput};
 use crate::compress::strategy::btopt_price::{

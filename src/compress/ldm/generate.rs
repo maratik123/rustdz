@@ -4,8 +4,8 @@ use super::hash::{
 };
 use super::search::{BucketSearchParams, find_best, offset_to_raw};
 use crate::common::offset_to_offbase;
+use crate::compress::consts::WINDOW_START_INDEX;
 use crate::compress::strategy::btopt_price::Match;
-use crate::consts::WINDOW_START_INDEX;
 use crate::error::Error;
 use xxhash_rust::xxh64::xxh64;
 

@@ -31,7 +31,7 @@ pub(super) fn build_serial_ldm_state(
     }
     let ldm_params = LdmParams::with_overrides(
         params,
-        &crate::compress::params::LdmOverrides {
+        &crate::compress::ldm::LdmOverrides {
             hash_log: opts.ldm_hash_log,
             bucket_size_log: opts.ldm_bucket_size_log,
             min_match: opts.ldm_min_match,

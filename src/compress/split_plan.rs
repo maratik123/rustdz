@@ -1,6 +1,6 @@
 //! Pre-split block planning (fingerprints, split decisions, optimal block size).
 
-use crate::consts::{HASHLENGTH, HASHTABLESIZE};
+use crate::compress::consts::{HASHLENGTH, HASHTABLESIZE};
 use crate::error::Error;
 use crate::parameters::Strategy;
 

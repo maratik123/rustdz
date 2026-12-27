@@ -25,7 +25,7 @@ use super::sequences::{
     resolve_repcode_to_raw_offset, select_encoding_type, update_rep,
 };
 use crate::common::{REP_START_LEN, RepStartType};
-use crate::consts::{
+use crate::compress::consts::{
     LL_FSE_LOG, MAX_NB_BLOCK_SPLITS, MAXLL, MAXML, MIN_SEQUENCES_BLOCK_SPLITTING, ML_FSE_LOG,
     OF_FSE_LOG,
 };

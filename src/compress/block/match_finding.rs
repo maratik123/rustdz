@@ -1,6 +1,6 @@
 //! Match finding: longest-match search over a `HashTable`.
 
-use super::hash_table::{HashTable, hash_ptr};
+use crate::compress::hash_table::{HashTable, hash_ptr};
 use crate::compress::params::MinMatch;
 
 /// A match: `offset` is the distance back from the search position.

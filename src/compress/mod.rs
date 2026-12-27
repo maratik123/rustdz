@@ -2,14 +2,14 @@
 //! MT multi-job path, LDM, and strategy dispatch. [`encode_frame`] is the
 //! core entry point; the public API surface lives in `bulk`/`stream`.
 
-mod block;
+pub(crate) mod block;
+pub(crate) mod consts;
 mod frame;
 pub(crate) mod fse;
 pub(crate) mod hash_table;
 pub(crate) mod histogram;
 pub(crate) mod huffman;
 pub(crate) mod ldm;
-pub(crate) mod match_finding;
 pub(crate) mod mt;
 pub(crate) mod params;
 #[cfg(test)]

@@ -1,5 +1,6 @@
-use super::super::params::{CParams, LdmOverrides};
-use crate::consts::WINDOW_START_INDEX;
+use super::super::params::CParams;
+use super::LdmOverrides;
+use crate::compress::consts::WINDOW_START_INDEX;
 use crate::parameters::Strategy;
 
 pub(crate) const LDM_BATCH_SIZE: usize = 64;

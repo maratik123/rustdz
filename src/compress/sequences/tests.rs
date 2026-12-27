@@ -1,4 +1,8 @@
 use super::*;
+use crate::compress::consts::{LL_FSE_LOG, MAXLL, MAXML};
+use crate::compress::fse::CTable;
+use crate::decompress::sequences::LL_DEFAULT_NORM;
+use crate::error::Error;
 use crate::workspace::EntropyScratch;
 
 fn seq(literals: u32, off_base: u32, match_len: u32) -> CompressSeq {

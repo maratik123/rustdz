@@ -669,7 +669,7 @@ fn run<C: CancelCheck>(
         row_next_to_update: prefix_len,
         row_hash_salt,
         row_hash_salt_entropy: workspace.row_hash_salt_entropy,
-        ldm_overrides: crate::compress::params::LdmOverrides {
+        ldm_overrides: crate::compress::ldm::LdmOverrides {
             hash_log: settings.ldm_hash_log,
             bucket_size_log: settings.ldm_bucket_size_log,
             min_match: settings.ldm_min_match,

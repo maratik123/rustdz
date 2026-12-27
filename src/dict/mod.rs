@@ -485,8 +485,8 @@ const REP_NUM: u32 = 3;
 const MIN_MATCH: usize = 3;
 const TRAIN_WINDOW_LOG: u8 = 21;
 
+use crate::compress::block::match_finding::longest_match;
 use crate::compress::hash_table::HashTable;
-use crate::compress::match_finding::longest_match;
 use crate::compress::sequences::{llcode, mlcode, ofcode};
 
 /// Statistics gathered over a set of training samples, mirroring the C

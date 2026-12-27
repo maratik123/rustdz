@@ -1,6 +1,6 @@
 use super::*;
 use super::{BtUltra2FrameInput, BtoptFrameInput};
-use crate::compress::params::LdmOverrides;
+use crate::compress::ldm::LdmOverrides;
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch5};
 use crate::compress::params::nz;
 use crate::compress::parity_fixtures::fill_deterministic;

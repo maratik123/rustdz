@@ -70,16 +70,6 @@ pub(crate) struct ParamOverrides {
     pub ldm_hash_rate_log: Option<NonZeroU8>,
 }
 
-/// Explicit LDM parameter overrides (`None` = derived from `CParams`).
-/// Bounds come from C `ZSTD_cParam_getBounds` (see `docs/9.1.2-bounds-audit.md`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct LdmOverrides {
-    pub hash_log: Option<NonZeroU8>,
-    pub bucket_size_log: Option<NonZeroU8>,
-    pub min_match: Option<u32>,
-    pub hash_rate_log: Option<NonZeroU8>,
-}
-
 /// Mirrors the C reference `ZSTD_compressionParameters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CParams {

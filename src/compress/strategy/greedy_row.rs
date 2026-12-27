@@ -735,6 +735,56 @@ mod greedy_row_unit_tests {
     }
 
     #[test]
+    fn init_row_segment_prefix_seeding_uses_job_salt_not_zero() {
+        // Prefix seeding (the only Rust row path that runs with a dictionary
+        // prefix, via the LDM `row_arm`) seeds the merged window with the
+        // job's `hash_salt`, not the C `CDict` `hashSalt = 0`: Rust has no
+        // CDict table-copy / `dictMatchState` path, so a prepared/raw
+        // dictionary is only a `dict_prefix` window on the `CCtx` salt.
+        let frame: Vec<u8> = (0..256u32).map(|i| (i % 251) as u8).collect();
+        let prefix_len = 128usize;
+        let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
+        let mut rep = [1u32, 4, 8];
+        let mut next_to_update = 0usize;
+        let mut hash_table = Vec::new();
+        let mut tag_table = Vec::new();
+        let mut hash_cache = [0u32; 8];
+        let mut hash_salt = FIRST_HASH_SALT;
+        let mut hash_salt_entropy = 0u32;
+        let init = init_row_segment(crate::compress::strategy::RowSegmentInput {
+            frame: &frame,
+            start: prefix_len,
+            end: frame.len(),
+            prefix_len,
+            rep: &mut rep,
+            next_to_update: &mut next_to_update,
+            params: &params,
+            hash_table: &mut hash_table,
+            tag_table: &mut tag_table,
+            hash_cache: &mut hash_cache,
+            hash_salt: &mut hash_salt,
+            hash_salt_entropy: &mut hash_salt_entropy,
+        });
+        assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
+        assert_ne!(init.state.hash_salt, 0);
+        assert_eq!(*init.next_to_update, prefix_len);
+        assert_eq!(
+            init.state.compute_hash(0),
+            hash_ptr_salted(
+                &frame,
+                0,
+                init.state.row_hash_log_plus,
+                init.state.mls,
+                FIRST_HASH_SALT
+            )
+        );
+        assert_ne!(
+            init.state.compute_hash(0),
+            hash_ptr_salted(&frame, 0, init.state.row_hash_log_plus, init.state.mls, 0)
+        );
+    }
+
+    #[test]
     fn init_row_segment_carries_salt_and_entropy_across_segments() {
         // Two segments sharing one job state (mirrors C `matchState`):
         // the salt must stay constant and the entropy must be carried,

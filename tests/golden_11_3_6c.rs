@@ -152,6 +152,15 @@ fn fill_deterministic_bs(rng: &mut SplitMix64, n: usize, block_size: usize) -> V
     buf
 }
 
+fn fill_rng(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    while buf.len() < n {
+        buf.extend_from_slice(&rng.next_u64().to_le_bytes());
+    }
+    buf.truncate(n);
+    buf
+}
+
 fn encode_dfast_ldm(input: &[u8], level: i32, window_log: u8, mt: Option<u32>) -> Vec<u8> {
     let mut compressor = Compressor::new(level).unwrap();
     compressor.window_log(NonZeroU8::new(window_log)).unwrap();
@@ -736,4 +745,35 @@ fn second_frame_on_reused_compressor_byte_exact() {
     );
     assert_eq!(decompress(&golden1, input1.len()).unwrap(), input1);
     assert_eq!(decompress(&golden2, input2.len()).unwrap(), input2);
+}
+
+#[test]
+fn dict_opt_6144_noldm_byte_exact() {
+    // 11.3.8.4.6: dict 4096 deterministic (seed 0x5EED); input =
+    // fill_rng seed 1 (1024) + dict + fill_rng seed 2 (1024) = 6144,
+    // L3/W17, LDM off. All three C frames are 2070 bytes.
+    for (strategy, name) in [
+        (Strategy::BtOpt, "dict-btopt-w17-6144-noldm.zst"),
+        (Strategy::BtUltra, "dict-btultra-w17-6144-noldm.zst"),
+        (Strategy::BtUltra2, "dict-btultra2-w17-6144-noldm.zst"),
+    ] {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let dict = fill_deterministic(&mut rng, 4096);
+        let mut rng = SplitMix64::seed_from_u64(1);
+        let mut input = fill_rng(&mut rng, 1024);
+        input.extend_from_slice(&dict);
+        let mut rng = SplitMix64::seed_from_u64(2);
+        input.extend_from_slice(&fill_rng(&mut rng, 1024));
+        let golden = std::fs::read(fixture_path(name)).unwrap();
+        let bytes = encode_with_dict(&input, &dict, 17, strategy, false);
+        assert_eq!(
+            bytes,
+            golden,
+            "{name}: got {} golden {}",
+            bytes.len(),
+            golden.len()
+        );
+        let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
+        assert_eq!(d.decompress(&golden, input.len()).unwrap(), input);
+    }
 }

@@ -1,6 +1,6 @@
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
-use rustdz::bulk::{Compressor, decompress};
+use rustdz::bulk::Compressor;
 use rustdz::parameters::{CParameter, Strategy};
 use std::num::NonZeroU8;
 
@@ -28,15 +28,6 @@ fn fill_deterministic(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
     buf
 }
 
-fn fill_rng(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
-    let mut buf = Vec::new();
-    while buf.len() < n {
-        buf.extend_from_slice(&rng.next_u64().to_le_bytes());
-    }
-    buf.truncate(n);
-    buf
-}
-
 fn fill_repeat(n: usize) -> Vec<u8> {
     let pat = b"the quick brown fox jumps over the lazy dog\n";
     let mut buf = Vec::with_capacity(n);
@@ -61,26 +52,8 @@ fn encode_with_dict(input: &[u8], dict: &[u8], w: u8, strategy: Strategy, ldm: b
     compressor.compress(input).unwrap()
 }
 
-fn golden(name: &str) -> Vec<u8> {
-    std::fs::read(format!("target/scratch-11.3.8.4/{name}")).unwrap()
-}
 fn golden_fmt(name: String) -> Vec<u8> {
     std::fs::read(format!("target/scratch-11.3.8.4/{name}")).unwrap()
-}
-
-#[test]
-fn probe_btopt_6144_noldm() {
-    let mut rng = SplitMix64::seed_from_u64(0x5EED);
-    let dict = fill_deterministic(&mut rng, 4096);
-    let mut rng = SplitMix64::seed_from_u64(1);
-    let mut input = fill_rng(&mut rng, 1024);
-    input.extend_from_slice(&dict);
-    let mut rng = SplitMix64::seed_from_u64(2);
-    input.extend_from_slice(&fill_rng(&mut rng, 1024));
-    let bytes = encode_with_dict(&input, &dict, 17, Strategy::BtOpt, false);
-    assert_eq!(bytes, golden("probe-btopt-w17-6144-noldm.zst"));
-    let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
-    assert_eq!(d.decompress(&bytes, input.len()).unwrap(), input);
 }
 
 #[test]

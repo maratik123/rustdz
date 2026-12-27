@@ -128,6 +128,16 @@ static void fill_deterministic_bs(unsigned char *buf, size_t n, size_t block_siz
     }
 }
 
+static void fill_rng(unsigned char *buf, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        uint64_t v = next_u64();
+        size_t r = n - done < 8 ? n - done : 8;
+        memcpy(buf + done, &v, r);
+        done += r;
+    }
+}
+
 static void fill_lazy_crafted(unsigned char *buf, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -460,6 +470,31 @@ int main(int argc, char **argv) {
             free(in);
         }
         free(dict);
+    }
+    /* 11.3.8.4.6: dict 4096 deterministic (seed 0x5EED); input =
+       fill_rng seed 1 (1024) + dict + fill_rng seed 2 (1024) = 6144,
+       L3/W17, LDM off, BtOpt (7) / BtUltra (8) / BtUltra2 (9). */
+    {
+        unsigned char *dict = malloc(4096); if (!dict) return 1;
+        s_rng = 0x5EED; fill_deterministic(dict, 4096, 4096);
+        unsigned char *in = malloc(6144); if (!in) { free(dict); return 1; }
+        s_rng = 1; fill_rng(in, 1024);
+        memcpy(in + 1024, dict, 4096);
+        s_rng = 2; fill_rng(in + 1024 + 4096, 1024);
+        struct { int strat; const char *name; } cases[] = {
+            {7, "dict-btopt-w17-6144-noldm.zst"},
+            {8, "dict-btultra-w17-6144-noldm.zst"},
+            {9, "dict-btultra2-w17-6144-noldm.zst"},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/%s", outdir, cases[i].name);
+            if (make_frame_dict(path, dict, 4096, in, 6144, 3, 17, cases[i].strat, 0)) {
+                fprintf(stderr, "failed: %s\n", cases[i].name);
+                free(in); free(dict); return 1;
+            }
+        }
+        free(in); free(dict);
     }
     return 0;
 }

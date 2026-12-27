@@ -7,7 +7,7 @@ use super::header::{
     min_gain,
 };
 use super::literals::{EncodeBodyCtx, encode_compressed_body};
-use super::{EncodedLiteralSection, FrameShared, PrevHufTable};
+use super::{EncodedLiteralSection, FrameShared, confirm_entropy_state};
 use crate::compress::ldm::RawSeqStore;
 use crate::compress::params::CParams;
 use crate::compress::sequences::{RepeatMode, demote_offcode_repeat_mode};
@@ -206,16 +206,12 @@ fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
         // C reference: the compressed block header stores the compressed
         // body size, not the regenerated size.
         // C `confirmRepcodesAndEntropyTables`: nextCBlock becomes prevCBlock.
-        if let Some(table) = section.fresh_table {
-            shared.prev_huf = Some(PrevHufTable {
-                table,
-                repeat_mode: RepeatMode::Check,
-            });
-        }
-        if let Some(next) = section.next_fse {
-            shared.fse = next;
-            demote_offcode_repeat_mode(&mut shared.fse);
-        }
+        confirm_entropy_state(
+            shared,
+            section.fresh_table,
+            RepeatMode::Check,
+            section.next_fse,
+        );
         let mut out = block_header_bytes(last_block, 2, u32::try_from(c_size).unwrap_or(0));
         out.extend_from_slice(&workspace.block.block_body);
         Ok(out)

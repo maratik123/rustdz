@@ -1,6 +1,6 @@
 use super::super::block::{
-    EncodeBodyCtx, EncodedLiteralSection, FrameShared, PrevHufTable, RLE_MAX_LENGTH,
-    block_header_bytes, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
+    EncodeBodyCtx, EncodedLiteralSection, FrameShared, RLE_MAX_LENGTH, block_header_bytes,
+    confirm_entropy_state, encode_compressed_body, encode_raw_block, encode_rle_block, min_gain,
 };
 use super::super::params::CParams;
 use super::super::sequences::{
@@ -39,16 +39,6 @@ fn make_partition_block(
     Ok(out)
 }
 
-fn carry_forward_fse(section: &EncodedLiteralSection, shared: &mut FrameShared) {
-    // C reference: entropy tables (prevCBlock/nextCBlock) are confirmed whenever
-    // the partition produced a non-empty entropy section (`cSeqsSize != 0`),
-    // regardless of the minGain-based size comparison.
-    if let Some(next) = section.next_fse.clone() {
-        shared.fse = next;
-    }
-    // C reference shared code after every block outcome: demote the carried offcode.
-    demote_offcode_repeat_mode(&mut shared.fse);
-}
 /// Encode a partition that is not split-boundary-derived: a single block.
 pub(crate) fn encode_single_block(
     input: &SplitBlockInput,
@@ -105,13 +95,12 @@ pub(crate) fn encode_single_block(
         demote_offcode_repeat_mode(&mut shared.fse);
         return Ok(encode_raw_block(data, input.last_block));
     }
-    if let Some(table) = section.fresh_table.clone() {
-        shared.prev_huf = Some(PrevHufTable {
-            table,
-            repeat_mode: RepeatMode::Check,
-        });
-    }
-    carry_forward_fse(&section, shared);
+    confirm_entropy_state(
+        shared,
+        section.fresh_table.clone(),
+        RepeatMode::Check,
+        section.next_fse.clone(),
+    );
     let result = make_partition_block(&section, &block.block_body, input.last_block);
     if result.is_err() {
         shared.row_rep = saved_row_rep;
@@ -259,13 +248,12 @@ pub(crate) fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartTyp
                     .out
                     .extend_from_slice(&encode_raw_block(data, last_block_flag));
             } else {
-                if let Some(table) = section.fresh_table.clone() {
-                    ctx.shared.prev_huf = Some(PrevHufTable {
-                        table,
-                        repeat_mode: RepeatMode::Check,
-                    });
-                }
-                carry_forward_fse(&section, ctx.shared);
+                confirm_entropy_state(
+                    ctx.shared,
+                    section.fresh_table.clone(),
+                    RepeatMode::Check,
+                    section.next_fse.clone(),
+                );
                 let block = make_partition_block(&section, &ctx.block.block_body, last_block_flag)?;
                 ctx.state.out.extend_from_slice(&block);
             }

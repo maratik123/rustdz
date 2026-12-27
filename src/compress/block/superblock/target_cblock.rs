@@ -195,9 +195,7 @@ pub(crate) fn target_cblock_encode_block(
         let bytes = encode_rle_block(src[0], count, flags.last_block);
         dst.extend_from_slice(&bytes);
         let mut fse = prev_fse.clone();
-        if fse.offcode_repeat_mode == RepeatMode::Valid {
-            fse.offcode_repeat_mode = RepeatMode::Check;
-        }
+        demote_offcode_repeat_mode(&mut fse);
         return Ok(TargetCblockOutput {
             #[cfg(test)]
             c_size: bytes.len(),
@@ -243,9 +241,7 @@ pub(crate) fn target_cblock_encode_block(
     #[cfg(test)]
     let before = dst.len();
     no_compress_block(dst, dst_cap, src, flags.last_block)?;
-    if out_fse.offcode_repeat_mode == RepeatMode::Valid {
-        out_fse.offcode_repeat_mode = RepeatMode::Check;
-    }
+    demote_offcode_repeat_mode(&mut out_fse);
     Ok(TargetCblockOutput {
         #[cfg(test)]
         c_size: dst.len() - before,

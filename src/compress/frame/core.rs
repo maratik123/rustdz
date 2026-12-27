@@ -18,7 +18,7 @@ use super::block_loop::run;
 use super::settings::{FrameSettings, dict_content_size, header_magicbytes, resolve_header};
 use crate::compress::block::{
     BlockPipelineCtx, DEFAULT_MAX_BLOCK_SIZE, EncodeBlockCtx, FrameShared, MIN_PRESKIP_SIZE,
-    PrevHufTable, TargetCblockCtx, TargetCblockFlags, build_sequences, encode_block,
+    TargetCblockCtx, TargetCblockFlags, build_sequences, confirm_entropy_state, encode_block,
     encode_raw_block, target_cblock_encode_block,
 };
 use crate::compress::huffman::HuffmanTable;
@@ -135,13 +135,16 @@ fn encode_target_cblock_block(input: TargetBlockInput<'_>) -> Result<Vec<u8>, Er
         entropy_scratch: &mut workspace.entropy,
     })?;
     if output.confirmed {
-        if output.fresh_huf {
-            shared.prev_huf = Some(PrevHufTable {
-                table: output.huf,
-                repeat_mode: output.huf_repeat_mode,
-            });
-        }
-        shared.fse = output.fse;
+        confirm_entropy_state(
+            shared,
+            if output.fresh_huf {
+                Some(output.huf)
+            } else {
+                None
+            },
+            output.huf_repeat_mode,
+            Some(output.fse),
+        );
         shared.prev_rep = output.next_rep;
     }
     Ok(dst)

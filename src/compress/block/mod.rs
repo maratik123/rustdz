@@ -9,7 +9,7 @@ use crate::common::RepStartType;
 use crate::compress::hash_table::HashTable;
 use crate::compress::huffman::HuffmanTable;
 use crate::compress::params::CParams;
-use crate::compress::sequences::{FseEntropy, RepeatMode};
+use crate::compress::sequences::{FseEntropy, RepeatMode, demote_offcode_repeat_mode};
 use crate::compress::strategy::btopt_sequences::BtOptShared;
 use crate::compress::strategy::double_fast::DoubleFastShared;
 use crate::compress::strategy::fast::FastState;
@@ -44,6 +44,28 @@ pub(crate) mod superblock;
 pub(crate) struct PrevHufTable {
     pub(crate) table: HuffmanTable,
     pub(crate) repeat_mode: RepeatMode,
+}
+
+/// Carry a freshly built Huffman table and the next FSE state into `shared`
+/// after a confirmed block, demoting the carried offcode (`Valid -> Check`).
+/// `fresh_repeat_mode` applies only when `fresh_table` is present.
+/// Callers keep the RLE/raw/minGain decisions; this only confirms state.
+pub(crate) fn confirm_entropy_state(
+    shared: &mut FrameShared,
+    fresh_table: Option<HuffmanTable>,
+    fresh_repeat_mode: RepeatMode,
+    next_fse: Option<FseEntropy>,
+) {
+    if let Some(table) = fresh_table {
+        shared.prev_huf = Some(PrevHufTable {
+            table,
+            repeat_mode: fresh_repeat_mode,
+        });
+    }
+    if let Some(next) = next_fse {
+        shared.fse = next;
+        demote_offcode_repeat_mode(&mut shared.fse);
+    }
 }
 
 /// Outcome of a literals-only section encoding: the section header is appended

@@ -4,7 +4,7 @@ use super::hash::{
 };
 use super::search::{BucketSearchParams, find_best, offset_to_raw};
 use crate::common::offset_to_offbase;
-use crate::compress::consts::WINDOW_START_INDEX;
+use crate::compress::consts::{HASH_READ_SIZE, WINDOW_START_INDEX};
 use crate::compress::strategy::btopt_price::Match;
 use crate::error::Error;
 use xxhash_rust::xxh64::xxh64;
@@ -125,7 +125,7 @@ pub(crate) fn opt_ldm_maybe_add_match(
     curr_pos_in_block: u32,
     min_match: u32,
 ) {
-    use crate::compress::strategy::btopt_price::ZSTD_OPT_NUM;
+    use crate::compress::consts::ZSTD_OPT_NUM;
     // C uses U32 wraparound here; the guard below discards the wrapped values.
     let pos_diff = curr_pos_in_block.wrapping_sub(opt_ldm.start_pos_in_block);
     let candidate_match_length = opt_ldm
@@ -243,8 +243,6 @@ pub(crate) fn generate_sequences(
 
     Ok(leftover_size)
 }
-const HASH_READ_SIZE: usize = 8;
-
 /// Mirrors C `ZSTD_window_update` (`zstd_compress_internal.h`), noDict.
 ///
 /// `new_input_segment` emulates the C `src != nextSrc` pointer-inequality

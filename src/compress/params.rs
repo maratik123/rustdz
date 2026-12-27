@@ -214,14 +214,7 @@ const CLEVEL_TABLE: [[CParams; 23]; 4] = [
     ],
 ];
 
-// Bound constants (zstd.h); maxima follow the platform-dependent
-// `WINDOWLOG_MAX` via `cfg!(target_pointer_width)`.
-pub(crate) const WINDOWLOG_MIN: u32 = 10;
-pub(crate) const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
-    31
-} else {
-    30
-};
+pub(crate) use crate::compress::consts::{BLOCKSIZE_MAX, WINDOWLOG_MAX, WINDOWLOG_MIN};
 const HASHLOG_MIN: u32 = 6;
 const HASHLOG_MAX: u32 = 30; // min(WINDOWLOG_MAX, 30): 30 on both platforms
 const CHAINLOG_MIN: u32 = 6;
@@ -235,7 +228,7 @@ const SEARCHLOG_MAX: u32 = WINDOWLOG_MAX - 1;
 const MINMATCH_MIN: MinMatch = MinMatch3;
 const MINMATCH_MAX: MinMatch = MinMatch7;
 const TARGETLENGTH_MIN: u32 = 0;
-const TARGETLENGTH_MAX: u32 = 131_072;
+const TARGETLENGTH_MAX: u32 = BLOCKSIZE_MAX;
 
 const ZSTD_CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
 
@@ -273,8 +266,6 @@ const fn row_size_to_table_id(r_size: u64) -> usize {
     }
     table_id
 }
-
-const WINDOWLOG_ABSOLUTE_MIN: u32 = 10;
 
 fn dict_and_window_log(window_log: u32, src_size: u64, dict_size: u64) -> u32 {
     if dict_size == 0 {
@@ -322,8 +313,8 @@ pub(crate) fn adjust_cparams(mut c_params: CParams, src_size: u64, dict_size: u6
                 )));
         }
     }
-    if u32::from(c_params.window_log.get()) < WINDOWLOG_ABSOLUTE_MIN {
-        c_params.window_log = nz_u32(WINDOWLOG_ABSOLUTE_MIN);
+    if u32::from(c_params.window_log.get()) < WINDOWLOG_MIN {
+        c_params.window_log = nz_u32(WINDOWLOG_MIN);
     }
 
     // Conservatively assume row match finder is enabled (it only disables for
@@ -427,7 +418,7 @@ pub(crate) fn params_for_level_and_size(
     let mut c_params = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
 
     if level < 0 {
-        let clamped = level.max(-131_072);
+        let clamped = level.max(-(i32::try_from(BLOCKSIZE_MAX).unwrap_or(0)));
         c_params.target_length = (-clamped).cast_unsigned();
     }
 
@@ -490,7 +481,7 @@ pub(crate) fn cdict_params_for_level(
     };
     let mut c_params = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
     if level < 0 {
-        let clamped = level.max(-131_072);
+        let clamped = level.max(-(i32::try_from(BLOCKSIZE_MAX).unwrap_or(0)));
         c_params.target_length = (-clamped).cast_unsigned();
     }
     if let Some(log) = window_log_override {

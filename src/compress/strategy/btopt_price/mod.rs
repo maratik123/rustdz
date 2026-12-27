@@ -21,12 +21,10 @@
 //! `with1literal` match+1-literal improvement are also out of scope.
 
 use crate::common::{REP_START, RepStartType, highbit32};
+use crate::compress::consts::{BLOCKSIZE_MAX, ZSTD_OPT_NUM};
 use crate::compress::histogram::histogram;
 use crate::compress::sequences::{llcode, mlcode};
 use crate::decompress::sequences::{LL_BITS, ML_BITS};
-
-/// Mirrors `ZSTD_OPT_NUM` (1 << 12).
-pub(crate) const ZSTD_OPT_NUM: usize = 1 << 12;
 
 /// Mirrors `ZSTD_OPT_SIZE`.
 const OPT_SIZE: usize = ZSTD_OPT_NUM + 3;
@@ -36,7 +34,6 @@ const MAX_LL: usize = 35;
 const MAX_ML: usize = 52;
 const MAX_OFF: usize = 31;
 
-const BLOCKSIZE_MAX: u32 = 1 << 17; // 128 KiB
 const MINMATCH: u32 = 3;
 const BITCOST_MULTIPLIER: u32 = 1 << 8;
 const ZSTD_MAX_PRICE: i32 = 1 << 30;

@@ -1,5 +1,6 @@
 //! Block header parsing.
 
+use crate::compress::consts::BLOCKSIZE_MAX;
 use crate::error::Error;
 
 /// Block type.
@@ -44,7 +45,7 @@ pub fn parse_block_header(bytes: &[u8], window_size: u64) -> Result<(Block, &[u8
     // RFC 8878 §3.1.1.2.4: every block type is capped at min(window_size, 128 KB).
     // For compressed blocks the header size is the compressed body size, which is
     // still bounded by this same limit.
-    if u64::from(size) > window_size.min(131_072) {
+    if u64::from(size) > window_size.min(u64::from(BLOCKSIZE_MAX)) {
         return Err(Error::InvalidBlock);
     }
     Ok((

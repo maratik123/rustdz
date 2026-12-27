@@ -106,12 +106,7 @@ pub enum DParameter {
     Format(FrameFormat),
 }
 
-/// C `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit (`zstd.h`).
-pub(crate) const WINDOWLOG_MAX: u32 = if cfg!(target_pointer_width = "64") {
-    31
-} else {
-    30
-};
+pub(crate) use crate::compress::consts::WINDOWLOG_MAX;
 /// C `ZSTD_HASHLOG_MAX`: `min(WINDOWLOG_MAX, 30)` — 30 on both platforms.
 pub(crate) const HASHLOG_MAX: u32 = 30;
 /// C `ZSTD_CHAINLOG_MAX`: 30 on 64-bit, 29 on 32-bit (`zstd.h`).
@@ -143,9 +138,9 @@ pub(crate) const fn validate_cparam_bounds(parameter: CParameter, value: u32) ->
         CParameter::ChainLog(_) => (6, CHAINLOG_MAX), // ZSTD_CHAINLOG_MIN / MAX
         CParameter::SearchLog(_) => (1, SEARCHLOG_MAX), // ZSTD_SEARCHLOG_MIN / MAX
         CParameter::MinMatch(_) => (3, 7), // ZSTD_MINMATCH_MIN / MAX (strategy-dependent bounds not enforced)
-        CParameter::TargetLength(_) => (0, 131_072), // ZSTD_TARGETLENGTH_MIN / MAX (= ZSTD_BLOCKSIZE_MAX)
-        CParameter::LdmMinMatch(_) => (4, 4096),     // ZSTD_LDM_MINMATCH_MIN / MAX
-        CParameter::LdmBucketSizeLog(_) => (1, 8),   // ZSTD_LDM_BUCKETSIZELOG_MIN / MAX
+        CParameter::TargetLength(_) => (0, crate::compress::consts::BLOCKSIZE_MAX), // ZSTD_TARGETLENGTH_MIN / MAX (= ZSTD_BLOCKSIZE_MAX)
+        CParameter::LdmMinMatch(_) => (4, 4096), // ZSTD_LDM_MINMATCH_MIN / MAX
+        CParameter::LdmBucketSizeLog(_) => (1, 8), // ZSTD_LDM_BUCKETSIZELOG_MIN / MAX
         CParameter::LdmHashRateLog(_) => (0, LDM_HASHRATELOG_MAX), // ZSTD_LDM_HASHRATELOG_MIN / MAX
         _ => {
             return Err(Error::InvalidArgument(

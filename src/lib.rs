@@ -83,9 +83,13 @@ pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;
 
 /// The accepted range of compression levels (`ZSTD_minCLevel()`..=`ZSTD_maxCLevel()`).
 #[must_use]
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "BLOCKSIZE_MAX (1 << 17) fits in i32 by construction"
+)]
 pub const fn compression_level_range() -> std::ops::RangeInclusive<i32> {
-    // ZSTD_minCLevel() = -ZSTD_TARGETLENGTH_MAX, ZSTD_TARGETLENGTH_MAX = ZSTD_BLOCKSIZE_MAX = 1 << 17
-    -131_072..=22
+    // ZSTD_minCLevel() = -ZSTD_TARGETLENGTH_MAX, ZSTD_TARGETLENGTH_MAX = ZSTD_BLOCKSIZE_MAX.
+    -(compress::consts::BLOCKSIZE_MAX as i32)..=22
 }
 
 /// How large a buffer a compressed block might need, at worst.

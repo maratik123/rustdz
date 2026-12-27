@@ -1,5 +1,6 @@
 use super::emit::{EmitSeqCtx, emit_sequences};
 use crate::common::RepStartType;
+use crate::compress::consts::ZSTD_OPT_NUM;
 use crate::compress::ldm::{
     OptLdm, RawSeqStore, opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
     opt_ldm_skip_raw_seq_store_bytes,
@@ -9,7 +10,7 @@ use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::{CompressSeq, update_rep};
 use crate::compress::strategy::btopt_finder::{BtOptFinder, MatchSearchCtx, MatchSearchInput};
 use crate::compress::strategy::btopt_price::{
-    Match, OptPriceState, PriceTable, Stretch, ZSTD_OPT_NUM, literal_price, ll_inc_price,
+    Match, OptPriceState, PriceTable, Stretch, literal_price, ll_inc_price,
 };
 use crate::error::Error;
 

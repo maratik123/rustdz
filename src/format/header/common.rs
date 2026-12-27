@@ -5,8 +5,7 @@ use std::num::NonZeroU32;
 
 use crate::format::{read_fixed_le8, read_fixed_le16, read_fixed_le32};
 
-/// C reference `ZSTD_WINDOWLOG_MAX`: 31 on 64-bit, 30 on 32-bit.
-pub(crate) const WINDOWLOG_MAX: u32 = crate::parameters::WINDOWLOG_MAX;
+pub(crate) use crate::compress::consts::WINDOWLOG_MAX;
 
 /// Largest representable window size with `window_log <= WINDOWLOG_MAX`.
 pub(crate) const MAX_WINDOW_SIZE: u64 =

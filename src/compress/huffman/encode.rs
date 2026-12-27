@@ -2,6 +2,9 @@
 
 use super::tree::{HUF_SYMBOLVALUE_MAX, HuffmanTable, build_table};
 use crate::common::highbit32;
+use crate::compress::consts::{
+    BLOCKSIZE_MAX, FSE_DEFAULT_TABLELOG, FSE_MAX_TABLELOG, FSE_MIN_TABLELOG,
+};
 use crate::compress::fse::{
     build_c_table, compress_using_c_table, normalize_count, optimal_table_log, write_ncount_body,
 };
@@ -213,7 +216,7 @@ pub(crate) fn optimal_huff_log(
         let min_bits = min_bits_src.min(min_bits_symbols);
         let mut table_log = max_table_log_u32;
         if table_log == 0 {
-            table_log = 11; // FSE_DEFAULT_TABLELOG
+            table_log = u32::from(FSE_DEFAULT_TABLELOG);
         }
         if max_bits_src < table_log {
             table_log = max_bits_src;
@@ -221,7 +224,7 @@ pub(crate) fn optimal_huff_log(
         if min_bits > table_log {
             table_log = min_bits;
         }
-        table_log = table_log.clamp(5, 12);
+        table_log = table_log.clamp(u32::from(FSE_MIN_TABLELOG), u32::from(FSE_MAX_TABLELOG));
         return u8::try_from(table_log).unwrap_or(u8::MAX);
     }
 
@@ -237,7 +240,7 @@ pub(crate) fn optimal_huff_log(
         if max_bits < guess && guess > min_table_log {
             break;
         }
-        let Ok(()) = write_header(&table, 131_072, scratch) else {
+        let Ok(()) = write_header(&table, BLOCKSIZE_MAX as usize, scratch) else {
             continue;
         };
         let h_size = scratch.huf_header_buf.len();

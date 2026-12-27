@@ -374,13 +374,13 @@ mod tests {
 ///    `ilimit = iend - HASH_READ_SIZE - 8`, depth-2 gain formulas).
 #[cfg(test)]
 mod row_lazy2_tests {
+    use crate::compress::consts::HASH_READ_SIZE;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::parameters::Strategy;
 
     const ROW_HASH_TAG_BITS: u8 = 8;
     const ROW_HASH_CACHE_SIZE: usize = 8;
-    const HASH_READ_SIZE: usize = 8;
 
     #[test]
     fn row_lazy2_absolute_positions_prefix_rep_writeback() {

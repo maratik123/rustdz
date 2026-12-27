@@ -1,7 +1,6 @@
+pub(crate) use crate::compress::consts::HASH_READ_SIZE;
 use crate::compress::hash_table::{hash_long_from_le, hash_ptr, hash_small_from_le};
 use crate::compress::params::MinMatch;
-
-pub(crate) const HASH_READ_SIZE: usize = 8;
 
 pub(crate) fn hash_long(data: &[u8], hlog: u8) -> usize {
     usize::try_from(hash_ptr(data, hlog, MinMatch::MinMatch8)).unwrap_or(0)

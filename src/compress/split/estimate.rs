@@ -12,8 +12,8 @@ use super::super::sequences::{
     cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, select_encoding_type,
 };
 use crate::compress::consts::{
-    LL_FSE_LOG, MAX_NB_BLOCK_SPLITS, MAXLL, MAXML, MIN_SEQUENCES_BLOCK_SPLITTING, ML_FSE_LOG,
-    OF_FSE_LOG,
+    BLOCKSIZE_MAX, LL_FSE_LOG, MAX_NB_BLOCK_SPLITS, MAXLL, MAXML, MIN_SEQUENCES_BLOCK_SPLITTING,
+    ML_FSE_LOG, OF_FSE_LOG,
 };
 use crate::decompress::sequences::{
     LL_BITS, LL_DEFAULT_NORM, ML_BITS, ML_DEFAULT_NORM, OF_BITS, OF_DEFAULT_NORM,
@@ -96,7 +96,7 @@ pub(crate) fn estimate_literals_section(
     let Ok(table) = build_huf_table(&counts, huff_log) else {
         return lit_size; // C: return litSize on error
     };
-    let Ok(()) = write_header(&table, 131_072, entropy) else {
+    let Ok(()) = write_header(&table, BLOCKSIZE_MAX as usize, entropy) else {
         return lit_size; // C: return litSize on error
     };
     let new_size = estimate_compressed_size(&table, &counts, max_symbol_value);

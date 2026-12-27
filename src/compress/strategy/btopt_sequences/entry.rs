@@ -1,6 +1,7 @@
 use super::emit::{LdmStoreInput, ldm_store_for};
 use super::opt::{RunOptCtx, run_opt};
 use crate::common::{REP_START, RepStartType};
+use crate::compress::consts::HASH_READ_SIZE;
 use crate::compress::ldm::LdmOverrides;
 use crate::compress::ldm::{LdState, LdmParams, RawSeqStore, fill_dict_hash_table, window_update};
 use crate::compress::params::CParams;
@@ -94,7 +95,6 @@ impl BtOptShared {
         params: &CParams,
         dict_prefix: bool,
     ) -> Result<(), Error> {
-        const HASH_READ_SIZE: usize = 8;
         self.seeded = true;
         self.prefix_len = prefix_len;
         self.dict_prefix = dict_prefix;

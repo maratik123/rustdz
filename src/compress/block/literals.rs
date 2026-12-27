@@ -3,6 +3,7 @@
 
 use super::header::min_gain;
 use super::{EncodedLiteralSection, PrevHufTable};
+use crate::compress::consts::BLOCKSIZE_MAX;
 use crate::compress::histogram::histogram;
 use crate::compress::huffman::{
     HuffmanTable, build_table, encode_stream, encode_stream_4, estimate_compressed_size,
@@ -68,7 +69,7 @@ pub(crate) fn encode_huffman_tree_header(
     table: &HuffmanTable,
     scratch: &mut EntropyScratch,
 ) -> Result<(), Error> {
-    write_header(table, 131_072, scratch)
+    write_header(table, BLOCKSIZE_MAX as usize, scratch)
 }
 
 fn encode_sequences_tail(

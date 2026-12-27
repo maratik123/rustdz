@@ -1,5 +1,6 @@
 //! Entropy-table handling for super-blocks.
 
+use crate::compress::consts::BLOCKSIZE_MAX;
 use crate::compress::histogram::histogram;
 use crate::compress::huffman::{
     HuffmanTable, estimate_compressed_size, optimal_huff_log, validate_c_table, write_header,
@@ -174,7 +175,7 @@ pub(crate) fn build_entropy_stats_literals(
     let new_c_size = estimate_compressed_size(&new_table, &counts, max_symbol_value);
 
     // Build and serialize the CTable description.
-    write_header(&new_table, 131_072, scratch)?;
+    write_header(&new_table, BLOCKSIZE_MAX as usize, scratch)?;
     let h_size = scratch.huf_header_buf.len();
 
     // Repeat check: is the old table smaller?

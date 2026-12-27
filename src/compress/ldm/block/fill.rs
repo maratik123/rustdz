@@ -6,7 +6,7 @@ use crate::compress::params::MinMatch;
 use crate::error::Error;
 use crate::parameters::Strategy;
 
-pub(crate) const HASH_READ_SIZE: usize = 8;
+pub(crate) use crate::compress::consts::HASH_READ_SIZE;
 
 /// C `ZSTD_ldm_limitTableUpdate`: shrink `nextToUpdate` toward the anchor when
 /// it is far away.

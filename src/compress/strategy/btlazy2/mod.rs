@@ -18,6 +18,7 @@ use super::common::{
     repcode_match_at, write_back,
 };
 use crate::common::{count_match, highbit32, offset_to_offbase, try_offbase_to_offset};
+use crate::compress::consts::HASH_READ_SIZE;
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
@@ -26,8 +27,6 @@ use crate::error::Error;
 
 /// Mirrors C `ZSTD_DUBT_UNSORTED_MARK` (for the btlazy2 strategy, the unsorted
 /// mark is encoded as `1`).
-const HASH_READ_SIZE: usize = 8;
-
 const ZSTD_DUBT_UNSORTED_MARK: u32 = 1;
 
 /// Depth-1 gain approximation: `len * factor - highbit32(offBase) + base`.

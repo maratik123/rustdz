@@ -14,14 +14,13 @@
 //! (mirrors C `matchState`).
 
 use super::common::{
-    backtrack_offset_match, drain_repcodes, emit_sequence, repcode_first_match, write_back,
+    K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, backtrack_offset_match, drain_repcodes, emit_sequence,
+    repcode_first_match, write_back,
 };
 use super::row::{RowSegmentInput, init_row_segment};
 use crate::compress::sequences::CompressSeq;
 use crate::error::Error;
 
-pub(crate) const K_SEARCH_STRENGTH: usize = 8;
-pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;
 pub(crate) const REPCODE1_TO_OFFBASE: u32 = 1;
 
 // ---- entry ----------

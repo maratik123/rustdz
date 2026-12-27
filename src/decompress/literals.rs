@@ -1,5 +1,6 @@
 //! Literals & sequences decoding.
 
+use crate::compress::consts::BLOCKSIZE_MAX;
 use crate::error::Error;
 
 /// A decoded sequence: literal copy + match copy.
@@ -164,7 +165,7 @@ pub(crate) fn execute_with_prev(
     window_size: u64,
     base: usize,
 ) -> Result<(), Error> {
-    let limit = window_size.min(131_072);
+    let limit = window_size.min(u64::from(BLOCKSIZE_MAX));
     let mut lit_pos = 0usize;
     let new_out = |len: usize| len - base;
     for seq in sequences {
@@ -175,7 +176,7 @@ pub(crate) fn execute_with_prev(
         if lit_pos + need > literals.len() {
             return Err(Error::InvalidBlock);
         }
-        if new_out(out.len()) + need > limit as usize {
+        if new_out(out.len()) + need > usize::try_from(limit).unwrap_or(usize::MAX) {
             return Err(Error::InvalidBlock);
         }
         out.extend_from_slice(&literals[lit_pos..lit_pos + need]);
@@ -185,7 +186,7 @@ pub(crate) fn execute_with_prev(
             return Err(Error::InvalidBlock);
         }
         let match_len = usize::try_from(seq.match_length).map_err(|_| Error::InvalidBlock)?;
-        if new_out(out.len()) + match_len > limit as usize {
+        if new_out(out.len()) + match_len > usize::try_from(limit).unwrap_or(usize::MAX) {
             return Err(Error::InvalidBlock);
         }
         let start = out.len();
@@ -193,7 +194,7 @@ pub(crate) fn execute_with_prev(
         copy_match(out.as_mut_slice(), start, offset, match_len);
     }
     let rest = literals.len() - lit_pos;
-    if new_out(out.len()) + rest > limit as usize {
+    if new_out(out.len()) + rest > usize::try_from(limit).unwrap_or(usize::MAX) {
         return Err(Error::InvalidBlock);
     }
     out.extend_from_slice(&literals[lit_pos..]);

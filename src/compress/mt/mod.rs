@@ -37,6 +37,7 @@ pub(crate) use options::{MTEncoderState, mt_opts_from_encoder, resolve_worker_co
 
 /// C reference worker frame chunk size (4 * `ZSTD_BLOCKSIZE_MAX`): sub-chunk
 /// granularity for a job's block writes.
-/// The `unwrap()` is const-evaluated: `4 * 131_072` is nonzero by
+/// The `unwrap()` is const-evaluated: `4 * BLOCKSIZE_MAX` is nonzero by
 /// construction, so a zero value would fail at compile time, not at runtime.
-const SUB_CHUNK_SIZE: NonZeroUsize = NonZeroUsize::new(4 * 131_072).unwrap();
+const SUB_CHUNK_SIZE: NonZeroUsize =
+    NonZeroUsize::new(4 * (crate::compress::consts::BLOCKSIZE_MAX as usize)).unwrap();

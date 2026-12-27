@@ -16,16 +16,11 @@
 //! `mls` = clamp(minMatch, 3, 6).
 
 use crate::common::{REP_START_LEN, RepStartType, count_match, offset_to_offbase, read_ne32};
+use crate::compress::consts::{WINDOW_START_INDEX, ZSTD_OPT_NUM};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::MinMatch::MinMatch3;
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::strategy::btopt_price::Match;
-
-/// Mirrors `ZSTD_WINDOW_START_INDEX` (2).
-const WINDOW_START_INDEX: usize = 2;
-
-/// Mirrors `ZSTD_OPT_NUM` (1 << 12).
-const ZSTD_OPT_NUM: usize = 1 << 12;
 
 /// Mirrors `ZSTD_readMINMATCH(memPtr, 4)` (minMatch == 4 for mls != 3).
 fn read_min_match(data: &[u8], index: usize, min_match: u8) -> u32 {
@@ -225,7 +220,7 @@ impl<'a> MatchSearchCtx<'a> {
             length_to_beat,
             mls,
             prefix_len,
-            dict_limit: WINDOW_START_INDEX,
+            dict_limit: WINDOW_START_INDEX as usize,
             dict_active: false,
             curr: 0,
             bt_mask: 0,
@@ -321,9 +316,9 @@ impl BtOptFinder {
             } else {
                 Vec::new()
             },
-            next_to_update: WINDOW_START_INDEX,
-            next_to_update3: WINDOW_START_INDEX,
-            window_low_limit: WINDOW_START_INDEX,
+            next_to_update: WINDOW_START_INDEX as usize,
+            next_to_update3: WINDOW_START_INDEX as usize,
+            window_low_limit: WINDOW_START_INDEX as usize,
             base_shift: 0,
             dict_finder: None,
         }
@@ -343,7 +338,7 @@ impl BtOptFinder {
     /// finder history are kept; the seed pass's own sequence store is discarded.
     pub(crate) const fn apply_init_stats_mutations(&mut self, src_size: usize) {
         self.base_shift += src_size;
-        let limit = WINDOW_START_INDEX + src_size;
+        let limit = WINDOW_START_INDEX as usize + src_size;
         self.window_low_limit = limit;
         self.next_to_update = limit;
         self.next_to_update3 = limit;
@@ -357,7 +352,8 @@ impl BtOptFinder {
     /// Data-relative next tree position to insert (0 = first byte).
     #[cfg(test)]
     pub(crate) const fn next_to_update_data_relative(&self) -> usize {
-        self.next_to_update.saturating_sub(WINDOW_START_INDEX)
+        self.next_to_update
+            .saturating_sub(WINDOW_START_INDEX as usize)
     }
 
     /// Mirrors the C dict-load path's final `ms->nextToUpdate = (iend - base)`.
@@ -406,7 +402,7 @@ impl BtOptFinder {
     ) -> usize {
         let bt_mask = self.bt_mask();
         let bt_low = pos_c.saturating_sub(bt_mask);
-        let data_idx = pos_c - WINDOW_START_INDEX - self.base_shift;
+        let data_idx = pos_c - WINDOW_START_INDEX as usize - self.base_shift;
         let h = hash_ptr(&data[data_idx..], self.hash_log, mls) as usize;
         let mut match_index = self.hash_table[h] as usize;
         let mut common_smaller = 0usize;
@@ -439,7 +435,7 @@ impl BtOptFinder {
             nb_compares -= 1;
             let next_ptr = 2 * (match_index & bt_mask);
             let mut match_length = common_smaller.min(common_larger);
-            let match_idx = match_index - WINDOW_START_INDEX - self.base_shift;
+            let match_idx = match_index - WINDOW_START_INDEX as usize - self.base_shift;
             match_length += count_match(
                 data,
                 data_idx + match_length,
@@ -514,7 +510,7 @@ impl BtOptFinder {
         i_limit: usize,
         mls: MinMatch,
     ) {
-        let target_c = target + WINDOW_START_INDEX + self.base_shift;
+        let target_c = target + WINDOW_START_INDEX as usize + self.base_shift;
         let mut idx = self.next_to_update;
         while idx < target_c {
             let forward = self.insert_bt1(data, idx, target_c, i_limit, mls);
@@ -540,7 +536,7 @@ impl BtOptFinder {
             let rep_len = if (rep_offset.wrapping_sub(1) as usize)
                 < ctx
                     .curr
-                    .saturating_sub(WINDOW_START_INDEX + self.base_shift)
+                    .saturating_sub(WINDOW_START_INDEX as usize + self.base_shift)
                 && rep_index >= ctx.window_low
                 && read_min_match(ctx.data, ctx.ip_idx, ctx.min_match)
                     == read_min_match(
@@ -556,12 +552,12 @@ impl BtOptFinder {
                 ) + ctx.min_match as usize
             } else if ctx.dict_active
                 && rep_index < ctx.dict_limit
-                && rep_index >= WINDOW_START_INDEX + self.base_shift
+                && rep_index >= WINDOW_START_INDEX as usize + self.base_shift
                 && rep_index <= ctx.dict_limit.saturating_sub(4)
                 && read_min_match(ctx.data, ctx.ip_idx, ctx.min_match)
                     == read_min_match(
                         ctx.data,
-                        rep_index.saturating_sub(WINDOW_START_INDEX + self.base_shift),
+                        rep_index.saturating_sub(WINDOW_START_INDEX as usize + self.base_shift),
                         ctx.min_match,
                     )
             {
@@ -569,7 +565,7 @@ impl BtOptFinder {
                 count_match(
                     ctx.data,
                     ctx.ip_idx + ctx.min_match as usize,
-                    rep_index.saturating_sub(WINDOW_START_INDEX + self.base_shift)
+                    rep_index.saturating_sub(WINDOW_START_INDEX as usize + self.base_shift)
                         + ctx.min_match as usize,
                     ctx.i_limit,
                 ) + ctx.min_match as usize
@@ -605,13 +601,13 @@ impl BtOptFinder {
         // Fill entries stale from before the base shift (ZSTD_initStats_ultra)
         // would reference positions before the window start — skip them;
         // C's hashTable3 stale entries are filtered by `match_low` anyway.
-        let min_idx = WINDOW_START_INDEX + self.base_shift;
+        let min_idx = WINDOW_START_INDEX as usize + self.base_shift;
         if idx < min_idx {
             idx = min_idx;
         }
         while idx < ctx.curr {
             let h3 = hash_ptr(
-                &ctx.data[idx - WINDOW_START_INDEX - self.base_shift..],
+                &ctx.data[idx - WINDOW_START_INDEX as usize - self.base_shift..],
                 self.hash_log3,
                 MinMatch3,
             ) as usize;
@@ -628,7 +624,7 @@ impl BtOptFinder {
         let h3 = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log3, MinMatch3) as usize;
         let match_index3 = self.hash_table3[h3] as usize;
         if match_index3 >= ctx.match_low && ctx.curr - match_index3 < (1 << 18) {
-            let match_idx = match_index3 - WINDOW_START_INDEX - self.base_shift;
+            let match_idx = match_index3 - WINDOW_START_INDEX as usize - self.base_shift;
             let mlen = count_match(ctx.data, ctx.ip_idx, match_idx, ctx.i_limit);
             if mlen >= 3 {
                 ctx.best_length = mlen;
@@ -660,7 +656,7 @@ impl BtOptFinder {
             nb_compares -= 1;
             let next_ptr = 2 * (ctx.match_index & ctx.bt_mask);
             let mut match_length = ctx.common_smaller.min(ctx.common_larger);
-            let match_idx = ctx.match_index - WINDOW_START_INDEX - self.base_shift;
+            let match_idx = ctx.match_index - WINDOW_START_INDEX as usize - self.base_shift;
             match_length += count_match(
                 ctx.data,
                 ctx.ip_idx + match_length,
@@ -729,7 +725,7 @@ impl BtOptFinder {
     /// return without updating `next_to_update`.
     fn insert_bt_and_get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) {
         ctx.bt_mask = self.bt_mask();
-        ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
+        ctx.curr = ctx.ip_idx + WINDOW_START_INDEX as usize + self.base_shift;
         ctx.min_match = if ctx.mls == MinMatch3 { 3 } else { 4 };
         ctx.sufficient_len = (self.target_length as usize).min(ZSTD_OPT_NUM - 1);
         let h = hash_ptr(&ctx.data[ctx.ip_idx..], self.hash_log, ctx.mls) as usize;
@@ -787,7 +783,7 @@ impl BtOptFinder {
 
         self.next_to_update = (ctx.match_end_idx as usize)
             .saturating_sub(8)
-            .max(WINDOW_START_INDEX);
+            .max(WINDOW_START_INDEX as usize);
     }
 
     /// Second search over the `CDict` finder tables (C `dictMatchState`
@@ -797,8 +793,8 @@ impl BtOptFinder {
         let Some(dict) = self.dict_finder.as_ref() else {
             return;
         };
-        let dms_high_limit = ctx.prefix_len + WINDOW_START_INDEX + self.base_shift;
-        let dms_low_limit = WINDOW_START_INDEX;
+        let dms_high_limit = ctx.prefix_len + WINDOW_START_INDEX as usize + self.base_shift;
+        let dms_low_limit = WINDOW_START_INDEX as usize;
         let dms_index_delta = ctx.window_low.saturating_sub(dms_high_limit);
         let dms_bt_mask = (1usize << (dict.chain_log - 1)) - 1;
         let dms_bt_low = if dms_bt_mask < dms_high_limit - dms_low_limit {
@@ -814,7 +810,7 @@ impl BtOptFinder {
             nb_compares -= 1;
             let next_ptr = 2 * (dict_match_index & dms_bt_mask);
             let mut match_length = ctx.common_smaller.min(ctx.common_larger);
-            let match_idx = dict_match_index - WINDOW_START_INDEX - self.base_shift;
+            let match_idx = dict_match_index - WINDOW_START_INDEX as usize - self.base_shift;
             match_length += count_match(
                 ctx.data,
                 ctx.ip_idx + match_length,
@@ -874,13 +870,13 @@ impl BtOptFinder {
     /// data-relative buffer end (`iend` in C); `data` is the window slice
     /// (frame-relative positions).
     pub(crate) fn get_all_matches(&mut self, ctx: &mut MatchSearchCtx<'_>) {
-        ctx.curr = ctx.ip_idx + WINDOW_START_INDEX + self.base_shift;
+        ctx.curr = ctx.ip_idx + WINDOW_START_INDEX as usize + self.base_shift;
         ctx.dict_active = self.dict_finder.is_some()
             && ctx.i_limit <= ctx.prefix_len + (1usize << self.window_log);
         ctx.dict_limit = if ctx.dict_active {
-            ctx.prefix_len + WINDOW_START_INDEX + self.base_shift
+            ctx.prefix_len + WINDOW_START_INDEX as usize + self.base_shift
         } else {
-            WINDOW_START_INDEX + self.base_shift
+            WINDOW_START_INDEX as usize + self.base_shift
         };
         if ctx.curr < self.next_to_update {
             ctx.matches.clear(); // skipped area

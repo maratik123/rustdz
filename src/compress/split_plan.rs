@@ -5,7 +5,7 @@ use crate::error::Error;
 use crate::parameters::Strategy;
 
 /// Maximum regenerated size of a single block (C reference: `ZSTD_MAX_BLOCK_SIZE`).
-const MAX_FULL_BLOCK: usize = 131_072;
+const MAX_FULL_BLOCK: usize = crate::compress::consts::BLOCKSIZE_MAX as usize;
 
 /// Savings threshold below which the C reference refuses to pre-split a block
 /// (C reference: `ZSTD_optimalBlockSize`).

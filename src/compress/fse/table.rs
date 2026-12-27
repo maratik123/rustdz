@@ -1,12 +1,6 @@
 use crate::common::highbit32;
+use crate::compress::consts::{FSE_DEFAULT_TABLELOG, FSE_MAX_TABLELOG, FSE_MIN_TABLELOG};
 use crate::error::Error;
-
-/// Smallest table log supported by the FSE encoder.
-const FSE_MIN_TABLELOG: u8 = 5;
-/// Largest table log supported (`FSE_MAX_MEMORY_USAGE` 14 - 2).
-const FSE_MAX_TABLELOG: u8 = 12;
-/// Default table log (`FSE_DEFAULT_MEMORY_USAGE` 13 - 2).
-const FSE_DEFAULT_TABLELOG: u8 = 11;
 
 /// Mirrors C `FSE_TABLESTEP`.
 const fn fse_table_step(table_size: u32) -> u32 {

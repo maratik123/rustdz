@@ -5,7 +5,7 @@ use crate::parameters::Strategy;
 
 /// Default `maxBlockSize` (C reference: `ZSTD_BLOCKSIZE_MAX`) — used when the
 /// caller does not provide a `maxBlockSize` config value.
-pub(crate) const DEFAULT_MAX_BLOCK_SIZE: usize = 131_072usize;
+pub(crate) const DEFAULT_MAX_BLOCK_SIZE: usize = crate::compress::consts::BLOCKSIZE_MAX as usize;
 
 pub(crate) const fn max_block_size(params: &CParams, config_max: usize) -> usize {
     let mut cap = config_max;

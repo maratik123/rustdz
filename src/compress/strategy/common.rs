@@ -9,7 +9,7 @@ use crate::compress::sequences::CompressSeq;
 use crate::compress::strategy::row::ROW_HASH_TAG_BITS;
 use crate::error::Error;
 
-pub(crate) const HASH_READ_SIZE: usize = 8;
+pub(crate) use crate::compress::consts::HASH_READ_SIZE;
 
 /// Prefix seeding, once per job: mirrors C `ZSTD_loadDictionaryContent`'s
 /// greedy chain path. Positions [0, `prefix_len` - `HASH_READ_SIZE`) are inserted

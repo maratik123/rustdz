@@ -28,6 +28,25 @@ fn ref_prefix_frame(prefix: &[u8], data: &[u8]) -> Vec<u8> {
     buf
 }
 
+fn window_frame(window_size: u64) -> Vec<u8> {
+    use crate::format::header::{FrameHeader, write::write_header};
+    use crate::format::magic::write_magic;
+    use crate::test_util::block_header;
+    let header = FrameHeader {
+        window_size,
+        single_segment: false,
+        checksum: false,
+        content_size: None,
+        dict_id: None,
+    };
+    let mut frame = Vec::new();
+    write_magic(&mut frame);
+    write_header(&header, &mut frame).unwrap();
+    frame.extend_from_slice(&block_header(true, 0, 11));
+    frame.extend_from_slice(b"hello world");
+    frame
+}
+
 fn flush_all<R: BufRead>(enc: &mut Encoder<'_, R>) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = vec![0u8; 32 * 1024];
@@ -377,6 +396,36 @@ fn read_decoder_set_parameter_window_log_max_ok_and_enforced() {
     d2.set_parameter(DParameter::WindowLogMax(12)).unwrap();
     let mut out2 = Vec::new();
     assert!(d2.read_to_end(&mut out2).is_err());
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn read_decoder_default_window_log_max_is_27() {
+    // No set_parameter: stream default bound is 27, so a 1<<28 window
+    // frame must fail, while a 1<<27 window frame decodes.
+    let mut d = Decoder::new(io::Cursor::new(window_frame(1 << 28)));
+    let mut out = Vec::new();
+    let err = d.read_to_end(&mut out).unwrap_err();
+    assert_eq!(err.to_string(), "invalid frame header");
+    let mut d2 = Decoder::new(io::Cursor::new(window_frame(1 << 27)));
+    let mut out2 = Vec::new();
+    d2.read_to_end(&mut out2).unwrap();
+    assert_eq!(out2, b"hello world");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn read_decoder_set_parameter_window_log_max_zero_maps_to_27() {
+    let mut d = Decoder::new(io::Cursor::new(window_frame(1 << 28)));
+    d.set_parameter(DParameter::WindowLogMax(0)).unwrap();
+    let mut out = Vec::new();
+    let err = d.read_to_end(&mut out).unwrap_err();
+    assert_eq!(err.to_string(), "invalid frame header");
+    let mut d2 = Decoder::new(io::Cursor::new(window_frame(1 << 28)));
+    d2.set_parameter(DParameter::WindowLogMax(28)).unwrap();
+    let mut out2 = Vec::new();
+    d2.read_to_end(&mut out2).unwrap();
+    assert_eq!(out2, b"hello world");
 }
 
 #[test]

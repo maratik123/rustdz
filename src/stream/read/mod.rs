@@ -33,7 +33,7 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
         pos: 0,
         frame_complete: false,
         dictionary,
-        window_log_max: None,
+        window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
         magicbytes: None,
     }
 }

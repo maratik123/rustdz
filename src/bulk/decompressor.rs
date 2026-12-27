@@ -225,29 +225,7 @@ impl<'a> Decompressor<'a> {
         &mut self,
         parameter: crate::parameters::DParameter,
     ) -> Result<(), Error> {
-        match parameter {
-            crate::parameters::DParameter::WindowLogMax(log) if log > 31 => {
-                return Err(Error::InvalidArgument("invalid window log max"));
-            }
-            crate::parameters::DParameter::WindowLogMax(log) => {
-                // log <= 31 is validated above; the cast cannot truncate.
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "log is validated <= 31 by the caller; never truncates"
-                )]
-                {
-                    self.window_log_max = if log == 0 {
-                        None
-                    } else {
-                        NonZeroU8::new(log as u8)
-                    };
-                }
-            }
-            crate::parameters::DParameter::Format(format) => {
-                self.magicbytes = Some(matches!(format, crate::parameters::FrameFormat::One));
-            }
-        }
-        Ok(())
+        crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
     }
 
     /// Gets an upper bound on the decompressed size of data, if available.
@@ -561,6 +539,44 @@ mod tests {
             .set_parameter(crate::parameters::DParameter::WindowLogMax(32))
             .unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log max");
+    }
+
+    fn window_frame(window_size: u64) -> Vec<u8> {
+        let header = FrameHeader {
+            window_size,
+            single_segment: false,
+            checksum: false,
+            content_size: None,
+            dict_id: None,
+        };
+        let mut frame = Vec::new();
+        write_magic(&mut frame);
+        write_header(&header, &mut frame).unwrap();
+        frame.extend_from_slice(&block_header(true, 0, 11));
+        frame.extend_from_slice(b"hello world");
+        frame
+    }
+
+    #[test]
+    fn set_parameter_window_log_max_zero_maps_to_27() {
+        let mut d = Decompressor::default();
+        d.set_parameter(crate::parameters::DParameter::WindowLogMax(0))
+            .unwrap();
+        // window 1<<27 fits the 27 bound
+        let out = d.decompress(&window_frame(1 << 27), 11).unwrap();
+        assert_eq!(out, b"hello world");
+        // window 1<<28 exceeds the 27 bound
+        let err = d.decompress(&window_frame(1 << 28), 11).unwrap_err();
+        assert_eq!(err.to_string(), "invalid frame header");
+    }
+
+    #[test]
+    fn default_window_log_max_unbounded_bulk() {
+        // Bulk default stays None: a 1<<28 window frame decodes without
+        // any WindowLogMax being set.
+        let mut d = Decompressor::default();
+        let out = d.decompress(&window_frame(1 << 28), 11).unwrap();
+        assert_eq!(out, b"hello world");
     }
 
     #[test]

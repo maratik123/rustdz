@@ -147,6 +147,10 @@ pub(crate) fn apply_cparam(
     Ok(())
 }
 
+/// C `ZSTD_WINDOWLOG_LIMIT_DEFAULT` (27): explicit `WindowLogMax(0)` and
+/// the stream-decoder default bound.
+pub(crate) const WINDOWLOG_LIMIT_DEFAULT: NonZeroU8 = NonZeroU8::new(27).unwrap();
+
 /// Applies a decompression parameter to the individual fields of a stream decoder.
 ///
 /// Keeps the shared `DecoderParams` view construction in one place.
@@ -180,7 +184,7 @@ pub(crate) const fn apply_dparam(
                 return Err(Error::InvalidArgument("invalid window log max"));
             }
             *params.window_log_max = if log == 0 {
-                None
+                Some(WINDOWLOG_LIMIT_DEFAULT)
             } else {
                 #[expect(
                     clippy::cast_possible_truncation,
@@ -642,5 +646,84 @@ mod tests {
     #[test]
     fn read_encoder_stays_on_read_side() {
         let _ = read_encoder_type();
+    }
+
+    #[test]
+    fn apply_dparam_window_log_max_zero_maps_to_27() {
+        let mut window_log_max = None;
+        let mut magicbytes = None;
+        apply_dparam_to(
+            &mut window_log_max,
+            &mut magicbytes,
+            DParameter::WindowLogMax(0),
+        )
+        .unwrap();
+        assert_eq!(window_log_max, NonZeroU8::new(27));
+        apply_dparam_to(
+            &mut window_log_max,
+            &mut magicbytes,
+            DParameter::WindowLogMax(28),
+        )
+        .unwrap();
+        assert_eq!(window_log_max, NonZeroU8::new(28));
+        let err = apply_dparam_to(
+            &mut window_log_max,
+            &mut magicbytes,
+            DParameter::WindowLogMax(32),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "invalid argument: invalid window log max");
+    }
+
+    fn window_log_after(log: u32) -> Result<Option<NonZeroU8>, Error> {
+        let mut level = 3i32;
+        let mut toggles = FrameToggles::default();
+        let mut window_log = None;
+        let mut enable_ldm = None;
+        let mut target_cblock_size = None;
+        let mut strategy = None;
+        let mut hash_log = None;
+        let mut chain_log = None;
+        let mut search_log = None;
+        let mut min_match = None;
+        let mut target_length = None;
+        let mut ldm_hash_log = None;
+        let mut ldm_bucket_size_log = None;
+        let mut ldm_min_match = None;
+        let mut ldm_hash_rate_log = None;
+        let mut job_size = None;
+        let mut overlap_log = None;
+        let result = {
+            let mut params = EncoderParams {
+                level: &mut level,
+                toggles: &mut toggles,
+                window_log: &mut window_log,
+                enable_ldm: &mut enable_ldm,
+                target_cblock_size: &mut target_cblock_size,
+                strategy: &mut strategy,
+                hash_log: &mut hash_log,
+                chain_log: &mut chain_log,
+                search_log: &mut search_log,
+                min_match: &mut min_match,
+                target_length: &mut target_length,
+                ldm_hash_log: &mut ldm_hash_log,
+                ldm_bucket_size_log: &mut ldm_bucket_size_log,
+                ldm_min_match: &mut ldm_min_match,
+                ldm_hash_rate_log: &mut ldm_hash_rate_log,
+                job_size: &mut job_size,
+                overlap_log: &mut overlap_log,
+            };
+            apply_cparam(&mut params, CParameter::WindowLog(log))
+        };
+        result.map(|()| window_log)
+    }
+
+    #[test]
+    fn apply_cparam_window_log_zero_and_low_values() {
+        assert_eq!(window_log_after(9).unwrap(), NonZeroU8::new(9));
+        assert_eq!(window_log_after(1).unwrap(), NonZeroU8::new(1));
+        assert_eq!(window_log_after(0).unwrap(), None);
+        let err = window_log_after(32).unwrap_err();
+        assert_eq!(err.to_string(), "invalid argument: invalid window log");
     }
 }

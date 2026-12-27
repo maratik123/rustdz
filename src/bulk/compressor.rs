@@ -454,118 +454,28 @@ impl<'a> Compressor<'a> {
     ///
     /// Returns an error if the parameter is out of range or not implemented.
     pub fn set_parameter(&mut self, parameter: crate::parameters::CParameter) -> Result<(), Error> {
-        match parameter {
-            crate::parameters::CParameter::CompressionLevel(level) => {
-                validate_level(level)?;
-                self.level = level;
-            }
-            crate::parameters::CParameter::WindowLog(log) => {
-                if !(WINDOWLOG_MIN..=WINDOWLOG_MAX).contains(&log) {
-                    return Err(Error::InvalidArgument("invalid window log"));
-                }
-                self.window_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::ChecksumFlag(enabled) => self.toggles.checksum = enabled,
-            crate::parameters::CParameter::ContentSizeFlag(enabled) => {
-                self.toggles.include_contentsize = enabled;
-            }
-            crate::parameters::CParameter::Format(format) => {
-                self.toggles.magicbytes = matches!(format, crate::parameters::FrameFormat::One);
-            }
-            crate::parameters::CParameter::DictIdFlag(enabled) => {
-                self.toggles.include_dictid = enabled;
-            }
-            crate::parameters::CParameter::EnableLongDistanceMatching(enabled) => {
-                self.enable_ldm = Some(enabled);
-            }
-            crate::parameters::CParameter::TargetCBlockSize(size) => {
-                self.target_cblock_size = NonZeroU32::new(size);
-            }
-            crate::parameters::CParameter::Strategy(strategy) => self.strategy = Some(strategy),
-            crate::parameters::CParameter::HashLog(log) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::HashLog(log),
-                    log,
-                )?;
-                self.hash_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::ChainLog(log) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::ChainLog(log),
-                    log,
-                )?;
-                self.chain_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::SearchLog(log) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::SearchLog(log),
-                    log,
-                )?;
-                self.search_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::MinMatch(min_match) => {
-                let v = u8::try_from(min_match)
-                    .ok()
-                    .and_then(crate::compress::params::MinMatch::from_u8);
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::MinMatch(min_match),
-                    min_match,
-                )?;
-                self.min_match = v;
-            }
-            crate::parameters::CParameter::TargetLength(len) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::TargetLength(len),
-                    len,
-                )?;
-                self.target_length = if len == 0 { None } else { Some(len) };
-            }
-            crate::parameters::CParameter::LdmHashLog(log) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::LdmHashLog(log),
-                    log,
-                )?;
-                self.ldm_hash_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::LdmMinMatch(mm) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::LdmMinMatch(mm),
-                    mm,
-                )?;
-                self.ldm_min_match = if mm == 0 { None } else { Some(mm) };
-            }
-            crate::parameters::CParameter::LdmBucketSizeLog(log) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::LdmBucketSizeLog(log),
-                    log,
-                )?;
-                self.ldm_bucket_size_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::LdmHashRateLog(log) => {
-                crate::parameters::validate_cparam_bounds(
-                    crate::parameters::CParameter::LdmHashRateLog(log),
-                    log,
-                )?;
-                self.ldm_hash_rate_log = u8::try_from(log).ok().and_then(NonZeroU8::new);
-            }
-            crate::parameters::CParameter::JobSize(_)
-            | crate::parameters::CParameter::OverlapSizeLog(_) => {
-                self.set_mt_params(parameter);
-            }
-        }
-        Ok(())
-    }
-
-    fn set_mt_params(&mut self, parameter: crate::parameters::CParameter) {
-        match parameter {
-            crate::parameters::CParameter::JobSize(size) => {
-                self.job_size = (size != 0).then_some(size as usize);
-            }
-            crate::parameters::CParameter::OverlapSizeLog(log) => {
-                self.overlap_log = (log != 0).then(|| i32::try_from(log).unwrap_or(i32::MAX));
-            }
-            _ => {}
-        }
+        crate::stream::apply_cparam(
+            &mut crate::stream::EncoderParams {
+                level: &mut self.level,
+                toggles: &mut self.toggles,
+                window_log: &mut self.window_log,
+                enable_ldm: &mut self.enable_ldm,
+                target_cblock_size: &mut self.target_cblock_size,
+                strategy: &mut self.strategy,
+                hash_log: &mut self.hash_log,
+                chain_log: &mut self.chain_log,
+                search_log: &mut self.search_log,
+                min_match: &mut self.min_match,
+                target_length: &mut self.target_length,
+                ldm_hash_log: &mut self.ldm_hash_log,
+                ldm_bucket_size_log: &mut self.ldm_bucket_size_log,
+                ldm_min_match: &mut self.ldm_min_match,
+                ldm_hash_rate_log: &mut self.ldm_hash_rate_log,
+                job_size: &mut self.job_size,
+                overlap_log: &mut self.overlap_log,
+            },
+            parameter,
+        )
     }
 
     crate::stream::encoder_toggle_methods!();
@@ -728,6 +638,33 @@ mod tests {
             .unwrap();
         let frame = c.compress(b"hello world").unwrap();
         assert!(frame.len() > 4);
+    }
+
+    #[test]
+    fn set_parameter_window_log_zero_is_default() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::WindowLog(12))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::WindowLog(0))
+            .unwrap();
+        let frame = c.compress(b"hello world").unwrap();
+        let mut c_default = Compressor::new(3).unwrap();
+        assert_eq!(frame, c_default.compress(b"hello world").unwrap());
+    }
+
+    #[test]
+    fn set_parameter_window_log_low_values_accepted() {
+        let mut c = Compressor::new(3).unwrap();
+        c.set_parameter(crate::parameters::CParameter::WindowLog(1))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::WindowLog(9))
+            .unwrap();
+        c.set_parameter(crate::parameters::CParameter::WindowLog(31))
+            .unwrap();
+        let err = c
+            .set_parameter(crate::parameters::CParameter::WindowLog(32))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "invalid argument: invalid window log");
     }
 
     #[test]

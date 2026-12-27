@@ -42,6 +42,25 @@ fn encode_frame(data: &[u8]) -> Vec<u8> {
     buf
 }
 
+fn window_frame(window_size: u64) -> Vec<u8> {
+    use crate::format::header::{FrameHeader, write::write_header};
+    use crate::format::magic::write_magic;
+    use crate::test_util::block_header;
+    let header = FrameHeader {
+        window_size,
+        single_segment: false,
+        checksum: false,
+        content_size: None,
+        dict_id: None,
+    };
+    let mut frame = Vec::new();
+    write_magic(&mut frame);
+    write_header(&header, &mut frame).unwrap();
+    frame.extend_from_slice(&block_header(true, 0, 11));
+    frame.extend_from_slice(b"hello world");
+    frame
+}
+
 fn encode_frame_with_parameter(data: &[u8], parameter: CParameter) -> Vec<u8> {
     let mut buf = Vec::new();
     {
@@ -187,6 +206,46 @@ fn decoder_set_parameter_window_log_max_ok() {
     let mut dec = Decoder::with_writer(Vec::new());
     dec.set_parameter(DParameter::WindowLogMax(12)).unwrap();
     dec.set_parameter(DParameter::WindowLogMax(0)).unwrap();
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn decoder_default_window_log_max_is_27() {
+    // No set_parameter: stream default bound is 27, so a 1<<28 window
+    // frame must fail at flush, while a 1<<27 window frame decodes.
+    let mut out = Vec::new();
+    {
+        let mut dec = Decoder::with_writer(&mut out);
+        dec.write_all(&window_frame(1 << 28)).unwrap();
+        assert!(dec.flush().is_err());
+    }
+    let mut out2 = Vec::new();
+    {
+        let mut dec = Decoder::with_writer(&mut out2);
+        dec.write_all(&window_frame(1 << 27)).unwrap();
+        dec.flush().unwrap();
+    }
+    assert_eq!(out2, b"hello world");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn decoder_set_parameter_window_log_max_zero_maps_to_27() {
+    let mut out = Vec::new();
+    {
+        let mut dec = Decoder::with_writer(&mut out);
+        dec.set_parameter(DParameter::WindowLogMax(0)).unwrap();
+        dec.write_all(&window_frame(1 << 28)).unwrap();
+        assert!(dec.flush().is_err());
+    }
+    let mut out2 = Vec::new();
+    {
+        let mut dec = Decoder::with_writer(&mut out2);
+        dec.set_parameter(DParameter::WindowLogMax(28)).unwrap();
+        dec.write_all(&window_frame(1 << 28)).unwrap();
+        dec.flush().unwrap();
+    }
+    assert_eq!(out2, b"hello world");
 }
 
 #[test]

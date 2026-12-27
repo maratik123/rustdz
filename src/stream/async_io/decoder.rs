@@ -145,7 +145,7 @@ impl DecoderState {
             decoded: Vec::new(),
             decoded_ready: false,
             pos: 0,
-            window_log_max: None,
+            window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
             magicbytes: None,
         }
     }

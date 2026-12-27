@@ -38,7 +38,7 @@ pub(super) const fn decoder_base<W: Write>(
         workspace: DecompressWorkspace::new(),
         out: Vec::new(),
         finished: false,
-        window_log_max: None,
+        window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
         magicbytes: None,
         pledged_src_size: None,
     }

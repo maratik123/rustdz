@@ -1147,6 +1147,11 @@ fn do_finish_parallel_parallel_none_returns_ok_and_marks_finished() {
     let mut z = Encoder::with_writer(Vec::new());
     z.do_finish().unwrap();
     assert!(z.finished);
+    assert!(
+        !z.get_ref().is_empty(),
+        "do_finish without prior write must emit a frame"
+    );
+    assert_eq!(decode_all(&z.get_ref()[..]).unwrap(), b"");
 }
 
 #[cfg(feature = "parallel")]
@@ -1154,6 +1159,71 @@ fn do_finish_parallel_parallel_none_returns_ok_and_marks_finished() {
 fn flush_parallel_parallel_none_returns_ok() {
     let mut z = Encoder::with_writer(Vec::new());
     z.flush().unwrap();
+    assert!(
+        !z.get_ref().is_empty(),
+        "flush without prior write must emit a frame"
+    );
+    assert_eq!(decode_all(&z.get_ref()[..]).unwrap(), b"");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn with_writer_finish_without_write_produces_empty_frame() {
+    let buf = Encoder::with_writer(Vec::new()).finish().unwrap();
+    assert!(
+        !buf.is_empty(),
+        "with_writer finish without prior write must emit a frame"
+    );
+    assert_eq!(decode_all(&buf[..]).unwrap(), b"");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn with_writer_flush_without_write_produces_empty_frame() {
+    let mut enc = Encoder::with_writer(Vec::new());
+    enc.flush().unwrap();
+    assert!(
+        !enc.get_ref().is_empty(),
+        "with_writer flush without prior write must emit a frame"
+    );
+    assert_eq!(decode_all(&enc.get_ref()[..]).unwrap(), b"");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn with_writer_do_finish_without_write_produces_empty_frame() {
+    let mut enc = Encoder::with_writer(Vec::new());
+    enc.do_finish().unwrap();
+    assert!(enc.finished);
+    assert!(
+        !enc.get_ref().is_empty(),
+        "with_writer do_finish without prior write must emit a frame"
+    );
+    assert_eq!(decode_all(&enc.get_ref()[..]).unwrap(), b"");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn with_writer_try_finish_without_write_produces_empty_frame() {
+    let buf = Encoder::with_writer(Vec::new())
+        .try_finish()
+        .map_err(|e| e.into_parts().1)
+        .unwrap();
+    assert!(
+        !buf.is_empty(),
+        "with_writer try_finish without prior write must emit a frame"
+    );
+    assert_eq!(decode_all(&buf[..]).unwrap(), b"");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn with_writer_flush_without_write_then_write_round_trips() {
+    let mut enc = Encoder::with_writer(Vec::new());
+    enc.flush().unwrap();
+    enc.write_all(b"hello").unwrap();
+    let buf = enc.finish().unwrap();
+    assert_eq!(decode_all(&buf[..]).unwrap(), b"hello");
 }
 
 #[cfg(feature = "parallel")]

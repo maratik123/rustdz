@@ -668,14 +668,23 @@ impl<'a, W: Write> Encoder<'a, W> {
     }
 
     #[cfg(feature = "parallel")]
+    fn ensure_parallel_initialized(&mut self) {
+        if self.parallel.is_none() {
+            let bytes = sync_parallel::dict_bytes_and_id(self.dictionary.clone());
+            self.parallel = Some(ParallelState::new(
+                Arc::new(SequentialExecutor),
+                Arc::default(),
+                bytes,
+            ));
+        }
+    }
+
+    #[cfg(feature = "parallel")]
     fn do_finish_parallel(&mut self) -> Result<(), Error> {
         if self.finished {
             return Ok(());
         }
-        if self.parallel.is_none() {
-            self.finished = true;
-            return Ok(());
-        }
+        self.ensure_parallel_initialized();
         self.emit_final_frame()?;
         self.finished = true;
         Ok(())
@@ -806,9 +815,7 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// flag (a flush does not terminate the stream).
     #[cfg(feature = "parallel")]
     fn flush_parallel(&mut self) -> io::Result<()> {
-        if self.parallel.is_none() {
-            return Ok(());
-        }
+        self.ensure_parallel_initialized();
         self.emit_final_frame().map_err(io::Error::from)
     }
 
@@ -1062,14 +1069,7 @@ impl<W: Write> Write for Encoder<'_, W> {
             if self.finished {
                 return Err(Error::InvalidState.into());
             }
-            if self.parallel.is_none() {
-                let bytes = sync_parallel::dict_bytes_and_id(self.dictionary.clone());
-                self.parallel = Some(ParallelState::new(
-                    Arc::new(SequentialExecutor),
-                    Arc::default(),
-                    bytes,
-                ));
-            }
+            self.ensure_parallel_initialized();
             {
                 let Some(state) = self.parallel.as_mut() else {
                     return Err(io::Error::other("encoder internal state missing"));

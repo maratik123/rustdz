@@ -19,8 +19,15 @@ fn hash_at(data: &[u8], index: usize, hlog: u8, mls: MinMatch) -> u32 {
     hash_ptr(&data[index..], hlog, mls)
 }
 
-fn match_found(data: &[u8], current: usize, match_idx: usize, prefix_start: usize) -> bool {
-    match_idx >= prefix_start && read_ne32(data, current) == read_ne32(data, match_idx)
+fn match_found(
+    data: &[u8],
+    current: usize,
+    match_idx: usize,
+    prefix_start: usize,
+    dict_valid: bool,
+) -> bool {
+    (dict_valid || match_idx >= prefix_start)
+        && read_ne32(data, current) == read_ne32(data, match_idx)
 }
 
 /// Frame-persistent state for the Fast matcher (mirrors C `matchState`). The
@@ -43,6 +50,10 @@ pub(crate) struct FastSegmentInput<'a> {
     pub params: &'a CParams,
     pub table: &'a mut Vec<u32>,
     pub state: &'a mut FastState,
+    /// Prefix is a real dictionary (first job), not a contiguous MT overlap
+    /// prefix: C keeps the dictionary valid while `iend - window <= prefix_len`,
+    /// using the extDict bounds instead of the noDict `iend - window` bound.
+    pub dict_prefix: bool,
 }
 
 /// Runs the fast matchfinder over `frame[block_start..block_end]` (absolute
@@ -63,6 +74,8 @@ struct FastBlock<'a> {
     anchor: usize,
     rep_offset: [u32; 2],
     prefix_start: usize,
+    prefix_len: usize,
+    dict_valid: bool,
     ilimit: usize,
     iend: usize,
     hlog: u8,
@@ -90,8 +103,17 @@ impl FastBlock<'_> {
         self.rep_offset[0] = raw_offset;
         let mut ip0_e = ip0;
         let mut match0_e = match_idx;
+        let bound = if self.dict_valid {
+            if match_idx < self.prefix_len {
+                0
+            } else {
+                self.prefix_len
+            }
+        } else {
+            self.prefix_start
+        };
         while ip0_e > self.anchor
-            && match0_e > self.prefix_start
+            && match0_e > bound
             && self.data[ip0_e - 1] == self.data[match0_e - 1]
         {
             ip0_e -= 1;
@@ -216,7 +238,13 @@ impl FastBlock<'_> {
                 }
 
                 // First matchFound branch: check ip0 with the initial matchIdx.
-                if match_found(self.data, *ip0, match_idx, self.prefix_start) {
+                if match_found(
+                    self.data,
+                    *ip0,
+                    match_idx,
+                    self.prefix_start,
+                    self.dict_valid,
+                ) {
                     self.emit_plain_match(hash1, ip1, *ip0, match_idx, true, current0)?;
                     *ip0 = self.anchor;
                     continue 'restart;
@@ -238,7 +266,13 @@ impl FastBlock<'_> {
                     u32::try_from(*ip0).map_err(|_| Error::InvalidBlock)?;
 
                 // Second matchFound branch: check ip0 with the post-advance matchIdx.
-                if match_found(self.data, *ip0, match_idx, self.prefix_start) {
+                if match_found(
+                    self.data,
+                    *ip0,
+                    match_idx,
+                    self.prefix_start,
+                    self.dict_valid,
+                ) {
                     self.emit_plain_match(hash1, ip1, *ip0, match_idx, step <= 4, current0)?;
                     *ip0 = self.anchor;
                     continue 'restart;
@@ -379,6 +413,7 @@ pub(crate) fn fast_sequences(
         params,
         table,
         state,
+        dict_prefix,
     } = input;
     let data = frame;
 
@@ -393,14 +428,20 @@ pub(crate) fn fast_sequences(
     // forceMaxWindow=true (non-first jobs): loadedDictEnd == 0, so the lowest
     // valid match index is the within-window floor (not an ext-dict limit).
     let prefix_start = iend.saturating_sub(window_size);
+    let dict_valid = prefix_len > 0 && dict_prefix && prefix_start <= prefix_len;
 
     let step_size = params.target_length as usize + usize::from(params.target_length == 0) + 1;
 
     let mut rep_offset = state.rep_offset;
     let mut offset_saved = [0u32, 0u32];
 
-    let mut ip = block_start + usize::from(block_start == prefix_start);
-    clamp_rep_offsets(&mut rep_offset, &mut offset_saved, ip, window_size)?;
+    let mut ip = if dict_valid {
+        block_start
+    } else {
+        block_start + usize::from(block_start == prefix_start)
+    };
+    let clamp_window = if dict_valid { ip } else { window_size };
+    clamp_rep_offsets(&mut rep_offset, &mut offset_saved, ip, clamp_window)?;
 
     let mut block = FastBlock {
         data,
@@ -411,6 +452,8 @@ pub(crate) fn fast_sequences(
         anchor: block_start,
         rep_offset,
         prefix_start,
+        prefix_len,
+        dict_valid,
         ilimit,
         iend,
         hlog,

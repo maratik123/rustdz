@@ -178,6 +178,26 @@ fn encode_simple(input: &[u8], level: i32, window_log: u8, strategy: Option<Stra
     compressor.compress(input).unwrap()
 }
 
+fn encode_with_dict(
+    input: &[u8],
+    dict: &[u8],
+    window_log: u8,
+    strategy: Strategy,
+    ldm: bool,
+) -> Vec<u8> {
+    let mut compressor = Compressor::with_dictionary(3, dict).unwrap();
+    compressor.window_log(NonZeroU8::new(window_log)).unwrap();
+    compressor
+        .set_parameter(CParameter::Strategy(strategy))
+        .unwrap();
+    if ldm {
+        compressor
+            .set_parameter(CParameter::EnableLongDistanceMatching(true))
+            .unwrap();
+    }
+    compressor.compress(input).unwrap()
+}
+
 #[test]
 fn lazy_skipping_lazy_and_lazy2_byte_exact() {
     for (strategy, name) in [
@@ -530,6 +550,156 @@ fn dfast_ldm_marginal_multithread_byte_exact() {
         golden.len()
     );
     assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+// 11.3.8.2: dict (4096 deterministic bytes, same seed as the input) +
+// Fast/DFast/Greedy/Lazy/Lazy2/BtLazy2, L3/W17 (W27 for the DFast pair),
+// LDM off and on.
+const DICT_NON_OPT_CASES: &[(usize, u8, Strategy, bool, &str)] = &[
+    (8_192, 17, Strategy::DFast, false, "dict-dfast-w17-8192.zst"),
+    (
+        16_384,
+        17,
+        Strategy::DFast,
+        false,
+        "dict-dfast-w17-16384.zst",
+    ),
+    (
+        32_768,
+        17,
+        Strategy::DFast,
+        false,
+        "dict-dfast-w17-32768.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::DFast,
+        false,
+        "dict-dfast-w17-131072.zst",
+    ),
+    (
+        300 * 1_024,
+        17,
+        Strategy::DFast,
+        false,
+        "dict-dfast-w17-300k.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::DFast,
+        true,
+        "dict-dfast-w17-131072-ldm.zst",
+    ),
+    (
+        131_072,
+        27,
+        Strategy::DFast,
+        false,
+        "dict-dfast-w27-131072.zst",
+    ),
+    (
+        131_072,
+        27,
+        Strategy::DFast,
+        true,
+        "dict-dfast-w27-131072-ldm.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Fast,
+        false,
+        "dict-fast-w17-131072.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Fast,
+        true,
+        "dict-fast-w17-131072-ldm.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Greedy,
+        false,
+        "dict-greedy-w17-131072.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Greedy,
+        true,
+        "dict-greedy-w17-131072-ldm.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Lazy,
+        false,
+        "dict-lazy-w17-131072.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Lazy,
+        true,
+        "dict-lazy-w17-131072-ldm.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Lazy2,
+        false,
+        "dict-lazy2-w17-131072.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::Lazy2,
+        true,
+        "dict-lazy2-w17-131072-ldm.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::BtLazy2,
+        false,
+        "dict-btlazy2-w17-131072.zst",
+    ),
+    (
+        131_072,
+        17,
+        Strategy::BtLazy2,
+        true,
+        "dict-btlazy2-w17-131072-ldm.zst",
+    ),
+];
+
+#[test]
+fn dict_non_opt_strategies_byte_exact() {
+    // The dict-valid extDict bounds for Fast/DFast and the absolute-frame
+    // column dispatch for BtLazy2 were needed for byte-exactness; LDM on
+    // matches C's byCopyingCDict path (no LDM dict fill).
+    for &(n, w, strategy, ldm, name) in DICT_NON_OPT_CASES {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let dict = fill_deterministic(&mut rng, 4096);
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let input = fill_deterministic(&mut rng, n);
+        let golden = std::fs::read(fixture_path(name)).unwrap();
+        let bytes = encode_with_dict(&input, &dict, w, strategy, ldm);
+        assert_eq!(
+            bytes,
+            golden,
+            "{name}: got {} golden {}",
+            bytes.len(),
+            golden.len()
+        );
+        let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
+        assert_eq!(d.decompress(&golden, input.len()).unwrap(), input);
+    }
 }
 
 #[test]

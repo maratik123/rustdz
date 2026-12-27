@@ -274,22 +274,8 @@ fn scan_block_sequences_empty_range_yields_no_matches() {
 }
 
 #[test]
-fn dict_window_sequences_seeds_prefix_positions_and_scans() {
-    let data = b"AAAAAAABBBBBBBCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
-    // claim a 7-byte dictionary prefix
-    let mut shared = FrameShared {
-        prefix_len: 7,
-        ..Default::default()
-    };
-    let params = CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::Greedy);
-    dict_window_sequences(data, 7, data.len(), params, &mut shared).unwrap();
-    assert!(shared.fallback_table.is_some());
-    assert!(!shared.matcher.literals_buf.is_empty() || !shared.matcher.seqs.is_empty());
-}
-
-#[test]
-fn build_sequences_uses_dict_window_path_with_prefix_len() {
-    // Call site: build_sequences -> fallback branch -> dict_window_sequences.
+fn build_sequences_uses_row_path_with_prefix_len() {
+    // Call site: build_sequences -> plain_arm -> row_dispatch (W20 > bound).
     let data = b"the quick brown fox jumps over the lazy dog the quick brown fox jumps over";
     let mut shared = FrameShared {
         prefix_len: 10,

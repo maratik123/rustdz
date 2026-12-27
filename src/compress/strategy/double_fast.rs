@@ -96,6 +96,10 @@ pub(crate) struct DoubleFastSegmentInput<'a> {
     /// Per-block (not per-segment) first-block flag: C `isFirstBlock` is
     /// cleared after a whole block, not after an LDM segment.
     pub(crate) first_block: bool,
+    /// Prefix is a real dictionary (first job), not a contiguous MT overlap
+    /// prefix: C keeps the dictionary valid while `iend - window <= prefix_len`,
+    /// using the extDict bounds instead of the noDict `iend - window` bound.
+    pub(crate) dict_prefix: bool,
 }
 
 /// Shared match-search context for the `check_*_match` arms: the mutable
@@ -130,6 +134,8 @@ struct DoubleFastState<'a> {
     mls: MinMatch,
     iend: usize,
     ilimit: usize,
+    prefix_len: usize,
+    dict_valid: bool,
 }
 
 impl DoubleFastState<'_> {
@@ -205,22 +211,36 @@ impl DoubleFastState<'_> {
         Ok(())
     }
 
+    /// Backward-extension bound for a match at `match_pos`: 0 for a
+    /// dictionary match, `prefix_len` for an input match when the dict is
+    /// valid (C extDict), otherwise the window-low `prefix_start`.
+    const fn backward_bound(&self, match_pos: usize, prefix_start: usize) -> usize {
+        if self.dict_valid {
+            if match_pos < self.prefix_len {
+                0
+            } else {
+                self.prefix_len
+            }
+        } else {
+            prefix_start
+        }
+    }
+
     /// Back-extension of a match: compares 8 bytes at a time while at least 8
     /// bytes are common, then finishes with a byte-wise tail. `anchor` and
-    /// `prefix_start` are the match bounds. Returns the shortened positions
-    /// and the extended length.
+    /// `bound` are the limits.
     fn extend_backward(
         data: &[u8],
         mut ip_e: usize,
         mut match_pos: usize,
         mut m_length: usize,
         anchor: usize,
-        prefix_start: usize,
+        bound: usize,
     ) -> (usize, usize) {
         loop {
             let d = ip_e
                 .saturating_sub(anchor)
-                .min(match_pos.saturating_sub(prefix_start));
+                .min(match_pos.saturating_sub(bound));
             if d < 8 {
                 break;
             }
@@ -254,7 +274,7 @@ impl DoubleFastState<'_> {
             // no further backward scan is needed.
             break;
         }
-        while ip_e > anchor && match_pos > prefix_start && data[ip_e - 1] == data[match_pos - 1] {
+        while ip_e > anchor && match_pos > bound && data[ip_e - 1] == data[match_pos - 1] {
             ip_e -= 1;
             match_pos -= 1;
             m_length += 1;
@@ -298,7 +318,7 @@ impl DoubleFastState<'_> {
         long_idx0: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if long_idx0 > ctx.prefix_start && ne64(data, long_idx0) == ctx.cur64 {
+        if (self.dict_valid || long_idx0 > ctx.prefix_start) && ne64(data, long_idx0) == ctx.cur64 {
             let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
             let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
             let match_pos = long_idx0;
@@ -309,7 +329,7 @@ impl DoubleFastState<'_> {
                 match_pos,
                 m_length,
                 self.anchor,
-                ctx.prefix_start,
+                self.backward_bound(match_pos, ctx.prefix_start),
             );
             ip_e = new_ip_e;
             m_length = new_m_length;
@@ -344,7 +364,8 @@ impl DoubleFastState<'_> {
         idx_l1: usize,
     ) -> Result<bool, Error> {
         let data = self.data;
-        if small_idx0 > ctx.prefix_start && ne32(data, small_idx0) == ctx.cur32 {
+        if (self.dict_valid || small_idx0 > ctx.prefix_start) && ne32(data, small_idx0) == ctx.cur32
+        {
             let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
             let mut offset =
                 u32::try_from(*ctx.ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
@@ -352,7 +373,9 @@ impl DoubleFastState<'_> {
             let mut ip_e = *ctx.ip;
             let ip1 = ctx.ip1;
 
-            if idx_l1 > ctx.prefix_start && ne64(data, idx_l1) == ctx.ip1_native {
+            if (self.dict_valid || idx_l1 > ctx.prefix_start)
+                && ne64(data, idx_l1) == ctx.ip1_native
+            {
                 let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
                 if l1_len > m_length {
                     ip_e = ip1;
@@ -368,7 +391,7 @@ impl DoubleFastState<'_> {
                 match_pos,
                 m_length,
                 self.anchor,
-                ctx.prefix_start,
+                self.backward_bound(match_pos, ctx.prefix_start),
             );
             ip_e = new_ip_e;
             m_length = new_m_length;
@@ -629,33 +652,23 @@ fn run_outer(
     Ok(())
 }
 
-/// Runs the double-fast matchfinder on one block and returns `(literals, sequences)`.
-pub(crate) fn double_fast_sequences(
-    input: DoubleFastSegmentInput<'_>,
-    literals: &mut Vec<u8>,
-    sequences: &mut Vec<CompressSeq>,
-) -> Result<(), Error> {
-    let DoubleFastSegmentInput {
-        data,
-        block_start,
-        block_end,
-        prefix_len,
-        params,
-        long_table,
-        small_table,
-        shared,
-        max_block_size,
-        entropy,
-        seq_scratch,
-        probe_body,
-        prev_huf,
-        prev_fse,
-        first_block,
-    } = input;
-    if block_end <= block_start {
-        return Ok(());
-    }
-
+/// Job-level table initialization (once per job) plus per-block state
+/// construction. Returns `(state, ip, prefix_start, hlog_long, iend)`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the per-segment DoubleFastSegmentInput fields"
+)]
+fn init_double_fast_state<'a, 'b>(
+    data: &'a [u8],
+    block_start: usize,
+    block_end: usize,
+    prefix_len: usize,
+    dict_prefix: bool,
+    params: &'b CParams,
+    long_table: &'a mut Vec<u32>,
+    small_table: &'a mut Vec<u32>,
+    shared: &'b mut DoubleFastShared,
+) -> Result<(DoubleFastState<'a>, usize, usize, u8, usize), Error> {
     let hlog_long = params.hash_log.get();
     let hlog_small = params.chain_log.get();
     let mls = params.min_match;
@@ -694,6 +707,9 @@ pub(crate) fn double_fast_sequences(
     let iend = block_end;
     let ilimit = iend.saturating_sub(HASH_READ_SIZE);
     let prefix_start = iend.saturating_sub(window_size);
+    // Dictionary still within the window (C `loadedDictEnd` not yet
+    // invalidated): extDict bounds apply, not the noDict window bound.
+    let dict_valid = prefix_len > 0 && dict_prefix && prefix_start <= prefix_len;
 
     let mut state = DoubleFastState {
         data,
@@ -707,9 +723,60 @@ pub(crate) fn double_fast_sequences(
         mls,
         iend,
         ilimit,
+        prefix_len,
+        dict_valid,
     };
-    let mut ip = block_start + usize::from(block_start == prefix_start);
-    clamp_rep_offsets(&mut state.offset, &mut state.offset_saved, ip, window_size)?;
+    let ip = if dict_valid {
+        block_start
+    } else {
+        block_start + usize::from(block_start == prefix_start)
+    };
+    // Dict-valid rep clamp uses low bound 0 (max_rep = ip), not window.
+    let clamp_window = if dict_valid { ip } else { window_size };
+    clamp_rep_offsets(&mut state.offset, &mut state.offset_saved, ip, clamp_window)?;
+
+    Ok((state, ip, prefix_start, hlog_long, iend))
+}
+
+/// Runs the double-fast matchfinder on one block and returns `(literals, sequences)`.
+pub(crate) fn double_fast_sequences(
+    input: DoubleFastSegmentInput<'_>,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), Error> {
+    let DoubleFastSegmentInput {
+        data,
+        block_start,
+        block_end,
+        prefix_len,
+        params,
+        long_table,
+        small_table,
+        shared,
+        max_block_size,
+        entropy,
+        seq_scratch,
+        probe_body,
+        prev_huf,
+        prev_fse,
+        first_block,
+        dict_prefix,
+    } = input;
+    if block_end <= block_start {
+        return Ok(());
+    }
+
+    let (mut state, mut ip, prefix_start, hlog_long, iend) = init_double_fast_state(
+        data,
+        block_start,
+        block_end,
+        prefix_len,
+        dict_prefix,
+        params,
+        long_table,
+        small_table,
+        shared,
+    )?;
 
     literals.clear();
     sequences.clear();
@@ -792,6 +859,7 @@ fn run_block_explicit(
             prev_huf,
             prev_fse,
             first_block,
+            dict_prefix: false,
         },
         &mut literals,
         &mut sequences,

@@ -423,6 +423,44 @@ int main(int argc, char **argv) {
         if (make_frame_nb(path, in, 600 * 1024 + 1024, 3, 17, 2, 1, 1)) { fprintf(stderr, "failed: dfast-ldm-marginal-mt1\n"); free(in); return 1; }
         free(in);
     }
+    /* 11.3.8.2: dict (4096 deterministic, same seed as input) + non-opt
+     * strategies, L3/W17 (W27 for the DFast pair), LDM off and on. */
+    {
+        unsigned char *dict = malloc(4096); if (!dict) return 1;
+        s_rng = 0x5EED; fill_deterministic(dict, 4096, 4096);
+        struct { size_t n; int w; int strat; int ldm; const char *name; } cases[] = {
+            {8192, 17, 2, 0, "dict-dfast-w17-8192.zst"},
+            {16384, 17, 2, 0, "dict-dfast-w17-16384.zst"},
+            {32768, 17, 2, 0, "dict-dfast-w17-32768.zst"},
+            {131072, 17, 2, 0, "dict-dfast-w17-131072.zst"},
+            {300 * 1024, 17, 2, 0, "dict-dfast-w17-300k.zst"},
+            {131072, 17, 2, 1, "dict-dfast-w17-131072-ldm.zst"},
+            {131072, 27, 2, 0, "dict-dfast-w27-131072.zst"},
+            {131072, 27, 2, 1, "dict-dfast-w27-131072-ldm.zst"},
+            {131072, 17, 1, 0, "dict-fast-w17-131072.zst"},
+            {131072, 17, 3, 0, "dict-greedy-w17-131072.zst"},
+            {131072, 17, 4, 0, "dict-lazy-w17-131072.zst"},
+            {131072, 17, 5, 0, "dict-lazy2-w17-131072.zst"},
+            {131072, 17, 6, 0, "dict-btlazy2-w17-131072.zst"},
+            {131072, 17, 1, 1, "dict-fast-w17-131072-ldm.zst"},
+            {131072, 17, 3, 1, "dict-greedy-w17-131072-ldm.zst"},
+            {131072, 17, 4, 1, "dict-lazy-w17-131072-ldm.zst"},
+            {131072, 17, 5, 1, "dict-lazy2-w17-131072-ldm.zst"},
+            {131072, 17, 6, 1, "dict-btlazy2-w17-131072-ldm.zst"},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            unsigned char *in = malloc(cases[i].n); if (!in) { free(dict); return 1; }
+            s_rng = 0x5EED; fill_deterministic(in, cases[i].n, 4096);
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/%s", outdir, cases[i].name);
+            if (make_frame_dict(path, dict, 4096, in, cases[i].n, 3, cases[i].w, cases[i].strat, cases[i].ldm)) {
+                fprintf(stderr, "failed: %s\n", cases[i].name);
+                free(in); free(dict); return 1;
+            }
+            free(in);
+        }
+        free(dict);
+    }
     return 0;
 }
 EOF

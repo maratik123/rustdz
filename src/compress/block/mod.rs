@@ -307,41 +307,6 @@ impl Default for FrameShared {
     }
 }
 
-/// Window-aware scaffold match-finder used when a dictionary prefix is present
-/// (`shared.prefix_len > 0`). Prefix positions are seeded into the shared table once, so
-/// matches can point into the dictionary content.
-fn dict_window_sequences(
-    frame: &[u8],
-    block_start: usize,
-    block_end: usize,
-    params: CParams,
-    shared: &mut FrameShared,
-) -> Result<(), Error> {
-    let window_size = 1usize << params.window_log.get();
-    let table = shared.fallback_table.get_or_insert_with(|| {
-        let mut t = HashTable::new(params.hash_log.get());
-        let begin = block_start.saturating_sub(window_size);
-        let min_match = params.min_match as usize;
-        for pos in begin..block_start {
-            if pos + min_match > frame.len() {
-                break;
-            }
-            let h = hash_ptr(&frame[pos..], params.hash_log.get(), params.min_match);
-            t.insert(h, u32::try_from(pos).unwrap_or(u32::MAX));
-        }
-        t
-    });
-    scan_block_sequences(
-        frame,
-        block_start,
-        block_end,
-        table,
-        &params,
-        &mut shared.matcher.literals_buf,
-        &mut shared.matcher.seqs,
-    )
-}
-
 /// BtOpt/BtUltra/BtUltra2 dispatch (frame-persistent finder state).
 /// Returns `true` when the block was handled (outputs live in `matcher`).
 fn btopt_branch(
@@ -446,6 +411,7 @@ fn fast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             params: &params,
             table: &mut shared.matcher.hash_fast,
             state: &mut shared.fast,
+            dict_prefix: shared.dict_prefix,
         },
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,
@@ -480,6 +446,7 @@ fn dfast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             prev_huf: shared.prev_huf.as_ref(),
             prev_fse: &shared.fse,
             first_block,
+            dict_prefix: shared.dict_prefix,
         },
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,
@@ -587,15 +554,17 @@ struct ColumnSegmentCtx<'a> {
 
 fn run_column_segment(
     strategy: Strategy,
-    block: &[u8],
+    frame: &[u8],
+    start: usize,
+    end: usize,
     prefix_len: usize,
     params: &CParams,
     ctx: &mut ColumnSegmentCtx<'_>,
 ) -> Result<(), Error> {
     let input = crate::compress::strategy::ColumnSegmentInput {
-        frame: block,
-        start: 0,
-        end: block.len(),
+        frame,
+        start,
+        end,
         prefix_len,
         rep: &mut *ctx.rep,
         next_to_update: &mut *ctx.next_to_update,
@@ -622,7 +591,6 @@ fn column_dispatch(
     rep: &mut [u32; 3],
 ) -> Result<(), Error> {
     let prefix_len = shared.prefix_len;
-    let block = &frame[block_start..block_end];
     let strategy = params.strategy;
     match strategy {
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
@@ -634,7 +602,17 @@ fn column_dispatch(
                 literals_buf: &mut shared.matcher.literals_buf,
                 seqs: &mut shared.matcher.seqs,
             };
-            run_column_segment(strategy, block, prefix_len, &params, &mut ctx)
+            // Absolute frame positions: the strategies seed prefix
+            // positions and match against the whole window, not just the block.
+            run_column_segment(
+                strategy,
+                frame,
+                block_start,
+                block_end,
+                prefix_len,
+                &params,
+                &mut ctx,
+            )
         }
         _ => {
             let table = shared
@@ -653,8 +631,9 @@ fn column_dispatch(
     }
 }
 
-/// Plain-path dispatch: btopt branch, dict-window scaffold (prefix), row or
-/// column matchfinder, or the fallback scan.
+/// Plain-path dispatch: btopt branch, row or column matchfinder, or the
+/// fallback scan. Dictionary prefixes are handled by the strategies' own
+/// prefix seeding, not by a separate scaffold.
 fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
     if btopt_branch(
         &ctx.params,
@@ -665,17 +644,6 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
         ctx.external_seqs.as_deref_mut(),
     )? {
         return Ok(());
-    }
-    if ctx.shared.prefix_len > 0 {
-        // With a dictionary prefix, the scaffold matcher seeds prefix positions into
-        // its shared table (C fill loop).
-        return dict_window_sequences(
-            ctx.frame,
-            ctx.block_start,
-            ctx.block_end,
-            ctx.params,
-            &mut *ctx.shared,
-        );
     }
     let params = ctx.params;
     let shared = &mut *ctx.shared;
@@ -780,23 +748,20 @@ pub(crate) fn build_sequences(ctx: BlockPipelineCtx<'_>) -> Result<(), Error> {
     // Single-thread LDM: no per-job external store is handed in, so generate
     // this block's LDM sequences (C `ZSTD_buildSeqStore`) and consume them
     // through the same wrapper.
-    if ctx.shared.prefix_len == 0
-        && matches!(
+    if matches!(
+        ctx.params.strategy,
+        Strategy::Fast
+            | Strategy::DFast
+            | Strategy::Greedy
+            | Strategy::Lazy
+            | Strategy::Lazy2
+            | Strategy::BtLazy2
+    ) && ctx.shared.enable_ldm.unwrap_or_else(|| {
+        crate::compress::ldm::resolve_enable_ldm(
             ctx.params.strategy,
-            Strategy::Fast
-                | Strategy::DFast
-                | Strategy::Greedy
-                | Strategy::Lazy
-                | Strategy::Lazy2
-                | Strategy::BtLazy2
+            u32::from(ctx.params.window_log.get()),
         )
-        && ctx.shared.enable_ldm.unwrap_or_else(|| {
-            crate::compress::ldm::resolve_enable_ldm(
-                ctx.params.strategy,
-                u32::from(ctx.params.window_log.get()),
-            )
-        })
-    {
+    }) {
         let mut store = crate::compress::ldm::ldm_store_for_block(
             &mut *ctx.shared,
             ctx.frame,

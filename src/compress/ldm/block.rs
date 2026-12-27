@@ -211,7 +211,10 @@ pub(crate) struct LdmBlockCtx<'a> {
 /// Generates the LDM sequence store for one single-thread block, mirroring
 /// C `ZSTD_ldm_generateSequences` called from `ZSTD_buildSeqStore` (the
 /// `LdState` persists across blocks of the job, like the MT serial state).
-/// No-dict only: dictionary prefixes keep the existing plain-path handling.
+/// The dictionary is not loaded into the LDM hash table: for large inputs
+/// C takes the byCopyingCDict path (`ZSTD_resetCCtx_byCopyingCDict`), which
+/// copies the matchfinder tables but not the LDM dict table, so LDM matches
+/// only point within the input.
 pub(crate) fn ldm_store_for_block(
     shared: &mut FrameShared,
     frame: &[u8],
@@ -368,7 +371,6 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
     shared.ldm_rep = rep;
     shared.row_hash_salt = hash_salt;
     shared.row_hash_salt_entropy = hash_salt_entropy;
-
     Ok(())
 }
 
@@ -451,6 +453,7 @@ fn fast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
             params,
             table: &mut shared.matcher.hash_fast,
             state: &mut shared.fast,
+            dict_prefix: shared.dict_prefix,
         },
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,
@@ -500,6 +503,7 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
             prev_huf: shared.prev_huf.as_ref(),
             prev_fse: &shared.fse,
             first_block: *first_block,
+            dict_prefix: shared.dict_prefix,
         },
         &mut temp_literals,
         &mut temp_seqs,

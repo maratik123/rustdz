@@ -34,7 +34,7 @@ use super::params::{
 };
 use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
-use super::strategy::greedy_row::advance_hash_salt;
+use super::strategy::row::advance_hash_salt;
 use crate::common::REP_START;
 use crate::compress::ldm::RawSeqStore;
 use crate::workspace::CompressWorkspace;
@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn reused_workspace_advances_row_hash_salt_on_second_frame() {
-        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
         let data = crate::compress::parity_fixtures::fill_deterministic(65536);
         let mut settings = no_dict_settings(&data);
         settings.strategy = Some(Strategy::Greedy);

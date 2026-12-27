@@ -350,10 +350,10 @@ mod row_lazy_tests {
         let mut sequences = Vec::new();
         let mut rep = [1u32, 4u32, 8u32];
         let mut next_to_update = prefix_len;
-        let mut hash_salt = crate::compress::strategy::greedy_row::FIRST_HASH_SALT;
+        let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
         crate::compress::strategy::lazy_row::lazy_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame: &frame,
                 start: prefix_len,
                 end: frame.len(),

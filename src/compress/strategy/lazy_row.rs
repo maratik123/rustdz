@@ -1,7 +1,7 @@
 //! Row-based lazy/lazy2 matchfinders — faithful port of the C reference
 //! `ZSTD_compressBlock_lazy_generic` (`search_rowHash`, `ZSTD_noDict`) with
-//! depth=1 (lazy) and depth=2 (lazy2), driven by the same row tables as the
-//! greedy row port (`greedy_row.rs`): salted hash, SWAR `row_get_match_mask`,
+//! depth=1 (lazy) and depth=2 (lazy2), driven by the shared row core
+//! (`row.rs`): salted hash, SWAR `row_get_match_mask`,
 //! hash cache, `row_update_internal`, `RowFindBestMatch`.
 //!
 //! Positions are absolute (`start`/`end` are frame indices); the hash/tag
@@ -16,7 +16,8 @@ use super::common::{
     write_back,
 };
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy_row::{REPCODE1_TO_OFFBASE, RowCtx, init_row_segment};
+use crate::compress::strategy::greedy_row::REPCODE1_TO_OFFBASE;
+use crate::compress::strategy::row::{RowCtx, RowSegmentInput, init_row_segment};
 use crate::error::Error;
 
 /// Search depth-1 lazy loop for the row matchfinder: find a better solution
@@ -113,7 +114,7 @@ fn row_depth1_loop(
 }
 
 fn lazy_row_generic(
-    input: super::RowSegmentInput<'_>,
+    input: RowSegmentInput<'_>,
     depth: u8,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
@@ -223,7 +224,7 @@ fn lazy_row_generic(
 
 /// Row-lazy sequences (depth=1, `search_rowHash`, noDict).
 pub(crate) fn lazy_row_sequences(
-    input: super::RowSegmentInput<'_>,
+    input: RowSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
@@ -232,7 +233,7 @@ pub(crate) fn lazy_row_sequences(
 
 /// Row-lazy2 sequences (depth=2, `search_rowHash`, noDict).
 pub(crate) fn lazy2_row_sequences(
-    input: super::RowSegmentInput<'_>,
+    input: RowSegmentInput<'_>,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
@@ -244,7 +245,7 @@ mod lazy_row_lazy_skipping_tests {
     use super::*;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
-    use crate::compress::strategy::RowSegmentInput;
+    use crate::compress::strategy::row::RowSegmentInput;
     use crate::parameters::Strategy;
 
     // The first search at `P` finds a short match (20) via `A`; the depth
@@ -298,7 +299,7 @@ mod lazy_row_lazy_skipping_tests {
             let mut sequences = Vec::new();
             let mut rep = [1u32, 4u32, 8u32];
             let mut next_to_update = 0usize;
-            let mut hash_salt = crate::compress::strategy::greedy_row::FIRST_HASH_SALT;
+            let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
             let mut hash_salt_entropy = 0u32;
             f(
                 RowSegmentInput {

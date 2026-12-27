@@ -930,7 +930,7 @@ mod tests {
 
     #[test]
     fn second_compress_on_same_compressor_advances_row_hash_salt() {
-        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
         let mut data = Vec::new();
         while data.len() < 65536 {
             data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
@@ -953,7 +953,7 @@ mod tests {
 
     #[test]
     fn second_mt_compress_on_same_compressor_advances_pool_hash_salt() {
-        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
         let mut data = Vec::new();
         while data.len() < 600_000 {
             data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
@@ -990,7 +990,7 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn second_mt_compress_parallel_advances_pool_hash_salt() {
-        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
         let mut data = Vec::new();
         while data.len() < 600_000 {
             data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");

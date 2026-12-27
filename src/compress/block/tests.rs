@@ -666,7 +666,7 @@ fn run_row_segment(
     params: &CParams,
     shared_next_to_update: &mut usize,
     f: impl Fn(
-        crate::compress::strategy::RowSegmentInput<'_>,
+        crate::compress::strategy::row::RowSegmentInput<'_>,
         &mut Vec<u8>,
         &mut Vec<CompressSeq>,
     ) -> Result<(), Error>,
@@ -677,7 +677,7 @@ fn run_row_segment(
     let mut hash_salt = FIRST_HASH_SALT;
     let mut hash_salt_entropy = 0u32;
     f(
-        crate::compress::strategy::RowSegmentInput {
+        crate::compress::strategy::row::RowSegmentInput {
             frame: data,
             start: 0,
             end: data.len(),

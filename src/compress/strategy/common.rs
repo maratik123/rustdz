@@ -6,7 +6,7 @@ use crate::common::{
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::{CParams, MinMatch};
 use crate::compress::sequences::CompressSeq;
-use crate::compress::strategy::greedy_row::ROW_HASH_TAG_BITS;
+use crate::compress::strategy::row::ROW_HASH_TAG_BITS;
 use crate::error::Error;
 
 pub(crate) const HASH_READ_SIZE: usize = 8;

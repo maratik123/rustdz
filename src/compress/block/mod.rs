@@ -26,10 +26,11 @@ use crate::compress::strategy::btopt_sequences::{
 use crate::compress::strategy::double_fast::{DoubleFastShared, double_fast_sequences};
 use crate::compress::strategy::fast::{FastState, fast_sequences};
 use crate::compress::strategy::greedy::greedy_sequences;
-use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, greedy_row_sequences};
+use crate::compress::strategy::greedy_row::greedy_row_sequences;
 use crate::compress::strategy::lazy::lazy_sequences;
 use crate::compress::strategy::lazy_row::{lazy_row_sequences, lazy2_row_sequences};
 use crate::compress::strategy::lazy2::lazy2_sequences;
+use crate::compress::strategy::row::FIRST_HASH_SALT;
 use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::workspace::{CompressWorkspace, EntropyScratch, MatchFinderScratch, SequenceScratch};
@@ -514,7 +515,7 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
     let strategy = params.strategy;
     match strategy {
         Strategy::Greedy => greedy_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame,
                 start: block_start,
                 end: block_end,
@@ -532,7 +533,7 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
             &mut matcher.seqs,
         )?,
         Strategy::Lazy => lazy_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame,
                 start: block_start,
                 end: block_end,
@@ -550,7 +551,7 @@ fn row_dispatch(args: RowDispatchArgs<'_>) -> Result<(), Error> {
             &mut matcher.seqs,
         )?,
         Strategy::Lazy2 => lazy2_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame,
                 start: block_start,
                 end: block_end,

@@ -545,7 +545,7 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
     let prefix_len = *prefix_len;
     match strategy {
         Strategy::Greedy => greedy_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame,
                 start: seg_start,
                 end: seg_end,
@@ -563,7 +563,7 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
             &mut shared.matcher.seqs,
         )?,
         Strategy::Lazy => lazy_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame,
                 start: seg_start,
                 end: seg_end,
@@ -581,7 +581,7 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
             &mut shared.matcher.seqs,
         )?,
         Strategy::Lazy2 => lazy2_row_sequences(
-            crate::compress::strategy::RowSegmentInput {
+            crate::compress::strategy::row::RowSegmentInput {
                 frame,
                 start: seg_start,
                 end: seg_end,

@@ -227,3 +227,28 @@ the input produces enough sequences to split (verified by
 `split_path_triggers_on_btopt_w17_deterministic_input`).
 Status: byte-exact green — `split_fixture_byte_exact` verifies rustdz
 frames byte-identical to this fixture.
+
+## 11.3.6c golden audit fixtures (`audit/`)
+
+Golden `.zst` frames produced by the C reference implementation
+(`zstd-rs/zstd-safe/zstd-sys/zstd`, single-threaded), used by
+`tests/golden_11_3_6c.rs` for the 11.3 byte-exact audit.
+Generation is deterministic: same C source + same compiler/flags
+=> byte-identical frames.
+
+Reproduce:
+
+```sh
+./scripts/generate-11.3.6c.sh
+```
+
+Matrix: `lazy-skipping-{lazy,lazy2}-w17.zst` (crafted 4000-byte
+lazy-skipping input, L3/W17); `split-rle-w13.zst` (8192 repeat +
+1000 `A`, second block RLE) and `split-raw-w13.zst` (8192 repeat +
+1000 incompressible, second block raw); `double-fast-{rle,raw}-w10.zst`
+(1024-byte blocks, marginal middle block); `superblock-target1024-w17.zst`
+(100000 deterministic bytes, `TargetCBlockSize=1024`);
+`dict-ldm-btopt-w27.zst` (4096-byte dict, 300 KiB deterministic input,
+L17/BtOpt/W27, LDM forced — round-trip only: rustdz does not
+byte-match the C golden there, see `docs/11.3-strategies-split.md`
+11.3.6c / 11.3.7).

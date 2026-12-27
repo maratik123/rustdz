@@ -963,6 +963,29 @@ mod tests {
     }
 
     #[test]
+    fn second_compress_on_same_compressor_advances_row_hash_salt() {
+        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        let mut data = Vec::new();
+        while data.len() < 65536 {
+            data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+        }
+        data.truncate(65536);
+        let mut c = Compressor::new(5).unwrap();
+        let first = c.compress(&data).unwrap();
+        assert_eq!(c.workspace.row_hash_salt, FIRST_HASH_SALT);
+        assert_ne!(c.workspace.row_hash_salt_entropy, 0);
+        let entropy_after_first = c.workspace.row_hash_salt_entropy;
+        let second = c.compress(&data).unwrap();
+        assert_eq!(crate::test_util::decompress_golden(&first, None), data);
+        assert_eq!(crate::test_util::decompress_golden(&second, None), data);
+        assert_eq!(
+            c.workspace.row_hash_salt,
+            advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)
+        );
+        assert_ne!(c.workspace.row_hash_salt_entropy, entropy_after_first);
+    }
+
+    #[test]
     fn set_parameter_strategy_unsupported_none() {
         // Strategy is applied for every variant; the core dispatches all 9.
         let data: Vec<u8> = (0..2048usize)

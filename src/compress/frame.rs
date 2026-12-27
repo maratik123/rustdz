@@ -30,9 +30,11 @@ use super::block::{
 use super::huffman::HuffmanTable;
 use super::params::{
     adjust_cparams, cdict_params_for_level, clamp_params, params_for_level_and_size,
+    resolve_row_match_finder,
 };
 use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
+use super::strategy::greedy_row::advance_hash_salt;
 use crate::common::REP_START;
 use crate::compress::ldm::RawSeqStore;
 use crate::workspace::CompressWorkspace;
@@ -606,6 +608,19 @@ fn run<C: CancelCheck>(
     };
     let prefix_len = resolved.prefix_len;
     let rep = if job_first { REP_START } else { [0, 0, 0] };
+    // C `ZSTD_reset_matchState` advances the row hash salt only when the
+    // row matchfinder is used for this job, from the previous salt and
+    // the accumulated entropy; the entropy itself is never cleared.
+    let row_enabled = resolve_row_match_finder(
+        None,
+        resolved.params.strategy,
+        u32::from(resolved.params.window_log.get()),
+    );
+    let row_hash_salt = if row_enabled {
+        advance_hash_salt(workspace.row_hash_salt, workspace.row_hash_salt_entropy)
+    } else {
+        workspace.row_hash_salt
+    };
     let mut shared = FrameShared {
         prefix_len,
         dict_prefix: job_first && prefix_len > 0,
@@ -615,6 +630,8 @@ fn run<C: CancelCheck>(
         ldm_next_to_update: prefix_len,
         row_rep: rep,
         row_next_to_update: prefix_len,
+        row_hash_salt,
+        row_hash_salt_entropy: workspace.row_hash_salt_entropy,
         ldm_overrides: crate::compress::params::LdmOverrides {
             hash_log: settings.ldm_hash_log,
             bucket_size_log: settings.ldm_bucket_size_log,
@@ -641,6 +658,11 @@ fn run<C: CancelCheck>(
         external_seqs,
     };
     encode_blocks(&mut work)?;
+    drop(work);
+    // Persist the advanced salt and the accumulated entropy for the next
+    // job on this `CCtx` (reused workspace), as in C `matchState`.
+    workspace.row_hash_salt = shared.row_hash_salt;
+    workspace.row_hash_salt_entropy = shared.row_hash_salt_entropy;
     if out.is_empty() {
         // C reference: an empty frame emits a single last empty raw block
         // (ZSTD_writeEpilogue).
@@ -825,6 +847,9 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
     };
     out.clear();
     workspace.clear();
+    // Each MT job runs on its own `CCtx` in C, so it starts from a fresh
+    // salt/entropy instead of inheriting the previous job's state.
+    workspace.reset_row_hash_salt();
     let _header = encode_frame_core(
         FrameCoreInput {
             data,
@@ -905,6 +930,45 @@ mod tests {
         let frame = encode_frame(&[], false, 3).unwrap();
         let out = crate::test_util::decompress_golden(&frame, None);
         assert_eq!(out, []);
+    }
+
+    #[test]
+    fn reused_workspace_advances_row_hash_salt_on_second_frame() {
+        use crate::compress::strategy::greedy_row::{FIRST_HASH_SALT, advance_hash_salt};
+        let data = crate::compress::parity_fixtures::fill_deterministic(65536);
+        let mut settings = no_dict_settings(&data);
+        settings.strategy = Some(Strategy::Greedy);
+        let mut workspace = CompressWorkspace::new();
+        let mut blocks = Vec::new();
+        let mut out = Vec::new();
+        let make_input = || FrameCoreInput {
+            data: &data,
+            with_checksum: false,
+            level: 5,
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            settings: &settings,
+            dict_size: 0,
+            cancel: NeverCancelled,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+        };
+        encode_frame_into_out(make_input(), &mut workspace, &mut blocks, &mut out).unwrap();
+        assert_eq!(workspace.row_hash_salt, FIRST_HASH_SALT);
+        assert_ne!(workspace.row_hash_salt_entropy, 0);
+        let entropy_after_first = workspace.row_hash_salt_entropy;
+        let first_frame = out.clone();
+        encode_frame_into_out(make_input(), &mut workspace, &mut blocks, &mut out).unwrap();
+        assert_eq!(
+            workspace.row_hash_salt,
+            advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)
+        );
+        assert_ne!(workspace.row_hash_salt_entropy, entropy_after_first);
+        assert_eq!(
+            crate::test_util::decompress_golden(&first_frame, None),
+            data
+        );
+        assert_eq!(crate::test_util::decompress_golden(&out, None), data);
     }
 
     #[test]

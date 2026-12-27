@@ -28,7 +28,6 @@ use crate::compress::split_plan::optimal_block_size;
 use crate::workspace::CompressWorkspace;
 
 pub(crate) struct BlockWork<'a, C: CancelCheck> {
-    pub(crate) data: &'a [u8],
     pub(crate) window: &'a [u8],
     pub(crate) prefix_len: usize,
     pub(crate) block_size_max: usize,
@@ -151,7 +150,6 @@ fn encode_target_cblock_block(input: TargetBlockInput<'_>) -> Result<Vec<u8>, Er
 }
 
 pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
-    let data = work.data;
     let window = work.window;
     let prefix_len = work.prefix_len;
     let block_size_max = work.block_size_max;
@@ -165,7 +163,8 @@ pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Resu
     let workspace = &mut *work.workspace;
     let out = &mut *work.out;
     let cancel = &work.cancel;
-    let total = data.len();
+    // `window` is the prefix followed by `data`, so `data` starts at `prefix_len`.
+    let total = window.len() - prefix_len;
     let sub_size = sub_chunk_size.map_or(usize::MAX, NonZeroUsize::get);
     let mut base = 0usize;
     let mut first_block = true;
@@ -186,7 +185,7 @@ pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Resu
             }
             let remaining_in_sub = sub_end - sub_start;
             let optimal = optimal_block_size(
-                &data[sub_start..sub_end],
+                &window[prefix_len + sub_start..prefix_len + sub_end],
                 block_size_max,
                 params.strategy,
                 savings,

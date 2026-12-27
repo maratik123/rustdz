@@ -15,9 +15,7 @@ use crate::error::Error;
 use crate::workspace::{BlockScratch, EntropyScratch, SequenceScratch};
 
 pub(crate) struct SplitBlockInput<'a> {
-    pub(crate) frame: &'a [u8],
-    pub(crate) block_start: usize,
-    pub(crate) block_end: usize,
+    pub(crate) data: &'a [u8],
     pub(crate) last_block: bool,
     pub(crate) first_block: bool,
     pub(crate) params: CParams,
@@ -50,7 +48,7 @@ pub(crate) fn encode_single_block(
 ) -> Result<Vec<u8>, Error> {
     let saved_row_rep = shared.row_rep;
     let saved_next_to_update = shared.row_next_to_update;
-    let data = &input.frame[input.block_start..input.block_end];
+    let data = input.data;
     block.block_body.clear();
     let literals = shared.matcher.literals_buf.as_slice();
     let sequences = shared.matcher.seqs.as_slice();
@@ -179,17 +177,17 @@ pub(crate) fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartTyp
     let lit_bytes = count_seq_store_literals_bytes(partition_seqs);
     let match_bytes = count_seq_store_match_bytes(partition_seqs);
     let src_bytes_partition = lit_bytes + match_bytes;
-    let partition_start_src = input.block_start + ctx.state.src_bytes_total;
+    let partition_start_src = ctx.state.src_bytes_total;
     ctx.state.src_bytes_total += src_bytes_partition;
     // The final partition also covers any trailing literals not covered by
     // sequences (blockSize - srcBytesTotal).
     let partition_data_len = if last_partition {
-        input.block_end - partition_start_src
+        input.data.len() - partition_start_src
     } else {
         src_bytes_partition
     };
-    let partition_end_src = (partition_start_src + partition_data_len).min(input.block_end);
-    let data = &input.frame[partition_start_src..partition_end_src];
+    let partition_end_src = (partition_start_src + partition_data_len).min(input.data.len());
+    let data = &input.data[partition_start_src..partition_end_src];
 
     let d_rep_original = ctx.state.d_rep;
     ctx.block.repaired_seqs.clear();

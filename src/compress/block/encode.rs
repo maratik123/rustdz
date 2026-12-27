@@ -111,9 +111,7 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         // persistent rep), not from the post-matcher write-back. Restore it here.
         shared.row_rep = saved_row_rep;
         let input = crate::compress::split::SplitBlockInput {
-            frame,
-            block_start: range.start,
-            block_end: range.end,
+            data,
             last_block,
             first_block,
             params,

@@ -71,7 +71,6 @@ pub(crate) fn run<C: CancelCheck>(
         ..FrameShared::default()
     };
     let mut work = BlockWork {
-        data,
         window,
         prefix_len: resolved.prefix_len,
         block_size_max: resolved.block_size_max,

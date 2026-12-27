@@ -15,10 +15,6 @@ use crate::error::Error;
 
 const K_STEP_INCR: usize = 1 << 7; // 1 << (kSearchStrength - 1); kSearchStrength = 8
 
-fn hash_at(data: &[u8], index: usize, hlog: u8, mls: MinMatch) -> u32 {
-    hash_ptr(&data[index..], hlog, mls)
-}
-
 fn match_found(
     data: &[u8],
     current: usize,
@@ -203,8 +199,8 @@ impl FastBlock<'_> {
                 break 'restart;
             }
 
-            let mut hash0 = hash_at(self.data, *ip0, self.hlog, self.mls);
-            let mut hash1 = hash_at(self.data, ip1, self.hlog, self.mls);
+            let mut hash0 = hash_ptr(&self.data[*ip0..], self.hlog, self.mls);
+            let mut hash1 = hash_ptr(&self.data[ip1..], self.hlog, self.mls);
 
             let mut match_idx = self.table[hash0 as usize] as usize;
 
@@ -254,7 +250,7 @@ impl FastBlock<'_> {
                 match_idx = self.table[hash1 as usize] as usize;
 
                 hash0 = hash1;
-                hash1 = hash_at(self.data, ip2, self.hlog, self.mls);
+                hash1 = hash_ptr(&self.data[ip2..], self.hlog, self.mls);
 
                 *ip0 = ip1;
                 ip1 = ip2;
@@ -282,7 +278,7 @@ impl FastBlock<'_> {
                 match_idx = self.table[hash1 as usize] as usize;
 
                 hash0 = hash1;
-                hash1 = hash_at(self.data, ip2, self.hlog, self.mls);
+                hash1 = hash_ptr(&self.data[ip2..], self.hlog, self.mls);
 
                 *ip0 = ip1;
                 ip1 = ip2;
@@ -322,7 +318,7 @@ impl FastBlock<'_> {
                 self.iend,
             ) + 4;
             self.rep_offset.swap(1, 0);
-            self.table[hash_at(self.data, ip0, self.hlog, self.mls) as usize] =
+            self.table[hash_ptr(&self.data[ip0..], self.hlog, self.mls) as usize] =
                 u32::try_from(ip0).map_err(|_| Error::InvalidBlock)?;
             ip0 += r_length;
             self.sequences.push(CompressSeq {
@@ -365,7 +361,7 @@ fn init_job_state(
         let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
         let mut ip = 0usize;
         while ip + 3 < fi_end + 2 {
-            let h = hash_at(data, ip, hlog, mls);
+            let h = hash_ptr(&data[ip..], hlog, mls);
             table[h as usize] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
             ip += 3;
         }
@@ -482,10 +478,10 @@ fn fill_positions(
     ip0: usize,
 ) -> Result<(), Error> {
     let fill_pos = current0 + 2;
-    table[hash_at(data, fill_pos, hlog, mls) as usize] =
+    table[hash_ptr(&data[fill_pos..], hlog, mls) as usize] =
         u32::try_from(fill_pos).map_err(|_| Error::InvalidBlock)?;
     if ip0 >= 2 {
-        table[hash_at(data, ip0 - 2, hlog, mls) as usize] =
+        table[hash_ptr(&data[ip0 - 2..], hlog, mls) as usize] =
             u32::try_from(ip0 - 2).map_err(|_| Error::InvalidBlock)?;
     }
     Ok(())

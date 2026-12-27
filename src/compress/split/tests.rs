@@ -350,9 +350,7 @@ fn encode_split_block_produces_block_with_splits() {
         pos += length;
     }
     let input = SplitBlockInput {
-        frame: &data,
-        block_start: 0,
-        block_end: data.len(),
+        data: &data,
         last_block: true,
         first_block: true,
         params,
@@ -382,9 +380,7 @@ fn encode_partition_resolves_repcode_when_d_and_c_diverge() {
     // repcode must be rewritten to the compression-history raw offset.
     let data: Vec<u8> = vec![1, 2, 3, 4, 5];
     let input = SplitBlockInput {
-        frame: &data,
-        block_start: 0,
-        block_end: data.len(),
+        data: &data,
         last_block: true,
         first_block: false,
         params: params_for_level_and_size(
@@ -470,9 +466,7 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
     let first_input = SplitBlockInput {
-        frame: &data,
-        block_start: 0,
-        block_end: data.len(),
+        data: &data,
         last_block: false,
         first_block: true,
         params,
@@ -494,9 +488,7 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     let first_d_rep = shared.row_rep;
     assert_ne!(first_d_rep, [1, 4, 8], "final dRep must be written back");
     let second_input = SplitBlockInput {
-        frame: &data,
-        block_start: 0,
-        block_end: data.len(),
+        data: &data,
         last_block: true,
         first_block: false,
         params,
@@ -620,9 +612,7 @@ fn encode_partition_test(
     first_block: bool,
 ) -> Vec<u8> {
     let input = SplitBlockInput {
-        frame: data,
-        block_start: 0,
-        block_end: data.len(),
+        data,
         last_block: true,
         first_block,
         params: params_for_level_and_size(
@@ -669,9 +659,7 @@ fn encode_single_block_test(
     first_block: bool,
 ) -> Vec<u8> {
     let input = SplitBlockInput {
-        frame: data,
-        block_start: 0,
-        block_end: data.len(),
+        data,
         last_block: true,
         first_block,
         params: params_for_level_and_size(

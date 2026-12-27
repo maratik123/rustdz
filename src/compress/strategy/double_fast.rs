@@ -427,7 +427,10 @@ impl DoubleFastState<'_> {
         Ok(false)
     }
 
-    /// Second matchFound: short-hash match (with optional long-hash prefix extension).
+    /// Short match, then `_search_next_long`: after a short candidate
+    /// (main first, dict only in attach mode) check both long+1 candidates
+    /// (main first, then dict). A long+1 match is taken unconditionally in
+    /// attach mode (C `dictMatchState`); otherwise it must beat the short match.
     fn check_short_match(
         &mut self,
         ctx: &mut MatchSearchCtx<'_>,
@@ -436,89 +439,82 @@ impl DoubleFastState<'_> {
         dict_small_idx0: usize,
         dict_idx_l1: usize,
     ) -> Result<bool, Error> {
-        if self.try_short_match(ctx, small_idx0, idx_l1, false)? {
-            return Ok(true);
-        }
-        if self.attach {
-            return self.try_short_match(ctx, dict_small_idx0, dict_idx_l1, true);
-        }
-        Ok(false)
-    }
-
-    /// Short match attempt for one candidate pair.
-    fn try_short_match(
-        &mut self,
-        ctx: &mut MatchSearchCtx<'_>,
-        small_idx0: usize,
-        idx_l1: usize,
-        is_dict: bool,
-    ) -> Result<bool, Error> {
         let data = self.data;
-        let small_ok = if is_dict {
-            small_idx0 > 0
-        } else if self.attach {
-            small_idx0 >= self.prefix_len
+        let ip1 = ctx.ip1;
+
+        let main_small_ok = if self.attach {
+            small_idx0 > self.prefix_len
         } else {
             self.dict_valid || small_idx0 > ctx.prefix_start
         };
-        if small_ok && ne32(data, small_idx0) == ctx.cur32
-        {
-            let mut m_length = count_match(data, *ctx.ip + 4, small_idx0 + 4, self.iend) + 4;
-            let mut offset =
-                u32::try_from(*ctx.ip - small_idx0).map_err(|_| Error::InvalidBlock)?;
-            let mut match_pos = small_idx0;
-            let mut ip_e = *ctx.ip;
-            let ip1 = ctx.ip1;
+        let short_idx = if main_small_ok && ne32(data, small_idx0) == ctx.cur32 {
+            small_idx0
+        } else if self.attach && dict_small_idx0 > 0 && ne32(data, dict_small_idx0) == ctx.cur32 {
+            dict_small_idx0
+        } else {
+            return Ok(false);
+        };
 
-            let l1_ok = if is_dict {
-                idx_l1 > 0
-            } else if self.attach {
-                idx_l1 >= self.prefix_len
-            } else {
-                self.dict_valid || idx_l1 > ctx.prefix_start
-            };
-            if l1_ok && ne64(data, idx_l1) == ctx.ip1_native
-            {
-                let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
-                if l1_len > m_length {
-                    ip_e = ip1;
-                    m_length = l1_len;
-                    offset = u32::try_from(ip_e - idx_l1).map_err(|_| Error::InvalidBlock)?;
-                    match_pos = idx_l1;
-                }
+        let mut m_length = count_match(data, *ctx.ip + 4, short_idx + 4, self.iend) + 4;
+        let mut offset = u32::try_from(*ctx.ip - short_idx).map_err(|_| Error::InvalidBlock)?;
+        let mut match_pos = short_idx;
+        let mut ip_e = *ctx.ip;
+
+        let main_l1_ok = if self.attach {
+            idx_l1 >= self.prefix_len
+        } else {
+            self.dict_valid || idx_l1 > ctx.prefix_start
+        };
+        let mut long_selected = false;
+        if main_l1_ok && ne64(data, idx_l1) == ctx.ip1_native {
+            let l1_len = count_match(data, ip1 + 8, idx_l1 + 8, self.iend) + 8;
+            if self.attach || l1_len > m_length {
+                ip_e = ip1;
+                m_length = l1_len;
+                offset = u32::try_from(ip_e - idx_l1).map_err(|_| Error::InvalidBlock)?;
+                match_pos = idx_l1;
+                long_selected = true;
             }
-
-            let (new_ip_e, new_m_length) = Self::extend_backward(
-                data,
-                ip_e,
-                match_pos,
-                m_length,
-                self.anchor,
-                self.backward_bound(match_pos, ctx.prefix_start),
-            );
-            ip_e = new_ip_e;
-            m_length = new_m_length;
-
-            *ctx.ip = ip_e;
-            self.store_seq(
-                ctx.sequences,
-                ctx.literals,
-                *ctx.ip,
-                offset.saturating_add(3),
-                m_length,
-            )?;
-            self.offset[1] = self.offset[0];
-            self.offset[0] = offset;
-            if ctx.step < 4 {
-                self.hash_long[ctx.hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
-            }
-            self.anchor = *ctx.ip + m_length;
-            *ctx.ip = self.anchor;
-            self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
-            *ctx.ip = self.anchor;
-            return Ok(true);
         }
-        Ok(false)
+        if !long_selected && dict_idx_l1 > 0 && ne64(data, dict_idx_l1) == ctx.ip1_native {
+            let l1_len = count_match(data, ip1 + 8, dict_idx_l1 + 8, self.iend) + 8;
+            if self.attach || l1_len > m_length {
+                ip_e = ip1;
+                m_length = l1_len;
+                offset = u32::try_from(ip_e - dict_idx_l1).map_err(|_| Error::InvalidBlock)?;
+                match_pos = dict_idx_l1;
+            }
+        }
+
+        let (new_ip_e, new_m_length) = Self::extend_backward(
+            data,
+            ip_e,
+            match_pos,
+            m_length,
+            self.anchor,
+            self.backward_bound(match_pos, ctx.prefix_start),
+        );
+        ip_e = new_ip_e;
+        m_length = new_m_length;
+
+        *ctx.ip = ip_e;
+        self.store_seq(
+            ctx.sequences,
+            ctx.literals,
+            *ctx.ip,
+            offset.saturating_add(3),
+            m_length,
+        )?;
+        self.offset[1] = self.offset[0];
+        self.offset[0] = offset;
+        if ctx.step < 4 {
+            self.hash_long[ctx.hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
+        }
+        self.anchor = *ctx.ip + m_length;
+        *ctx.ip = self.anchor;
+        self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
+        *ctx.ip = self.anchor;
+        Ok(true)
     }
 }
 

@@ -9,7 +9,7 @@
 //! of the frame when enabled.
 
 use crate::cancel::{CancelCheck, NeverCancelled};
-use crate::dict::{DictState, dict_prefix};
+use crate::dict::state::{DictState, dict_prefix};
 use crate::error::Error;
 use crate::format::checksum::{checksum, write_checksum};
 use crate::format::header::FrameHeader;

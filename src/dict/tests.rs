@@ -1,4 +1,5 @@
 use super::*;
+use std::io;
 
 fn synthetic_full_dict(dict_id: u32) -> Vec<u8> {
     valid_full_dict(dict_id, &[0xAB; 16])
@@ -506,6 +507,7 @@ mod dict_type_tests {
 #[cfg(test)]
 mod branch_tests {
     use super::super::*;
+    use std::io;
 
     fn build() -> (Vec<u8>, Vec<u8>) {
         // Returns (dict, content) for a valid full dict with a 16-byte content.

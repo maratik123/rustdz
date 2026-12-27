@@ -5,113 +5,14 @@
 //! but can be shared across multiple "similar" files.
 //!
 
-use std::borrow::Cow;
-use std::io;
+pub(crate) mod state;
+mod train;
+
+pub(crate) use state::{DictState, ZSTD_MAGIC_DICTIONARY, invalid_dictionary, validate};
+pub use train::{from_continuous, from_files, from_sample_iterator, from_samples};
 
 use crate::compress::histogram::histogram;
 use crate::error::Error;
-
-const ZSTD_MAGIC_DICTIONARY: u32 = 0xEC30_A437;
-
-/// Error mirroring zstd-rs `invalid_dictionary()`.
-const fn invalid_dictionary() -> Error {
-    Error::InvalidDictionary
-}
-
-/// Parsed result of a validated dictionary.
-pub(crate) struct DictInfo {
-    full_magic: bool,
-    dict_id: u32,
-}
-
-/// Validates dictionary bytes, mirroring C `ZSTD_DDict`/`ZSTD_CDict` load:
-/// no magic -> rawContent (always accepted); magic -> fullDict (validated by
-/// parsing the header: Huffman literals table, three FSE `NCount` headers
-/// (offcode / matchLength / litLength) and the 12-byte repStartValue).
-pub(crate) fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
-    let Some((head, rest)) = dict.split_first_chunk::<8>() else {
-        // A magic prefix without the 8-byte header is still rejected.
-        if let Some((magic, _)) = dict.split_first_chunk::<4>()
-            && u32::from_le_bytes(*magic) == ZSTD_MAGIC_DICTIONARY
-        {
-            return Err(invalid_dictionary());
-        }
-        return Ok(DictInfo {
-            full_magic: false,
-            dict_id: 0,
-        });
-    };
-    let (chunks, _) = head.as_chunks::<4>();
-    let magic = chunks[0];
-    let dict_id_bytes = chunks[1];
-    if u32::from_le_bytes(magic) == ZSTD_MAGIC_DICTIONARY {
-        validate_full_header(rest)?;
-        Ok(DictInfo {
-            full_magic: true,
-            dict_id: u32::from_le_bytes(dict_id_bytes),
-        })
-    } else {
-        Ok(DictInfo {
-            full_magic: false,
-            dict_id: 0,
-        })
-    }
-}
-
-/// Parses the entropy header of a full dictionary (magic + dictID excluded),
-/// mirroring C `ZSTD_loadDEntropy`. Returns the error if the header is corrupt
-/// or truncated.
-fn validate_full_header(table: &[u8]) -> Result<(), Error> {
-    use crate::decompress::compressed::fse_decode::parse_huffman_tree;
-    use crate::decompress::fse::parse_ncount_body;
-
-    // Huffman literals table (C: HUF_readDTableX2_wksp).
-    let (_log, rest) = {
-        let mut weights = Vec::new();
-        let mut counter = Vec::new();
-        parse_huffman_tree(table, &mut weights, &mut counter).map_err(|_| invalid_dictionary())?
-    };
-    let mut rest = rest;
-
-    // Offcode NCount (C: MaxOff=31, OffFSELog=8).
-    let (log, max_sv, consumed) =
-        parse_ncount_body(rest, 31, &mut Vec::new()).map_err(|_| invalid_dictionary())?;
-    if log > 8 || usize::from(max_sv) > 31 {
-        return Err(invalid_dictionary());
-    }
-    rest = &rest[consumed..];
-
-    // MatchLength NCount (C: MaxML=52, MLFSELog=9).
-    let (log, max_sv, consumed) =
-        parse_ncount_body(rest, 52, &mut Vec::new()).map_err(|_| invalid_dictionary())?;
-    if log > 9 || usize::from(max_sv) > 52 {
-        return Err(invalid_dictionary());
-    }
-    rest = &rest[consumed..];
-
-    // LitLength NCount (C: MaxLL=35, LLFSELog=9).
-    let (log, max_sv, consumed) =
-        parse_ncount_body(rest, 35, &mut Vec::new()).map_err(|_| invalid_dictionary())?;
-    if log > 9 || usize::from(max_sv) > 35 {
-        return Err(invalid_dictionary());
-    }
-    rest = &rest[consumed..];
-
-    // 12-byte repStartValue; content size is what remains after it.
-    let Some((head, _)) = rest.split_first_chunk::<12>() else {
-        return Err(invalid_dictionary());
-    };
-    let content_size = rest.len() - 12;
-    let (chunks, _) = head.as_chunks::<4>();
-    for arr4 in chunks {
-        let rep = u32::from_le_bytes(*arr4);
-        let rep_len = usize::try_from(rep).map_err(|_| invalid_dictionary())?;
-        if rep == 0 || rep_len > content_size {
-            return Err(invalid_dictionary());
-        }
-    }
-    Ok(())
-}
 
 /// Internal dictionary bytes: either a copy or a borrow.
 #[derive(Debug, Clone)]
@@ -146,27 +47,6 @@ impl DictInner<'_> {
     }
     pub(crate) const fn full_magic(&self) -> bool {
         self.full_magic
-    }
-}
-
-/// Crate-internal dictionary state: raw bytes (borrowed or owned) or a
-/// prepared `EncoderDictionary`/`DecoderDictionary` reference.
-#[derive(Debug, Clone)]
-pub(crate) enum DictState<'a> {
-    Raw(Cow<'a, [u8]>),
-    Prepared(&'a EncoderDictionary<'a>),
-    DecoderPrepared(&'a DecoderDictionary<'a>),
-}
-
-/// Reference-window prefix from the dictionary: raw bytes verbatim; a prepared
-/// full dictionary exposes the bytes after its 8-byte magic+dictID header.
-pub(crate) fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
-    match dict {
-        DictState::Raw(b) => b,
-        DictState::Prepared(d) if d.full_magic() && d.bytes().len() >= 8 => &d.bytes()[8..],
-        DictState::Prepared(d) => d.bytes(),
-        DictState::DecoderPrepared(d) if d.full_magic() && d.bytes().len() >= 8 => &d.bytes()[8..],
-        DictState::DecoderPrepared(d) => d.bytes(),
     }
 }
 
@@ -366,81 +246,6 @@ impl<'a> DecoderDictionary<'a> {
     }
 }
 
-/// Train a dictionary from a big continuous chunk of data, with all samples
-/// contiguous in memory.
-///
-/// This is the most efficient way to train a dictionary,
-/// since this is directly fed into the training pipeline.
-///
-/// * `sample_data` is the concatenation of all sample data.
-/// * `sample_sizes` is the size of each sample in `sample_data`.
-///   The sum of all `sample_sizes` should equal the length of `sample_data`.
-/// * `max_size` is the maximum size of the dictionary to generate. A buffer of
-///   that size is allocated up front, for the dictionary to be written into.
-///
-/// The result is the dictionary data.
-///
-/// # Errors
-///
-/// Returns an error if the sample sizes don't add up, the capacity is too small,
-/// training statistics or content learning fails, or the allocation fails.
-pub fn from_continuous(
-    sample_data: &[u8],
-    sample_sizes: &[usize],
-    max_size: usize,
-) -> Result<Vec<u8>, Error> {
-    if sample_sizes.is_empty() {
-        return Err(Error::InvalidArgument("sample sizes don't add up"));
-    }
-    let mut total = 0usize;
-    for &s in sample_sizes {
-        total = total
-            .checked_add(s)
-            .ok_or(Error::InvalidArgument("sample sizes don't add up"))?;
-    }
-    if total != sample_data.len() {
-        return Err(Error::InvalidArgument("sample sizes don't add up"));
-    }
-
-    let mut offset = 0usize;
-    let samples = sample_sizes.iter().map(|&s| {
-        let slice = &sample_data[offset..offset + s];
-        offset += s;
-        slice
-    });
-
-    train_from_iter(samples, max_size)
-}
-
-/// Shared training pipeline for all dictionary-training entry points:
-/// allocate the buffer up front, collect sample statistics, assemble the
-/// dictionary, and validate the result.
-fn train_from_iter<'a>(
-    samples: impl Iterator<Item = &'a [u8]>,
-    max_size: usize,
-) -> Result<Vec<u8>, Error> {
-    let samples: Vec<&[u8]> = samples.collect();
-
-    // Allocate the dict buffer capacity up front (OutOfMemory propagates).
-    let mut buffer: Vec<u8> = Vec::new();
-    buffer
-        .try_reserve_exact(max_size)
-        .map_err(Error::OutOfMemory)?;
-
-    let mut stats = TrainingStats::default();
-    stats.collect_samples(samples.iter().copied());
-
-    let dict = assemble_dict(&stats, &samples, max_size)?;
-    let info = validate(&dict)?;
-    if !info.full_magic {
-        return Err(invalid_dictionary());
-    }
-    if info.dict_id == 0 {
-        return Err(invalid_dictionary());
-    }
-    Ok(dict)
-}
-
 // --- Dictionary content + assembly (Phase 4.1.3.3) ---
 
 use crate::common::{REP_START, highbit32};
@@ -638,111 +443,6 @@ fn assemble_dict(
     let content_start = h_size + padding_size;
     out[content_start..total_size].copy_from_slice(&content);
     Ok(out)
-}
-
-/// Train a dictionary from multiple samples.
-///
-/// The samples will internally be copied to a single continuous buffer,
-/// so make sure you have enough memory available.
-///
-/// If you need to stretch your system's limits,
-/// [`from_continuous`] directly uses the given slice.
-///
-/// * `samples` is a list of individual samples to train on.
-/// * `max_size` is the maximum size of the dictionary to generate. A buffer of
-///   that size is allocated up front, for zstd to write the dictionary into.
-///
-/// The result is the dictionary data.
-///
-/// # Errors
-///
-/// Returns an error if the samples are too large to copy together, the
-/// allocation fails, or [`from_continuous`] fails.
-pub fn from_samples<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> Result<Vec<u8>, Error> {
-    // Pre-allocate the entire required size. The samples may overlap (the
-    // same slice given several times), so their total can exceed memory.
-    let total_length = samples
-        .iter()
-        .try_fold(0usize, |total, sample| {
-            total.checked_add(sample.as_ref().len())
-        })
-        .ok_or(Error::InvalidArgument(
-            "the samples are too large to copy together",
-        ))?;
-
-    let mut data: Vec<u8> = Vec::new();
-    data.try_reserve_exact(total_length)
-        .map_err(Error::OutOfMemory)?;
-
-    // Copy every sample to a big chunk of memory
-    data.extend(
-        samples
-            .iter()
-            .map(AsRef::as_ref)
-            .flat_map(|s| s.iter().copied()),
-    );
-
-    let sizes: Vec<_> = samples.iter().map(|s| s.as_ref().len()).collect();
-
-    from_continuous(&data, &sizes, max_size)
-}
-
-/// Train a dictionary from an iterator of samples.
-///
-/// Unlike [`from_samples`], this does not require having a list of all samples.
-/// It also allows running into an error when iterating through the samples.
-///
-/// They will still be copied to a continuous array and fed to [`from_continuous`].
-///
-/// * `samples` is an iterator of individual samples to train on.
-/// * `max_size` is the maximum size of the dictionary to generate.
-///
-/// The result is the dictionary data.
-///
-/// # Errors
-///
-/// Returns an error if iterating through the samples fails, reading a sample
-/// fails, or [`from_continuous`] fails.
-pub fn from_sample_iterator<I, R>(samples: I, max_size: usize) -> Result<Vec<u8>, Error>
-where
-    I: IntoIterator<Item = io::Result<R>>,
-    R: io::Read,
-{
-    let mut data = Vec::new();
-    let mut sizes = Vec::new();
-
-    for sample in samples {
-        let mut sample = sample.map_err(Error::from)?;
-        let len = sample.read_to_end(&mut data).map_err(Error::from)?;
-        sizes.push(len);
-    }
-
-    from_continuous(&data, &sizes, max_size)
-}
-
-/// Train a dictionary from a list of files.
-///
-/// * `filenames` is an iterator of files to load. Each file will be treated as an individual
-///   sample.
-/// * `max_size` is the maximum size of the dictionary to generate.
-///
-/// The result is the dictionary data.
-///
-/// # Errors
-///
-/// Returns an error if opening a file fails, reading it fails, or
-/// [`from_continuous`] fails.
-pub fn from_files<I, P>(filenames: I, max_size: usize) -> Result<Vec<u8>, Error>
-where
-    P: AsRef<std::path::Path>,
-    I: IntoIterator<Item = P>,
-{
-    from_sample_iterator(
-        filenames
-            .into_iter()
-            .map(|filename| std::fs::File::open(filename)),
-        max_size,
-    )
 }
 
 #[cfg(test)]

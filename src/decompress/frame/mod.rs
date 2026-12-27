@@ -8,7 +8,7 @@ use crate::decompress::compressed::{
 };
 use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
-use crate::dict::{DictState, dict_prefix};
+use crate::dict::state::{DictState, dict_prefix};
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;

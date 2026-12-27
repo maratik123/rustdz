@@ -51,6 +51,13 @@ pub(crate) struct BtOptShared {
     pub(crate) ldm_state: LdState,
     /// Job-init seeding done (prefix tree fill + rep invalidation).
     pub(crate) seeded: bool,
+    /// Dictionary prefix length (C `window.dictLimit` in data-index terms);
+    /// the first content block starts at this index.
+    pub(crate) prefix_len: usize,
+    /// Prefix is a real dictionary (not a contiguous MT overlap prefix):
+    /// C's `dictLimit` then points at the first content position, so
+    /// `run_opt` skips it (`ip += (ip == prefixStart)`).
+    pub(crate) dict_prefix: bool,
     /// Window low limit (C referential: content index + 2), monotonically raised
     /// per block (C `window->lowLimit`, `ZSTD_window_enforceMaxDist`).
     pub(crate) window_low_limit: usize,
@@ -71,6 +78,8 @@ impl BtOptShared {
             // starts at frame_start, so base is -2 (window-relative offsets = raw + 2).
             ldm_state: LdState::new(-2, &LdmParams::with_overrides(params, ldm_overrides)),
             seeded: false,
+            prefix_len: 0,
+            dict_prefix: false,
             window_low_limit: 2,
             ldm_overrides: *ldm_overrides,
             ldm_first_content: true,
@@ -109,10 +118,13 @@ impl BtOptShared {
         frame: &[u8],
         prefix_len: usize,
         params: &CParams,
+        dict_prefix: bool,
     ) -> Result<(), Error> {
         const HASH_READ_SIZE: usize = 8;
         self.rep = [0, 0, 0];
         self.seeded = true;
+        self.prefix_len = prefix_len;
+        self.dict_prefix = dict_prefix;
         let ldm_params = LdmParams::with_overrides(params, &self.ldm_overrides);
         window_update(&mut self.ldm_state, 0, prefix_len, false, true);
         fill_dict_hash_table(&mut self.ldm_state, &frame[..prefix_len], &ldm_params);
@@ -208,6 +220,14 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
     scratch.seqs.clear();
     scratch.matches.clear();
     let mut opt = PriceTable::new(&mut scratch.stretches);
+    // C `ZSTD_buildSeqStore` (zstd_compress.c:3262-3266): limit table
+    // updates to the last 384 positions before the block start.
+    let curr = block_start + 2 + shared.finder.base_shift();
+    let next = shared.finder.next_to_update();
+    if curr > next + 384 {
+        let skip = curr.saturating_sub(next + 384).min(192);
+        shared.finder.set_next_to_update_c_referential(curr - skip);
+    }
     let mut external_seqs = external_seqs;
     if external_seqs.is_none() {
         ldm_store_for(LdmStoreInput {
@@ -223,10 +243,14 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
         })?;
     }
     let external_opt = external_seqs.take();
+    let prefix_len = shared.prefix_len;
+    let dict_prefix = shared.dict_prefix;
     let mut run = RunOptCtx {
         data,
         block_start,
         block_end,
+        prefix_len,
+        dict_prefix,
         params,
         opt_level,
         opt: &mut opt,
@@ -327,10 +351,14 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
         let mut seed_opt = PriceTable::new(&mut scratch.stretches);
         scratch.literals_buf.clear();
         scratch.seqs.clear();
+        let prefix_len = shared.prefix_len;
+        let dict_prefix = shared.dict_prefix;
         let mut run = RunOptCtx {
             data,
             block_start,
             block_end,
+            prefix_len,
+            dict_prefix,
             params,
             opt_level: 2,
             opt: &mut seed_opt,
@@ -353,10 +381,14 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
     scratch.matches.clear();
     let mut opt = PriceTable::new(&mut scratch.stretches);
     let external_opt = external_seqs.take();
+    let prefix_len = shared.prefix_len;
+    let dict_prefix = shared.dict_prefix;
     let mut run = RunOptCtx {
         data,
         block_start,
         block_end,
+        prefix_len,
+        dict_prefix,
         params,
         opt_level: 2,
         opt: &mut opt,
@@ -841,6 +873,8 @@ struct RunOptCtx<'a, 'b> {
     data: &'a [u8],
     block_start: usize,
     block_end: usize,
+    prefix_len: usize,
+    dict_prefix: bool,
     params: &'a CParams,
     opt_level: i32,
     opt: &'a mut PriceTable<'b>,
@@ -885,7 +919,11 @@ fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     )]
     opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, (iend - block_start) as u32);
 
-    let ip = if block_start == 0 {
+    // C `ip += (ip == prefixStart)`: skip the first content position. With a
+    // real dictionary, `prefixStart` is the first content position
+    // (`block_start == prefix_len`); a contiguous MT overlap prefix leaves
+    // `prefixStart` at the prefix start (`block_start == 0` case only).
+    let ip = if block_start == 0 || (block_start == ctx.prefix_len && ctx.dict_prefix) {
         block_start + 1
     } else {
         block_start

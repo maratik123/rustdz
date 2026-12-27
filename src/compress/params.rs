@@ -461,6 +461,63 @@ pub(crate) fn params_for_level_and_size(
     ))
 }
 
+/// `CDict` parameters for a raw dictionary (C `ZSTD_createCDict_advanced2`
+/// via `ZSTD_initLocalDict`): the table row is selected from the
+/// dictionary size alone (unknown source hint + 500), and
+/// `ZSTD_adjustCParams_internal` in `ZSTD_cpm_createCDict` mode assumes a
+/// small source (513 bytes). The caller replaces `window_log` with the
+/// main context's window log (C `ZSTD_resetCCtx_byCopyingCDict`).
+pub(crate) fn cdict_params_for_level(
+    level: i32,
+    dict_size: u64,
+    window_log_override: Option<NonZeroU8>,
+    strategy_override: Option<Strategy>,
+    overrides: ParamOverrides,
+) -> Result<CParams, Error> {
+    let ParamOverrides {
+        hash_log: hash_log_override,
+        chain_log: chain_log_override,
+        search_log: search_log_override,
+        min_match: min_match_override,
+        target_length: target_length_override,
+        ..
+    } = overrides;
+    validate_level(level)?;
+    let table_id = row_size_to_table_id(dict_size.saturating_add(500));
+    let row = if level == 0 {
+        DEFAULT_COMPRESSION_LEVEL
+    } else {
+        level.clamp(0, 22)
+    };
+    let mut c_params = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
+    if level < 0 {
+        let clamped = level.max(-131_072);
+        c_params.target_length = (-clamped).cast_unsigned();
+    }
+    if let Some(log) = window_log_override {
+        c_params.window_log = log;
+    }
+    if let Some(log) = hash_log_override {
+        c_params.hash_log = log;
+    }
+    if let Some(log) = chain_log_override {
+        c_params.chain_log = log;
+    }
+    if let Some(log) = search_log_override {
+        c_params.search_log = log;
+    }
+    if let Some(mm) = min_match_override {
+        c_params.min_match = mm;
+    }
+    if let Some(tl) = target_length_override {
+        c_params.target_length = tl;
+    }
+    if let Some(strategy) = strategy_override {
+        c_params.strategy = strategy;
+    }
+    Ok(adjust_cparams(clamp_params(c_params), 513, dict_size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

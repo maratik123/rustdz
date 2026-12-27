@@ -222,36 +222,31 @@ fn superblock_target_cblock_size_byte_exact() {
 }
 
 #[test]
-fn dict_ldm_btopt_single_thread_roundtrip_only() {
-    // Byte-exact audit: rustdz does NOT byte-match the C golden for this
-    // dict+BtOpt input (both frames are 246 bytes, first differing byte at
-    // offset 9, the first block header). The same mismatch occurs with LDM
-    // forced on, forced off and auto, while the no-dict BtOpt/W27 frame is
-    // byte-exact -- so the divergence is dict+BtOpt, not LDM. This is a
-    // bug revealed by the 11.3.6c audit, recorded in docs/11.3-strategies-split.md
-    // (11.3.7); it is not fixed here. Round-trip only, like the L2 fixture.
+fn dict_ldm_btopt_single_thread_byte_exact() {
+    // 11.3.7.1: dict + BtOpt/W27 is byte-exact against the C golden,
+    // with LDM forced on and forced off (both encodings match the fixture).
     let mut rng = SplitMix64::seed_from_u64(0x5EED);
     let dict = fill_deterministic(&mut rng, 4096);
     let mut rng = SplitMix64::seed_from_u64(0x5EED);
     let input = fill_deterministic(&mut rng, 300 * 1024);
     let golden = std::fs::read(fixture_path("dict-ldm-btopt-w27.zst")).unwrap();
-    let mut compressor = Compressor::with_dictionary(17, &dict).unwrap();
-    compressor.window_log(NonZeroU8::new(27)).unwrap();
-    compressor
-        .set_parameter(CParameter::Strategy(Strategy::BtOpt))
-        .unwrap();
-    compressor
-        .set_parameter(CParameter::EnableLongDistanceMatching(true))
-        .unwrap();
-    let bytes = compressor.compress(&input).unwrap();
-    assert_ne!(
-        bytes, golden,
-        "dict-ldm-btopt-w27.zst must still be byte-different (audit)"
-    );
-    assert_eq!(bytes.len(), golden.len());
-    // Round-trip of both frames through a dictionary-aware decompressor.
-    let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
-    assert_eq!(d.decompress(&bytes, input.len()).unwrap(), input);
-    let mut d2 = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
-    assert_eq!(d2.decompress(&golden, input.len()).unwrap(), input);
+    for ldm in [true, false] {
+        let mut compressor = Compressor::with_dictionary(17, &dict).unwrap();
+        compressor.window_log(NonZeroU8::new(27)).unwrap();
+        compressor
+            .set_parameter(CParameter::Strategy(Strategy::BtOpt))
+            .unwrap();
+        if ldm {
+            compressor
+                .set_parameter(CParameter::EnableLongDistanceMatching(true))
+                .unwrap();
+        }
+        let bytes = compressor.compress(&input).unwrap();
+        assert_eq!(
+            bytes, golden,
+            "dict-ldm-btopt-w27.zst (ldm={ldm}) must be byte-exact"
+        );
+        let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
+        assert_eq!(d.decompress(&bytes, input.len()).unwrap(), input);
+    }
 }

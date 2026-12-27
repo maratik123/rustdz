@@ -28,7 +28,9 @@ use super::block::{
     encode_raw_block, max_block_size, target_cblock_encode_block,
 };
 use super::huffman::HuffmanTable;
-use super::params::{adjust_cparams, clamp_params, params_for_level_and_size};
+use super::params::{
+    adjust_cparams, cdict_params_for_level, clamp_params, params_for_level_and_size,
+};
 use super::sequences::{RepeatMode, SeqStore, seq_to_codes};
 use super::split_plan::optimal_block_size;
 use crate::common::REP_START;
@@ -436,6 +438,46 @@ struct ResolvedFrame {
     full: Vec<u8>,
 }
 
+/// Raw dictionary + `BtOpt` with a large input: C creates a local `CDict`
+/// and copies it into the `CCtx` (`ZSTD_resetCCtx_byCopyingCDict`), so the
+/// match finder uses the `CDict` parameters (window log kept from the
+/// main selection). Small inputs take the attach path, which Rust does
+/// not model; keep the prefix model there.
+fn apply_cdict_params(
+    params: super::params::CParams,
+    data_len: usize,
+    level: i32,
+    dict_size: u64,
+    window_log: Option<NonZeroU8>,
+    settings: &FrameSettings<'_>,
+) -> Result<super::params::CParams, Error> {
+    if params.strategy != Strategy::BtOpt
+        || !matches!(settings.dictionary, Some(DictState::Raw(_)))
+        || data_len as u64 <= 32 * 1024
+    {
+        return Ok(params);
+    }
+    let mut cdict = cdict_params_for_level(
+        level,
+        dict_size,
+        window_log,
+        settings.strategy,
+        crate::compress::params::ParamOverrides {
+            hash_log: settings.hash_log,
+            chain_log: settings.chain_log,
+            search_log: settings.search_log,
+            min_match: settings.min_match,
+            target_length: settings.target_length,
+            ldm_hash_log: settings.ldm_hash_log,
+            ldm_bucket_size_log: settings.ldm_bucket_size_log,
+            ldm_min_match: settings.ldm_min_match,
+            ldm_hash_rate_log: settings.ldm_hash_rate_log,
+        },
+    )?;
+    cdict.window_log = params.window_log;
+    Ok(cdict)
+}
+
 /// Determination stage: derives params, header and fhSize from the input.
 fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<ResolvedFrame, Error> {
     let data = input.data;
@@ -470,6 +512,14 @@ fn resolve_header<C: CancelCheck>(input: &FrameCoreInput<'_, C>) -> Result<Resol
         };
         params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
     }
+    params = apply_cdict_params(
+        params,
+        data.len(),
+        input.level,
+        input.dict_size,
+        input.window_log,
+        settings,
+    )?;
     let prefix: &[u8] = match &settings.dictionary {
         Some(d) => dict_prefix(d),
         None => &[],
@@ -558,6 +608,7 @@ fn run<C: CancelCheck>(
     let rep = if job_first { REP_START } else { [0, 0, 0] };
     let mut shared = FrameShared {
         prefix_len,
+        dict_prefix: job_first && prefix_len > 0,
         enable_ldm: settings.enable_ldm,
         prev_rep: rep,
         ldm_rep: rep,

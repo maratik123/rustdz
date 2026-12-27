@@ -1,7 +1,7 @@
 use super::*;
 use super::{BtUltra2FrameInput, BtoptFrameInput};
 use crate::compress::params::LdmOverrides;
-use crate::compress::params::MinMatch::MinMatch5;
+use crate::compress::params::MinMatch::{MinMatch3, MinMatch5};
 use crate::compress::params::nz;
 use crate::compress::parity_fixtures::fill_deterministic;
 use crate::parameters::Strategy;
@@ -286,6 +286,104 @@ fn btultra2_block1_first_sequence_has_zero_litlen() {
         "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
     );
 }
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn btopt_first_content_block_with_dict_skips_first_position() {
+    // C `ZSTD_compressBlock_opt_generic` does `ip += (ip == prefixStart)`:
+    // the first content position (block_start == prefix_len, here 512) is
+    // skipped, so the first sequence has litlen == 1, not a match at the
+    // first content position against the dictionary.
+    let params = w27_btopt_params();
+    let block = fill_deterministic(512);
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&block);
+    frame.extend_from_slice(&block);
+    let dict_len = 512usize;
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut scratch = MatchFinderScratch::default();
+    shared
+        .seed_prefix(&frame, dict_len, &params, true)
+        .expect("seed_prefix");
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &frame,
+        block_start: dict_len,
+        block_end: frame.len(),
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("first content block should succeed");
+    let sequences = scratch.seqs.as_slice();
+    assert!(
+        !sequences.is_empty(),
+        "first content block should emit at least one sequence"
+    );
+    assert_eq!(
+        sequences[0].literals_length, 1,
+        "first content block must skip the first position (ip == prefixStart)"
+    );
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn btopt_two_blocks_with_dict_first_sequences() {
+    // CDict-derived parameters (w19/c14/h14/s6/m3/target128, window log
+    // from the main selection): block 0 starts at the dict boundary and
+    // block 1 must find the HC3 match at raw offset 8192, which only
+    // happens with the C `ZSTD_buildSeqStore` 384/192 `nextToUpdate`
+    // clamp at block start.
+    let params = CParams::new(19, 14, 14, 6, MinMatch3, 128, Strategy::BtOpt);
+    let dict_part = fill_deterministic(4096);
+    let input_part = fill_deterministic(262_144);
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&dict_part);
+    frame.extend_from_slice(&input_part);
+    let dict_len = 4096usize;
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
+    let mut scratch = MatchFinderScratch::default();
+    shared
+        .seed_prefix(&frame, dict_len, &params, true)
+        .expect("seed");
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &frame,
+        block_start: dict_len,
+        block_end: dict_len + 131_072,
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("block0");
+    let first0 = scratch.seqs.first().expect("block0 should emit a sequence");
+    assert_eq!(first0.literals_length, 1);
+    assert_eq!(first0.off_base, 4099); // raw offset 4096 + REP_START_LEN
+    assert_eq!(first0.match_length, 8187);
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &frame,
+        block_start: dict_len + 131_072,
+        block_end: dict_len + 262_144,
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("block1");
+    let first1 = scratch.seqs.first().expect("block1 should emit a sequence");
+    assert_eq!(first1.literals_length, 0);
+    assert_eq!(first1.off_base, 8195); // raw offset 8192 + REP_START_LEN
+    assert_eq!(first1.match_length, 4092);
+}
+
 /// Block 256 of the LDM frame (seed 0x5EED, windowLog 27, level 17).
 /// The rustdz port targets the single-threaded path (per-block LDM,
 /// mirror of `ZSTD_buildSeqStore`), whose ground truth (C reference,
@@ -444,7 +542,7 @@ fn btopt_ldm_store_uses_dictionary_entries() {
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default());
     let mut scratch = MatchFinderScratch::default();
     shared
-        .seed_prefix(&frame, dict_len, &params)
+        .seed_prefix(&frame, dict_len, &params, true)
         .expect("seed_prefix");
     let enabled = ldm_store_for(LdmStoreInput {
         data: &frame,

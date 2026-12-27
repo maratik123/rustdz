@@ -247,6 +247,9 @@ pub(crate) struct FrameShared {
     /// Previous-block repcodes (mirrors C `nextCBlock`/`prevCBlock` rep).
     pub(crate) prev_rep: RepStartType,
     pub(crate) prefix_len: usize,
+    /// Prefix is a real dictionary (first job), not a contiguous MT overlap
+    /// prefix: C's `dictLimit` then points at the first content position.
+    pub(crate) dict_prefix: bool,
     pub(crate) btopt: Option<BtOptShared>,
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
@@ -283,6 +286,7 @@ impl Default for FrameShared {
             fse: FseEntropy::default(),
             prev_rep: [0, 0, 0],
             prefix_len: 0,
+            dict_prefix: false,
             btopt: None,
             enable_ldm: None,
             ldm_rep: [0, 0, 0],
@@ -344,13 +348,14 @@ fn btopt_branch(
     external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<bool, Error> {
     let prefix_len = shared.prefix_len;
+    let dict_prefix = shared.dict_prefix;
     let strategy = params.strategy;
     if prefix_len > 0 {
         let shared_btopt = shared
             .btopt
             .get_or_insert_with(|| BtOptShared::new(params, &shared.ldm_overrides));
         if !shared_btopt.seeded {
-            shared_btopt.seed_prefix(frame, prefix_len, params)?;
+            shared_btopt.seed_prefix(frame, prefix_len, params, dict_prefix)?;
         }
     }
     if strategy == Strategy::BtOpt

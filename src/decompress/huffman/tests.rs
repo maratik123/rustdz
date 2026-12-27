@@ -231,9 +231,20 @@ fn four_stream_rejects_too_small_dst() {
 fn four_stream_rejects_short_src() {
     let weights = [4, 3, 2, 0, 1, 1];
     let decoder = HuffmanDecoder::new(&weights).unwrap();
+    // < 6 bytes: no jump table (first_chunk); 6..=9 bytes: a stream is
+    // necessarily empty, so StreamBitReader rejects it. Both are
+    // UnexpectedEof now that the len() < 10 guard is dropped.
+    assert_matches!(
+        decode_stream_4(&decoder, &[0u8; 5], 8, &mut Vec::new()),
+        Err(Error::UnexpectedEof)
+    );
+    assert_matches!(
+        decode_stream_4(&decoder, &[0u8; 6], 8, &mut Vec::new()),
+        Err(Error::UnexpectedEof)
+    );
     assert_matches!(
         decode_stream_4(&decoder, &[0u8; 9], 8, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(Error::UnexpectedEof)
     );
 }
 

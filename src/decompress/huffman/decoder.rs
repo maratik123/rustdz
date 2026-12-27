@@ -128,9 +128,6 @@ pub fn decode_stream_4(
     if dst_size < 6 {
         return Err(Error::InvalidHuffmanCode);
     }
-    if src.len() < 10 {
-        return Err(Error::InvalidHuffmanCode);
-    }
     let Some(head) = src.first_chunk::<6>() else {
         return Err(Error::UnexpectedEof);
     };
@@ -149,14 +146,15 @@ pub fn decode_stream_4(
     if istart4 + length4 != src.len() {
         return Err(Error::InvalidHuffmanCode);
     }
+    // The checked_sub above bounds istart4 <= src.len(), so every
+    // start + len here is <= src.len(): plain addition cannot overflow.
     for (start, len) in [
         (istart1, length1),
         (istart2, length2),
         (istart3, length3),
         (istart4, length4),
     ] {
-        let end = start.checked_add(len).ok_or(Error::InvalidHuffmanCode)?;
-        if end > src.len() {
+        if start + len > src.len() {
             return Err(Error::InvalidHuffmanCode);
         }
     }

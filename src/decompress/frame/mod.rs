@@ -527,7 +527,9 @@ pub(crate) fn total_decompressed_size(data: &[u8], magicbytes: Option<bool>) -> 
             }
             len += 4;
         }
-        rest = rest.get(len..)?;
+        // r is a suffix of header_rest, itself a suffix of rest, so
+        // len <= rest.len(); the checksum guard bounds the + 4.
+        rest = &rest[len..];
     }
     Some(total)
 }
@@ -575,7 +577,9 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
             }
             len += 4;
         }
-        rest = rest.get(len..)?;
+        // r is a suffix of header_rest, itself a suffix of rest, so
+        // len <= rest.len(); the checksum guard bounds the + 4.
+        rest = &rest[len..];
     }
     usize::try_from(total).ok()
 }

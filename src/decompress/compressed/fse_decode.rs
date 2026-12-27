@@ -61,13 +61,19 @@ pub fn parse_huffman_tree<'a>(
         if i_size + 1 > src.len() {
             return Err(Error::InvalidHuffmanTable);
         }
-        let (table_log, max_sv, ncount_consumed) =
-            parse_ncount_body(&src[1..=i_size], 255, counter_out)?;
+        let body = &src[1..=i_size];
+        let (table_log, max_sv, ncount_consumed) = parse_ncount_body(body, 255, counter_out)?;
         if table_log > 6 {
             return Err(Error::InvalidHuffmanTable);
         }
         let decoder = FseDecoder::new(table_log, max_sv, &counter_out[..=usize::from(max_sv)])?;
-        let mut reader = StreamBitReader::new(&src[1 + ncount_consumed..=i_size])?;
+        // parse_ncount_body validates consumed <= body.len() (== i_size),
+        // so this split always succeeds; split_at_checked keeps the
+        // failure as an error rather than a panic.
+        let Some((_, weights_stream)) = body.split_at_checked(ncount_consumed) else {
+            return Err(Error::InvalidHuffmanTable);
+        };
+        let mut reader = StreamBitReader::new(weights_stream)?;
         decode_fse_weights(&decoder, &mut reader, 255, weights)?;
         1 + i_size
     };

@@ -14,54 +14,54 @@ use crate::decompress::literals::Sequence;
 /// Entropy-coding scratch: FSE tables, Huffman buffers, bitstream.
 #[derive(Debug, Default)]
 pub(crate) struct EntropyScratch {
-    pub fse_normalized: Vec<i16>,
-    pub fse_cumul: Vec<u16>,
-    pub fse_cumul_copy: Vec<u16>,
-    pub fse_table_symbol: Vec<u8>,
+    pub(crate) fse_normalized: Vec<i16>,
+    pub(crate) fse_cumul: Vec<u16>,
+    pub(crate) fse_cumul_copy: Vec<u16>,
+    pub(crate) fse_table_symbol: Vec<u8>,
     /// Table built during header emission (reused across probe iterations).
-    pub fse_ct: CTable,
-    pub huf_header_buf: Vec<u8>,
-    pub huf_stream_buf: Vec<u8>,
+    pub(crate) fse_ct: CTable,
+    pub(crate) huf_header_buf: Vec<u8>,
+    pub(crate) huf_stream_buf: Vec<u8>,
     /// Intermediate stream buffer for the 4-stream Huffman jump table.
-    pub huf_stream_temp: Vec<u8>,
-    pub bitstream_buf: Vec<u8>,
+    pub(crate) huf_stream_temp: Vec<u8>,
+    pub(crate) bitstream_buf: Vec<u8>,
 }
 
 /// Sequence store and header scratch.
 #[derive(Debug, Default)]
 pub(crate) struct SequenceScratch {
-    pub seq_store: SeqStore,
+    pub(crate) seq_store: SeqStore,
 }
 
 /// Match-finder scratch: hash tables, matches, raw sequences, splits.
 #[derive(Debug, Default)]
 pub(crate) struct MatchFinderScratch {
     /// Greedy/Lazy/Lazy2/BtLazy2 table pair (one strategy runs per frame).
-    pub hash_table: Vec<u32>,
-    pub chain_table: Vec<u32>,
+    pub(crate) hash_table: Vec<u32>,
+    pub(crate) chain_table: Vec<u32>,
     /// Row matchfinder tag table (persisted per job; allocated zeroed only on first use).
-    pub tag_table: Vec<u8>,
+    pub(crate) tag_table: Vec<u8>,
     /// Row matchfinder 8-entry hash cache (persisted per job).
-    pub hash_cache: [u32; 8],
+    pub(crate) hash_cache: [u32; 8],
     /// Fast-matchfinder history table.
-    pub hash_fast: Vec<u32>,
+    pub(crate) hash_fast: Vec<u32>,
     /// `DoubleFast` history tables.
-    pub hash_long: Vec<u32>,
-    pub hash_small: Vec<u32>,
+    pub(crate) hash_long: Vec<u32>,
+    pub(crate) hash_small: Vec<u32>,
     /// `DoubleFast` dict tables (attachDict only).
-    pub dict_long: Vec<u32>,
-    pub dict_small: Vec<u32>,
+    pub(crate) dict_long: Vec<u32>,
+    pub(crate) dict_small: Vec<u32>,
     /// Output literal bytes (strategies write here).
-    pub literals_buf: Vec<u8>,
+    pub(crate) literals_buf: Vec<u8>,
     /// Output sequences (strategies write here).
-    pub seqs: Vec<CompressSeq>,
+    pub(crate) seqs: Vec<CompressSeq>,
     /// btopt forward-pass match candidate list.
-    pub matches: Vec<Match>,
-    pub raw_seq_store: RawSeqStore,
+    pub(crate) matches: Vec<Match>,
+    pub(crate) raw_seq_store: RawSeqStore,
     /// btopt price table stretches (`OPT_SIZE`).
-    pub stretches: Vec<Stretch>,
-    pub literal_offsets: Vec<usize>,
-    pub splits: Vec<usize>,
+    pub(crate) stretches: Vec<Stretch>,
+    pub(crate) literal_offsets: Vec<usize>,
+    pub(crate) splits: Vec<usize>,
 }
 
 impl MatchFinderScratch {
@@ -81,18 +81,18 @@ impl MatchFinderScratch {
 /// Block assembly scratch.
 #[derive(Debug, Default)]
 pub(crate) struct BlockScratch {
-    pub block_body: Vec<u8>,
-    pub probe_body: Vec<u8>,
+    pub(crate) block_body: Vec<u8>,
+    pub(crate) probe_body: Vec<u8>,
     /// Repaired sequence list for a split partition (repcodes resolved twice).
-    pub repaired_seqs: Vec<CompressSeq>,
+    pub(crate) repaired_seqs: Vec<CompressSeq>,
 }
 
 /// Create-and-reuse compress workspace.
 #[derive(Debug, Default)]
 pub(crate) struct CompressWorkspace {
-    pub entropy: EntropyScratch,
-    pub sequences: SequenceScratch,
-    pub block: BlockScratch,
+    pub(crate) entropy: EntropyScratch,
+    pub(crate) sequences: SequenceScratch,
+    pub(crate) block: BlockScratch,
     /// CCtx-level row hash salt (`matchState.hashSalt`). Persisted across
     /// frames on a reused workspace, mirroring the C `CCtx` object: each
     /// frame/job begin advances it from the previous salt and the
@@ -163,17 +163,17 @@ impl CompressWorkspace {
 #[derive(Debug, Default)]
 pub(crate) struct DecompressWorkspace {
     /// FSE normalized-counter table (`parse_ncount_body` out-param).
-    pub fse_normalized: Vec<i16>,
+    pub(crate) fse_normalized: Vec<i16>,
     /// Huffman tree weights from the last compressed block (reused by treeless blocks).
-    pub huf_weights: Vec<u8>,
+    pub(crate) huf_weights: Vec<u8>,
     /// Decoded literals of the current block.
-    pub literals_buf: Vec<u8>,
+    pub(crate) literals_buf: Vec<u8>,
     /// Decoded sequences of the current block.
-    pub sequences: Vec<Sequence>,
+    pub(crate) sequences: Vec<Sequence>,
     /// Small byte scratch (e.g. partial match copies).
-    pub scratch_u8: Vec<u8>,
+    pub(crate) scratch_u8: Vec<u8>,
     /// Reference window (dictionary prefix plus decoded output) for one frame.
-    pub window: Vec<u8>,
+    pub(crate) window: Vec<u8>,
 }
 
 impl DecompressWorkspace {

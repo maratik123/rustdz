@@ -22,47 +22,47 @@ use crate::compress::params::{
 pub(crate) struct FrameSettings<'a> {
     /// Emit the 4-byte magic bytes at the start of the frame. `None` (default)
     /// means magic bytes are present.
-    pub magicbytes: bool,
+    pub(crate) magicbytes: bool,
     /// Store the content size in the header (None = unknown).
-    pub content_size: Option<u64>,
+    pub(crate) content_size: Option<u64>,
     /// Dictionary state for this frame.
-    pub dictionary: Option<DictState<'a>>,
+    pub(crate) dictionary: Option<DictState<'a>>,
     /// Explicit dictionary ID to emit in the header. This override exists only
     /// for the sync-parallel flush path: its dispatch closures are `'static`
     /// and cannot borrow the dictionary, so the dict id is injected here.
     /// Bulk and async callers pass `None` and have the id read from the
     /// prepared dictionary inside `dict_id_for`.
-    pub dict_id: Option<NonZeroU32>,
+    pub(crate) dict_id: Option<NonZeroU32>,
     /// Raw `maxBlockSize` config value; 0 selects the C reference default
     /// (`ZSTD_resolveMaxBlockSize`).
-    pub block_size_max: usize,
+    pub(crate) block_size_max: usize,
     /// Store the dictionary ID in the header (default true).
-    pub include_dictid: bool,
+    pub(crate) include_dictid: bool,
     /// Explicit override for long-distance matching (`None` = internal default).
-    pub enable_ldm: Option<bool>,
+    pub(crate) enable_ldm: Option<bool>,
     /// Target raw size per cblock (`None`/`Some(0)` = no constraint; otherwise
     /// each block's raw size is capped at this budget).
-    pub target_cblock_size: Option<NonZeroU32>,
+    pub(crate) target_cblock_size: Option<NonZeroU32>,
     /// Explicit strategy override (`None` = level heuristic).
-    pub strategy: Option<Strategy>,
+    pub(crate) strategy: Option<Strategy>,
     /// Explicit hash-log override (`None` = level heuristic).
-    pub hash_log: Option<NonZeroU8>,
+    pub(crate) hash_log: Option<NonZeroU8>,
     /// Explicit chain-log override (`None` = level heuristic).
-    pub chain_log: Option<NonZeroU8>,
+    pub(crate) chain_log: Option<NonZeroU8>,
     /// Explicit search-log override (`None` = level heuristic).
-    pub search_log: Option<NonZeroU8>,
+    pub(crate) search_log: Option<NonZeroU8>,
     /// Explicit minimum-match override (`None` = level heuristic).
-    pub min_match: Option<crate::compress::params::MinMatch>,
+    pub(crate) min_match: Option<crate::compress::params::MinMatch>,
     /// Explicit target-length override (`None` = level heuristic).
-    pub target_length: Option<u32>,
+    pub(crate) target_length: Option<u32>,
     /// Explicit LDM hash-log override (`None` = derived from `CParams`).
-    pub ldm_hash_log: Option<NonZeroU8>,
+    pub(crate) ldm_hash_log: Option<NonZeroU8>,
     /// Explicit LDM bucket-size-log override (`None` = derived from `CParams`).
-    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub(crate) ldm_bucket_size_log: Option<NonZeroU8>,
     /// Explicit LDM minimum-match override (`None` = derived from `CParams`).
-    pub ldm_min_match: Option<u32>,
+    pub(crate) ldm_min_match: Option<u32>,
     /// Explicit LDM hash-rate-log override (`None` = derived from `CParams`).
-    pub ldm_hash_rate_log: Option<NonZeroU8>,
+    pub(crate) ldm_hash_rate_log: Option<NonZeroU8>,
 }
 
 impl Default for FrameSettings<'_> {

@@ -240,17 +240,17 @@ pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Resu
 /// frame settings, and the job-framing knobs (sub-chunk size, and whether
 /// this is the job's first/last chunk, which governs header/checksum emission).
 pub(crate) struct FrameCoreInput<'a, C: CancelCheck> {
-    pub data: &'a [u8],
-    pub with_checksum: bool,
-    pub level: i32,
-    pub window_log: Option<NonZeroU8>,
-    pub settings: &'a FrameSettings<'a>,
-    pub cancel: C,
-    pub sub_chunk_size: Option<NonZeroUsize>,
-    pub job_last: bool,
-    pub job_first: bool,
+    pub(crate) data: &'a [u8],
+    pub(crate) with_checksum: bool,
+    pub(crate) level: i32,
+    pub(crate) window_log: Option<NonZeroU8>,
+    pub(crate) settings: &'a FrameSettings<'a>,
+    pub(crate) cancel: C,
+    pub(crate) sub_chunk_size: Option<NonZeroUsize>,
+    pub(crate) job_last: bool,
+    pub(crate) job_first: bool,
     /// Dictionary content size used to derive row parameters (0 = no dict).
-    pub dict_size: u64,
+    pub(crate) dict_size: u64,
 }
 
 /// Core frame encoding: computes the header and writes blocks into `out`
@@ -336,35 +336,35 @@ pub(crate) fn encode_frame_with_settings(
 /// raw overlap prefix, the encoder settings, and the sub-chunk/job framing
 /// knobs.
 pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
-    pub data: &'a [u8],
-    pub prefix: &'a [u8],
-    pub level: i32,
-    pub window_log: Option<NonZeroU8>,
-    pub sub_chunk_size: Option<NonZeroUsize>,
-    pub job_last: bool,
-    pub job_first: bool,
-    pub cancel: C,
-    pub strategy: Option<Strategy>,
-    pub target_cblock_size: Option<NonZeroU32>,
-    pub hash_log: Option<NonZeroU8>,
-    pub chain_log: Option<NonZeroU8>,
-    pub search_log: Option<NonZeroU8>,
-    pub min_match: Option<crate::compress::params::MinMatch>,
-    pub target_length: Option<u32>,
-    pub ldm_hash_log: Option<NonZeroU8>,
-    pub ldm_bucket_size_log: Option<NonZeroU8>,
-    pub ldm_min_match: Option<u32>,
-    pub ldm_hash_rate_log: Option<NonZeroU8>,
+    pub(crate) data: &'a [u8],
+    pub(crate) prefix: &'a [u8],
+    pub(crate) level: i32,
+    pub(crate) window_log: Option<NonZeroU8>,
+    pub(crate) sub_chunk_size: Option<NonZeroUsize>,
+    pub(crate) job_last: bool,
+    pub(crate) job_first: bool,
+    pub(crate) cancel: C,
+    pub(crate) strategy: Option<Strategy>,
+    pub(crate) target_cblock_size: Option<NonZeroU32>,
+    pub(crate) hash_log: Option<NonZeroU8>,
+    pub(crate) chain_log: Option<NonZeroU8>,
+    pub(crate) search_log: Option<NonZeroU8>,
+    pub(crate) min_match: Option<crate::compress::params::MinMatch>,
+    pub(crate) target_length: Option<u32>,
+    pub(crate) ldm_hash_log: Option<NonZeroU8>,
+    pub(crate) ldm_bucket_size_log: Option<NonZeroU8>,
+    pub(crate) ldm_min_match: Option<u32>,
+    pub(crate) ldm_hash_rate_log: Option<NonZeroU8>,
     /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
     /// consumes this store instead of generating sequences internally.
-    pub external_seqs: Option<&'a mut RawSeqStore>,
+    pub(crate) external_seqs: Option<&'a mut RawSeqStore>,
     /// The job's `CCtx` row hash-salt state before its `compressBegin`
     /// advance (MT salt pool entry for this job; a fresh `CCtx` is
     /// `(0, 0)`).
-    pub row_hash_salt: u64,
+    pub(crate) row_hash_salt: u64,
     /// The job's accumulated row hash-salt entropy before its
     /// `compressBegin` advance.
-    pub row_hash_salt_entropy: u32,
+    pub(crate) row_hash_salt_entropy: u32,
 }
 
 /// Encodes the blocks/frame of `data` into `out` (cleared by the caller).

@@ -739,8 +739,11 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
             Poll::Ready(Ok(())) => {}
         }
-        state.finished = true;
-        p.inner.as_mut().poll_close(cx)
+        let result = p.inner.as_mut().poll_close(cx);
+        if matches!(result, Poll::Ready(Ok(()))) {
+            state.finished = true;
+        }
+        result
     }
 }
 

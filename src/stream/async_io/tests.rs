@@ -153,6 +153,56 @@ impl AsyncWrite for PartialPendingWriter {
     }
 }
 
+struct PendingThenCloseWriter {
+    close_calls: Arc<AtomicUsize>,
+}
+
+impl AsyncWrite for PendingThenCloseWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.close_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+}
+
+struct ErrorCloseWriter {
+    close_calls: Arc<AtomicUsize>,
+}
+
+impl AsyncWrite for ErrorCloseWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.close_calls.fetch_add(1, Ordering::SeqCst);
+        Poll::Ready(Err(io::Error::other("close boom")))
+    }
+}
+
 fn cx() -> Context<'static> {
     Context::from_waker(Waker::noop())
 }
@@ -400,6 +450,57 @@ fn poll_close_already_finished_returns_ready() {
     let Poll::Ready(Ok(())) = r else {
         panic!("expected Ready(Ok)")
     };
+}
+
+#[test]
+fn poll_close_pending_then_ready_retries_inner_close() {
+    let close_calls = Arc::new(AtomicUsize::new(0));
+    let mut enc = Box::pin(AsyncEncoder::new(
+        PendingThenCloseWriter {
+            close_calls: Arc::clone(&close_calls),
+        },
+        0,
+    ));
+    let r = enc.as_mut().poll_close(&mut cx());
+    assert!(matches!(r, Poll::Pending));
+    assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+    assert!(!enc.state.finished);
+    let r = enc.as_mut().poll_close(&mut cx());
+    let Poll::Ready(Ok(())) = r else {
+        panic!("expected Ready(Ok)")
+    };
+    assert_eq!(close_calls.load(Ordering::SeqCst), 2);
+    assert!(enc.state.finished);
+    let r = enc.as_mut().poll_close(&mut cx());
+    let Poll::Ready(Ok(())) = r else {
+        panic!("expected Ready(Ok)")
+    };
+    assert_eq!(close_calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn poll_close_inner_close_error_propagates() {
+    let close_calls = Arc::new(AtomicUsize::new(0));
+    let mut enc = Box::pin(AsyncEncoder::new(
+        ErrorCloseWriter {
+            close_calls: Arc::clone(&close_calls),
+        },
+        0,
+    ));
+    let r = enc.as_mut().poll_close(&mut cx());
+    let Poll::Ready(Err(e)) = r else {
+        panic!("expected Ready(Err)")
+    };
+    assert_eq!(e.to_string(), "close boom");
+    assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+    assert!(!enc.state.finished);
+    let r = enc.as_mut().poll_close(&mut cx());
+    let Poll::Ready(Err(e)) = r else {
+        panic!("expected Ready(Err)")
+    };
+    assert_eq!(e.to_string(), "close boom");
+    assert_eq!(close_calls.load(Ordering::SeqCst), 2);
+    assert!(!enc.state.finished);
 }
 
 #[test]

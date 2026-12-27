@@ -3,8 +3,16 @@ use std::num::NonZeroU8;
 use std::num::NonZeroU32;
 
 use super::*;
+use crate::cancel::NeverCancelled;
 use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};
+use crate::dict::{DictState, EncoderDictionary};
+use crate::error::Error;
+#[cfg(feature = "parallel")]
+use crate::parallel::SequentialExecutor;
 use crate::parameters::{CParameter, DParameter, FrameFormat};
+use std::borrow::Cow;
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
 
 fn encode_frame(data: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();

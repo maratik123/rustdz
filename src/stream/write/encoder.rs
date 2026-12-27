@@ -1,0 +1,379 @@
+#[cfg(not(feature = "parallel"))]
+use crate::cancel::NeverCancelled;
+#[cfg(not(feature = "parallel"))]
+use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
+use crate::dict::DictState;
+use crate::error::Error;
+use crate::frame_toggles::FrameToggles;
+#[cfg(feature = "parallel")]
+use crate::parallel::BlockExecutor;
+#[cfg(feature = "parallel")]
+use crate::stream::sync_parallel::{JOB_SIZE, ParallelState};
+#[cfg(not(feature = "parallel"))]
+use crate::stream::{FrameSettingsInput, check_pledged_size, make_frame_settings};
+#[cfg(not(feature = "parallel"))]
+use crate::workspace::CompressWorkspace;
+use std::io::{self, Write};
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
+
+/// A writer-side encoder.
+pub struct Encoder<'a, W> {
+    pub(super) writer: W,
+    pub(super) level: i32,
+    #[cfg(not(feature = "parallel"))]
+    pub(super) buffer: Vec<u8>,
+    pub(super) dictionary: Option<DictState<'a>>,
+    pub(super) toggles: FrameToggles,
+    pub(super) window_log: Option<NonZeroU8>,
+    pub(super) pledged_src_size: Option<u64>,
+    pub(super) enable_ldm: Option<bool>,
+    pub(super) target_cblock_size: Option<NonZeroU32>,
+    pub(super) strategy: Option<crate::parameters::Strategy>,
+    pub(super) hash_log: Option<NonZeroU8>,
+    pub(super) chain_log: Option<NonZeroU8>,
+    pub(super) search_log: Option<NonZeroU8>,
+    pub(super) min_match: Option<crate::compress::params::MinMatch>,
+    pub(super) target_length: Option<u32>,
+    pub(super) ldm_hash_log: Option<NonZeroU8>,
+    pub(super) ldm_bucket_size_log: Option<NonZeroU8>,
+    pub(super) ldm_min_match: Option<u32>,
+    pub(super) ldm_hash_rate_log: Option<NonZeroU8>,
+    pub(super) job_size: Option<usize>,
+    pub(super) overlap_log: Option<i32>,
+    pub(super) finished: bool,
+    #[cfg(not(feature = "parallel"))]
+    pub(super) workspace: CompressWorkspace,
+    #[cfg(not(feature = "parallel"))]
+    pub(super) blocks: Vec<u8>,
+    #[cfg(not(feature = "parallel"))]
+    pub(super) pending: Vec<u8>,
+    #[cfg(not(feature = "parallel"))]
+    pub(super) pending_offset: usize,
+    #[cfg(feature = "parallel")]
+    pub(super) parallel: Option<ParallelState>,
+    #[cfg(feature = "parallel")]
+    pub(super) custom_executor: Option<Arc<dyn BlockExecutor>>,
+    pub(super) nb_workers: Option<NonZeroU32>,
+}
+
+/// Shared constructor state for `Encoder`: all fields that do not require
+/// runtime allocation, with the given `level` and `dictionary`.
+pub(super) fn encoder_base<W: Write>(
+    writer: W,
+    level: i32,
+    dictionary: Option<DictState<'_>>,
+) -> Encoder<'_, W> {
+    Encoder {
+        writer,
+        level,
+        #[cfg(not(feature = "parallel"))]
+        buffer: Vec::new(),
+        dictionary,
+        toggles: FrameToggles::default(),
+        window_log: None,
+        pledged_src_size: None,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
+        job_size: None,
+        overlap_log: None,
+        finished: false,
+        #[cfg(not(feature = "parallel"))]
+        workspace: CompressWorkspace::new(),
+        #[cfg(not(feature = "parallel"))]
+        blocks: Vec::new(),
+        #[cfg(not(feature = "parallel"))]
+        pending: Vec::new(),
+        #[cfg(not(feature = "parallel"))]
+        pending_offset: 0,
+        #[cfg(feature = "parallel")]
+        parallel: None,
+        #[cfg(feature = "parallel")]
+        custom_executor: None,
+        nb_workers: None,
+    }
+}
+
+/// Reserved output buffer size (same as zstd-rs's `try_writer`).
+#[cfg(not(feature = "parallel"))]
+const RESERVED_BUFFER_SIZE: usize = 32 * 1024;
+
+#[cfg(not(feature = "parallel"))]
+pub(super) fn reserved_buffer() -> Result<Vec<u8>, Error> {
+    let mut buffer: Vec<u8> = Vec::new();
+    buffer
+        .try_reserve_exact(RESERVED_BUFFER_SIZE)
+        .map_err(Error::OutOfMemory)?;
+    Ok(buffer)
+}
+
+impl<W: Write> Encoder<'_, W> {
+    /// Acquires a reference to the underlying writer.
+    pub const fn get_ref(&self) -> &W {
+        &self.writer
+    }
+
+    /// Acquires a mutable reference to the underlying writer.
+    pub const fn get_mut(&mut self) -> &mut W {
+        &mut self.writer
+    }
+
+    /// Return a recommendation for the size of data to write at once.
+    #[must_use]
+    pub const fn recommended_input_size() -> usize {
+        128 * 1024
+    }
+
+    crate::stream::encoder_set_parameter_method!();
+
+    crate::stream::encoder_toggle_methods!();
+
+    /// Enables multithreaded compression. This is the single public MT-toggle
+    /// (`None` disables MT; `Some(0)` uses available parallelism; `Some(N)`
+    /// uses N workers).
+    ///
+    /// `n_workers == 1` dispatches MT-sliced jobs with the sequential executor
+    /// (byte-exact with the `-T1` fixtures); `n_workers == 0` uses
+    /// `available_parallelism()` and `n_workers > 1` uses `n_workers`, dispatching
+    /// through the executor from `with_executor()` (when set), else the
+    /// `rayon` executor under `rayon`, else the sequential executor. Input is
+    /// buffered and encoded as one MT single-frame emission per `flush`/`finish`
+    /// (not chunked at 128 KiB). Inputs at or below the job floor produce the
+    /// plain single-thread frame. The MT path ignores the checksum flag and the
+    /// strategy override (cross-job checksum and windowed strategy are not yet
+    /// implemented).
+    ///
+    pub fn multithread(&mut self, n_workers: Option<u32>) {
+        self.nb_workers = match n_workers {
+            None => None,
+            Some(0) => Some(crate::compress::mt::resolve_worker_count()),
+            Some(n) => NonZeroU32::new(n),
+        };
+    }
+
+    /// Sets the maximum back-reference distance.
+    ///
+    /// The window size is capped at `1 << log_distance`; `0` selects the level's
+    /// default.
+    pub const fn window_log(&mut self, log_distance: Option<NonZeroU8>) {
+        self.window_log = log_distance;
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
+        if let Some(n_workers) = self.nb_workers {
+            let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
+            self.pending =
+                crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
+            Ok(())
+        } else {
+            let settings = make_frame_settings(FrameSettingsInput {
+                toggles: self.toggles,
+                pledged: self.pledged_src_size,
+                len: data.len(),
+                dictionary: self
+                    .dictionary
+                    .as_ref()
+                    .map(crate::stream::logical_dictionary_state),
+                enable_ldm: self.enable_ldm,
+                target_cblock_size: self.target_cblock_size,
+                strategy: self.strategy,
+                overrides: crate::compress::params::ParamOverrides {
+                    hash_log: self.hash_log,
+                    chain_log: self.chain_log,
+                    search_log: self.search_log,
+                    min_match: self.min_match,
+                    target_length: self.target_length,
+                    ldm_hash_log: self.ldm_hash_log,
+                    ldm_bucket_size_log: self.ldm_bucket_size_log,
+                    ldm_min_match: self.ldm_min_match,
+                    ldm_hash_rate_log: self.ldm_hash_rate_log,
+                },
+            });
+            encode_frame_into_out(
+                FrameCoreInput {
+                    data,
+                    with_checksum: self.toggles.checksum,
+                    level: self.level,
+                    window_log: self.window_log,
+                    settings: &settings,
+                    dict_size: dict_content_size(&settings),
+                    cancel: NeverCancelled,
+                    sub_chunk_size: None,
+                    job_last: true,
+                    job_first: true,
+                },
+                &mut self.workspace,
+                &mut self.blocks,
+                &mut self.pending,
+            )
+        }
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn flush_serial(&mut self) -> io::Result<()> {
+        if self.pending.is_empty() {
+            let data = std::mem::take(&mut self.buffer);
+            check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
+            if let Err(e) = self.encode_final_chunk(&data) {
+                self.pending.clear();
+                self.buffer = data;
+                return Err(io::Error::from(e));
+            }
+            self.pending_offset = 0;
+        }
+        crate::stream::write_frame(&mut self.writer, &self.pending, &mut self.pending_offset)?;
+        self.pending.clear();
+        self.pending_offset = 0;
+        Ok(())
+    }
+}
+
+impl<W: Write> Write for Encoder<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        #[cfg(feature = "parallel")]
+        {
+            if self.finished {
+                return Err(Error::InvalidState.into());
+            }
+            self.ensure_parallel_initialized();
+            {
+                let Some(state) = self.parallel.as_mut() else {
+                    return Err(io::Error::other("encoder internal state missing"));
+                };
+                if state.pending_frame.is_some() {
+                    return Err(io::Error::other("encoder is finished"));
+                }
+                if self.nb_workers.is_some() {
+                    // MT mode: buffer input only; the frame is emitted on flush/finish.
+                    state.buffered.extend_from_slice(buf);
+                    return Ok(buf.len());
+                }
+                if self.custom_executor.is_none() {
+                    // Default executor: identical to the non-parallel path — buffer
+                    // input and emit a single frame on flush/finish. Per-chunk
+                    // dispatch applies only to encoders given a custom executor.
+                    state.buffered.extend_from_slice(buf);
+                    return Ok(buf.len());
+                }
+            }
+            let mut consumed = 0usize;
+            let mut buf = buf;
+            while !buf.is_empty() {
+                {
+                    let Some(state) = self.parallel.as_mut() else {
+                        return Err(io::Error::other("encoder internal state missing"));
+                    };
+                    let room = JOB_SIZE - state.buffered.len();
+                    if buf.len() <= room {
+                        state.buffered.extend_from_slice(buf);
+                        consumed += buf.len();
+                        return Ok(consumed);
+                    }
+                    state.buffered.extend_from_slice(&buf[..room]);
+                    consumed += room;
+                    buf = &buf[room..];
+                }
+                self.dispatch_buffered_chunk()?;
+            }
+            Ok(consumed)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            if self.finished {
+                return Err(Error::InvalidState.into());
+            }
+            if !self.pending.is_empty() {
+                return Err(io::Error::other("encoder is finished"));
+            }
+            self.buffer.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.finished {
+            return Err(Error::InvalidState.into());
+        }
+        #[cfg(feature = "parallel")]
+        {
+            self.flush_parallel()
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            self.flush_serial()
+        }
+    }
+}
+
+impl<W: Write> crate::compress::mt::MTEncoderState for Encoder<'_, W> {
+    fn toggles(&self) -> FrameToggles {
+        self.toggles
+    }
+    fn window_log(&self) -> Option<NonZeroU8> {
+        self.window_log
+    }
+    fn level(&self) -> i32 {
+        self.level
+    }
+    fn target_cblock_size(&self) -> Option<NonZeroU32> {
+        self.target_cblock_size
+    }
+    fn strategy(&self) -> Option<crate::parameters::Strategy> {
+        self.strategy
+    }
+    fn pledged_src_size(&self) -> Option<u64> {
+        self.pledged_src_size
+    }
+    fn dictionary(&self) -> Option<&DictState<'_>> {
+        self.dictionary.as_ref()
+    }
+    fn enable_ldm(&self) -> Option<bool> {
+        self.enable_ldm
+    }
+    fn hash_log(&self) -> Option<NonZeroU8> {
+        self.hash_log
+    }
+    fn chain_log(&self) -> Option<NonZeroU8> {
+        self.chain_log
+    }
+    fn search_log(&self) -> Option<NonZeroU8> {
+        self.search_log
+    }
+    fn min_match(&self) -> Option<crate::compress::params::MinMatch> {
+        self.min_match
+    }
+    fn target_length(&self) -> Option<u32> {
+        self.target_length
+    }
+    fn ldm_hash_log(&self) -> Option<NonZeroU8> {
+        self.ldm_hash_log
+    }
+    fn ldm_bucket_size_log(&self) -> Option<NonZeroU8> {
+        self.ldm_bucket_size_log
+    }
+    fn ldm_min_match(&self) -> Option<u32> {
+        self.ldm_min_match
+    }
+    fn ldm_hash_rate_log(&self) -> Option<NonZeroU8> {
+        self.ldm_hash_rate_log
+    }
+    fn job_size(&self) -> Option<usize> {
+        self.job_size
+    }
+    fn overlap_log(&self) -> Option<i32> {
+        self.overlap_log
+    }
+}

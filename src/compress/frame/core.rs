@@ -1,0 +1,464 @@
+// Frame encoding core: block encoding and frame assembly.
+
+use crate::cancel::CancelCheck;
+use crate::dict::state::DictState;
+use crate::error::Error;
+use crate::format::checksum::{checksum, write_checksum};
+use crate::format::header::FrameHeader;
+use crate::format::header::write::write_header;
+use crate::format::magic::MAGIC;
+use crate::parameters::Strategy;
+use crate::write_buf::WriteBuf;
+use std::borrow::Cow;
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
+
+use super::block_loop::run;
+use super::settings::{FrameSettings, dict_content_size, header_magicbytes, resolve_header};
+use crate::compress::block::{
+    BlockPipelineCtx, DEFAULT_MAX_BLOCK_SIZE, EncodeBlockCtx, FrameShared, MIN_PRESKIP_SIZE,
+    PrevHufTable, TargetCblockCtx, TargetCblockFlags, build_sequences, encode_block,
+    encode_raw_block, target_cblock_encode_block,
+};
+use crate::compress::huffman::HuffmanTable;
+use crate::compress::ldm::RawSeqStore;
+use crate::compress::sequences::{RepeatMode, SeqStore, seq_to_codes};
+use crate::compress::split_plan::optimal_block_size;
+use crate::workspace::CompressWorkspace;
+
+pub(crate) struct BlockWork<'a, C: CancelCheck> {
+    pub(crate) data: &'a [u8],
+    pub(crate) window: &'a [u8],
+    pub(crate) prefix_len: usize,
+    pub(crate) block_size_max: usize,
+    pub(crate) target: Option<usize>,
+    pub(crate) sub_chunk_size: Option<NonZeroUsize>,
+    pub(crate) job_last: bool,
+    pub(crate) job_first: bool,
+    pub(crate) fh_size: usize,
+    pub(crate) params: crate::compress::params::CParams,
+    pub(crate) shared: &'a mut FrameShared,
+    pub(crate) workspace: &'a mut CompressWorkspace,
+    pub(crate) out: &'a mut Vec<u8>,
+    pub(crate) cancel: C,
+    pub(crate) external_seqs: Option<&'a mut RawSeqStore>,
+}
+
+/// Target-cblock path: encodes one block through `target_cblock_encode_block`
+/// (mirrors C `ZSTD_compressBlock_targetCBlockSize`). Sequences are built for
+/// the same range as the plain path; the superblock helper writes the sub-block
+/// stream into a fresh buffer and reports which carry-forward state to adopt.
+/// Inputs for the targetCBlockSize path (mirrors C `ZSTD_compressBlock_targetCBlockSize`).
+struct TargetBlockInput<'a> {
+    window: &'a [u8],
+    block_start: usize,
+    block_end: usize,
+    is_last_block: bool,
+    first_block: bool,
+    target: usize,
+    params: crate::compress::params::CParams,
+    shared: &'a mut FrameShared,
+    workspace: &'a mut CompressWorkspace,
+    block_size_max: usize,
+    external_seqs: Option<&'a mut RawSeqStore>,
+}
+
+// Target-cblock path: encodes one block through `target_cblock_encode_block`
+// (mirrors C `ZSTD_compressBlock_targetCBlockSize`). Sequences are built for
+// the same range as the plain path; the superblock helper writes the sub-block
+// stream into a fresh buffer and reports which carry-forward state to adopt.
+fn encode_target_cblock_block(input: TargetBlockInput<'_>) -> Result<Vec<u8>, Error> {
+    let TargetBlockInput {
+        window,
+        block_start,
+        block_end,
+        is_last_block,
+        first_block,
+        target,
+        params,
+        shared,
+        workspace,
+        block_size_max,
+        external_seqs,
+    } = input;
+    let src = &window[block_start..block_end];
+    if src.is_empty() {
+        return Ok(encode_raw_block(src, is_last_block));
+    }
+    if src.len() < MIN_PRESKIP_SIZE {
+        return Ok(encode_raw_block(src, is_last_block));
+    }
+    build_sequences(BlockPipelineCtx {
+        frame: window,
+        block_start,
+        block_end,
+        params,
+        shared,
+        workspace,
+        max_block_size: block_size_max,
+        external_seqs,
+    })?;
+    let mut store = SeqStore::new();
+    store.sequences.clone_from(&shared.matcher.seqs);
+    seq_to_codes(&mut store)?;
+    let literals = &shared.matcher.literals_buf;
+    let optimal_depth = params.strategy >= Strategy::BtUltra;
+    let prev_huf_repeat_mode = shared
+        .prev_huf
+        .as_ref()
+        .map_or(RepeatMode::None, |p| p.repeat_mode);
+    let prev_huf = shared
+        .prev_huf
+        .as_ref()
+        .map_or_else(HuffmanTable::default, |p| p.table.clone());
+    let mut dst = Vec::new();
+    let output = target_cblock_encode_block(TargetCblockCtx {
+        src,
+        store: &store,
+        literals,
+        flags: TargetCblockFlags {
+            bss_compress: true,
+            is_first_block: first_block,
+            last_block: is_last_block,
+        },
+        target_cblock_size: target,
+        prev_huf: &prev_huf,
+        prev_huf_repeat_mode,
+        prev_fse: &shared.fse,
+        prev_rep: shared.prev_rep,
+        strategy: params.strategy,
+        literals_compression_disabled: false,
+        optimal_depth,
+        dst: &mut dst,
+        dst_cap: usize::MAX,
+        entropy_scratch: &mut workspace.entropy,
+    })?;
+    if output.confirmed {
+        if output.fresh_huf {
+            shared.prev_huf = Some(PrevHufTable {
+                table: output.huf,
+                repeat_mode: output.huf_repeat_mode,
+            });
+        }
+        shared.fse = output.fse;
+        shared.prev_rep = output.next_rep;
+    }
+    Ok(dst)
+}
+
+pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
+    let data = work.data;
+    let window = work.window;
+    let prefix_len = work.prefix_len;
+    let block_size_max = work.block_size_max;
+    let target = work.target;
+    let sub_chunk_size = work.sub_chunk_size;
+    let job_last = work.job_last;
+    let job_first = work.job_first;
+    let fh_size = work.fh_size;
+    let params = work.params;
+    let shared = &mut *work.shared;
+    let workspace = &mut *work.workspace;
+    let out = &mut *work.out;
+    let cancel = &work.cancel;
+    let total = data.len();
+    let sub_size = sub_chunk_size.map_or(usize::MAX, NonZeroUsize::get);
+    let mut base = 0usize;
+    let mut first_block = true;
+    let mut produced = 0isize;
+    let mut consumed = 0isize;
+    while base < total {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let sub_end = (base + sub_size).min(total);
+        let is_last_sub = sub_end == total;
+        let mut savings = consumed - produced;
+        let mut sub_start = base;
+        let mut sub_block_bytes = 0isize;
+        while sub_start < sub_end {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let remaining_in_sub = sub_end - sub_start;
+            let optimal = optimal_block_size(
+                &data[sub_start..sub_end],
+                block_size_max,
+                params.strategy,
+                savings,
+            )?;
+            let block_size = optimal.min(remaining_in_sub);
+            let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
+            let block = if let Some(t) = target {
+                encode_target_cblock_block(TargetBlockInput {
+                    window,
+                    block_start: prefix_len + sub_start,
+                    block_end: prefix_len + sub_start + block_size,
+                    is_last_block,
+                    first_block,
+                    target: t,
+                    params,
+                    shared,
+                    workspace,
+                    block_size_max,
+                    external_seqs: work.external_seqs.as_deref_mut(),
+                })?
+            } else {
+                encode_block(EncodeBlockCtx {
+                    frame: window,
+                    range: prefix_len + sub_start..prefix_len + sub_start + block_size,
+                    last_block: is_last_block,
+                    first_block,
+                    params,
+                    shared,
+                    workspace,
+                    max_block_size: block_size_max,
+                    external_seqs: work.external_seqs.as_deref_mut(),
+                })?
+            };
+            savings += block_size.cast_signed() - block.len().cast_signed();
+            sub_block_bytes += block.len().cast_signed();
+            first_block = false;
+            out.extend_from_slice(&block);
+            sub_start += block_size;
+        }
+        consumed += (sub_end - base).cast_signed();
+        let mut sub_produced = sub_block_bytes;
+        if base == 0 && job_first {
+            sub_produced += fh_size.cast_signed();
+        }
+        produced += sub_produced;
+        base = sub_end;
+    }
+    Ok(())
+}
+
+/// Inputs for the core frame-encoding worker: the data, the encoder's
+/// frame settings, and the job-framing knobs (sub-chunk size, and whether
+/// this is the job's first/last chunk, which governs header/checksum emission).
+pub(crate) struct FrameCoreInput<'a, C: CancelCheck> {
+    pub data: &'a [u8],
+    pub with_checksum: bool,
+    pub level: i32,
+    pub window_log: Option<NonZeroU8>,
+    pub settings: &'a FrameSettings<'a>,
+    pub cancel: C,
+    pub sub_chunk_size: Option<NonZeroUsize>,
+    pub job_last: bool,
+    pub job_first: bool,
+    /// Dictionary content size used to derive row parameters (0 = no dict).
+    pub dict_size: u64,
+}
+
+/// Core frame encoding: computes the header and writes blocks into `out`
+/// (cleared by the caller). Returns the header.
+fn encode_frame_core<C: CancelCheck>(
+    input: FrameCoreInput<'_, C>,
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+    external_seqs: Option<&mut RawSeqStore>,
+) -> Result<FrameHeader, Error> {
+    if input.cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let resolved = resolve_header(&input)?;
+    run(input, &resolved, workspace, out, external_seqs)?;
+    Ok(resolved.header)
+}
+
+/// Assembles a frame into `destination`, returning the number of bytes written.
+fn assemble_frame(
+    header: &FrameHeader,
+    blocks: &[u8],
+    settings: &FrameSettings<'_>,
+    data: &[u8],
+    destination: &mut (impl WriteBuf + ?Sized),
+) -> Result<usize, Error> {
+    let mut pos = 0usize;
+    if header_magicbytes(settings) {
+        destination.write_bytes(pos, &MAGIC)?;
+        pos += MAGIC.len();
+    }
+    let mut header_buf = Vec::new();
+    write_header(header, &mut header_buf)?;
+    destination.write_bytes(pos, &header_buf)?;
+    pos += header_buf.len();
+    destination.write_bytes(pos, blocks)?;
+    pos += blocks.len();
+    if header.checksum {
+        let mut buf = Vec::new();
+        write_checksum(checksum(data), &mut buf);
+        destination.write_bytes(pos, &buf)?;
+        pos += buf.len();
+    }
+    Ok(pos)
+}
+
+/// Encodes `data` as a zstd frame with explicit extra settings, into a Vec.
+pub(crate) fn encode_frame_with_settings(
+    data: &[u8],
+    with_checksum: bool,
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    settings: &FrameSettings<'_>,
+    cancel: impl CancelCheck,
+) -> Result<Vec<u8>, Error> {
+    let mut workspace = CompressWorkspace::new();
+    workspace.clear();
+    let mut blocks = Vec::new();
+    let header = encode_frame_core(
+        FrameCoreInput {
+            data,
+            with_checksum,
+            level,
+            window_log,
+            settings,
+            cancel,
+            sub_chunk_size: None,
+            job_last: true,
+            job_first: true,
+            dict_size: dict_content_size(settings),
+        },
+        &mut workspace,
+        &mut blocks,
+        None,
+    )?;
+    let mut buf = vec![0u8; crate::compress_bound(data.len())?];
+    let n = assemble_frame(&header, &blocks, settings, data, &mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+/// Inputs for a single MT job's block-encoding worker: the chunk and its
+/// raw overlap prefix, the encoder settings, and the sub-chunk/job framing
+/// knobs.
+pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
+    pub data: &'a [u8],
+    pub prefix: &'a [u8],
+    pub level: i32,
+    pub window_log: Option<NonZeroU8>,
+    pub sub_chunk_size: Option<NonZeroUsize>,
+    pub job_last: bool,
+    pub job_first: bool,
+    pub cancel: C,
+    pub strategy: Option<Strategy>,
+    pub target_cblock_size: Option<NonZeroU32>,
+    pub hash_log: Option<NonZeroU8>,
+    pub chain_log: Option<NonZeroU8>,
+    pub search_log: Option<NonZeroU8>,
+    pub min_match: Option<crate::compress::params::MinMatch>,
+    pub target_length: Option<u32>,
+    pub ldm_hash_log: Option<NonZeroU8>,
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    pub ldm_min_match: Option<u32>,
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
+    /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
+    /// consumes this store instead of generating sequences internally.
+    pub external_seqs: Option<&'a mut RawSeqStore>,
+    /// The job's `CCtx` row hash-salt state before its `compressBegin`
+    /// advance (MT salt pool entry for this job; a fresh `CCtx` is
+    /// `(0, 0)`).
+    pub row_hash_salt: u64,
+    /// The job's accumulated row hash-salt entropy before its
+    /// `compressBegin` advance.
+    pub row_hash_salt_entropy: u32,
+}
+
+/// Encodes the blocks/frame of `data` into `out` (cleared by the caller).
+/// Returns the header. Both the single-threaded and MT paths share this code.
+pub(crate) fn encode_frame_into_out<C: CancelCheck>(
+    input: FrameCoreInput<'_, C>,
+    workspace: &mut CompressWorkspace,
+    blocks_scratch: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    workspace.clear();
+    blocks_scratch.clear();
+    let settings = input.settings;
+    let data = input.data;
+    let header = encode_frame_core(input, workspace, blocks_scratch, None)?;
+    out.clear();
+    let n = assemble_frame(&header, blocks_scratch, settings, data, out)?;
+    out.truncate(n);
+    Ok(())
+}
+
+/// Encodes the blocks/frame of a single MT job into `out` (cleared by the caller).
+pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
+    input: JobBlocksInput<'_, C>,
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let JobBlocksInput {
+        data,
+        prefix,
+        level,
+        window_log,
+        sub_chunk_size,
+        job_last,
+        job_first,
+        cancel,
+        strategy,
+        target_cblock_size,
+        hash_log,
+        chain_log,
+        search_log,
+        min_match,
+        target_length,
+        ldm_hash_log,
+        ldm_bucket_size_log,
+        ldm_min_match,
+        ldm_hash_rate_log,
+        external_seqs,
+        row_hash_salt,
+        row_hash_salt_entropy,
+    } = input;
+    let settings = FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: true,
+        content_size: None,
+        dictionary: Some(DictState::Raw(Cow::Borrowed(prefix))),
+        include_dictid: true,
+        enable_ldm: Some(false),
+        target_cblock_size,
+        dict_id: None,
+        strategy,
+        hash_log,
+        chain_log,
+        search_log,
+        min_match,
+        target_length,
+        ldm_hash_log,
+        ldm_bucket_size_log,
+        ldm_min_match,
+        ldm_hash_rate_log,
+    };
+    out.clear();
+    workspace.clear();
+    // Seed the job's `CCtx` salt/entropy from the MT salt pool entry for
+    // this job (a fresh `CCtx` is `(0, 0)`); `run()` advances it on
+    // `compressBegin` and leaves the updated state in the workspace.
+    workspace.row_hash_salt = row_hash_salt;
+    workspace.row_hash_salt_entropy = row_hash_salt_entropy;
+    let _header = encode_frame_core(
+        FrameCoreInput {
+            data,
+            with_checksum: false,
+            level,
+            window_log,
+            settings: &settings,
+            cancel,
+            sub_chunk_size,
+            job_last,
+            job_first,
+            // MT jobs derive their parameters from the job chunk, not from
+            // the prefix/dictionary bytes (C reference: noAttachDict mode).
+            dict_size: 0,
+        },
+        workspace,
+        out,
+        external_seqs,
+    )?;
+    Ok(())
+}

@@ -1,0 +1,365 @@
+// Parameter resolution and header settings for frame encoding.
+
+use crate::cancel::CancelCheck;
+use crate::dict::state::{DictState, dict_prefix};
+use crate::error::Error;
+use crate::format::header::FrameHeader;
+use crate::format::header::write::write_header;
+use crate::format::magic::MAGIC;
+use crate::parameters::Strategy;
+use std::num::NonZeroU8;
+use std::num::NonZeroU32;
+
+use super::core::{FrameCoreInput, encode_frame_with_settings};
+use crate::compress::block::{DEFAULT_MAX_BLOCK_SIZE, max_block_size};
+use crate::compress::params::{
+    adjust_cparams, attach_dict_cutoff, attach_main_params_for_level, cdict_params_for_level,
+    clamp_params, params_for_level_and_size,
+};
+
+/// Additional frame-level options beyond level/checksum/window.
+#[derive(Debug, Clone)]
+pub(crate) struct FrameSettings<'a> {
+    /// Emit the 4-byte magic bytes at the start of the frame. `None` (default)
+    /// means magic bytes are present.
+    pub magicbytes: bool,
+    /// Store the content size in the header (None = unknown).
+    pub content_size: Option<u64>,
+    /// Dictionary state for this frame.
+    pub dictionary: Option<DictState<'a>>,
+    /// Explicit dictionary ID to emit in the header. This override exists only
+    /// for the sync-parallel flush path: its dispatch closures are `'static`
+    /// and cannot borrow the dictionary, so the dict id is injected here.
+    /// Bulk and async callers pass `None` and have the id read from the
+    /// prepared dictionary inside `dict_id_for`.
+    pub dict_id: Option<NonZeroU32>,
+    /// Raw `maxBlockSize` config value; 0 selects the C reference default
+    /// (`ZSTD_resolveMaxBlockSize`).
+    pub block_size_max: usize,
+    /// Store the dictionary ID in the header (default true).
+    pub include_dictid: bool,
+    /// Explicit override for long-distance matching (`None` = internal default).
+    pub enable_ldm: Option<bool>,
+    /// Target raw size per cblock (`None`/`Some(0)` = no constraint; otherwise
+    /// each block's raw size is capped at this budget).
+    pub target_cblock_size: Option<NonZeroU32>,
+    /// Explicit strategy override (`None` = level heuristic).
+    pub strategy: Option<Strategy>,
+    /// Explicit hash-log override (`None` = level heuristic).
+    pub hash_log: Option<NonZeroU8>,
+    /// Explicit chain-log override (`None` = level heuristic).
+    pub chain_log: Option<NonZeroU8>,
+    /// Explicit search-log override (`None` = level heuristic).
+    pub search_log: Option<NonZeroU8>,
+    /// Explicit minimum-match override (`None` = level heuristic).
+    pub min_match: Option<crate::compress::params::MinMatch>,
+    /// Explicit target-length override (`None` = level heuristic).
+    pub target_length: Option<u32>,
+    /// Explicit LDM hash-log override (`None` = derived from `CParams`).
+    pub ldm_hash_log: Option<NonZeroU8>,
+    /// Explicit LDM bucket-size-log override (`None` = derived from `CParams`).
+    pub ldm_bucket_size_log: Option<NonZeroU8>,
+    /// Explicit LDM minimum-match override (`None` = derived from `CParams`).
+    pub ldm_min_match: Option<u32>,
+    /// Explicit LDM hash-rate-log override (`None` = derived from `CParams`).
+    pub ldm_hash_rate_log: Option<NonZeroU8>,
+}
+
+impl Default for FrameSettings<'_> {
+    fn default() -> Self {
+        Self {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes: true,
+            content_size: None,
+            dictionary: None,
+            dict_id: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+        }
+    }
+}
+
+/// `header_magicbytes`: the effective emit-magic flag (`false` => no magic bytes).
+pub(crate) const fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
+    settings.magicbytes
+}
+
+/// Reference-window prefix for match-finding: raw dictionary bytes are inserted
+/// verbatim (no magic framing); a prepared dictionary exposes the bytes after
+/// its 8-byte magic+dictID header (the reference window; digested entropy tables
+/// are not yet wired into the literal encoder and land with the decompress-side
+/// completion in 4.2.8b).
+/// Dictionary content size (raw prefix length) as used for parameter
+/// derivation: a raw dictionary counts verbatim; a prepared full dictionary
+/// counts its bytes after the 8-byte magic header.
+pub(crate) fn dict_content_size(settings: &FrameSettings<'_>) -> u64 {
+    match &settings.dictionary {
+        Some(d) => dict_prefix(d).len() as u64,
+        None => 0,
+    }
+}
+
+/// dictId for the frame header: only full dictionaries (magic-carrying) emit
+/// one. Raw dictionaries carry no dictId (C raw-dictionary framing).
+const fn dict_id_for(settings: &FrameSettings<'_>) -> Option<NonZeroU32> {
+    if !settings.include_dictid {
+        return None;
+    }
+    if let Some(id) = settings.dict_id {
+        return Some(id);
+    }
+    match &settings.dictionary {
+        Some(DictState::Prepared(d)) if d.full_magic() => NonZeroU32::new(d.dict_id()),
+        Some(DictState::DecoderPrepared(d)) if d.full_magic() => NonZeroU32::new(d.dict_id()),
+        _ => None,
+    }
+}
+
+/// Encodes `data` as a zstd frame with an explicit window-log override
+/// (as set via `ZSTD_c_windowLog` in the C reference; 0 = C default).
+pub(crate) fn encode_frame_with_window(
+    data: &[u8],
+    with_checksum: bool,
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    magicbytes: bool,
+    cancel: impl CancelCheck,
+) -> Result<Vec<u8>, Error> {
+    encode_frame_with_settings(
+        data,
+        with_checksum,
+        level,
+        window_log,
+        &FrameSettings {
+            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            magicbytes,
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            dict_id: None,
+            strategy: None,
+            ..Default::default()
+        },
+        cancel,
+    )
+}
+
+/// Number of bytes `write_header` emits for `header` (used for fhSize bookkeeping).
+fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
+    let mut tmp = Vec::new();
+    write_header(header, &mut tmp)?;
+    Ok(tmp.len())
+}
+
+/// Resolved frame staging: header bits, the window/prefix bookkeeping and
+/// the sizing knobs derived from the input, ready for worker dispatch.
+pub(crate) struct ResolvedFrame {
+    pub(crate) header: FrameHeader,
+    pub(crate) fh_size: usize,
+    pub(crate) params: crate::compress::params::CParams,
+    pub(crate) prefix_len: usize,
+    pub(crate) block_size_max: usize,
+    pub(crate) target: Option<usize>,
+    /// Prefix+data window contents (empty when no dictionary prefix).
+    pub(crate) full: Vec<u8>,
+    /// `AttachDict` path (C `ZSTD_resetCCtx_byAttachingCDict`): main finder
+    /// searches only the input and a separate `CDict` finder searches the dict.
+    pub(crate) attach_dict: bool,
+    /// `CDict` parameters used for the separate dict finder, when attaching.
+    pub(crate) dict_params: Option<crate::compress::params::CParams>,
+}
+
+/// Dictionary parameters: attachDict for opt/DFast small inputs (C
+/// `ZSTD_resetCCtx_byAttachingCDict`), copy for large `BtOpt` inputs
+/// (C `ZSTD_resetCCtx_byCopyingCDict`), otherwise the main params.
+fn resolve_dict_params(
+    params: crate::compress::params::CParams,
+    data_len: usize,
+    level: i32,
+    dict_size: u64,
+    window_log: Option<NonZeroU8>,
+    settings: &FrameSettings<'_>,
+) -> Result<
+    (
+        crate::compress::params::CParams,
+        bool,
+        Option<crate::compress::params::CParams>,
+    ),
+    Error,
+> {
+    let overrides = crate::compress::params::ParamOverrides {
+        hash_log: settings.hash_log,
+        chain_log: settings.chain_log,
+        search_log: settings.search_log,
+        min_match: settings.min_match,
+        target_length: settings.target_length,
+        ldm_hash_log: settings.ldm_hash_log,
+        ldm_bucket_size_log: settings.ldm_bucket_size_log,
+        ldm_min_match: settings.ldm_min_match,
+        ldm_hash_rate_log: settings.ldm_hash_rate_log,
+    };
+    if matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && matches!(
+            params.strategy,
+            Strategy::BtOpt | Strategy::BtUltra | Strategy::BtUltra2 | Strategy::DFast
+        )
+        && data_len as u64 <= attach_dict_cutoff(params.strategy)
+    {
+        let dict_params =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        let main = attach_main_params_for_level(
+            level,
+            data_len as u64,
+            dict_size,
+            window_log,
+            settings.strategy,
+            overrides,
+        )?;
+        return Ok((main, true, Some(dict_params)));
+    }
+    if params.strategy == Strategy::BtOpt
+        && matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && data_len as u64 > 32 * 1024
+    {
+        let mut cdict =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        cdict.window_log = params.window_log;
+        return Ok((cdict, false, None));
+    }
+    // `DFast` above the attach cutoff but inside the CDict range
+    // (`ZSTD_compressBegin_internal`: pledged < 128 KiB or < dict*6):
+    // C copies the CDict into the CCtx (`ZSTD_resetCCtx_byCopyingCDict`),
+    // so the matchfinder uses CDict hash/chain/min-match, with the
+    // window restored from the pre-copy parameters.
+    if params.strategy == Strategy::DFast
+        && matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && data_len as u64 > attach_dict_cutoff(params.strategy)
+        && ((data_len as u64) < 128 * 1024 || (data_len as u64) < dict_size.saturating_mul(6))
+    {
+        let mut cdict =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        cdict.window_log = params.window_log;
+        return Ok((cdict, false, None));
+    }
+    Ok((params, false, None))
+}
+
+/// Determination stage: derives params, header and fhSize from the input.
+pub(crate) fn resolve_header<C: CancelCheck>(
+    input: &FrameCoreInput<'_, C>,
+) -> Result<ResolvedFrame, Error> {
+    let data = input.data;
+    let settings = input.settings;
+    let mut params = params_for_level_and_size(
+        input.level,
+        data.len() as u64,
+        input.window_log,
+        None,
+        input.dict_size,
+        crate::compress::params::ParamOverrides {
+            hash_log: settings.hash_log,
+            chain_log: settings.chain_log,
+            search_log: settings.search_log,
+            min_match: settings.min_match,
+            target_length: settings.target_length,
+            ldm_hash_log: settings.ldm_hash_log,
+            ldm_bucket_size_log: settings.ldm_bucket_size_log,
+            ldm_min_match: settings.ldm_min_match,
+            ldm_hash_rate_log: settings.ldm_hash_rate_log,
+        },
+    )?;
+    if let Some(strategy) = settings.strategy {
+        params.strategy = strategy;
+        // Re-derive the strategy-dependent knobs (cycle_log, hash_log, search_log
+        // clamp) for the overridden strategy so they match the C reference, whose
+        // ZSTD_c_strategy is applied before ZSTD_adjustCParams.
+        let r_size = if data.is_empty() {
+            u64::MAX
+        } else {
+            data.len() as u64
+        };
+        params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
+    }
+    let (params, attach_dict, dict_params) = resolve_dict_params(
+        params,
+        data.len(),
+        input.level,
+        input.dict_size,
+        input.window_log,
+        settings,
+    )?;
+    let prefix: &[u8] = match &settings.dictionary {
+        Some(d) => dict_prefix(d),
+        None => &[],
+    };
+    let mut full = Vec::new();
+    if !prefix.is_empty() {
+        full.extend_from_slice(prefix);
+        full.extend_from_slice(data);
+    }
+    let prefix_len = prefix.len();
+    let total = data.len();
+    let config_max = if settings.block_size_max == 0 {
+        DEFAULT_MAX_BLOCK_SIZE
+    } else {
+        settings.block_size_max
+    };
+    let block_size_max = max_block_size(&params, config_max);
+    let window_size = 1u64 << params.window_log.get();
+
+    // C reference: single-segment frames always encode the content size; the
+    // content size doubles as the window size.
+    let single_segment = settings.content_size.is_some() && window_size >= total as u64;
+    let content_size = if single_segment {
+        Some(total as u64)
+    } else {
+        settings.content_size
+    };
+    let header = FrameHeader {
+        window_size: if single_segment {
+            total as u64
+        } else {
+            window_size
+        },
+        single_segment,
+        checksum: input.with_checksum,
+        content_size,
+        dict_id: dict_id_for(settings),
+    };
+    // fhSize: the frame header bytes emitted on the first chunk call of the
+    // job (tracked for savings bookkeeping; assembly happens outside).
+    let fh_size = if input.job_first {
+        (if header_magicbytes(settings) {
+            MAGIC.len()
+        } else {
+            0
+        }) + header_buf_len(&header)?
+    } else {
+        0
+    };
+    let target = settings.target_cblock_size.map(|t| t.get() as usize);
+    Ok(ResolvedFrame {
+        header,
+        fh_size,
+        params,
+        prefix_len,
+        block_size_max,
+        target,
+        full,
+        attach_dict,
+        dict_params,
+    })
+}

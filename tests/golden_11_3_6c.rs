@@ -128,6 +128,45 @@ fn fill_structured(n: usize) -> Vec<u8> {
     out
 }
 
+fn fill_deterministic_bs(rng: &mut SplitMix64, n: usize, block_size: usize) -> Vec<u8> {
+    let mut block = vec![0u8; block_size];
+    for i in (0..block_size).step_by(8) {
+        let v = rng.next_u64();
+        let r = (block_size - i).min(8);
+        block[i..i + r].copy_from_slice(&v.to_le_bytes()[..r]);
+    }
+    let mut buf = Vec::with_capacity(n);
+    let mut counter = 0u32;
+    while buf.len() < n {
+        let want = block_size.min(n - buf.len());
+        buf.extend_from_slice(&block[..want]);
+        if want >= 4 {
+            let last = buf.len() - 1;
+            buf[last - 3] = (counter & 0xFF) as u8;
+            buf[last - 2] = ((counter >> 8) & 0xFF) as u8;
+            buf[last - 1] = ((counter >> 16) & 0xFF) as u8;
+            buf[last] = ((counter >> 24) & 0xFF) as u8;
+        }
+        counter += 1;
+    }
+    buf
+}
+
+fn encode_dfast_ldm(input: &[u8], level: i32, window_log: u8, mt: Option<u32>) -> Vec<u8> {
+    let mut compressor = Compressor::new(level).unwrap();
+    compressor.window_log(NonZeroU8::new(window_log)).unwrap();
+    compressor
+        .set_parameter(CParameter::Strategy(Strategy::DFast))
+        .unwrap();
+    compressor
+        .set_parameter(CParameter::EnableLongDistanceMatching(true))
+        .unwrap();
+    if let Some(m) = mt {
+        compressor.multithread(Some(m));
+    }
+    compressor.compress(input).unwrap()
+}
+
 fn encode_simple(input: &[u8], level: i32, window_log: u8, strategy: Option<Strategy>) -> Vec<u8> {
     let mut compressor = Compressor::new(level).unwrap();
     compressor.window_log(NonZeroU8::new(window_log)).unwrap();
@@ -349,6 +388,148 @@ fn mt_dict_ldm_btopt_byte_exact() {
     );
     let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
     assert_eq!(d.decompress(&bytes, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_det_alone_single_thread_byte_exact() {
+    // 11.3.8.1: DFast + LDM (explicit), single-thread, det 131072 (W17, L3).
+    // Before the fix, the single-thread path ignored LDM entirely (4231
+    // bytes, the LDM-off frame) instead of the C LDM-on frame (4284).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let input = fill_deterministic(&mut rng, 131_072);
+    let golden = std::fs::read(fixture_path("dfast-ldm-det-alone-st.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, None);
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-det-alone-st.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_det_a_det_single_thread_byte_exact() {
+    // 11.3.8.1: det + 'A' + det (263168 bytes, DFast, L3/W17, LDM on).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let mut input = fill_deterministic(&mut rng, 131_072);
+    input.extend_from_slice(&[b'A'; 1024]);
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    input.extend_from_slice(&fill_deterministic(&mut rng, 131_072));
+    let golden = std::fs::read(fixture_path("dfast-ldm-detA-det-st.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, None);
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-detA-det-st.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_det_incompressible_det_single_thread_byte_exact() {
+    // 11.3.8.1: det + incompressible + det (263168 bytes, DFast, L3/W17, LDM on).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let mut input = fill_deterministic(&mut rng, 131_072);
+    input.extend_from_slice(&fill_incompressible(1024));
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    input.extend_from_slice(&fill_deterministic(&mut rng, 131_072));
+    let golden = std::fs::read(fixture_path("dfast-ldm-detInc-det-st.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, None);
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-detInc-det-st.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_big_single_thread_byte_exact() {
+    // 11.3.8.1: det 300KiB + 'A' 1024 + det 300KiB (multi-block, DFast,
+    // L3/W17, LDM on).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let mut input = fill_deterministic(&mut rng, 300 * 1024);
+    input.extend_from_slice(&[b'A'; 1024]);
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    input.extend_from_slice(&fill_deterministic(&mut rng, 300 * 1024));
+    let golden = std::fs::read(fixture_path("dfast-ldm-big-st.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, None);
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-big-st.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_big_multithread_byte_exact() {
+    // 11.3.8.1: same input as the single-thread case, nbWorkers=1
+    // (multi-job path, > 512 KiB).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let mut input = fill_deterministic(&mut rng, 300 * 1024);
+    input.extend_from_slice(&[b'A'; 1024]);
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    input.extend_from_slice(&fill_deterministic(&mut rng, 300 * 1024));
+    let golden = std::fs::read(fixture_path("dfast-ldm-big-mt1.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, Some(1));
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-big-mt1.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_marginal_single_thread_byte_exact() {
+    // 11.3.8.1: marginal segments — 256-byte deterministic blocks,
+    // det 300KiB + 'A' 1024 + det 300KiB (DFast, L3/W17, LDM on).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let mut input = fill_deterministic_bs(&mut rng, 300 * 1024, 256);
+    input.extend_from_slice(&[b'A'; 1024]);
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    input.extend_from_slice(&fill_deterministic_bs(&mut rng, 300 * 1024, 256));
+    let golden = std::fs::read(fixture_path("dfast-ldm-marginal-st.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, None);
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-marginal-st.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}
+
+#[test]
+fn dfast_ldm_marginal_multithread_byte_exact() {
+    // 11.3.8.1: same marginal-segment input, nbWorkers=1 (multi-job path).
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    let mut input = fill_deterministic_bs(&mut rng, 300 * 1024, 256);
+    input.extend_from_slice(&[b'A'; 1024]);
+    let mut rng = SplitMix64::seed_from_u64(0x5EED);
+    input.extend_from_slice(&fill_deterministic_bs(&mut rng, 300 * 1024, 256));
+    let golden = std::fs::read(fixture_path("dfast-ldm-marginal-mt1.zst")).unwrap();
+    let bytes = encode_dfast_ldm(&input, 3, 17, Some(1));
+    assert_eq!(
+        bytes,
+        golden,
+        "dfast-ldm-marginal-mt1.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
 }
 
 #[test]

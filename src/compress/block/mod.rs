@@ -275,6 +275,10 @@ pub(crate) struct FrameShared {
     pub(crate) dfast: DoubleFastShared,
     /// Explicit LDM parameter overrides (`None` = derived from `CParams`).
     pub(crate) ldm_overrides: crate::compress::params::LdmOverrides,
+    /// Persistent LDM hash state for the single-thread non-opt path (one
+    /// `LdState` per job, mirroring C `zc->ldmState`; lazily created on the
+    /// first LDM block of a job).
+    pub(crate) ldm_state: Option<crate::compress::ldm::LdState>,
 }
 
 impl Default for FrameShared {
@@ -298,6 +302,7 @@ impl Default for FrameShared {
             fast: FastState::default(),
             dfast: DoubleFastShared::default(),
             ldm_overrides: crate::compress::params::LdmOverrides::default(),
+            ldm_state: None,
         }
     }
 }
@@ -769,6 +774,45 @@ pub(crate) fn build_sequences(ctx: BlockPipelineCtx<'_>) -> Result<(), Error> {
             workspace: &mut *ctx.workspace,
             max_block_size: ctx.max_block_size,
             external_seqs: seqs,
+        })?;
+        return Ok(());
+    }
+    // Single-thread LDM: no per-job external store is handed in, so generate
+    // this block's LDM sequences (C `ZSTD_buildSeqStore`) and consume them
+    // through the same wrapper.
+    if ctx.shared.prefix_len == 0
+        && matches!(
+            ctx.params.strategy,
+            Strategy::Fast
+                | Strategy::DFast
+                | Strategy::Greedy
+                | Strategy::Lazy
+                | Strategy::Lazy2
+                | Strategy::BtLazy2
+        )
+        && ctx.shared.enable_ldm.unwrap_or_else(|| {
+            crate::compress::ldm::resolve_enable_ldm(
+                ctx.params.strategy,
+                u32::from(ctx.params.window_log.get()),
+            )
+        })
+    {
+        let mut store = crate::compress::ldm::ldm_store_for_block(
+            &mut *ctx.shared,
+            ctx.frame,
+            ctx.block_start,
+            ctx.block_end,
+            &ctx.params,
+        )?;
+        crate::compress::ldm::ldm_block_compress(crate::compress::ldm::LdmBlockCtx {
+            frame: ctx.frame,
+            block_start: ctx.block_start,
+            block_end: ctx.block_end,
+            params: &ctx.params,
+            shared: &mut *ctx.shared,
+            workspace: &mut *ctx.workspace,
+            max_block_size: ctx.max_block_size,
+            external_seqs: &mut store,
         })?;
         return Ok(());
     }

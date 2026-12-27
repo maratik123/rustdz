@@ -4,7 +4,7 @@
 //! overridable through `FrameSettings::enable_ldm`.
 
 use crate::parameters::Strategy;
-pub(crate) use block::{LdmBlockCtx, ldm_block_compress};
+pub(crate) use block::{LdmBlockCtx, ldm_block_compress, ldm_store_for_block};
 pub(crate) use generate::{
     OptLdm, RawSeqStore, fill_dict_hash_table, generate_sequences,
     opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,

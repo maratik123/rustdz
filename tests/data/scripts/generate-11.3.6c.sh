@@ -106,6 +106,28 @@ static void fill_structured(unsigned char *buf, size_t n) {
     }
 }
 
+static void fill_deterministic_bs(unsigned char *buf, size_t n, size_t block_size) {
+    unsigned char block[4096];
+    for (size_t i = 0; i < block_size; i += 8) {
+        uint64_t v = next_u64();
+        size_t r = block_size - i < 8 ? block_size - i : 8;
+        memcpy(block + i, &v, r);
+    }
+    size_t done = 0; size_t counter = 0;
+    while (done < n) {
+        size_t want = block_size;
+        if (done + want > n) want = n - done;
+        memcpy(buf + done, block, want);
+        if (want >= 4) {
+            buf[done + want - 4] = (unsigned char)(counter & 0xff);
+            buf[done + want - 3] = (unsigned char)((counter >> 8) & 0xff);
+            buf[done + want - 2] = (unsigned char)((counter >> 16) & 0xff);
+            buf[done + want - 1] = (unsigned char)((counter >> 24) & 0xff);
+        }
+        counter++; done += want;
+    }
+}
+
 static void fill_lazy_crafted(unsigned char *buf, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -134,6 +156,31 @@ static int make_frame(const char *path, const unsigned char *in, size_t in_size,
     if (target >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_targetCBlockSize, target);
     if (ldm) ZSTD_CCtx_setParameter(ctx, ZSTD_c_enableLongDistanceMatching, ZSTD_ps_enable);
     ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, 0);
+    size_t bound = ZSTD_compressBound(in_size);
+    unsigned char *out = malloc(bound);
+    if (!out) { ZSTD_freeCCtx(ctx); return 1; }
+    size_t out_size = ZSTD_compress2(ctx, out, bound, in, in_size);
+    int rc = (out_size == (size_t)-1) ? 1 : 0;
+    if (!rc) {
+        FILE *f = fopen(path, "wb");
+        if (!f) rc = 1;
+        else { if (fwrite(out, 1, out_size, f) != out_size) rc = 1; fclose(f); }
+    }
+    free(out);
+    ZSTD_freeCCtx(ctx);
+    return rc;
+}
+
+/* Like make_frame, but with an explicit nbWorkers (11.3.8.1 fixtures). */
+static int make_frame_nb(const char *path, const unsigned char *in, size_t in_size,
+                        int level, int window_log, int strategy, int nb_workers, int ldm) {
+    ZSTD_CCtx *ctx = ZSTD_createCCtx();
+    if (!ctx) return 1;
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level);
+    if (window_log >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log);
+    if (strategy >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_strategy, strategy);
+    if (ldm) ZSTD_CCtx_setParameter(ctx, ZSTD_c_enableLongDistanceMatching, ZSTD_ps_enable);
+    ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, nb_workers);
     size_t bound = ZSTD_compressBound(in_size);
     unsigned char *out = malloc(bound);
     if (!out) { ZSTD_freeCCtx(ctx); return 1; }
@@ -323,6 +370,59 @@ int main(int argc, char **argv) {
         }
         free(in1); free(in2);
     }
+    /* 11.3.8.1: double_fast + LDM, single-thread (DFast=2, L3/W17, LDM on).
+        det = deterministic 4096-byte blocks (seed 0x5EED). */
+    {
+        unsigned char *in = malloc(131072); if (!in) return 1;
+        s_rng = 0x5EED; fill_deterministic(in, 131072, 4096);
+        char path[1024]; snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-det-alone-st.zst");
+        if (make_frame_nb(path, in, 131072, 3, 17, 2, 0, 1)) { fprintf(stderr, "failed: dfast-ldm-det-alone-st\n"); free(in); return 1; }
+        free(in);
+    }
+    {
+        unsigned char *in = malloc(262144 + 1024); if (!in) return 1;
+        s_rng = 0x5EED; fill_deterministic(in, 131072, 4096);
+        memset(in + 131072, 'A', 1024);
+        s_rng = 0x5EED; fill_deterministic(in + 131072 + 1024, 131072, 4096);
+        char path[1024]; snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-detA-det-st.zst");
+        if (make_frame_nb(path, in, 262144 + 1024, 3, 17, 2, 0, 1)) { fprintf(stderr, "failed: dfast-ldm-detA-det-st\n"); free(in); return 1; }
+        free(in);
+    }
+    {
+        unsigned char *in = malloc(262144 + 1024); if (!in) return 1;
+        s_rng = 0x5EED; fill_deterministic(in, 131072, 4096);
+        fill_incompressible(in + 131072, 1024);
+        s_rng = 0x5EED; fill_deterministic(in + 131072 + 1024, 131072, 4096);
+        char path[1024]; snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-detInc-det-st.zst");
+        if (make_frame_nb(path, in, 262144 + 1024, 3, 17, 2, 0, 1)) { fprintf(stderr, "failed: dfast-ldm-detInc-det-st\n"); free(in); return 1; }
+        free(in);
+    }
+    /* 11.3.8.1: big multi-block DFast+LDM (det 300KiB + 'A' 1024 + det 300KiB),
+        single-thread and nbWorkers=1. */
+    {
+        unsigned char *in = malloc(600 * 1024 + 1024); if (!in) return 1;
+        s_rng = 0x5EED; fill_deterministic(in, 300 * 1024, 4096);
+        memset(in + 300 * 1024, 'A', 1024);
+        s_rng = 0x5EED; fill_deterministic(in + 300 * 1024 + 1024, 300 * 1024, 4096);
+        char path[1024]; snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-big-st.zst");
+        if (make_frame_nb(path, in, 600 * 1024 + 1024, 3, 17, 2, 0, 1)) { fprintf(stderr, "failed: dfast-ldm-big-st\n"); free(in); return 1; }
+        snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-big-mt1.zst");
+        if (make_frame_nb(path, in, 600 * 1024 + 1024, 3, 17, 2, 1, 1)) { fprintf(stderr, "failed: dfast-ldm-big-mt1\n"); free(in); return 1; }
+        free(in);
+    }
+    /* 11.3.8.1: marginal-segment DFast+LDM (256-byte deterministic blocks,
+        det 300KiB + 'A' 1024 + det 300KiB), single-thread and nbWorkers=1. */
+    {
+        unsigned char *in = malloc(600 * 1024 + 1024); if (!in) return 1;
+        s_rng = 0x5EED; fill_deterministic_bs(in, 300 * 1024, 256);
+        memset(in + 300 * 1024, 'A', 1024);
+        s_rng = 0x5EED; fill_deterministic_bs(in + 300 * 1024 + 1024, 300 * 1024, 256);
+        char path[1024]; snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-marginal-st.zst");
+        if (make_frame_nb(path, in, 600 * 1024 + 1024, 3, 17, 2, 0, 1)) { fprintf(stderr, "failed: dfast-ldm-marginal-st\n"); free(in); return 1; }
+        snprintf(path, sizeof(path), "%s/%s", outdir, "dfast-ldm-marginal-mt1.zst");
+        if (make_frame_nb(path, in, 600 * 1024 + 1024, 3, 17, 2, 1, 1)) { fprintf(stderr, "failed: dfast-ldm-marginal-mt1\n"); free(in); return 1; }
+        free(in);
+    }
     return 0;
 }
 EOF
@@ -330,7 +430,7 @@ EOF
 ( cd "$BUILD/zstd/build/single_file_libs" && \
     python3 combine.py -r ../../lib -x legacy/zstd_legacy.h -o "$BUILD/zstd.c" zstd-in.c )
 
-gcc -O2 -I"$BUILD/zstd/lib" "$BUILD/zstd.c" "$BUILD/gen.c" \
+gcc -O2 -DZSTD_MULTITHREAD -pthread -I"$BUILD/zstd/lib" "$BUILD/zstd.c" "$BUILD/gen.c" \
     -o "$BUILD/gen" -lm
 
 "$BUILD/gen" "$OUT"

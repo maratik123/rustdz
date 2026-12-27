@@ -208,6 +208,41 @@ pub(crate) struct LdmBlockCtx<'a> {
     pub(crate) external_seqs: &'a mut RawSeqStore,
 }
 
+/// Generates the LDM sequence store for one single-thread block, mirroring
+/// C `ZSTD_ldm_generateSequences` called from `ZSTD_buildSeqStore` (the
+/// `LdState` persists across blocks of the job, like the MT serial state).
+/// No-dict only: dictionary prefixes keep the existing plain-path handling.
+pub(crate) fn ldm_store_for_block(
+    shared: &mut FrameShared,
+    frame: &[u8],
+    block_start: usize,
+    block_end: usize,
+    params: &CParams,
+) -> Result<RawSeqStore, Error> {
+    let ldm_params = crate::compress::ldm::LdmParams::with_overrides(params, &shared.ldm_overrides);
+    let src_size = block_end - block_start;
+    let mut store = RawSeqStore::new((src_size / ldm_params.min_match_length as usize).max(1));
+    let state = shared
+        .ldm_state
+        .get_or_insert_with(|| crate::compress::ldm::LdState::new(-2, &ldm_params));
+    crate::compress::ldm::window_update(
+        state,
+        i64::try_from(block_start).map_err(|_| Error::InvalidBlock)?,
+        src_size,
+        false,
+        true,
+    );
+    crate::compress::ldm::generate_sequences(
+        state,
+        &mut store,
+        &ldm_params,
+        frame,
+        block_start,
+        block_end,
+    )?;
+    Ok(store)
+}
+
 /// Runs the non-opt LDM path for the block `frame[block_start..block_end]`.
 /// Literal/sequence outputs are appended to `shared.matcher.literals_buf` /
 /// `shared.matcher.seqs` (accumulated across the whole block, like the plain

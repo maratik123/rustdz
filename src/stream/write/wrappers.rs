@@ -16,7 +16,7 @@ use std::sync::Arc;
 use super::decoder::{Decoder, decoder_base};
 #[cfg(not(feature = "parallel"))]
 use super::encoder::reserved_buffer;
-use super::encoder::{Encoder, encoder_base};
+use super::encoder::{Encoder, Mode, encoder_base};
 
 /// Runs the work that a wrapper does when it is dropped.
 ///
@@ -224,27 +224,40 @@ impl<W: Write, F: FnMut(Result<(), Error>)> Write for AutoFlushDecoder<'_, W, F>
     }
 }
 
-#[cfg(not(feature = "parallel"))]
+#[cfg_attr(
+    feature = "parallel",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "parallel branch is infallible; the single Result-returning new_state is shared with the non-parallel branch"
+    )
+)]
 fn new_state<W: Write>(
     writer: W,
     level: i32,
     dictionary: Option<DictState<'_>>,
 ) -> Result<Encoder<'_, W>, Error> {
-    let mut encoder = encoder_base(writer, level, dictionary);
-    encoder.buffer = reserved_buffer()?;
-    Ok(encoder)
-}
-
-#[cfg(feature = "parallel")]
-fn new_state<W: Write>(writer: W, level: i32, dictionary: Option<DictState<'_>>) -> Encoder<'_, W> {
-    let dictionary_bytes = sync_parallel::dict_bytes_and_id(dictionary.clone());
-    let mut encoder = encoder_base(writer, level, dictionary);
-    encoder.parallel = Some(ParallelState::new(
-        Arc::new(SequentialExecutor),
-        Arc::default(),
-        dictionary_bytes,
-    ));
-    encoder
+    #[cfg(feature = "parallel")]
+    {
+        let dictionary_bytes = sync_parallel::dict_bytes_and_id(dictionary.clone());
+        let mut encoder = encoder_base(writer, level, dictionary);
+        encoder.mode = Mode::Parallel {
+            state: Some(ParallelState::new(
+                Arc::new(SequentialExecutor),
+                Arc::default(),
+                dictionary_bytes,
+            )),
+            custom_executor: None,
+        };
+        Ok(encoder)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let mut encoder = encoder_base(writer, level, dictionary);
+        match &mut encoder.mode {
+            Mode::Single { buffer, .. } => *buffer = reserved_buffer()?,
+        }
+        Ok(encoder)
+    }
 }
 
 impl<W: Write> Encoder<'static, W> {
@@ -267,22 +280,11 @@ impl<W: Write> Encoder<'static, W> {
     ///
     /// Returns an `OutOfMemory` error if the reserved buffer cannot be allocated.
     pub fn with_dictionary(writer: W, level: i32, dictionary: &[u8]) -> Result<Self, Error> {
-        #[cfg(feature = "parallel")]
-        {
-            Ok(new_state(
-                writer,
-                level,
-                Some(DictState::Raw(Cow::Owned(dictionary.to_vec()))),
-            ))
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            new_state(
-                writer,
-                level,
-                Some(DictState::Raw(Cow::Owned(dictionary.to_owned()))),
-            )
-        }
+        new_state(
+            writer,
+            level,
+            Some(DictState::Raw(Cow::Owned(dictionary.to_vec()))),
+        )
     }
 
     /// Creates a new encoder with a prefix it owns, as single-use dictionary.
@@ -295,22 +297,11 @@ impl<W: Write> Encoder<'static, W> {
         P: std::ops::Deref + Send + Sync + 'static,
         P::Target: AsRef<[u8]>,
     {
-        #[cfg(feature = "parallel")]
-        {
-            Ok(new_state(
-                writer,
-                level,
-                Some(DictState::Raw(Cow::Owned(prefix.as_ref().to_vec()))),
-            ))
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            new_state(
-                writer,
-                level,
-                Some(DictState::Raw(Cow::Owned(prefix.as_ref().to_owned()))),
-            )
-        }
+        new_state(
+            writer,
+            level,
+            Some(DictState::Raw(Cow::Owned(prefix.as_ref().to_vec()))),
+        )
     }
 }
 
@@ -333,22 +324,11 @@ impl<'a, W: Write> Encoder<'a, W> {
         'b: 'a,
     {
         validate_level(dictionary.level())?;
-        #[cfg(feature = "parallel")]
-        {
-            Ok(new_state(
-                writer,
-                dictionary.level(),
-                Some(DictState::Prepared(dictionary)),
-            ))
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            new_state(
-                writer,
-                dictionary.level(),
-                Some(DictState::Prepared(dictionary)),
-            )
-        }
+        new_state(
+            writer,
+            dictionary.level(),
+            Some(DictState::Prepared(dictionary)),
+        )
     }
 
     /// Creates a new encoder, using a ref prefix.
@@ -360,22 +340,11 @@ impl<'a, W: Write> Encoder<'a, W> {
     where
         'b: 'a,
     {
-        #[cfg(feature = "parallel")]
-        {
-            Ok(new_state(
-                writer,
-                level,
-                Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
-            ))
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            new_state(
-                writer,
-                level,
-                Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
-            )
-        }
+        new_state(
+            writer,
+            level,
+            Some(DictState::Raw(Cow::Owned(ref_prefix.to_owned()))),
+        )
     }
 
     /// Creates a new encoder with a caller-provided executor.
@@ -388,7 +357,11 @@ impl<'a, W: Write> Encoder<'a, W> {
     pub fn with_executor(writer: W, executor: Arc<dyn BlockExecutor>) -> Self {
         let custom = Some(Arc::clone(&executor));
         let mut encoder = Self::build_parallel(writer, 0, None, Some(executor), &Arc::default());
-        encoder.custom_executor = custom;
+        match &mut encoder.mode {
+            Mode::Parallel {
+                custom_executor, ..
+            } => *custom_executor = custom,
+        }
         encoder
     }
 
@@ -477,17 +450,20 @@ impl<'a, W: Write> Encoder<'a, W> {
     /// Returns an error if the stream is already finished, or if the final
     /// frame write fails.
     pub fn do_finish(&mut self) -> Result<(), Error> {
-        #[cfg(feature = "parallel")]
-        return self.do_finish_parallel();
-        #[cfg(not(feature = "parallel"))]
-        {
-            if self.finished {
-                return Ok(());
-            }
-            self.flush()?;
-            self.finished = true;
-            Ok(())
+        if self.finished {
+            return Ok(());
         }
+        match &self.mode {
+            #[cfg(not(feature = "parallel"))]
+            Mode::Single { .. } => self.flush_serial()?,
+            #[cfg(feature = "parallel")]
+            Mode::Parallel { .. } => {
+                self.ensure_parallel_initialized();
+                self.emit_final_frame()?;
+            }
+        }
+        self.finished = true;
+        Ok(())
     }
 }
 

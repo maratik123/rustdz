@@ -14,6 +14,24 @@ use std::borrow::Cow;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
+use super::encoder::Mode;
+#[cfg(feature = "parallel")]
+use crate::stream::sync_parallel::ParallelState;
+
+#[cfg(feature = "parallel")]
+fn parallel_state<'a, W>(enc: &'a Encoder<'_, W>) -> Option<&'a ParallelState> {
+    match &enc.mode {
+        Mode::Parallel { state, .. } => state.as_ref(),
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn parallel_state_mut<'a, W>(enc: &'a mut Encoder<'_, W>) -> Option<&'a mut ParallelState> {
+    match &mut enc.mode {
+        Mode::Parallel { state, .. } => state.as_mut(),
+    }
+}
+
 fn encode_frame(data: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
     {
@@ -1240,11 +1258,7 @@ fn flush_parallel_retry_pending_frame_success() {
     let mut z = setup_try_finish();
     z.get_mut().set_ops(iter::repeat(PartialOp::Unlimited));
     z.flush().unwrap();
-    assert!(
-        z.parallel
-            .as_ref()
-            .is_none_or(|p| p.pending_frame.is_none())
-    );
+    assert!(parallel_state(&z).is_none_or(|p| p.pending_frame.is_none()));
 }
 
 #[cfg(feature = "parallel")]
@@ -1253,7 +1267,7 @@ fn flush_parallel_retry_pending_frame_failure_keeps_frame() {
     let mut z = setup_try_finish();
     let err = z.flush().unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-    let pending = z.parallel.as_ref().and_then(|p| p.pending_frame.clone());
+    let pending = parallel_state(&z).and_then(|p| p.pending_frame.clone());
     assert!(pending.is_some());
 }
 
@@ -1263,7 +1277,7 @@ fn do_finish_parallel_retry_pending_frame_failure_keeps_frame() {
     let mut z = setup_try_finish();
     let err = z.do_finish().unwrap_err();
     assert!(matches!(err, Error::Io(_)));
-    let pending = z.parallel.as_ref().and_then(|p| p.pending_frame.clone());
+    let pending = parallel_state(&z).and_then(|p| p.pending_frame.clone());
     assert!(pending.is_some());
 }
 
@@ -1281,11 +1295,11 @@ fn do_finish_parallel_retry_pending_frame_success() {
 fn flush_parallel_cancelled_dispatch_restores_buffered_chunk() {
     let mut z = Encoder::with_executor(Vec::new(), Arc::new(SequentialExecutor));
     z.write_all(b"hello").unwrap();
-    let state = z.parallel.as_mut().expect("parallel state");
+    let state = parallel_state_mut(&mut z).expect("parallel state");
     state.cancel.cancel();
     let err = z.flush().unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::Interrupted);
-    let state = z.parallel.as_ref().expect("parallel state");
+    let state = parallel_state(&z).expect("parallel state");
     assert_eq!(state.buffered, b"hello");
 }
 
@@ -1301,7 +1315,7 @@ fn flush_parallel_mid_frame_write_error_keeps_chunk_unrestored() {
     z.write_all(b"hello").unwrap();
     let err = z.flush().unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-    let state = z.parallel.as_ref().expect("parallel state");
+    let state = parallel_state(&z).expect("parallel state");
     assert_eq!(state.buffered, []);
     let pending = state.pending_frame.as_ref().expect("pending frame");
     assert_eq!(pending.1, 1);
@@ -1316,13 +1330,20 @@ fn encoder_retains_buffers_across_flushes() {
         let mut enc = Encoder::new(&mut buf, 3).unwrap();
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
-        let cap1 = enc.pending.capacity();
-        let blocks_cap = enc.blocks.capacity();
+        let (cap1, blocks_cap) = match &enc.mode {
+            Mode::Single {
+                pending, blocks, ..
+            } => (pending.capacity(), blocks.capacity()),
+        };
         assert!(cap1 > 0);
         enc.write_all(&data).unwrap();
         enc.flush().unwrap();
-        assert!(enc.pending.capacity() >= cap1);
-        assert!(enc.blocks.capacity() >= blocks_cap);
+        assert!(match &enc.mode {
+            Mode::Single { pending, .. } => pending.capacity() >= cap1,
+        });
+        assert!(match &enc.mode {
+            Mode::Single { blocks, .. } => blocks.capacity() >= blocks_cap,
+        });
     }
     let mut out = Vec::new();
     {

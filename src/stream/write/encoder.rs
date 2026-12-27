@@ -8,7 +8,7 @@ use crate::frame_toggles::FrameToggles;
 #[cfg(feature = "parallel")]
 use crate::parallel::BlockExecutor;
 #[cfg(feature = "parallel")]
-use crate::stream::sync_parallel::{JOB_SIZE, ParallelState};
+use crate::stream::sync_parallel::ParallelState;
 #[cfg(not(feature = "parallel"))]
 use crate::stream::{FrameSettingsInput, check_pledged_size, make_frame_settings};
 #[cfg(not(feature = "parallel"))]
@@ -19,12 +19,30 @@ use std::num::NonZeroU32;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
 
+/// Mode-specific state for `Encoder`: the single-thread buffers/workspace,
+/// or the parallel ring-buffer state. Only one variant exists per build —
+/// `Single` without `parallel`, `Parallel` with it — so construction picks
+/// the variant and every other operation dispatches on it.
+pub(super) enum Mode {
+    #[cfg(not(feature = "parallel"))]
+    Single {
+        buffer: Vec<u8>,
+        workspace: CompressWorkspace,
+        blocks: Vec<u8>,
+        pending: Vec<u8>,
+        pending_offset: usize,
+    },
+    #[cfg(feature = "parallel")]
+    Parallel {
+        state: Option<ParallelState>,
+        custom_executor: Option<Arc<dyn BlockExecutor>>,
+    },
+}
+
 /// A writer-side encoder.
 pub struct Encoder<'a, W> {
     pub(super) writer: W,
     pub(super) level: i32,
-    #[cfg(not(feature = "parallel"))]
-    pub(super) buffer: Vec<u8>,
     pub(super) dictionary: Option<DictState<'a>>,
     pub(super) toggles: FrameToggles,
     pub(super) window_log: Option<NonZeroU8>,
@@ -44,18 +62,7 @@ pub struct Encoder<'a, W> {
     pub(super) job_size: Option<usize>,
     pub(super) overlap_log: Option<i32>,
     pub(super) finished: bool,
-    #[cfg(not(feature = "parallel"))]
-    pub(super) workspace: CompressWorkspace,
-    #[cfg(not(feature = "parallel"))]
-    pub(super) blocks: Vec<u8>,
-    #[cfg(not(feature = "parallel"))]
-    pub(super) pending: Vec<u8>,
-    #[cfg(not(feature = "parallel"))]
-    pub(super) pending_offset: usize,
-    #[cfg(feature = "parallel")]
-    pub(super) parallel: Option<ParallelState>,
-    #[cfg(feature = "parallel")]
-    pub(super) custom_executor: Option<Arc<dyn BlockExecutor>>,
+    pub(super) mode: Mode,
     pub(super) nb_workers: Option<NonZeroU32>,
 }
 
@@ -69,8 +76,6 @@ pub(super) fn encoder_base<W: Write>(
     Encoder {
         writer,
         level,
-        #[cfg(not(feature = "parallel"))]
-        buffer: Vec::new(),
         dictionary,
         toggles: FrameToggles::default(),
         window_log: None,
@@ -91,17 +96,18 @@ pub(super) fn encoder_base<W: Write>(
         overlap_log: None,
         finished: false,
         #[cfg(not(feature = "parallel"))]
-        workspace: CompressWorkspace::new(),
-        #[cfg(not(feature = "parallel"))]
-        blocks: Vec::new(),
-        #[cfg(not(feature = "parallel"))]
-        pending: Vec::new(),
-        #[cfg(not(feature = "parallel"))]
-        pending_offset: 0,
+        mode: Mode::Single {
+            buffer: Vec::new(),
+            workspace: CompressWorkspace::new(),
+            blocks: Vec::new(),
+            pending: Vec::new(),
+            pending_offset: 0,
+        },
         #[cfg(feature = "parallel")]
-        parallel: None,
-        #[cfg(feature = "parallel")]
-        custom_executor: None,
+        mode: Mode::Parallel {
+            state: None,
+            custom_executor: None,
+        },
         nb_workers: None,
     }
 }
@@ -175,8 +181,11 @@ impl<W: Write> Encoder<'_, W> {
     fn encode_final_chunk(&mut self, data: &[u8]) -> Result<(), Error> {
         if let Some(n_workers) = self.nb_workers {
             let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
-            self.pending =
-                crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled)?;
+            let result =
+                crate::compress::mt::mt_encode(data, &opts, n_workers.get(), NeverCancelled);
+            match &mut self.mode {
+                Mode::Single { pending, .. } => *pending = result?,
+            }
             Ok(())
         } else {
             let settings = make_frame_settings(FrameSettingsInput {
@@ -202,104 +211,98 @@ impl<W: Write> Encoder<'_, W> {
                     ldm_hash_rate_log: self.ldm_hash_rate_log,
                 },
             });
-            encode_frame_into_out(
-                FrameCoreInput {
-                    data,
-                    with_checksum: self.toggles.checksum,
-                    level: self.level,
-                    window_log: self.window_log,
-                    settings: &settings,
-                    dict_size: dict_content_size(&settings),
-                    cancel: NeverCancelled,
-                    sub_chunk_size: None,
-                    job_last: true,
-                    job_first: true,
-                },
-                &mut self.workspace,
-                &mut self.blocks,
-                &mut self.pending,
-            )
+            match &mut self.mode {
+                Mode::Single {
+                    pending,
+                    workspace,
+                    blocks,
+                    ..
+                } => encode_frame_into_out(
+                    FrameCoreInput {
+                        data,
+                        with_checksum: self.toggles.checksum,
+                        level: self.level,
+                        window_log: self.window_log,
+                        settings: &settings,
+                        dict_size: dict_content_size(&settings),
+                        cancel: NeverCancelled,
+                        sub_chunk_size: None,
+                        job_last: true,
+                        job_first: true,
+                    },
+                    &mut *workspace,
+                    &mut *blocks,
+                    &mut *pending,
+                ),
+            }
         }
     }
 
     #[cfg(not(feature = "parallel"))]
-    fn flush_serial(&mut self) -> io::Result<()> {
-        if self.pending.is_empty() {
-            let data = std::mem::take(&mut self.buffer);
+    fn write_single(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.mode {
+            Mode::Single {
+                buffer, pending, ..
+            } => {
+                if !pending.is_empty() {
+                    return Err(io::Error::other("encoder is finished"));
+                }
+                buffer.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+        }
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    pub(super) fn flush_serial(&mut self) -> io::Result<()> {
+        let pending_empty = match &self.mode {
+            Mode::Single { pending, .. } => pending.is_empty(),
+        };
+        if pending_empty {
+            let data = match &mut self.mode {
+                Mode::Single { buffer, .. } => std::mem::take(buffer),
+            };
             check_pledged_size(self.pledged_src_size, data.len()).map_err(io::Error::from)?;
             if let Err(e) = self.encode_final_chunk(&data) {
-                self.pending.clear();
-                self.buffer = data;
+                match &mut self.mode {
+                    Mode::Single {
+                        pending, buffer, ..
+                    } => {
+                        pending.clear();
+                        *buffer = data;
+                    }
+                }
                 return Err(io::Error::from(e));
             }
-            self.pending_offset = 0;
+            match &mut self.mode {
+                Mode::Single { pending_offset, .. } => *pending_offset = 0,
+            }
         }
-        crate::stream::write_frame(&mut self.writer, &self.pending, &mut self.pending_offset)?;
-        self.pending.clear();
-        self.pending_offset = 0;
+        match &mut self.mode {
+            Mode::Single {
+                pending,
+                pending_offset,
+                ..
+            } => {
+                crate::stream::write_frame(&mut self.writer, pending, pending_offset)?;
+                pending.clear();
+                *pending_offset = 0;
+            }
+        }
         Ok(())
     }
 }
 
 impl<W: Write> Write for Encoder<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        #[cfg(feature = "parallel")]
-        {
-            if self.finished {
-                return Err(Error::InvalidState.into());
-            }
-            self.ensure_parallel_initialized();
-            {
-                let Some(state) = self.parallel.as_mut() else {
-                    return Err(io::Error::other("encoder internal state missing"));
-                };
-                if state.pending_frame.is_some() {
-                    return Err(io::Error::other("encoder is finished"));
-                }
-                if self.nb_workers.is_some() {
-                    // MT mode: buffer input only; the frame is emitted on flush/finish.
-                    state.buffered.extend_from_slice(buf);
-                    return Ok(buf.len());
-                }
-                if self.custom_executor.is_none() {
-                    // Default executor: identical to the non-parallel path — buffer
-                    // input and emit a single frame on flush/finish. Per-chunk
-                    // dispatch applies only to encoders given a custom executor.
-                    state.buffered.extend_from_slice(buf);
-                    return Ok(buf.len());
-                }
-            }
-            let mut consumed = 0usize;
-            let mut buf = buf;
-            while !buf.is_empty() {
-                {
-                    let Some(state) = self.parallel.as_mut() else {
-                        return Err(io::Error::other("encoder internal state missing"));
-                    };
-                    let room = JOB_SIZE - state.buffered.len();
-                    if buf.len() <= room {
-                        state.buffered.extend_from_slice(buf);
-                        consumed += buf.len();
-                        return Ok(consumed);
-                    }
-                    state.buffered.extend_from_slice(&buf[..room]);
-                    consumed += room;
-                    buf = &buf[room..];
-                }
-                self.dispatch_buffered_chunk()?;
-            }
-            Ok(consumed)
+        if self.finished {
+            return Err(Error::InvalidState.into());
         }
-        #[cfg(not(feature = "parallel"))]
-        {
-            if self.finished {
-                return Err(Error::InvalidState.into());
-            }
-            if !self.pending.is_empty() {
-                return Err(io::Error::other("encoder is finished"));
-            }
-            self.buffer.extend_from_slice(buf);
-            Ok(buf.len())
+        match &self.mode {
+            #[cfg(not(feature = "parallel"))]
+            Mode::Single { .. } => self.write_single(buf),
+            #[cfg(feature = "parallel")]
+            Mode::Parallel { .. } => self.write_parallel(buf),
         }
     }
 
@@ -307,13 +310,11 @@ impl<W: Write> Write for Encoder<'_, W> {
         if self.finished {
             return Err(Error::InvalidState.into());
         }
-        #[cfg(feature = "parallel")]
-        {
-            self.flush_parallel()
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            self.flush_serial()
+        match &self.mode {
+            #[cfg(not(feature = "parallel"))]
+            Mode::Single { .. } => self.flush_serial(),
+            #[cfg(feature = "parallel")]
+            Mode::Parallel { .. } => self.flush_parallel(),
         }
     }
 }

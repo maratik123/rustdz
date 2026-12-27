@@ -89,27 +89,27 @@
 
 ### 11.4 — Parallel / MT / async
 
-- [ ] **HIGH — MT floor ≤512 KiB теряет параметры.** `src/compress/mt.rs:185-246`:
+- [x] **HIGH — MT floor ≤512 KiB теряет параметры.** `src/compress/mt.rs:185-246`:
   `strategy: None`, `target_cblock_size: None`, `content_size: Some(chunk.len())` вместо multi-job пути
   (`build_mt_jobs` `pledged_src_size.unwrap_or(total)`, `opts.strategy`/`target_cblock_size` через `run_mt_jobs`).
   C при `nbWorkers = 0` (pledged `<= ZSTDMT_JOBSIZE_MIN`) всё равно зовёт `ZSTD_compressBegin_internal`
   с полными params. Проба: floor-вывод инвариантен к `Strategy::BtUltra2`, `target_cblock_size=1024`,
   `pledged_src_size=999999`; `encode_frame_with_settings` с теми же params отличается.
-- [ ] **HIGH — async `drain_pending` дублирует байты.** `src/stream/async_io/mod.rs:333-388`:
+- [x] **HIGH — async `drain_pending` дублирует байты.** `src/stream/async_io/mod.rs:333-388`:
   `poll_write_slice` накапливает `off` из `Ok(n)`, затем возвращает `Pending { written: off }`;
   `drain_pending` отбрасывает значение, следующий poll переписывает префикс с 0. Комментарий `:365-367`
   ложно утверждает, что `Pending` ⇒ 0 записанных байтов. Проба: writer `Ok(1)` → `Pending` — `[1,1]` при
   `output_pending=[1,2,3]` (оба режима `async` и `async parallel`). `drain_ready_slots` (`:432-433`) делает это
   правильно (`bytes[off..]`).
-- [ ] **MEDIUM — `drain_ready_slots` error не освобождает слот.** `src/stream/async_io/mod.rs:417-419`: `Err` из
+- [x] **MEDIUM — `drain_ready_slots` error не освобождает слот.** `src/stream/async_io/mod.rs:417-419`: `Err` из
   `queue.poll_ready` возвращает без `release_slot`, unlike write-error ветки (`:447-454`); слот остаётся `Ready`
   (инвариант `queue.rs:287-288` нарушен).
-- [ ] **MEDIUM — `poll_close` ставит `finished` до inner close.** `src/stream/async_io/mod.rs:744-745`:
+- [x] **MEDIUM — `poll_close` ставит `finished` до inner close.** `src/stream/async_io/mod.rs:744-745`:
   при `inner.poll_close` → `Pending` следующий `poll_close` вернёт `Ready(Ok(()))` без повтора; `Err` маскируется.
-- [ ] **MEDIUM — `with_writer` finish/flush без инициализации.** `src/stream/write/mod.rs:190, 675-678, 809-812`:
+- [x] **MEDIUM — `with_writer` finish/flush без инициализации.** `src/stream/write/mod.rs:190, 675-678, 809-812`:
   `parallel: None`; `Write::write` инициализирует лениво (`:1065-1072`), но `do_finish_parallel`/`flush_parallel`
   возвращают `Ok` без кадра. Проба: `Encoder::with_writer(Vec::new()).finish()` — пустой буфер.
-- [ ] **LOW — `mt.rs:132` единственный product `.unwrap()`** (константа `SUB_CHUNK_SIZE`, `4 * 131_072` ≠ 0 по построению) — зафиксирован, не баг.
+- [x] **LOW — `mt.rs:132` единственный product `.unwrap()`** (константа `SUB_CHUNK_SIZE`, `4 * 131_072` ≠ 0 по построению) — зафиксирован, не баг.
 
 ### 11.5 — Format / параметры / API
 

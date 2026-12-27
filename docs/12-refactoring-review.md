@@ -156,25 +156,25 @@ Cold-path (medium-low):
 
 ### High — убрать проверку
 
-- [ ] `dict/mod.rs:32-39` `validate`: `split_first_chunk::<8>()` вместо `len >= 4` + `dict[0..3]`.
-- [ ] `decompress/compressed/mod.rs:26-61` `parse_sequences_header`: pattern-match `&[b0]`, `&[b0, b1, modes, ..]` вместо 4 проверок.
-- [ ] `dict/mod.rs:92-105` `validate_full_header`: `split_first_chunk::<12>()` + `as_chunks::<4>()`.
-- [ ] `decompress/frame/mod.rs:43-53, 100-111, 173-179`: `first_chunk`/`split_at_checked` вместо `len()` + `bytes[0..3]`.
-- [ ] `decompress/huffman.rs:154-160` `StreamBitReader::new`: `last_chunk::<8>()`.
-- [ ] `double_fast.rs:217-224` `extend_backward`: `d >= 8` ⇒ прямые `&data[ip_e-8..ip_e]` (implicit check исчезает).
-- [ ] Циклы: `dict/mod.rs:96, 497, 535` — `split_first_chunk`/`windows()`; `split_plan.rs:69` — `windows().step_by()`; `fse_decode.rs:42`, `huffman/encode.rs:123` — `as_chunks::<2>()`.
+- [x] `dict/mod.rs:32-39` `validate`: `split_first_chunk::<8>()` вместо `len >= 4` + `dict[0..3]`.
+- [x] `decompress/compressed/mod.rs:26-61` `parse_sequences_header`: pattern-match `&[b0]`, `&[b0, b1, modes, ..]` вместо 4 проверок.
+- [x] `dict/mod.rs:92-105` `validate_full_header`: `split_first_chunk::<12>()` + `as_chunks::<4>()`.
+- [x] `decompress/frame/mod.rs:43-53, 100-111, 173-179`: `first_chunk`/`split_at_checked` вместо `len()` + `bytes[0..3]`.
+- [x] `decompress/huffman.rs:154-160` `StreamBitReader::new`: `last_chunk::<8>()`.
+- [x] `double_fast.rs:217-224` `extend_backward`: `d >= 8` ⇒ прямые `&data[ip_e-8..ip_e]` (implicit check исчезает).
+- [x] Циклы: `dict/mod.rs:96, 497, 535` — `split_first_chunk`/`windows()`; `split_plan.rs:69` — `windows().step_by()`; `fse_decode.rs:42`, `huffman/encode.rs:123` — `as_chunks::<2>()`.
 
 ### Medium
 
-- [ ] `fse_decode.rs:30-56`: `split_at_checked` (проверка переносится, не исчезает; `ncount_consumed <= i_size` — unverified).
-- [ ] `frame/mod.rs:532-594` `total_decompressed_size`/`upper_bound`: invariant `len <= rest.len()` — unverified.
-- [ ] `huffman.rs:326-357` `decode_stream_4`: drop только `len() < 10` (не `checked_add` без доказательства).
+- [x] `fse_decode.rs:30-56`: `split_at_checked` (проверка переносится, не исчезает; `ncount_consumed <= i_size` — unverified).
+- [x] `frame/mod.rs:532-594` `total_decompressed_size`/`upper_bound`: invariant `len <= rest.len()` — unverified.
+- [x] `huffman.rs:326-357` `decode_stream_4`: drop только `len() < 10` (не `checked_add` без доказательства).
 
 ### Slice+index / ctx
 
-- [ ] `hash_ptr` — exemplar (caller режет `&data[pos..]`); `fast.rs:18-20` `hash_at` — удалить wrapper.
-- [ ] `BlockWork` (`frame.rs:215`): drop `data`, использовать `window[prefix_len+sub_start..]`.
-- [ ] `SplitBlockInput` (`split.rs:478`): `data: &frame[block_start..block_end]`, drop `block_start/end`.
+- [x] `hash_ptr` — exemplar (caller режет `&data[pos..]`); `fast.rs:18-20` `hash_at` — удалить wrapper.
+- [x] `BlockWork` (`frame.rs:215`): drop `data`, использовать `window[prefix_len+sub_start..]`.
+- [x] `SplitBlockInput` (`split.rs:478`): `data: &frame[block_start..block_end]`, drop `block_start/end`.
 - [ ] Hot-path ctx (`FastSegmentInput`, `RowCtx`, `NCountState`, `StreamBitReader` и др.) — **keep index** (абсолютная позиция нужна для hash-таблиц).
 
 ### Keep (hot)

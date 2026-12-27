@@ -75,8 +75,8 @@ pub(crate) struct BtOptFinder {
     /// cumulative offset; tree entries from before the shift are stale but
     /// filtered by `window_low_limit` (mirrors "forget the history").
     base_shift: usize,
-    /// Separate CDict finder for the attachDict path (dictMatchState).
-    pub(crate) dict_finder: Option<Box<BtOptFinder>>,
+    /// Separate `CDict` finder for the attachDict path (dictMatchState).
+    pub(crate) dict_finder: Option<Box<Self>>,
 }
 
 /// Per-iteration state for the byte-comparison step shared by the two
@@ -790,10 +790,10 @@ impl BtOptFinder {
             .max(WINDOW_START_INDEX);
     }
 
-    /// Second search over the CDict finder tables (C `dictMatchState`
+    /// Second search over the `CDict` finder tables (C `dictMatchState`
     /// block in `ZSTD_insertBtAndGetAllMatches`). Appends dict matches
     /// after the main walk when `nbCompares` remains.
-    fn dict_chain_walk(&mut self, ctx: &mut MatchSearchCtx<'_>, mut nb_compares: usize) {
+    fn dict_chain_walk(&self, ctx: &mut MatchSearchCtx<'_>, mut nb_compares: usize) {
         let Some(dict) = self.dict_finder.as_ref() else {
             return;
         };

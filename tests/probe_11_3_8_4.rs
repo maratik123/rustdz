@@ -1,3 +1,8 @@
+//! Probe for 11.3.8.4 (`dictMatchState` / attachDict): compares rustdz
+//! frames against C-reference goldens in `target/scratch-11.3.8.4/` (not
+//! committed). The single committed test exercises the repeat-pattern
+//! `DFast` dict case; the remaining probes were target-only.
+
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 use rustdz::bulk::Compressor;
@@ -52,7 +57,7 @@ fn encode_with_dict(input: &[u8], dict: &[u8], w: u8, strategy: Strategy, ldm: b
     compressor.compress(input).unwrap()
 }
 
-fn golden_fmt(name: String) -> Vec<u8> {
+fn golden_fmt(name: &str) -> Vec<u8> {
     std::fs::read(format!("target/scratch-11.3.8.4/{name}")).unwrap()
 }
 
@@ -64,6 +69,9 @@ fn probe_repeat_pattern() {
         let mut input = fill_repeat(n);
         input[4096..8192].copy_from_slice(&dict);
         let bytes = encode_with_dict(&input, &dict, 17, Strategy::DFast, false);
-        assert_eq!(bytes, golden_fmt(format!("probe2-dfast-w17-{n}-noldm.zst")));
+        assert_eq!(
+            bytes,
+            golden_fmt(&format!("probe2-dfast-w17-{n}-noldm.zst"))
+        );
     }
 }

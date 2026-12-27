@@ -64,9 +64,6 @@ pub(crate) struct BtOptShared {
     pub(crate) window_low_limit: usize,
     /// LDM overrides used to load the dictionary prefix into the LDM hash table.
     pub(crate) ldm_overrides: LdmOverrides,
-    /// First content block not yet window-updated for LDM (the dict load is a
-    /// separate segment, so the first content block is non-contiguous in C).
-    pub(crate) ldm_first_content: bool,
 }
 
 impl BtOptShared {
@@ -91,7 +88,6 @@ impl BtOptShared {
             dict_prefix: false,
             window_low_limit: 2,
             ldm_overrides: *ldm_overrides,
-            ldm_first_content: true,
         }
     }
 
@@ -268,7 +264,6 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
             store: &mut scratch.raw_seq_store,
             enable_ldm,
             overrides: &ldm_overrides,
-            ldm_first_content: &mut shared.ldm_first_content,
         })?;
     }
     let external_opt = external_seqs.take();
@@ -357,7 +352,6 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
             store: &mut scratch.raw_seq_store,
             enable_ldm,
             overrides: &ldm_overrides,
-            ldm_first_content: &mut shared.ldm_first_content,
         })?
     };
     // Mirror C ZSTD_compressBlock_btultra2: first block, no ldm, no dictionary,
@@ -441,7 +435,6 @@ struct LdmStoreInput<'a> {
     store: &'a mut RawSeqStore,
     enable_ldm: Option<bool>,
     overrides: &'a LdmOverrides,
-    ldm_first_content: &'a mut bool,
 }
 
 /// Generates the LDM raw sequence store for a block when `ZSTD_resolveEnableLdm`
@@ -461,7 +454,6 @@ fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
         store,
         enable_ldm,
         overrides,
-        ldm_first_content,
     } = input;
     let enabled = enable_ldm
         .unwrap_or_else(|| resolve_enable_ldm(params.strategy, u32::from(params.window_log.get())));
@@ -473,14 +465,15 @@ fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
     let src_size = block_end - block_start;
     // mirror `ZSTD_ldm_getMaxNbSeq`: srcSize / minMatchLength
     store.capacity = src_size / ldm_params.min_match_length as usize;
+    // Every block is a new input segment (the flag formerly tracked here was
+    // always `true`: set on construction and re-set after every call).
     window_update(
         ldm_state,
         i64::try_from(block_start).map_err(|_| Error::InvalidBlock)?,
         src_size,
         false,
-        *ldm_first_content,
+        true,
     );
-    *ldm_first_content = true;
     generate_sequences(ldm_state, store, &ldm_params, data, block_start, block_end)?;
     Ok(true)
 }

@@ -471,7 +471,6 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: Some(true),
         overrides: &LdmOverrides::default(),
-        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(store, "explicit enable must build an LDM store");
@@ -484,7 +483,6 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: Some(false),
         overrides: &LdmOverrides::default(),
-        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(!store, "explicit disable must skip the LDM store");
@@ -506,7 +504,6 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: Some(false),
         overrides: &LdmOverrides::default(),
-        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(!store, "explicit disable must skip a default-enabled LDM");
@@ -519,7 +516,6 @@ fn ldm_override_controls_store() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: None,
         overrides: &LdmOverrides::default(),
-        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(store, "internal default must build an LDM store");
@@ -553,7 +549,6 @@ fn btopt_ldm_store_uses_dictionary_entries() {
         store: &mut scratch.raw_seq_store,
         enable_ldm: None,
         overrides: &LdmOverrides::default(),
-        ldm_first_content: &mut shared.ldm_first_content,
     })
     .expect("ldm_store_for");
     assert!(enabled, "BtOpt window 27 must enable LDM");

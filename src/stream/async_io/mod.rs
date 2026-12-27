@@ -382,18 +382,6 @@ fn drain_pending<W: AsyncWrite>(
     }
 }
 
-/// Return early from the enclosing `poll_*` method if draining pending output
-/// bytes is not ready or fails.
-macro_rules! drain_pending_or_return {
-    ($inner:expr, $state:expr, $queue:expr, $cx:expr) => {
-        match drain_pending($inner, $state, $queue, $cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-        }
-    };
-}
-
 /// Drains all ready slots (oldest first) into the inner writer. Returns
 /// `Poll::Ready(Ok(()))` when every dispatched slot is either fully written or
 /// still `IN_PROGRESS`, `Poll::Pending` when the inner writer wants to wait.
@@ -685,7 +673,11 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         let state = &mut *p.state;
 
         // Phase 1: drain output bytes taken earlier.
-        drain_pending_or_return!(p.inner.as_mut(), state, p.queue, cx);
+        match drain_pending(p.inner.as_mut(), state, p.queue, cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+        }
 
         // Phase 2: accumulate buf into the current chunk.
         accumulate_chunk(p.inner.as_mut(), p.queue, p.cancel, state, cx, buf)
@@ -693,7 +685,11 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut p = self.project();
-        drain_pending_or_return!(p.inner.as_mut(), &mut *p.state, p.queue, cx);
+        match drain_pending(p.inner.as_mut(), &mut *p.state, p.queue, cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+        }
         p.inner.as_mut().poll_flush(cx)
     }
 
@@ -705,7 +701,11 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         }
         // Drain any previously dispatched output before dispatching the
         // remaining chunk, so it is not overwritten.
-        drain_pending_or_return!(p.inner.as_mut(), state, p.queue, cx);
+        match drain_pending(p.inner.as_mut(), state, p.queue, cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+        }
         // Dispatch the remaining buffered bytes as the final chunk.
         #[cfg(feature = "parallel")]
         if !state.buffered.is_empty() {
@@ -731,7 +731,11 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
             }
         }
         // Write output bytes taken earlier.
-        drain_pending_or_return!(p.inner.as_mut(), state, p.queue, cx);
+        match drain_pending(p.inner.as_mut(), state, p.queue, cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+        }
         // Drain all dispatched slots.
         #[cfg(feature = "parallel")]
         match drain_ready_slots(p.inner.as_mut(), state, p.queue, cx) {

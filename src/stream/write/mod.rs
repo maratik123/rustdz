@@ -50,17 +50,6 @@ fn run_on_drop<F: FnOnce()>(f: F) {
     }
 }
 
-macro_rules! do_finish {
-    ($self:expr) => {{
-        if $self.finished {
-            return Ok(());
-        }
-        $self.flush()?;
-        $self.finished = true;
-        Ok(())
-    }};
-}
-
 /// Error returned by [`Encoder::try_finish`] on failure.
 ///
 /// Carries the unfinished `Encoder<W>` (wrapped in a box) and the underlying
@@ -664,7 +653,14 @@ impl<'a, W: Write> Encoder<'a, W> {
         #[cfg(feature = "parallel")]
         return self.do_finish_parallel();
         #[cfg(not(feature = "parallel"))]
-        do_finish!(self)
+        {
+            if self.finished {
+                return Ok(());
+            }
+            self.flush()?;
+            self.finished = true;
+            Ok(())
+        }
     }
 
     #[cfg(feature = "parallel")]
@@ -1001,7 +997,12 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the final decompression write fails.
     pub fn do_finish(&mut self) -> Result<(), Error> {
-        do_finish!(self)
+        if self.finished {
+            return Ok(());
+        }
+        self.flush()?;
+        self.finished = true;
+        Ok(())
     }
 
     /// Return a recommendation for the size of data to write at once.

@@ -278,6 +278,16 @@ T vs B: дивергентов 78 — по уровням 26/26/26, по стр�
 
 §6.2 закрыт (см. выше); §11.2 не отмечен.
 
+### 6.4 BtUltra/BtUltra2 dict (follow-up к §6.2)
+
+Статус: done. Фикс закоммичен в `2b2524b` (probe 168/168 byte-exact; golden-тест падал до генерации фикстур). `./checks.sh` — exit 0.
+
+**Probe.** C-goldens (amalgamation, param-matched `createCDict_advanced` для Prepared, `loadDictionary` для Raw): dict 4096 (text, seed 0x5EED), input text seed 1, уровни 3/5/9 × BtUltra/BtUltra2 × размеры 6144..262144 × LDM on/off × Prepared/Raw = 168 кейсов, W17. Исходно 124 дивергенции из 168.
+
+**Фикс.** (1) Copy-ветка BtUltra/BtUltra2 выше attach-cutoff 8 KiB (`resolve_dict_params`, только реальные dict — `dict_size > 0`, MT overlap-prefix `dict_size = 0` сохраняет main params). (2) Raw CDict: двухстадийный adjust `createCDict_advanced2` (base strategy → overrides → adjust), Prepared — single adjust; Prep chainLog=14 (L5), Raw chainLog=13. (3) `fill_ldm_dict` только для MT overlap-prefix (`dict_size == 0`); реальные dict (Raw/Prepared) через CDict attach/copy не заполняют LDM state. (4) Split-оценка (`derive_block_splits`) теперь использует FSE-таблицы/repeat-mode предыдущего блока (C `prevEntropy`), а не default — это исправляет расщепление второго блока при N=262144 (7 оставшихся кейсов).
+
+Golden: `tests/golden_13_6_4.rs` — 168 кейсов (все уровни/стратегии/размеры/LDM, Prepared и Raw, decompress с dict), фикстуры `tests/data/audit/ultra-dict-*.zst`, генератор `tests/data/scripts/generate-13-6.4.sh`. Все кейсы byte-exact; открытых кейсов нет. §11.2 не отмечен.
+
 ## Этап 7 — Финальный аудит
 
 - `highbit32` — deferred: пере-проверка только при bump `rust-version`; доки уже фиксируют `E0658` (`docs/12.7-expect-allow.md:139-145`).

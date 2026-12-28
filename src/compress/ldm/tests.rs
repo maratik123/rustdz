@@ -485,6 +485,7 @@ mod enablement_tests {
     use super::super::*;
     use crate::compress::ldm::LdmOverrides;
     use crate::compress::params::MinMatch::MinMatch5;
+    use crate::error::Error;
     use crate::parameters::Strategy;
     use std::num::NonZeroU8;
 
@@ -664,18 +665,91 @@ mod enablement_tests {
         assert_eq!(store.seq, Vec::<RawSeq>::new());
     }
 
+    /// Deterministic input that generates many short LDM sequences
+    /// (256 for 64 KiB), unlike a single repeated byte/cycle, which
+    /// collapses into one long match.
+    fn det_data(n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|i| u8::try_from((i * 31 + i / 256) % 251).unwrap())
+            .collect()
+    }
+
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]
     fn generate_sequences_overflow_errors_when_store_too_small() {
         let c = params_for(Strategy::BtOpt, 27);
         let params = LdmParams::new(&c);
-        // Repetitive data with min_match = 64 will generate far more than 1 sequence.
-        let data: Vec<u8> = vec![b'x'; 65_536];
+        // det_data generates far more than 1 sequence; the second push
+        // must hit the internal capacity guard, not exceed the store.
+        let data = det_data(65_536);
         let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(1);
-        // No panic; the store must never exceed its capacity.
-        let _ = generate_sequences(&mut state, &mut store, &params, &data, 0, data.len());
-        assert!(store.seq.len() <= 1);
+        let result = generate_sequences(&mut state, &mut store, &params, &data, 0, data.len());
+        assert!(matches!(result, Err(Error::DestinationTooSmall)));
+        assert_eq!(store.seq.len(), 1);
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn generate_sequences_capacity_zero_returns_ok_without_sequences() {
+        // C chunk loop condition `size < capacity` never enters with
+        // capacity 0, so it returns success with an empty store.
+        let c = params_for(Strategy::BtOpt, 27);
+        let params = LdmParams::new(&c);
+        let data = det_data(65_536);
+        let mut state = LdState::new(-2, &params);
+        let mut store = RawSeqStore::new(0);
+        let result = generate_sequences(&mut state, &mut store, &params, &data, 0, data.len());
+        assert!(
+            result.is_ok(),
+            "capacity 0 must skip the chunk loop: {result:?}"
+        );
+        assert_eq!(store.seq.len(), 0);
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn generate_sequences_stops_at_chunk_boundary_when_capacity_full() {
+        // C chunk loop stops when `size == capacity` and returns success,
+        // even when later chunks would generate more sequences. Pin that
+        // with capacity exactly equal to the first chunk's sequence count.
+        let c = params_for(Strategy::BtOpt, 27);
+        let params = LdmParams::new(&c);
+        let data = det_data(2 * 1_048_576);
+        let big_cap = data.len() / params.min_match_length as usize + 1;
+
+        let mut state = LdState::new(-2, &params);
+        let mut first = RawSeqStore::new(big_cap);
+        generate_sequences(&mut state, &mut first, &params, &data, 0, 1_048_576)
+            .expect("first chunk alone");
+        let first_count = first.seq.len();
+        assert!(first_count > 0);
+
+        let mut state_all = LdState::new(-2, &params);
+        let mut all = RawSeqStore::new(big_cap);
+        generate_sequences(&mut state_all, &mut all, &params, &data, 0, data.len())
+            .expect("two chunks with big capacity");
+        assert!(
+            all.seq.len() > first_count,
+            "second chunk generates more sequences ({}) than first ({first_count})",
+            all.seq.len()
+        );
+
+        let mut state_capped = LdState::new(-2, &params);
+        let mut capped = RawSeqStore::new(first_count);
+        let result = generate_sequences(
+            &mut state_capped,
+            &mut capped,
+            &params,
+            &data,
+            0,
+            data.len(),
+        );
+        assert!(
+            result.is_ok(),
+            "capacity full at chunk boundary must stop the loop: {result:?}"
+        );
+        assert_eq!(capped.seq.len(), first_count);
     }
 }
 #[cfg(test)]

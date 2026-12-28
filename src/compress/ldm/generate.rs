@@ -194,7 +194,13 @@ pub(crate) fn generate_sequences(
         (src_size / k_max_chunk_size) + usize::from(!src_size.is_multiple_of(k_max_chunk_size));
     let mut leftover_size = 0usize;
 
+    // C chunk loop condition: `sequences->size < sequences->capacity`;
+    // stop (success) once the store is full, rather than erroring in the
+    // next chunk. The internal guard still errors on a mid-chunk overflow.
     for chunk in 0..nb_chunks {
+        if store.seq.len() >= store.capacity {
+            break;
+        }
         let chunk_start_rel = chunk * k_max_chunk_size;
         let chunk_start_raw = block_start + chunk_start_rel;
         let remaining = src_size - chunk_start_rel;

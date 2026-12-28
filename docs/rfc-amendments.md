@@ -74,3 +74,54 @@ The C reference's Greedy branch of `ZSTD_selectEncodingType` (`lib/compress/zstd
 - **rustdz fix (`ed77661`)**: the Greedy branch now requires `max <= prev_ctable.max_symbol_value` before returning Repeat; `build_table`'s Repeat arm additionally falls back to a fresh Basic table. The unchecked-repeat hazard is now closed for rustdz. All golden fixtures remain green.
 - **Open question (not decided)**: whether to also remove the spurious Check->Valid promotion (make rustdz faithful to the C reference) or keep it as an intentional rustdz optimization. Removing it would change golden fixtures; left to the owner.
 - **C reference**: not reported externally (zstd SECURITY.md forbids public issues).
+
+## MT pool LIFO: second-frame byte-exact at `nbWorkers > 1` is unachievable by definition
+
+This is not an RFC 8878 divergence: it is a C-reference nondeterminism that
+rustdz deliberately does not reproduce.
+
+- **First frame on a fresh pool is deterministic.** `ZSTDMT_createCCtxPool`
+  (`zstdmt_compress.c:380-402`) creates a pool capped at `totalCCtx =
+  nbWorkers`, initially holding one fresh `CCtx` (`availCCtx = 1`).
+  `ZSTDMT_getCCtx` (`:435-447`) returns a pooled `CCtx` or creates a new
+  fresh one when the pool is empty. Every `CCtx` is zeroed at creation
+  (`ZSTD_initCCtx`, `zstd_compress.c:111`), so each first-frame job
+  advances its salt from `(hashSalt, hashSaltEntropy) = (0, 0)` to
+  `FIRST_HASH_SALT` (`advance_hash_salt(0, 0)`), regardless of which job
+  grabs which `CCtx`. Assignment is irrelevant on the first frame.
+- **Non-determinism arises only on a reused `CCtx`.** `ZSTDMT_releaseCCtx`
+  (`:450-464`) appends the finished `CCtx` at `cctxs[availCCtx++]`
+  (capped at `totalCCtx`; overflow frees it), and `ZSTDMT_getCCtx`
+  pops `cctxs[availCCtx--]` — the *last released* `CCtx` first, i.e.
+  LIFO by job completion order. The next job's `compressBegin`
+  (`zstdmt_compress.c:727, 740`) calls `ZSTD_reset_matchState` →
+  `ZSTD_advanceHashSalt` (`zstd_compress.c:2029-2031, 2087-2089`),
+  inheriting that `CCtx`'s previous `hashSalt` and accumulated
+  `hashSaltEntropy`. `hashSaltEntropy` is never cleared anywhere in the
+  C reference: it only accumulates in `ZSTD_RowFindBestMatch`
+  (`zstd_lazy.c:1259`) and is consumed by the next advance. So on a
+  reused pool, which job inherits which predecessor's salt depends on
+  thread completion order — a race, not a function of the input.
+- **Only row strategies are affected.** The salt advance runs only
+  inside `if (ZSTD_rowMatchFinderUsed(...))` (`zstd_compress.c:2082`),
+  which is true only for `ZSTD_greedy` / `ZSTD_lazy` / `ZSTD_lazy2`
+  (`ZSTD_rowMatchFinderSupported`, `:238-245`). Non-row strategies do
+  not use `hashSalt`/`hashSaltEntropy` at all.
+- **rustdz**: deterministic job-index assignment (`MtSaltPool`,
+  `src/compress/mt/encode.rs`): each job index keeps its own
+  `(hashSalt, hashSaltEntropy)` entry across frames, starting from
+  `(0, 0)` for a never-seen job. This reproduces the first frame
+  exactly and the salt *progression* on reuse, but not the C pool's
+  completion-order assignment.
+- **Byte-exact is guaranteed only for `nbWorkers = 1`.** A single-CCtx
+  pool has no assignment choice, so the second frame is deterministic
+  in both implementations. Golden: `tests/data/audit/stream-mt-second-l5-w17-greedy-t1.zst`
+  (sha256 `7a340859df740af57e2be84c7f3b49122888d6041a5bf61a27ef290dc19b1b4a`,
+  generator `tests/data/scripts/generate-13-2.2.sh`, test
+  `stream_mt_second_frame_nb_workers_1_byte_exact` in
+  `tests/golden_13_2_2.rs`).
+- **Byte-exact at `nbWorkers > 1` is unachievable by definition in
+  C, not a rustdz bug.** Two runs of the same C input with
+  `nbWorkers > 1` can legitimately produce different second frames
+  (different LIFO inheritance), so there is no single golden to match.
+  Rust's job-index model is the documented divergence (13.2.3).

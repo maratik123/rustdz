@@ -56,7 +56,11 @@ Scope: все gaps, оставшиеся после закрытия §11.1–§
 
 ### 1.2 `superblock write_entropy=true` — bounded search → unit-proof
 
+Статус: done
+
 Unit-тест уже есть (`src/compress/block/superblock/tests.rs:404`). Ограниченный поиск frame-level edge `op - seqHead == 4` (target_cblock_size × уровни 1/3/9 × малые inputs). Если найден — golden. Если нет — закрытие структурным аргументом: guard — единственный `dst.len() - seq_head_pos < 4` после записи tables+bitstream (`src/compress/block/superblock/encode.rs:203-229`); `write_entropy` меняет только префикс. Фиксируем как unit-proven + граница поиска.
+
+Закрытие: edge найден на frame-level — golden, без изменения продукта. Поиск: instrumented C (`target/probe-13-1.2/`, `SBSEQ` print в `ZSTD_compressSubBlock_sequences`, только `writeEntropy=1`), 1800 frames: 10 семейств inputs (repeat, run `'A'`, `AB`, `ABCD`, det-64/256, text, rng, half-repeat+half-`'A'`, prefix16+`pqrs`) × размеры 16/32/64/128/256/512/1024/2048/4096/8192 × уровни 1/3/9 × `targetCBlockSize` 1024/1340/2048/4096/8192/16384. 1362 вызова `write_entropy=true`, 246 с `op - seqHead == 4` (все: `nbSeq=1`, `fseTablesSize=0`, `bitstream=3`, `lastCount=0`; 41 distinct family/size/level, `op < 4` — 0). Выбран простейший: 16×`'A'`, L3, target 1024. Фикстура `tests/data/audit/superblock-write-entropy-seqhead4-l3.zst` (sha256 `85c65d06ca67bcd472437c1daf5868b5dc00e3437c5d075f64705c80ac599b93`, 17 байт: literals `AA`, `nbSeq=1`, `seqHead=0x00` Basic/Basic/Basic, bitstream 3 байта); генератор — `tests/data/scripts/generate-13-1.2.sh`; тест `superblock_write_entropy_seqhead_plus_4_byte_exact` в `tests/golden_13_1_2.rs`. Чувствительность проверена временно (не закоммичено): `dst.len() - seq_head_pos < 4` → `<= 4` даёт raw-блок 25 байт вместо golden 17 — тест падает. Коммит `4d68a75`; `./checks.sh` — exit 0.
 
 ### 1.3 DFast `attachDict` — committed goldens
 

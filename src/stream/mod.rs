@@ -12,6 +12,7 @@ use crate::cancel::CancelCheck;
 use crate::cancel::CancelFlag;
 #[cfg(any(feature = "parallel", feature = "async"))]
 use crate::compress;
+use crate::compress::consts;
 use crate::compress::params::{MinMatch, ParamOverrides};
 use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings};
 #[cfg(any(feature = "parallel", feature = "async"))]
@@ -56,6 +57,10 @@ pub(crate) struct EncoderParams<'a> {
     pub ldm_hash_rate_log: &'a mut Option<NonZeroU8>,
     pub job_size: &'a mut Option<usize>,
     pub overlap_log: &'a mut Option<i32>,
+    pub stable_in_buffer: &'a mut bool,
+    pub stable_out_buffer: &'a mut bool,
+    pub src_size_hint: &'a mut u32,
+    pub max_block_size: &'a mut u32,
 }
 
 pub(crate) fn apply_cparam(
@@ -143,8 +148,85 @@ pub(crate) fn apply_cparam(
                 Some(i32::try_from(log).unwrap_or(i32::MAX))
             };
         }
+        CParameter::StableInBuffer(enabled) => {
+            *params.stable_in_buffer = enabled;
+        }
+        CParameter::StableOutBuffer(enabled) => {
+            *params.stable_out_buffer = enabled;
+        }
+        CParameter::SrcSizeHint(hint) => {
+            parameters::validate_src_size_hint(hint)?;
+            *params.src_size_hint = hint;
+        }
+        CParameter::MaxBlockSize(size) => {
+            parameters::validate_max_block_size(size)?;
+            *params.max_block_size = size;
+        }
     }
     Ok(())
+}
+
+/// Sets one of the B.3.2b stored-only parameters, returning the stored
+/// value (C `setParameter` returns the stored value). The whole-frame
+/// paths read `MaxBlockSize` via `make_frame_settings`; the stable
+/// buffers and `SrcSizeHint` have no effect without the buffered
+/// compressor (B.3.3) and are recorded explicitly, not faked.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal stored-value helper used only by tests until B.3 wires a public getParameter"
+    )
+)]
+pub(crate) fn set_c_parameter_stored(
+    params: &mut EncoderParams<'_>,
+    parameter: CParameter,
+) -> Result<i32, Error> {
+    match parameter {
+        CParameter::StableInBuffer(enabled) => {
+            *params.stable_in_buffer = enabled;
+            Ok(i32::from(enabled))
+        }
+        CParameter::StableOutBuffer(enabled) => {
+            *params.stable_out_buffer = enabled;
+            Ok(i32::from(enabled))
+        }
+        CParameter::SrcSizeHint(hint) => {
+            parameters::validate_src_size_hint(hint)?;
+            *params.src_size_hint = hint;
+            Ok(i32::try_from(hint).unwrap_or(i32::MAX))
+        }
+        CParameter::MaxBlockSize(size) => {
+            parameters::validate_max_block_size(size)?;
+            *params.max_block_size = size;
+            Ok(i32::try_from(size).unwrap_or(i32::MAX))
+        }
+        _ => Err(Error::InvalidArgument("unsupported parameter")),
+    }
+}
+
+/// Reads a B.3.2b stored parameter (C `getParameter` reads
+/// `requestedParams`); defaults are 0.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal stored-value helper used only by tests until B.3 wires a public getParameter"
+    )
+)]
+pub(crate) fn get_c_parameter(
+    params: &EncoderParams<'_>,
+    parameter: CParameter,
+) -> Result<i32, Error> {
+    match parameter {
+        CParameter::StableInBuffer(_) => Ok(i32::from(*params.stable_in_buffer)),
+        CParameter::StableOutBuffer(_) => Ok(i32::from(*params.stable_out_buffer)),
+        CParameter::SrcSizeHint(_) => Ok(i32::try_from(*params.src_size_hint).unwrap_or(i32::MAX)),
+        CParameter::MaxBlockSize(_) => {
+            Ok(i32::try_from(*params.max_block_size).unwrap_or(i32::MAX))
+        }
+        _ => Err(Error::InvalidArgument("unsupported parameter")),
+    }
 }
 
 /// C `ZSTD_WINDOWLOG_LIMIT_DEFAULT` (27): explicit `WindowLogMax(0)` and
@@ -157,12 +239,16 @@ pub(crate) const WINDOWLOG_LIMIT_DEFAULT: NonZeroU8 = NonZeroU8::new(27).unwrap(
 pub(crate) const fn apply_dparam_to(
     window_log_max: &mut Option<NonZeroU8>,
     magicbytes: &mut Option<bool>,
+    stable_out_buffer: &mut bool,
+    max_block_size: &mut u32,
     parameter: DParameter,
 ) -> Result<(), Error> {
     apply_dparam(
         &mut DecoderParams {
             window_log_max,
             magicbytes,
+            stable_out_buffer,
+            max_block_size,
         },
         parameter,
     )
@@ -172,6 +258,8 @@ pub(crate) const fn apply_dparam_to(
 pub(crate) struct DecoderParams<'a> {
     pub window_log_max: &'a mut Option<NonZeroU8>,
     pub magicbytes: &'a mut Option<bool>,
+    pub stable_out_buffer: &'a mut bool,
+    pub max_block_size: &'a mut u32,
 }
 
 pub(crate) const fn apply_dparam(
@@ -198,8 +286,70 @@ pub(crate) const fn apply_dparam(
         DParameter::Format(format) => {
             *params.magicbytes = Some(matches!(format, FrameFormat::One));
         }
+        DParameter::StableOutBuffer(enabled) => {
+            *params.stable_out_buffer = enabled;
+        }
+        DParameter::MaxBlockSize(size) => {
+            // Inline bounds check: `apply_dparam` is `const fn`, so the
+            // non-const `validate_max_block_size` helper cannot be called here.
+            if size != 0 && (size < parameters::MAX_BLOCK_SIZE_MIN || size > consts::BLOCKSIZE_MAX)
+            {
+                return Err(Error::InvalidArgument("max block size out of bounds"));
+            }
+            *params.max_block_size = size;
+        }
     }
     Ok(())
+}
+
+/// Sets one of the B.3.2b decompression parameters, returning the stored
+/// value (C `setParameter` returns the stored value). `MaxBlockSize` is
+/// enforced by the internal `IncrementalDecoder`; the eager decoder
+/// paths store it without enforcing it.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal stored-value helper used only by tests until B.3 wires a public getParameter"
+    )
+)]
+pub(crate) fn set_d_parameter_stored(
+    params: &mut DecoderParams<'_>,
+    parameter: DParameter,
+) -> Result<i32, Error> {
+    match parameter {
+        DParameter::StableOutBuffer(enabled) => {
+            *params.stable_out_buffer = enabled;
+            Ok(i32::from(enabled))
+        }
+        DParameter::MaxBlockSize(size) => {
+            parameters::validate_max_block_size(size)?;
+            *params.max_block_size = size;
+            Ok(i32::try_from(size).unwrap_or(i32::MAX))
+        }
+        _ => Err(Error::InvalidArgument("unsupported parameter")),
+    }
+}
+
+/// Reads a B.3.2b stored decompression parameter; defaults are 0.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal stored-value helper used only by tests until B.3 wires a public getParameter"
+    )
+)]
+pub(crate) fn get_d_parameter(
+    params: &DecoderParams<'_>,
+    parameter: DParameter,
+) -> Result<i32, Error> {
+    match parameter {
+        DParameter::StableOutBuffer(_) => Ok(i32::from(*params.stable_out_buffer)),
+        DParameter::MaxBlockSize(_) => {
+            Ok(i32::try_from(*params.max_block_size).unwrap_or(i32::MAX))
+        }
+        _ => Err(Error::InvalidArgument("unsupported parameter")),
+    }
 }
 
 /// Borrow the dictionary for `make_frame_settings`: an owned `Raw` state is
@@ -264,13 +414,20 @@ pub(crate) struct FrameSettingsInput<'a> {
     pub target_cblock_size: Option<NonZeroU32>,
     pub strategy: Option<Strategy>,
     pub overrides: ParamOverrides,
+    /// Stored `MaxBlockSize` (0 = default). `resolve_header` applies
+    /// `MIN(config, window)` as in C `ZSTD_resolveMaxBlockSize`.
+    pub max_block_size: u32,
 }
 
 /// Shared frame-settings constructor: computes the content size from the
 /// content-size toggle and assembles the `FrameSettings`.
 pub(crate) fn make_frame_settings(input: FrameSettingsInput<'_>) -> FrameSettings<'_> {
     FrameSettings {
-        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        block_size_max: if input.max_block_size == 0 {
+            DEFAULT_MAX_BLOCK_SIZE
+        } else {
+            input.max_block_size as usize
+        },
         magicbytes: input.toggles.magicbytes,
         content_size: content_size_for(input.toggles.include_contentsize, input.pledged, input.len),
         dictionary: input.dictionary,
@@ -316,6 +473,7 @@ pub(crate) struct ChunkEncodeCtx<'a> {
     pub checksum: bool,
     pub level: i32,
     pub window_log: Option<NonZeroU8>,
+    pub max_block_size: u32,
 }
 
 #[cfg(any(feature = "parallel", feature = "async"))]
@@ -349,6 +507,7 @@ pub(crate) fn encode_chunk<C: CancelCheck>(
         checksum,
         level,
         window_log,
+        max_block_size,
     } = ctx;
     let chunk_len = chunk.len();
     let (dict_id, dictionary_state) = match dictionary {
@@ -374,6 +533,7 @@ pub(crate) fn encode_chunk<C: CancelCheck>(
             ldm_min_match,
             ldm_hash_rate_log,
         },
+        max_block_size,
     });
     settings.dict_id = dict_id;
     encode_frame_into_out(
@@ -417,6 +577,7 @@ pub(crate) struct ChunkEncodeJobCtx {
     pub checksum: bool,
     pub level: i32,
     pub window_log: Option<NonZeroU8>,
+    pub max_block_size: u32,
     pub cancel: Arc<CancelFlag>,
 }
 
@@ -450,6 +611,7 @@ pub(crate) fn encode_chunk_job(
         checksum,
         level,
         window_log,
+        max_block_size,
         cancel,
     } = ctx;
     move |workspace, blocks, out| {
@@ -474,6 +636,7 @@ pub(crate) fn encode_chunk_job(
                 checksum,
                 level,
                 window_log,
+                max_block_size,
             },
             &cancel,
             workspace,
@@ -514,7 +677,10 @@ macro_rules! encoder_set_parameter_method {
         /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
         /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog`, `LdmHashRateLog`,
         /// `JobSize` and `OverlapSizeLog` (MT-only; silently ignored in the
-        /// single-thread path). Multithreading is not a
+        /// single-thread path), `StableInBuffer`, `StableOutBuffer`,
+        /// `SrcSizeHint` (stored only; no effect on the whole-frame path)
+        /// and `MaxBlockSize` (caps blocks via `make_frame_settings`;
+        /// MT jobs keep the default). Multithreading is not a
         /// `CParameter`; use `multithread()` (the single public MT-toggle).
         ///
         /// # Errors
@@ -543,6 +709,10 @@ macro_rules! encoder_set_parameter_method {
                     ldm_hash_rate_log: &mut self.ldm_hash_rate_log,
                     job_size: &mut self.job_size,
                     overlap_log: &mut self.overlap_log,
+                    stable_in_buffer: &mut self.stable_in_buffer,
+                    stable_out_buffer: &mut self.stable_out_buffer,
+                    src_size_hint: &mut self.src_size_hint,
+                    max_block_size: &mut self.max_block_size,
                 },
                 parameter,
             )
@@ -555,6 +725,7 @@ pub(crate) use encoder_set_parameter_method;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use std::io::Cursor;
     use std::marker::PhantomData;
     // Compile-level wiring checks: the write-side Encoder must be reachable
@@ -584,9 +755,13 @@ mod tests {
     fn apply_dparam_window_log_max_zero_maps_to_27() {
         let mut window_log_max = None;
         let mut magicbytes = None;
+        let mut stable_out_buffer = false;
+        let mut max_block_size = 0u32;
         apply_dparam_to(
             &mut window_log_max,
             &mut magicbytes,
+            &mut stable_out_buffer,
+            &mut max_block_size,
             DParameter::WindowLogMax(0),
         )
         .unwrap();
@@ -594,6 +769,8 @@ mod tests {
         apply_dparam_to(
             &mut window_log_max,
             &mut magicbytes,
+            &mut stable_out_buffer,
+            &mut max_block_size,
             DParameter::WindowLogMax(28),
         )
         .unwrap();
@@ -602,6 +779,8 @@ mod tests {
         apply_dparam_to(
             &mut window_log_max,
             &mut magicbytes,
+            &mut stable_out_buffer,
+            &mut max_block_size,
             DParameter::WindowLogMax(max),
         )
         .unwrap();
@@ -609,6 +788,8 @@ mod tests {
         let err = apply_dparam_to(
             &mut window_log_max,
             &mut magicbytes,
+            &mut stable_out_buffer,
+            &mut max_block_size,
             DParameter::WindowLogMax(max + 1),
         )
         .unwrap_err();
@@ -646,6 +827,10 @@ mod tests {
         let mut ldm_hash_rate_log = None;
         let mut job_size = None;
         let mut overlap_log = None;
+        let mut stable_in_buffer = false;
+        let mut stable_out_buffer = false;
+        let mut src_size_hint = 0u32;
+        let mut max_block_size = 0u32;
         let result = {
             let mut params = EncoderParams {
                 level: &mut level,
@@ -665,6 +850,10 @@ mod tests {
                 ldm_hash_rate_log: &mut ldm_hash_rate_log,
                 job_size: &mut job_size,
                 overlap_log: &mut overlap_log,
+                stable_in_buffer: &mut stable_in_buffer,
+                stable_out_buffer: &mut stable_out_buffer,
+                src_size_hint: &mut src_size_hint,
+                max_block_size: &mut max_block_size,
             };
             apply_cparam(&mut params, CParameter::WindowLog(log))
         };
@@ -683,5 +872,193 @@ mod tests {
         );
         let err = window_log_after(max + 1).unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log");
+    }
+
+    // B.3.2b: internal stored-value set/get for stable buffers, SrcSizeHint
+    // and MaxBlockSize. Defaults are 0; set returns the stored value.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "round-trip covers all four stored parameters in one params view"
+    )]
+    #[test]
+    fn cparam_stored_set_get_round_trip() {
+        let mut level = 3i32;
+        let mut toggles = FrameToggles::default();
+        let mut window_log = None;
+        let mut enable_ldm = None;
+        let mut target_cblock_size = None;
+        let mut strategy = None;
+        let mut hash_log = None;
+        let mut chain_log = None;
+        let mut search_log = None;
+        let mut min_match = None;
+        let mut target_length = None;
+        let mut ldm_hash_log = None;
+        let mut ldm_bucket_size_log = None;
+        let mut ldm_min_match = None;
+        let mut ldm_hash_rate_log = None;
+        let mut job_size = None;
+        let mut overlap_log = None;
+        let mut stable_in_buffer = false;
+        let mut stable_out_buffer = false;
+        let mut src_size_hint = 0u32;
+        let mut max_block_size = 0u32;
+        let mut params = EncoderParams {
+            level: &mut level,
+            toggles: &mut toggles,
+            window_log: &mut window_log,
+            enable_ldm: &mut enable_ldm,
+            target_cblock_size: &mut target_cblock_size,
+            strategy: &mut strategy,
+            hash_log: &mut hash_log,
+            chain_log: &mut chain_log,
+            search_log: &mut search_log,
+            min_match: &mut min_match,
+            target_length: &mut target_length,
+            ldm_hash_log: &mut ldm_hash_log,
+            ldm_bucket_size_log: &mut ldm_bucket_size_log,
+            ldm_min_match: &mut ldm_min_match,
+            ldm_hash_rate_log: &mut ldm_hash_rate_log,
+            job_size: &mut job_size,
+            overlap_log: &mut overlap_log,
+            stable_in_buffer: &mut stable_in_buffer,
+            stable_out_buffer: &mut stable_out_buffer,
+            src_size_hint: &mut src_size_hint,
+            max_block_size: &mut max_block_size,
+        };
+        assert_eq!(
+            get_c_parameter(&params, CParameter::StableInBuffer(false)).unwrap(),
+            0
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::StableOutBuffer(false)).unwrap(),
+            0
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::SrcSizeHint(0)).unwrap(),
+            0
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::MaxBlockSize(0)).unwrap(),
+            0
+        );
+        assert_eq!(
+            set_c_parameter_stored(&mut params, CParameter::StableInBuffer(true)).unwrap(),
+            1
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::StableInBuffer(true)).unwrap(),
+            1
+        );
+        assert_eq!(
+            set_c_parameter_stored(&mut params, CParameter::StableOutBuffer(true)).unwrap(),
+            1
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::StableOutBuffer(true)).unwrap(),
+            1
+        );
+        assert_eq!(
+            set_c_parameter_stored(&mut params, CParameter::SrcSizeHint(1000)).unwrap(),
+            1000
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::SrcSizeHint(1000)).unwrap(),
+            1000
+        );
+        assert_eq!(
+            set_c_parameter_stored(&mut params, CParameter::MaxBlockSize(1024)).unwrap(),
+            1024
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::MaxBlockSize(1024)).unwrap(),
+            1024
+        );
+        assert_matches!(
+            set_c_parameter_stored(&mut params, CParameter::MaxBlockSize(512)),
+            Err(Error::InvalidArgument(_))
+        );
+        assert_eq!(
+            get_c_parameter(&params, CParameter::MaxBlockSize(512)).unwrap(),
+            1024
+        );
+        assert_eq!(
+            set_c_parameter_stored(&mut params, CParameter::MaxBlockSize(0)).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn dparam_stored_set_get_round_trip() {
+        let mut window_log_max = None;
+        let mut magicbytes = None;
+        let mut stable_out_buffer = false;
+        let mut max_block_size = 0u32;
+        let mut params = DecoderParams {
+            window_log_max: &mut window_log_max,
+            magicbytes: &mut magicbytes,
+            stable_out_buffer: &mut stable_out_buffer,
+            max_block_size: &mut max_block_size,
+        };
+        assert_eq!(
+            get_d_parameter(&params, DParameter::StableOutBuffer(false)).unwrap(),
+            0
+        );
+        assert_eq!(
+            get_d_parameter(&params, DParameter::MaxBlockSize(0)).unwrap(),
+            0
+        );
+        assert_eq!(
+            set_d_parameter_stored(&mut params, DParameter::StableOutBuffer(true)).unwrap(),
+            1
+        );
+        assert_eq!(
+            get_d_parameter(&params, DParameter::StableOutBuffer(true)).unwrap(),
+            1
+        );
+        assert_eq!(
+            set_d_parameter_stored(&mut params, DParameter::MaxBlockSize(1024)).unwrap(),
+            1024
+        );
+        assert_eq!(
+            get_d_parameter(&params, DParameter::MaxBlockSize(1024)).unwrap(),
+            1024
+        );
+        assert_matches!(
+            set_d_parameter_stored(&mut params, DParameter::MaxBlockSize(512)),
+            Err(Error::InvalidArgument(_))
+        );
+    }
+
+    #[test]
+    fn make_frame_settings_max_block_size() {
+        fn input_with(max_block_size: u32) -> FrameSettingsInput<'static> {
+            FrameSettingsInput {
+                toggles: FrameToggles::default(),
+                pledged: None,
+                len: 0,
+                dictionary: None,
+                enable_ldm: None,
+                target_cblock_size: None,
+                strategy: None,
+                overrides: ParamOverrides {
+                    hash_log: None,
+                    chain_log: None,
+                    search_log: None,
+                    min_match: None,
+                    target_length: None,
+                    ldm_hash_log: None,
+                    ldm_bucket_size_log: None,
+                    ldm_min_match: None,
+                    ldm_hash_rate_log: None,
+                },
+                max_block_size,
+            }
+        }
+        assert_eq!(
+            make_frame_settings(input_with(0)).block_size_max,
+            DEFAULT_MAX_BLOCK_SIZE
+        );
+        assert_eq!(make_frame_settings(input_with(1024)).block_size_max, 1024);
     }
 }

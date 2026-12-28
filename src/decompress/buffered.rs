@@ -10,6 +10,7 @@ use crate::cancel::CancelCheck;
 use crate::decompress::incremental::{IncrementalDecoder, NextInput, Stage};
 use crate::dict::state::DictState;
 use crate::error::Error;
+use crate::parameters::DParameter;
 use std::num::NonZeroU8;
 
 /// Result of one `feed` call.
@@ -125,6 +126,22 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         self.staged.clear();
         self.expected_dst = None;
         self.failed = false;
+    }
+
+    /// Sets a B.3.2b decompression parameter, returning the stored value.
+    /// Delegates to the core's stage guard (`Uninitialized` /
+    /// `FrameComplete` only); a `StableOutBuffer` change also updates
+    /// this wrapper's stability flag.
+    pub(crate) fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
+        let stored = self.core.set_d_parameter(parameter)?;
+        if let DParameter::StableOutBuffer(enabled) = parameter {
+            self.stable_out = enabled;
+        }
+        Ok(stored)
+    }
+
+    pub(crate) fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
+        self.core.get_d_parameter(parameter)
     }
 
     fn sync_scratch_cap(&mut self) {
@@ -542,6 +559,64 @@ mod tests {
         // Not poisoned: a fresh frame decodes afterwards.
         let frame2 = raw_frame(b"after", false);
         assert_eq!(feed_all(&mut bd, &frame2, 3, 16), b"after");
+    }
+
+    #[test]
+    fn max_block_size_enforced_through_buffered_feed() {
+        use crate::compress::{FrameSettings, encode_frame_with_settings};
+        let data = repeating_text_data(5_000);
+        let settings = FrameSettings {
+            block_size_max: 1024,
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+            ..Default::default()
+        };
+        let capped =
+            encode_frame_with_settings(&data, false, 3, None, &settings, NeverCancelled).unwrap();
+        let mut bd = new_buffered(false);
+        bd.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+        assert_eq!(feed_all(&mut bd, &capped, 7, 32), data);
+        // Default frame (one 5000-byte block) exceeds the 1024 cap.
+        let default_frame = crate::compress::encode_frame(&data, false, 3).unwrap();
+        let mut bd2 = new_buffered(false);
+        bd2.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+        let mut dst = vec![0u8; 32];
+        let mut err = None;
+        let mut pos = 0usize;
+        while pos < default_frame.len() {
+            let end = (pos + 7).min(default_frame.len());
+            match bd2.feed(&default_frame[pos..end], &mut dst) {
+                Ok(_) => pos = end,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        assert_matches!(err, Some(Error::InvalidBlock));
+    }
+
+    #[test]
+    fn set_d_parameter_mid_frame_rejected() {
+        let data = repeating_text_data(5_000);
+        let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
+        let mut bd = new_buffered(false);
+        bd.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+        let mut dst = vec![0u8; 16];
+        bd.feed(&frame[..1], &mut dst).unwrap();
+        assert_matches!(
+            bd.set_d_parameter(DParameter::MaxBlockSize(2048)),
+            Err(Error::InvalidState)
+        );
+        assert_eq!(
+            bd.get_d_parameter(DParameter::MaxBlockSize(2048)).unwrap(),
+            1024
+        );
     }
 
     #[test]

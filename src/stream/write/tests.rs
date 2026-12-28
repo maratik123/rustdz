@@ -1786,3 +1786,73 @@ fn encoder_set_parameter_cparams_roundtrip() {
     let s = decode_all(&buf[..]).unwrap();
     assert_eq!(s, data);
 }
+
+fn block_sizes(frame: &[u8]) -> Vec<u32> {
+    use crate::decompress::block::parse_block_header;
+    use crate::format::header::parse::parse_header;
+    let (_, rest) = parse_header(&frame[4..]).unwrap();
+    let mut sizes = Vec::new();
+    let mut r = rest;
+    loop {
+        let (block, rest2) = parse_block_header(r, 1 << 20).unwrap();
+        sizes.push(block.size);
+        let consumed = match block.kind {
+            crate::decompress::block::BlockKind::Raw
+            | crate::decompress::block::BlockKind::Compressed => block.size as usize,
+            crate::decompress::block::BlockKind::Rle => 1,
+        };
+        r = &rest2[consumed..];
+        if block.last_block {
+            break;
+        }
+    }
+    sizes
+}
+
+#[test]
+fn encoder_set_parameter_max_block_size_bounds() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    assert_matches!(
+        enc.set_parameter(CParameter::MaxBlockSize(512)),
+        Err(Error::InvalidArgument(_))
+    );
+    assert_matches!(enc.set_parameter(CParameter::MaxBlockSize(1024)), Ok(()));
+    assert_matches!(enc.set_parameter(CParameter::MaxBlockSize(0)), Ok(()));
+    assert_matches!(
+        enc.set_parameter(CParameter::MaxBlockSize(131_073)),
+        Err(Error::InvalidArgument(_))
+    );
+}
+
+#[test]
+fn encoder_set_parameter_max_block_size_caps_blocks() {
+    use crate::test_util::repeating_text_data;
+    let data = repeating_text_data(5_000);
+    let frame = encode_frame_with_parameter(&data, CParameter::MaxBlockSize(1024));
+    let sizes = block_sizes(&frame);
+    assert!(sizes.len() > 1);
+    assert!(sizes.iter().all(|&size| size <= 1024));
+    assert_eq!(decode_all(&frame[..]).unwrap(), data);
+    // Defaults are unchanged: a frame without MaxBlockSize may use one block.
+    let default_frame = encode_frame(&data);
+    assert_eq!(decode_all(&default_frame[..]).unwrap(), data);
+}
+
+#[test]
+fn encoder_set_parameter_src_size_hint_has_no_whole_frame_effect() {
+    // Stored only (B.3.2b): the whole-frame path resolves params from
+    // `data.len()`, so a hint must not change the frame bytes.
+    use crate::test_util::repeating_text_data;
+    let data = repeating_text_data(5_000);
+    let with_hint = encode_frame_with_parameter(&data, CParameter::SrcSizeHint(1000));
+    let without = encode_frame(&data);
+    assert_eq!(with_hint, without);
+}
+
+#[test]
+fn encoder_set_parameter_stable_buffers_accepted_and_stored_only() {
+    let mut enc = Encoder::new(Vec::new(), 3).unwrap();
+    assert_matches!(enc.set_parameter(CParameter::StableInBuffer(true)), Ok(()));
+    assert_matches!(enc.set_parameter(CParameter::StableOutBuffer(true)), Ok(()));
+    assert_matches!(enc.set_parameter(CParameter::StableInBuffer(false)), Ok(()));
+}

@@ -35,6 +35,8 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
         dictionary,
         window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
         magicbytes: None,
+        stable_out_buffer: false,
+        max_block_size: 0,
     }
 }
 
@@ -46,6 +48,10 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
 ///
 /// This is an eager read-all: the entire input is buffered and decompressed
 /// up front. True streaming lands in Phase 5.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "distinct decoder flags: single_frame, decoded, frame_complete, stable_out_buffer"
+)]
 pub struct Decoder<'a, R> {
     reader: R,
     single_frame: bool,
@@ -57,6 +63,8 @@ pub struct Decoder<'a, R> {
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
+    stable_out_buffer: bool,
+    max_block_size: u32,
 }
 
 impl<R: Read> Decoder<'static, BufReader<R>> {
@@ -179,7 +187,13 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     ///
     /// Returns an error if the parameter is out of range.
     pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
-        crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
+        crate::stream::apply_dparam_to(
+            &mut self.window_log_max,
+            &mut self.magicbytes,
+            &mut self.stable_out_buffer,
+            &mut self.max_block_size,
+            parameter,
+        )
     }
 
     /// Sets the maximum back-reference distance.
@@ -322,6 +336,10 @@ fn encoder_base<R: BufRead>(
         ldm_hash_rate_log: None,
         job_size: None,
         overlap_log: None,
+        stable_in_buffer: false,
+        stable_out_buffer: false,
+        src_size_hint: 0,
+        max_block_size: 0,
         pledged_src_size: None,
         workspace: CompressWorkspace::new(),
         blocks: Vec::new(),
@@ -356,6 +374,10 @@ pub struct Encoder<'a, R> {
     ldm_hash_rate_log: Option<NonZeroU8>,
     job_size: Option<usize>,
     overlap_log: Option<i32>,
+    stable_in_buffer: bool,
+    stable_out_buffer: bool,
+    src_size_hint: u32,
+    max_block_size: u32,
 
     pledged_src_size: Option<u64>,
     workspace: CompressWorkspace,
@@ -536,6 +558,7 @@ impl<'a, R: BufRead> Encoder<'a, R> {
                     ldm_min_match: self.ldm_min_match,
                     ldm_hash_rate_log: self.ldm_hash_rate_log,
                 },
+                max_block_size: self.max_block_size,
             });
             let result = encode_frame_into_out(
                 FrameCoreInput {

@@ -22,6 +22,8 @@ pub struct Decoder<'a, W> {
     pub(super) finished: bool,
     pub(super) window_log_max: Option<NonZeroU8>,
     pub(super) magicbytes: Option<bool>,
+    pub(super) stable_out_buffer: bool,
+    pub(super) max_block_size: u32,
     pub(super) pledged_src_size: Option<u64>,
 }
 
@@ -40,6 +42,8 @@ pub(super) const fn decoder_base<W: Write>(
         finished: false,
         window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
         magicbytes: None,
+        stable_out_buffer: false,
+        max_block_size: 0,
         pledged_src_size: None,
     }
 }
@@ -95,7 +99,13 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the parameter is out of range.
     pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
-        crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
+        crate::stream::apply_dparam_to(
+            &mut self.window_log_max,
+            &mut self.magicbytes,
+            &mut self.stable_out_buffer,
+            &mut self.max_block_size,
+            parameter,
+        )
     }
 
     /// Sets the expected size of the input.

@@ -62,6 +62,7 @@ pub(crate) struct DispatchInput {
     pub checksum: bool,
     pub level: i32,
     pub window_log: Option<std::num::NonZeroU8>,
+    pub max_block_size: u32,
 }
 
 /// Shared state for the parallel path: the ring queue plus the bookkeeping
@@ -129,6 +130,7 @@ pub(crate) fn dispatch_chunk(
             checksum: input.checksum,
             level: input.level,
             window_log: input.window_log,
+            max_block_size: input.max_block_size,
             cancel,
         }),
     );
@@ -311,6 +313,7 @@ mod tests {
             checksum: false,
             level: 1,
             window_log: Some(std::num::NonZeroU8::new(16).unwrap()),
+            max_block_size: 0,
         };
         let mut dispatched: VecDeque<usize> = VecDeque::new();
         let mut pending = None;

@@ -226,6 +226,7 @@ impl<W: Write> Encoder<'_, W> {
                     checksum: self.toggles.checksum,
                     level: self.level,
                     window_log: self.window_log,
+                    max_block_size: self.max_block_size,
                 };
                 let result = sync_parallel::dispatch_and_drain(
                     &state.queue,

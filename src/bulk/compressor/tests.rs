@@ -964,6 +964,41 @@ fn compress_to_slice_with_checksum() {
 }
 
 #[test]
+fn set_parameter_max_block_size_caps_blocks() {
+    use crate::decompress::block::parse_block_header;
+    use crate::format::header::parse::parse_header;
+    let data = repeating_text_data(5_000);
+    let mut c = Compressor::new(3).unwrap();
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::MaxBlockSize(512)),
+        Err(Error::InvalidArgument(_))
+    );
+    c.set_parameter(crate::parameters::CParameter::MaxBlockSize(1024))
+        .unwrap();
+    let frame = c.compress(&data).unwrap();
+    let (_, rest) = parse_header(&frame[4..]).unwrap();
+    let mut sizes = Vec::new();
+    let mut r = rest;
+    loop {
+        let (block, rest2) = parse_block_header(r, 1 << 20).unwrap();
+        sizes.push(block.size);
+        let consumed = match block.kind {
+            crate::decompress::block::BlockKind::Raw
+            | crate::decompress::block::BlockKind::Compressed => block.size as usize,
+            crate::decompress::block::BlockKind::Rle => 1,
+        };
+        r = &rest2[consumed..];
+        if block.last_block {
+            break;
+        }
+    }
+    assert!(sizes.len() > 1);
+    assert!(sizes.iter().all(|&size| size <= 1024));
+    let mut d = Decompressor::default();
+    assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
+}
+
+#[test]
 fn compress_into_vec_same_buffer_reused_across_data_sizes() {
     let mut c = Compressor::new(3).unwrap();
     let mut dst = Vec::new();

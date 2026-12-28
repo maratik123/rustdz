@@ -93,6 +93,19 @@ pub enum CParameter {
     /// Frame format toggle. Experimental (always available in rustdz; zstd-rs gates behind
     /// an `experimental` feature).
     Format(FrameFormat),
+    /// Use the caller-supplied input buffer directly (C `ZSTD_c_stableInBuffer`).
+    /// Stored only in B.3.2b; the buffered compressor is deferred (B.3.3).
+    StableInBuffer(bool),
+    /// Use the caller-supplied output buffer directly (C `ZSTD_c_stableOutBuffer`).
+    /// Stored only in B.3.2b; the buffered compressor is deferred (B.3.3).
+    StableOutBuffer(bool),
+    /// User's best guess of the source size (C `ZSTD_c_srcSizeHint`).
+    /// Stored only in B.3.2b; the whole-frame path resolves params from
+    /// `data.len()`, so it has no effect there.
+    SrcSizeHint(u32),
+    /// Maximum regenerated block size (C `ZSTD_c_maxBlockSize`).
+    /// 0 = default (`ZSTD_BLOCKSIZE_MAX`); otherwise 1024..=131072.
+    MaxBlockSize(u32),
 }
 
 /// A decompression parameter, mirroring `zstd_safe::DParameter`.
@@ -104,6 +117,12 @@ pub enum DParameter {
     /// Frame format toggle. Experimental (always available in rustdz; zstd-rs gates behind
     /// an `experimental` feature).
     Format(FrameFormat),
+    /// Use the caller-supplied output buffer directly (C `ZSTD_d_stableOutBuffer`).
+    /// Stored only in B.3.2b; enforced by the internal `BufferedDecompressor`.
+    StableOutBuffer(bool),
+    /// Maximum regenerated block size (C `ZSTD_d_maxBlockSize`).
+    /// 0 = default; otherwise 1024..=131072. Enforced by `IncrementalDecoder`.
+    MaxBlockSize(u32),
 }
 
 pub(crate) use crate::compress::consts::WINDOWLOG_MAX;
@@ -160,6 +179,29 @@ pub(crate) fn validate_level(level: i32) -> Result<(), Error> {
         return Err(Error::InvalidLevel(level));
     }
     Ok(())
+}
+
+/// C `ZSTD_BLOCKSIZE_MAX_MIN` (1 KiB): the minimum valid `maxBlockSize`.
+pub(crate) const MAX_BLOCK_SIZE_MIN: u32 = 1024;
+
+/// Validates `maxBlockSize`: 0 selects the default (`ZSTD_BLOCKSIZE_MAX`),
+/// otherwise the value must be in `1024..=131072`.
+pub(crate) fn validate_max_block_size(value: u32) -> Result<(), Error> {
+    if value == 0 || (MAX_BLOCK_SIZE_MIN..=crate::compress::consts::BLOCKSIZE_MAX).contains(&value)
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument("max block size out of bounds"))
+    }
+}
+
+/// Validates `srcSizeHint`: `0..=INT_MAX` (C bounds).
+pub(crate) const fn validate_src_size_hint(value: u32) -> Result<(), Error> {
+    if value <= i32::MAX as u32 {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument("src size hint out of bounds"))
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +310,35 @@ mod tests {
         let d = DParameter::WindowLogMax(12);
         assert_eq!(d, DParameter::WindowLogMax(12));
         assert_ne!(d, DParameter::Format(FrameFormat::One));
+    }
+
+    #[test]
+    fn validate_max_block_size_bounds() {
+        // C: 0 = default, 1 KiB..128 KiB (`ZSTD_BLOCKSIZE_MAX_MIN` .. `BLOCKSIZE_MAX`).
+        assert_matches!(validate_max_block_size(0), Ok(()));
+        assert_matches!(validate_max_block_size(512), Err(Error::InvalidArgument(_)));
+        assert_matches!(
+            validate_max_block_size(1023),
+            Err(Error::InvalidArgument(_))
+        );
+        assert_matches!(validate_max_block_size(1024), Ok(()));
+        assert_matches!(validate_max_block_size(131_072), Ok(()));
+        assert_matches!(
+            validate_max_block_size(131_073),
+            Err(Error::InvalidArgument(_))
+        );
+    }
+
+    #[test]
+    fn validate_src_size_hint_bounds() {
+        // C: 0..=INT_MAX.
+        assert_matches!(validate_src_size_hint(0), Ok(()));
+        assert_matches!(validate_src_size_hint(1000), Ok(()));
+        assert_matches!(validate_src_size_hint(i32::MAX as u32), Ok(()));
+        assert_matches!(
+            validate_src_size_hint(i32::MAX as u32 + 1),
+            Err(Error::InvalidArgument(_))
+        );
     }
 
     #[test]

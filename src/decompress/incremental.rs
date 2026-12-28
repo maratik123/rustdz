@@ -22,6 +22,7 @@ use crate::error::Error;
 use crate::format::header::FrameHeader;
 use crate::format::header::parse::parse_header;
 use crate::format::magic::MAGIC;
+use crate::parameters::{DParameter, validate_max_block_size};
 use crate::workspace::DecompressWorkspace;
 use std::num::NonZeroU8;
 use xxhash_rust::xxh64::Xxh64;
@@ -146,6 +147,16 @@ pub(crate) struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
     xxh: Xxh64,
     magicless: bool,
     window_log_max: Option<NonZeroU8>,
+    /// Stored `DParameter::MaxBlockSize` (0 = default, C `maxBlockSizeParam`).
+    /// Shrinks `effective_block_cap` at header time and rejects decoded
+    /// blocks whose regenerated size exceeds the cap.
+    max_block_size: u32,
+    /// Stored `DParameter::StableOutBuffer` (B.3.2b storage only; the
+    /// buffered wrapper owns the actual stability check).
+    stable_out_buffer: bool,
+    /// Regenerated size of the block currently being decoded (for the
+    /// decoded-size cap check, including partial raw feeds).
+    block_decoded: u64,
     poisoned: bool,
     cancel: C,
 }
@@ -177,6 +188,9 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             xxh: Xxh64::new(0),
             magicless,
             window_log_max,
+            max_block_size: 0,
+            stable_out_buffer: false,
+            block_decoded: 0,
             poisoned: false,
             cancel,
         }
@@ -301,6 +315,38 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         self.expected = 0;
     }
 
+    /// Sets a B.3.2b decompression parameter, returning the stored value.
+    /// Mirrors C `ZSTD_DCtx_setParameter`: only `zdss_init` /
+    /// `Uninitialized` (and `FrameComplete`) stages accept the change.
+    pub(crate) fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
+        if !matches!(self.stage, Stage::Uninitialized | Stage::FrameComplete) {
+            return Err(Error::InvalidState);
+        }
+        match parameter {
+            DParameter::StableOutBuffer(enabled) => {
+                self.stable_out_buffer = enabled;
+                Ok(i32::from(enabled))
+            }
+            DParameter::MaxBlockSize(size) => {
+                validate_max_block_size(size)?;
+                self.max_block_size = size;
+                Ok(i32::try_from(size).unwrap_or(i32::MAX))
+            }
+            _ => Err(Error::InvalidArgument("unsupported parameter")),
+        }
+    }
+
+    /// Reads a B.3.2b stored decompression parameter; defaults are 0.
+    pub(crate) fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
+        match parameter {
+            DParameter::StableOutBuffer(_) => Ok(i32::from(self.stable_out_buffer)),
+            DParameter::MaxBlockSize(_) => {
+                Ok(i32::try_from(self.max_block_size).unwrap_or(i32::MAX))
+            }
+            _ => Err(Error::InvalidArgument("unsupported parameter")),
+        }
+    }
+
     pub(crate) const fn next_src_size(&self) -> usize {
         self.expected
     }
@@ -314,14 +360,28 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     }
 
     /// Effective block cap for staging: `min(window_size, BLOCKSIZE_MAX)`
-    /// once the header is parsed, else `BLOCKSIZE_MAX`.
+    /// once the header is parsed, else `BLOCKSIZE_MAX`, further shrunk by
+    /// the stored `MaxBlockSize` (C `MIN(blockSizeMax, maxBlockSizeParam)`
+    /// at header time).
     pub(crate) fn effective_block_cap(&self) -> usize {
-        match self.header.as_ref() {
+        let cap = match self.header.as_ref() {
             Some(header) => usize::try_from(header.window_size)
                 .unwrap_or(usize::MAX)
                 .min(crate::compress::consts::BLOCKSIZE_MAX as usize),
             None => crate::compress::consts::BLOCKSIZE_MAX as usize,
+        };
+        if self.max_block_size != 0 {
+            cap.min(self.max_block_size as usize)
+        } else {
+            cap
         }
+    }
+
+    fn check_block_decoded(&self, decoded: u64) -> Result<(), Error> {
+        if decoded > self.effective_block_cap() as u64 {
+            return Err(Error::InvalidBlock);
+        }
+        Ok(())
     }
 
     pub(crate) const fn next_input(&self) -> NextInput {
@@ -473,6 +533,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             return Err(Error::InvalidState);
         };
         let (block, _) = parse_block_header(src, header.window_size)?;
+        self.block_decoded = 0;
         self.block = Some(block);
         if block.size == 0 {
             if block.kind != BlockKind::Raw {
@@ -516,11 +577,13 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
                 self.workspace.window.extend_from_slice(src);
                 self.xxh.update(src);
                 self.decoded_size += src.len() as u64;
+                self.block_decoded += src.len() as u64;
                 self.expected -= src.len();
                 self.trim_window();
                 if self.expected > 0 {
                     return Ok(src.len());
                 }
+                self.check_block_decoded(self.block_decoded)?;
                 self.after_block(block.last_block)?;
                 Ok(src.len())
             }
@@ -538,6 +601,8 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
                     .extend(std::iter::repeat_n(byte, count));
                 self.xxh.update(&dst[..count]);
                 self.decoded_size += count as u64;
+                self.block_decoded = count as u64;
+                self.check_block_decoded(self.block_decoded)?;
                 self.trim_window();
                 self.after_block(block.last_block)?;
                 Ok(count)
@@ -552,6 +617,11 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
                     &mut self.last_repeat,
                 )?;
                 let new_len = self.workspace.window.len() - base;
+                // Decoded-size cap (C `:1055`): checked on the regenerated
+                // size after decoding, before the `dst` size check, so a
+                // scratch sized to the cap reports the cap violation.
+                self.block_decoded = new_len as u64;
+                self.check_block_decoded(self.block_decoded)?;
                 if dst.len() < new_len {
                     return Err(Error::DestinationTooSmall);
                 }
@@ -1835,6 +1905,136 @@ mod tests {
             decode_all_incremental(&frame, false, Some(&DictState::Raw(Cow::Borrowed(&dict))))
                 .unwrap();
         assert_eq!(out, b"XXXXXXXXX");
+    }
+
+    fn decode_with_max_block_size(frame: &[u8], max_block_size: u32) -> Result<Vec<u8>, Error> {
+        let mut dec = new_decoder();
+        dec.set_d_parameter(DParameter::MaxBlockSize(max_block_size))?;
+        dec.begin(None)?;
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        let mut scratch = vec![0u8; 200_000];
+        while dec.next_src_size() > 0 {
+            let n = dec.next_src_size();
+            let written = dec.decompress_continue(&frame[pos..pos + n], &mut scratch)?;
+            pos += n;
+            out.extend_from_slice(&scratch[..written]);
+        }
+        Ok(out)
+    }
+
+    fn capped_frame(data: &[u8], cap: usize) -> Vec<u8> {
+        use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};
+        let settings = FrameSettings {
+            block_size_max: cap,
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            strategy: None,
+            ..Default::default()
+        };
+        let _ = DEFAULT_MAX_BLOCK_SIZE;
+        encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap()
+    }
+
+    #[test]
+    fn dparam_stored_set_get_round_trip() {
+        let mut dec = new_decoder();
+        assert_eq!(dec.get_d_parameter(DParameter::MaxBlockSize(0)).unwrap(), 0);
+        assert_eq!(
+            dec.get_d_parameter(DParameter::StableOutBuffer(false))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            dec.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap(),
+            1024
+        );
+        assert_eq!(
+            dec.get_d_parameter(DParameter::MaxBlockSize(1024)).unwrap(),
+            1024
+        );
+        assert_matches!(
+            dec.set_d_parameter(DParameter::MaxBlockSize(512)),
+            Err(Error::InvalidArgument(_))
+        );
+        assert_eq!(
+            dec.get_d_parameter(DParameter::MaxBlockSize(512)).unwrap(),
+            1024
+        );
+        assert_eq!(
+            dec.set_d_parameter(DParameter::StableOutBuffer(true))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            dec.get_d_parameter(DParameter::StableOutBuffer(true))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn set_d_parameter_mid_frame_rejected() {
+        // C `ZSTD_DCtx_setParameter` requires `zdss_init`; reuse the
+        // Uninitialized|FrameComplete guard.
+        let frame = crate::compress::encode_frame(b"hello", false, 3).unwrap();
+        let mut dec = new_decoder();
+        dec.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+        dec.begin(None).unwrap();
+        let mut dst = [0u8; 16];
+        feed(&mut dec, &frame[..5], &mut dst);
+        assert_matches!(
+            dec.set_d_parameter(DParameter::MaxBlockSize(2048)),
+            Err(Error::InvalidState)
+        );
+        // The rejected set did not change the stored value.
+        assert_eq!(
+            dec.get_d_parameter(DParameter::MaxBlockSize(2048)).unwrap(),
+            1024
+        );
+    }
+
+    #[test]
+    fn max_block_size_cap_shrinks_effective_block_cap() {
+        let mut dec = new_decoder();
+        assert_eq!(dec.effective_block_cap(), 131_072);
+        dec.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+        assert_eq!(dec.effective_block_cap(), 1024);
+    }
+
+    #[test]
+    fn max_block_size_accepts_capped_frame() {
+        let data = repeating_text_data(5_000);
+        let frame = capped_frame(&data, 1024);
+        assert_eq!(decode_with_max_block_size(&frame, 1024).unwrap(), data);
+    }
+
+    #[test]
+    fn max_block_size_rejects_default_frame() {
+        // Default frame: one block decoding 5000 bytes > 1024 cap.
+        let data = repeating_text_data(5_000);
+        let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
+        assert_matches!(
+            decode_with_max_block_size(&frame, 1024),
+            Err(Error::InvalidBlock)
+        );
+    }
+
+    #[test]
+    fn max_block_size_rejects_raw_block_over_cap() {
+        let frame = raw_frame(&vec![7u8; 2_000], false);
+        assert_matches!(
+            decode_with_max_block_size(&frame, 1024),
+            Err(Error::InvalidBlock)
+        );
+        assert_eq!(
+            decode_with_max_block_size(&raw_frame(&vec![7u8; 500], false), 1024).unwrap(),
+            vec![7u8; 500]
+        );
     }
 
     #[test]

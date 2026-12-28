@@ -70,6 +70,10 @@ pub struct Encoder<'a, W> {
     pub(super) ldm_hash_rate_log: Option<NonZeroU8>,
     pub(super) job_size: Option<usize>,
     pub(super) overlap_log: Option<i32>,
+    pub(super) stable_in_buffer: bool,
+    pub(super) stable_out_buffer: bool,
+    pub(super) src_size_hint: u32,
+    pub(super) max_block_size: u32,
     pub(super) finished: bool,
     pub(super) mode: Mode,
     pub(super) nb_workers: Option<NonZeroU32>,
@@ -103,6 +107,10 @@ pub(super) fn encoder_base<W: Write>(
         ldm_hash_rate_log: None,
         job_size: None,
         overlap_log: None,
+        stable_in_buffer: false,
+        stable_out_buffer: false,
+        src_size_hint: 0,
+        max_block_size: 0,
         finished: false,
         #[cfg(not(feature = "parallel"))]
         mode: Mode::Single {
@@ -262,6 +270,7 @@ impl<W: Write> Encoder<'_, W> {
                     ldm_min_match: self.ldm_min_match,
                     ldm_hash_rate_log: self.ldm_hash_rate_log,
                 },
+                max_block_size: self.max_block_size,
             });
             match &mut self.mode {
                 Mode::Single {

@@ -45,7 +45,11 @@ impl<'a> Compressor<'a> {
         dictionary: Option<DictState<'a>>,
     ) -> FrameSettings<'a> {
         FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            block_size_max: if self.max_block_size == 0 {
+                DEFAULT_MAX_BLOCK_SIZE
+            } else {
+                self.max_block_size as usize
+            },
             magicbytes: self.toggles.magicbytes,
             content_size: if self.toggles.include_contentsize {
                 Some(self.pledged_src_size.unwrap_or(source_len))

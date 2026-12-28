@@ -128,6 +128,7 @@ pub(super) fn dispatch_chunk(
             checksum,
             level,
             window_log,
+            max_block_size: 0,
             cancel,
         }),
     );
@@ -164,6 +165,7 @@ pub(super) fn encoding_chunk_sync(
             checksum: state.toggles.checksum,
             level: state.level,
             window_log: state.window_log,
+            max_block_size: 0,
         },
         cancel,
         &mut state.workspace,

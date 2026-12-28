@@ -17,6 +17,8 @@ pub struct Decompressor<'a> {
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
+    stable_out_buffer: bool,
+    max_block_size: u32,
     workspace: DecompressWorkspace,
     scratch: Vec<u8>,
 }
@@ -42,6 +44,8 @@ impl<'a> Decompressor<'a> {
             dictionary: Some(DictState::Raw(Cow::Borrowed(dictionary))),
             window_log_max: None,
             magicbytes: None,
+            stable_out_buffer: false,
+            max_block_size: 0,
             workspace: DecompressWorkspace::new(),
             scratch: Vec::new(),
         })
@@ -60,6 +64,8 @@ impl Decompressor<'static> {
             dictionary: Some(DictState::Raw(Cow::Owned(dictionary))),
             window_log_max: None,
             magicbytes: None,
+            stable_out_buffer: false,
+            max_block_size: 0,
             workspace: DecompressWorkspace::new(),
             scratch: Vec::new(),
         })
@@ -93,6 +99,8 @@ impl<'a> Decompressor<'a> {
             dictionary: Some(DictState::DecoderPrepared(dictionary)),
             window_log_max: None,
             magicbytes: None,
+            stable_out_buffer: false,
+            max_block_size: 0,
             workspace: DecompressWorkspace::new(),
             scratch: Vec::new(),
         }
@@ -234,7 +242,13 @@ impl<'a> Decompressor<'a> {
         &mut self,
         parameter: crate::parameters::DParameter,
     ) -> Result<(), Error> {
-        crate::stream::apply_dparam_to(&mut self.window_log_max, &mut self.magicbytes, parameter)
+        crate::stream::apply_dparam_to(
+            &mut self.window_log_max,
+            &mut self.magicbytes,
+            &mut self.stable_out_buffer,
+            &mut self.max_block_size,
+            parameter,
+        )
     }
 
     /// Gets an upper bound on the decompressed size of data, if available.

@@ -252,3 +252,14 @@ lazy-skipping input, L3/W17); `split-rle-w13.zst` (8192 repeat +
 L17/BtOpt/W27, LDM forced — round-trip only: rustdz does not
 byte-match the C golden there, see `docs/11.3-strategies-split.md`
 11.3.6c / 11.3.7).
+
+## 13.1.2 superblock `write_entropy` edge fixture (`audit/`)
+
+`superblock-write-entropy-seqhead4-l3.zst` (16 bytes of `b'A'`, L3,
+`TargetCBlockSize=1024`): single sequence, Basic LL/OF/ML tables,
+3-byte bitstream, so `op - seqHead == 4` at the guard boundary.
+Used by `tests/golden_13_1_2.rs`. Reproduce:
+
+```sh
+./scripts/generate-13-1.2.sh
+```

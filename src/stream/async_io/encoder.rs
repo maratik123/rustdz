@@ -36,7 +36,7 @@ pin_project! {
     ///
     /// Awaiting it drains the remaining chunk, writes all dispatched frames and
     /// closes the inner writer. Yields `Poll::Pending` while a slot is
-    /// IN_PROGRESS; once complete the encoder is dropped (writer dropped along
+    /// `IN_PROGRESS`; once complete the encoder is dropped (writer dropped along
     /// with it).
     pub struct AsyncFinish<W> {
         #[pin]

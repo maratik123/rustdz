@@ -72,7 +72,11 @@ Unit-тест уже есть (`src/compress/block/superblock/tests.rs:404`). О
 
 ### 1.4 `dispatch_full_chunk` suppression
 
+Статус: done
+
 Вынести `not(parallel)` в отдельный `dispatch_full_chunk_sync(inner, cancel, state, room, buf)` (без `queue`/`cx`); parallel-версия сохраняет `queue.poll_free_slot`. Проверка feature matrix (`--features async`, `parallel`, `async+parallel`, no-default).
+
+Закрытие: `dispatch_full_chunk` теперь только `#[cfg(feature = "parallel")]` (тело без изменений: `queue.poll_free_slot` → `drain_ready_slots` → `dispatch_chunk`); `not(parallel)` вынесен в `dispatch_full_chunk_sync(_inner, cancel, state, room, buf)` (`src/stream/async_io/dispatch.rs:232-245`) — `let _ = (&inner, &queue, &cx)` удалён, `inner` помечен `_inner` (кодирование пишет в `state.output_pending`, не в inner writer). `accumulate_chunk` вызывает обе версии через cfg-ветвление в `dispatch_result` (строки 278-282); тела обеих веток перенесены дословно, поведение не изменилось. Feature matrix: `cargo check --all-targets` для `async`, `parallel`, `async+parallel`, no-default и all-features — все OK; targeted `cargo test --features async --lib async_io` (16 passed) и `--features "async parallel"` (31 passed). Коммит `0307aa0`; `./checks.sh` — exit 0.
 
 ## Этап 2 — MT persistence (решения владельца: оба)
 

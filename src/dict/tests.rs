@@ -354,6 +354,8 @@ fn from_files_temp_files_ok() {
 #[cfg(test)]
 mod entropy_tables_tests {
     use super::super::*;
+    use crate::error::Error;
+    use std::assert_matches;
 
     fn synthetic_stats() -> TrainingStats {
         let mut stats = TrainingStats::default();
@@ -408,14 +410,20 @@ mod entropy_tables_tests {
         stats.match_length_count.fill(0);
         stats.lit_length_count.fill(0);
         let mut out = Vec::new();
-        assert!(write_entropy_tables(&stats, 4, &mut out).is_err());
+        assert_matches!(
+            write_entropy_tables(&stats, 4, &mut out),
+            Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
+        );
     }
 
     #[test]
     fn entropy_tables_reject_offcode_max_too_large() {
         let stats = synthetic_stats();
         let mut out = Vec::new();
-        assert!(write_entropy_tables(&stats, 31, &mut out).is_err());
+        assert_matches!(
+            write_entropy_tables(&stats, 31, &mut out),
+            Err(e) if matches!(e, Error::InvalidDictionary) && e.to_string() == "zstd could not load the dictionary"
+        );
     }
 }
 #[cfg(test)]
@@ -509,6 +517,7 @@ mod dict_type_tests {
 mod branch_tests {
     use super::super::*;
     use crate::error::Error;
+    use std::assert_matches;
     use std::io;
 
     fn build() -> (Vec<u8>, Vec<u8>) {
@@ -541,17 +550,35 @@ mod branch_tests {
         // rep[2] = 0 -> rep == 0 must error.
         let mut bad = dict.clone();
         bad[repstart_start + 8..repstart_start + 12].fill(0);
-        assert!(validate(&bad).is_err());
+        let Err(err) = validate(&bad) else {
+            panic!("validate must reject corrupt repStartValue");
+        };
+        assert_matches!(
+            err,
+            Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+        );
 
         // rep[0] = 1u32::MAX (> content_size) must error.
         let mut bad = dict.clone();
         bad[repstart_start..repstart_start + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(validate(&bad).is_err());
+        let Err(err) = validate(&bad) else {
+            panic!("validate must reject corrupt repStartValue");
+        };
+        assert_matches!(
+            err,
+            Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+        );
 
         // Content_size check: rep[1] = u32::MAX > content_size must error.
         let mut bad = dict.clone();
         bad[repstart_start + 4..repstart_start + 8].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(validate(&bad).is_err());
+        let Err(err) = validate(&bad) else {
+            panic!("validate must reject corrupt repStartValue");
+        };
+        assert_matches!(
+            err,
+            Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+        );
     }
 
     #[test]
@@ -559,7 +586,13 @@ mod branch_tests {
         // Only magic + dictID: no header bytes.
         let mut dict = ZSTD_MAGIC_DICTIONARY.to_le_bytes().to_vec();
         dict.extend_from_slice(&0x42u32.to_le_bytes());
-        assert!(validate(&dict).is_err());
+        let Err(err) = validate(&dict) else {
+            panic!("validate must reject too-short header");
+        };
+        assert_matches!(
+            err,
+            Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+        );
     }
 
     #[test]

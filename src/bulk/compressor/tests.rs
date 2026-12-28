@@ -1,8 +1,10 @@
 use super::Compressor;
 use crate::bulk::Decompressor;
 use crate::dict::EncoderDictionary;
+use crate::error::Error;
 use crate::format::header::parse::parse_header;
 use crate::test_util::repeating_text_data;
+use std::assert_matches;
 use std::num::{NonZeroU8, NonZeroU32};
 
 #[test]
@@ -32,13 +34,22 @@ fn prepared_dict_frame_has_dict_id() {
 
 #[test]
 fn with_dictionary_rejects_invalid_level_and_corrupt_header() {
-    assert!(Compressor::with_dictionary(23, b"dict").is_err());
-    assert!(Compressor::with_dictionary(3, &0xEC30_A437u32.to_le_bytes()).is_err());
+    assert_matches!(
+        Compressor::with_dictionary(23, b"dict"),
+        Err(e) if matches!(e, Error::InvalidLevel(_)) && e.to_string() == "invalid compression level: 23"
+    );
+    assert_matches!(
+        Compressor::with_dictionary(3, &0xEC30_A437u32.to_le_bytes()),
+        Err(e) if matches!(e, Error::InvalidDictionary) && e.to_string() == "zstd could not load the dictionary"
+    );
     // magic + dictID with no entropy tables is a corrupt header
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&0xEC30_A437u32.to_le_bytes());
     bytes.extend_from_slice(&0x42u32.to_le_bytes());
-    assert!(Compressor::with_dictionary(3, &bytes).is_err());
+    assert_matches!(
+        Compressor::with_dictionary(3, &bytes),
+        Err(e) if matches!(e, Error::InvalidDictionary) && e.to_string() == "zstd could not load the dictionary"
+    );
 }
 
 #[test]
@@ -49,13 +60,16 @@ fn window_log_validates_range() {
         30u8
     };
     let mut c = Compressor::new(3).unwrap();
-    assert!(c.window_log(Some(NonZeroU8::new(9).unwrap())).is_err());
-    assert!(
-        c.window_log(Some(NonZeroU8::new(max + 1).unwrap()))
-            .is_err()
+    assert_matches!(
+        c.window_log(Some(NonZeroU8::new(9).unwrap())),
+        Err(e) if matches!(e, Error::InvalidArgument(_)) && e.to_string() == "invalid argument: invalid window log"
     );
-    assert!(c.window_log(Some(NonZeroU8::new(10).unwrap())).is_ok());
-    assert!(c.window_log(Some(NonZeroU8::new(max).unwrap())).is_ok());
+    assert_matches!(
+        c.window_log(Some(NonZeroU8::new(max + 1).unwrap())),
+        Err(e) if matches!(e, Error::InvalidArgument(_)) && e.to_string() == "invalid argument: invalid window log"
+    );
+    assert_matches!(c.window_log(Some(NonZeroU8::new(10).unwrap())), Ok(()));
+    assert_matches!(c.window_log(Some(NonZeroU8::new(max).unwrap())), Ok(()));
 }
 
 #[test]
@@ -169,39 +183,39 @@ fn set_parameter_window_log_low_values_accepted() {
 fn set_parameter_job_size_and_overlap_log_ok() {
     let mut c = Compressor::new(3).unwrap();
     // JobSize/OverlapSizeLog are MT-only but silently accepted.
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::JobSize(0))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::JobSize(0)),
+        Ok(())
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::JobSize(1))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::JobSize(1)),
+        Ok(())
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::JobSize(1_000_000_000))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::JobSize(1_000_000_000)),
+        Ok(())
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(0))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(0)),
+        Ok(())
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(1))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(1)),
+        Ok(())
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(9))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(9)),
+        Ok(())
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(100))
-            .is_ok()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::OverlapSizeLog(100)),
+        Ok(())
     );
-    assert!(
+    assert_matches!(
         c.set_parameter(crate::parameters::CParameter::EnableLongDistanceMatching(
             true
-        ))
-        .is_ok()
+        )),
+        Ok(())
     );
 }
 
@@ -224,7 +238,11 @@ fn set_pledged_src_size_mismatch_errors() {
     let mut c = Compressor::new(3).unwrap();
     c.set_pledged_src_size(Some(42));
     let frame = c.compress(b"hello world");
-    assert!(frame.is_err());
+    assert_matches!(
+        frame,
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual size"
+    );
     c.set_pledged_src_size(Some(11));
     let frame = c.compress(b"hello world").unwrap();
     let r = &frame[4..];
@@ -661,9 +679,10 @@ fn set_parameter_hash_log_bounds_ok_and_errors() {
         .set_parameter(crate::parameters::CParameter::HashLog(5))
         .unwrap_err();
     assert_eq!(err.to_string(), "invalid argument: param out of bounds");
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::HashLog(31))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::HashLog(31)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -680,9 +699,10 @@ fn set_parameter_ldm_hash_log_bounds_ok_and_errors() {
         .set_parameter(crate::parameters::CParameter::LdmHashLog(5))
         .unwrap_err();
     assert_eq!(err.to_string(), "invalid argument: param out of bounds");
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::LdmHashLog(31))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::LdmHashLog(31)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -695,13 +715,15 @@ fn set_parameter_ldm_min_match_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::LdmMinMatch(4096))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(3))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(3)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(4097))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::LdmMinMatch(4097)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -714,9 +736,10 @@ fn set_parameter_ldm_bucket_size_log_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(8))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(9))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::LdmBucketSizeLog(9)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -732,9 +755,10 @@ fn set_parameter_ldm_hash_rate_log_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(max))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(max + 1))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::LdmHashRateLog(max + 1)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -781,13 +805,15 @@ fn set_parameter_chain_log_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::ChainLog(max))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::ChainLog(5))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::ChainLog(5)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::ChainLog(max + 1))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::ChainLog(max + 1)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -805,9 +831,10 @@ fn set_parameter_search_log_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::SearchLog(max))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::SearchLog(max + 1))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::SearchLog(max + 1)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -820,13 +847,15 @@ fn set_parameter_min_match_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::MinMatch(7))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::MinMatch(2))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::MinMatch(2)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::MinMatch(8))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::MinMatch(8)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 
@@ -837,9 +866,10 @@ fn set_parameter_target_length_bounds_ok_and_errors() {
         .unwrap();
     c.set_parameter(crate::parameters::CParameter::TargetLength(131_072))
         .unwrap();
-    assert!(
-        c.set_parameter(crate::parameters::CParameter::TargetLength(131_073))
-            .is_err()
+    assert_matches!(
+        c.set_parameter(crate::parameters::CParameter::TargetLength(131_073)),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
 }
 

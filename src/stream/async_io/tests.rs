@@ -300,7 +300,7 @@ fn drain_ready_slots_pending_defers_write() {
     let mut writer = TestWriter::pending();
     let r = drain_ready_slots(Pin::new(&mut writer), &mut state, &queue, &mut cx());
     assert!(matches!(r, Poll::Pending));
-    assert!(state.dispatched.is_empty());
+    assert_eq!(state.dispatched, VecDeque::<usize>::new());
     assert_eq!(state.output_pending, vec![1, 2, 3]);
     assert_eq!(state.out_slot, Some(idx));
 }
@@ -318,7 +318,7 @@ fn drain_ready_slots_inner_error_releases_slot() {
         panic!("expected Ready(Err)")
     };
     assert_eq!(e.to_string(), "writer boom");
-    assert!(state.dispatched.is_empty());
+    assert_eq!(state.dispatched, VecDeque::<usize>::new());
 }
 
 #[cfg(feature = "parallel")]
@@ -334,7 +334,7 @@ fn drain_ready_slots_zero_bytes_is_write_zero() {
         panic!("expected Ready(Err)")
     };
     assert_eq!(e.kind(), io::ErrorKind::WriteZero);
-    assert!(state.dispatched.is_empty());
+    assert_eq!(state.dispatched, VecDeque::<usize>::new());
 }
 
 #[cfg(feature = "parallel")]
@@ -349,7 +349,7 @@ fn drain_ready_slots_happy_path_releases_slot() {
     let Poll::Ready(Ok(())) = r else {
         panic!("expected Ready(Ok)")
     };
-    assert!(state.dispatched.is_empty());
+    assert_eq!(state.dispatched, VecDeque::<usize>::new());
     assert_eq!(state.out_slot, None);
     assert!(queue.poll_free_slot(&cx()).is_ready());
 }
@@ -581,7 +581,7 @@ fn drain_pending_releases_out_slot() {
     };
     assert_eq!(state.output_pending, Vec::<u8>::new());
     assert_eq!(state.out_slot, None);
-    assert!(state.dispatched.is_empty());
+    assert_eq!(state.dispatched, VecDeque::<usize>::new());
     assert!(queue.poll_free_slot(&cx()).is_ready());
 }
 

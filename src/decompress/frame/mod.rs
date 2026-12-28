@@ -183,7 +183,7 @@ const fn check_window_log_max(
 
 /// Literal decode stage: writes the decoded literals into the workspace,
 /// storing the rest of the block after the literals section.
-fn decode_literals_into<'a>(
+pub(crate) fn decode_literals_into<'a>(
     block_src: &'a [u8],
     workspace: &mut DecompressWorkspace,
 ) -> Result<&'a [u8], Error> {
@@ -234,7 +234,7 @@ fn decode_literals_into<'a>(
 
 /// Sequence decode stage: writes sequences into the workspace and stores the
 /// resolved tables in `last` for mode-3 (Repeat) reuse by the next block.
-fn decode_sequences_into<'a>(
+pub(crate) fn decode_sequences_into<'a>(
     seq_src: &'a [u8],
     workspace: &mut DecompressWorkspace,
     last: &mut Option<RepeatTables>,
@@ -261,7 +261,7 @@ fn decode_sequences_into<'a>(
 /// `workspace.window` starts with the reference window (dictionary prefix
 /// plus the output accumulated so far in this frame); block output is
 /// appended to it. Returns the stream after this block.
-fn decode_compressed_block<'a>(
+pub(crate) fn decode_compressed_block<'a>(
     rest: &'a [u8],
     consumed: usize,
     header: &crate::format::header::FrameHeader,

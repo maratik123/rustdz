@@ -6,5 +6,6 @@ pub mod compressed;
 pub(crate) mod frame;
 pub mod fse;
 pub mod huffman;
+pub(crate) mod incremental;
 pub mod literals;
 pub mod sequences;

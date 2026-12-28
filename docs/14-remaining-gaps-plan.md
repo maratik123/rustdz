@@ -1,6 +1,6 @@
 # 14 — План оставшихся gaps (price-теорема + API-expansion)
 
-Status: A.1–A.3 done (см. §A ниже — proof не получен; batch 11.3 не закрыт); B не начат (имплементация — отдельными последовательными субагентами)
+Status: A.1–A.3 done (см. §A ниже — proof не получен; batch 11.3 не закрыт); B.1.1–B.1.2 done (probe/design + internal incremental core); B.1.3 (public bufferless API / byte-by-byte) deferred to B.3 buffering
 
 Scope: два направления, подтверждённые владельцем после финального аудита Этапа 7 (HEAD `ab15b05`): (1) price-теорема Partition RLE, (2) API-expansion upstream. Приняты как deferred/дивергенция и не являются блокерами: `highbit32` (deferred до стабильного `const TryFrom`, `E0658` на rustc 1.101), MT LIFO при `nbWorkers > 1` (race-dependent в C по определению, Rust — детерминированный job-index), playTests multi-GB (`-g270000000` … `-g5000000000`), `--memory=`, `--auto-threads=physical/logical`.
 
@@ -38,6 +38,9 @@ Scope: два направления, подтверждённые владел�
 Порядок по зависимостям, а не по размеру. Каждый батч: probe C-поведения → failing test → реализация → feature matrix → `./checks.sh` → коммит; стоп при конфликте с Sans-I/O / минимальностью публичного API, с отчётом вместо подделки.
 
 1. **Incremental decompression core** — `nextSrcSize` / `decompressContinue` / `decompressBegin` (bufferless streaming, `decompressContinueWithoutBegin`). Основание для всех streaming-батчей. Дизайн: Sans-I/O, caller-owned buffers, без eager read-all; портировать bufferless + byte-by-byte + split-header сценарии.
+   - **B.1.1 done:** C probe + design (`target/probe-b1/design.md`, gitignored): no `decompressContinueWithoutBegin` / `ZSTD_CONTINUE` in C 1.6.0; exact `srcSize` (raw partial only); poison on errors except `srcSize` mismatch.
+   - **B.1.2 done:** internal `pub(crate)` `IncrementalDecoder` in `src/decompress/incremental.rs` (`new`/`begin`/`next_src_size`/`next_input`/`decompress_continue`/`reset`), 19 unit tests; existing `Decoder`/`Decompressor` unchanged. Divergences recorded in code: all `dst` errors poison (C raw `dst` retryable); `reset` → `Uninitialized` (C preserves stage); single-segment FCS-0 verified to match C (`parse_header`, no change).
+   - **B.1.3 deferred:** public bufferless API shape needs owner decision; byte-by-byte feeding needs buffering (B.3 `decompressStream`-style wrapper), not the core.
 2. **Dictionary set** — `refDDict` / `refMultipleDDicts` / `refPrefix` / `reset` (multi-DDict, `FUZ_pfx_*`, session reset, rejected header). Строится на state-модели декодера из шага 1; `reset`/`refPrefix` — отдельными подбатчами.
 3. **Stable buffers / `compressStream2` / `decompressStream`** — `stableInBuffer`/`stableOutBuffer`, `_c_stableInBuffer` compat, `getParameter`, `estimate*`/`sizeof_*`, `srcSizeHint`, `maxBlockSize` (PR#3418). Строится на incremental core.
 4. **Sequence / FSE writer + public `SeqStore`** — `writeSequences` Compressed (NCount), `compressSequences`/validation, `blockSplitter` public, `get1BlockSummary`, `convertSequences_noRepcodes`. Самый большой internal exposure — только после 1–3, с отдельным аудитом публичной поверхности.

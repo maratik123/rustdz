@@ -219,6 +219,12 @@ TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655
 - `src/compress/strategy/btopt_finder/tests.rs:33` — control-flow guard `line.is_empty() || line.starts_with('#')`
 - `src/compress/strategy/double_fast/tests.rs:681` — value-use `.is_ok()` (bool assigned to `compressed`)
 
+### 5.3 — Конверсия `src/decompress/**/tests.rs` по таблицам A+B (`docs/11.6-convention-residual.md`)
+
+Статус: done
+
+Конверсия `src/decompress/**/tests.rs` только (не другие модули `src/**/tests.rs`) завершена тремя коммитами (`74e219e`, `0105be7`, `d323379`); каждый — `./checks.sh` exit 0. Конвертировано 57 сайтов: Table A — 4 (`corrupt` `frame/tests.rs:27` — оба входа probe'ом подтверждены как `InvalidHeader` / `"invalid frame header"`, `ok` — `frame/tests.rs:318`, `fse/tests.rs:213`, `huffman/tests.rs:307`), Table B — 53 `pinned` (`frame`/`fse`/`huffman`: unit-варианты `InvalidBlock`/`InvalidHeader`/`InvalidHuffmanTable`/`InvalidHuffmanCode`/`UnexpectedEof`/`Cancelled` + `to_string() ==` из фактического прогона тестов). `src/decompress/frame/tests.rs:405` (`assert_matches!(skip_skippable(&[1, 2]), Ok(None))`) сохранён как `ok` — без guard'а по ошибке. Остатков — нет: `leave`-сайтов в `src/decompress/` нет (0).
+
 ## Этап 6 — Gated dict (probe → код только при дивергенции)
 
 ### 6.1 Probe

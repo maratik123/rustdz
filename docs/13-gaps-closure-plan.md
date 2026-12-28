@@ -240,13 +240,37 @@ TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655
 
 ### 6.1 Probe
 
+Статус: probe done — **дивергенция подтверждена, STOP** (продукт не менялся). Фикстуры не коммичены: goldens и probe-тесты только в `target/probe-13-6.1/` (gitignored), временные probe-тесты удалены.
+
 Prepared (`EncoderDictionary`) + row-стратегии (Greedy/Lazy/Lazy2) byte-exact vs C, attach vs copy cutoffs. Аудит: различие Prepared/Raw доступно в `resolve_header` (`src/compress/frame/settings.rs:214-256` — attach/copy сейчас только для `Raw`), но `FrameShared` несёт только `dict_prefix` bool.
 
+**Метод.** C: копия `zstd-rs/zstd-safe/zstd-sys/zstd` в `target/probe-13-6.1/build/`, amalgamation `combine.py`, `gcc -O2` (`gen.c`/`gen2.c`). Три C-режима на одну и ту же входную пару: **A** — `ZSTD_createCDict(dict, 4096, level)` + `refCDict`, параметры CCtx (level/W17/strategy/LDM) после; **B** — param-matched `ZSTD_createCDict_advanced` (`ZSTD_getCParams(level, UNKNOWN, 4096)` + override strategy/W17) + `refCDict`; **Raw** — `ZSTD_CCtx_loadDictionary` + параметры. Rust: `EncoderDictionary::try_copy(dict, level)` + `Compressor::with_prepared_dictionary`, W17, strategy, LDM; Raw-sanity — `Compressor::with_dictionary`. Вход: dict 4096; семейства: **D** — deterministic input (первые 4096 = dict, seed `0x5EED`); **E** — `fill_rng` seed 1 + dict в конце; **T** — text dict seed `0x5EED`, text input seed 1 (words alpha…kappa). Сетка: уровни 1/3/5 × Greedy/Lazy/Lazy2 × размеры 6144, 32768, 32769, 131072, 307200 × LDM on/off — 90 кейсов на семейство, 270 C-goldens. Проверка входа: Python-репликация C `fill_text` совпадает с Rust побайтно (dict/input первые 32 байта).
+
+**C-only валидация.** B == Raw по sha256 во всех 270 кейсах (B — корректный golden для гейтинга). A == B: D 52/90, E 90/90, T 6/90 (только L5/Lazy, 6144/32768/32769). Дивергенции A — артефакт level-lock: CDict создан только по уровню, override стратегии игнорируется в attach/copy; Rust честно применяет override (как Raw deferral). A не используется для гейтинга.
+
+**Rust Prepared vs C (byte-exact / дивергенция):**
+
+| Семейство | vs A | vs B | vs Raw | Raw-sanity (Rust Raw vs C Raw) |
+|---|---|---|---|---|
+| D (deterministic) | 52/90 exact | **90/90 exact** | **90/90 exact** | 90/90 exact |
+| E (dict в конце) | 90/90 exact | **90/90 exact** | **90/90 exact** | 90/90 exact |
+| T (text) | 38/90 exact | **12/90 exact** | **12/90 exact** | 12/90 exact |
+
+T vs B: дивергентов 78 — по уровням 26/26/26, по стратегиям Greedy 30, Lazy 24, Lazy2 24; по размерам 6144 — 6, остальные — 18 каждый; по LDM — 39/39 (дивергенция есть и при LDM off). B-exact только Lazy/Lazy2 при 6144 (12 кейсов). Rust Prepared == Rust Raw побайтно во всех 270 кейсах, а C B == C Raw — значит дивергенция **не Prepared-specific**: row attach/copy отсутствует и для Raw (`resolve_dict_params` не покрывает Greedy/Lazy/Lazy2). D/E нечувствительны (матчи идут по позициям входа, а не по dict-таблицам).
+
+**Первый доказанный кейс (evidence).** `T-L1-S3-N6144-LDM0` (Greedy, L1, 6144, LDM off): Rust len 1145, sha256 `f19d397b1a22cecc26a36c6932fbd12a5a12bddee8fe87f3dbf45c787fa3fcae`; C B/Raw len 1145, sha256 `def4f71c405a1b83421425a54e52fb0e7a1c6db87a8072db77e10b8f816f7b6f`; первое расхождение — байт 10 (заголовок блока). Первая A-дивергенция D: `L1-S3-N131072-LDM1` — Rust 183 байта vs C 201, first_diff 9 (level-lock, не гейтинг).
+
+**Гейтинг.** 6.3 — **gated on divergence** (подтверждено, не done, не no-path): требуется row attach/copy + `hashSalt = 0` dict tables для **обеих** dict-kind (Prepared и Raw), не только Prepared. 6.2 — **не гейтируется этим probe**: `seed_prefix` — только BtOpt (`src/compress/block/dispatch.rs:97`), row-LDM `ldm_store_for_block` явно не загружает dict; LDM on/off дивергируют одинаково, fill не изолирован. 6.2 остаётся открытым — нужен отдельный BtOpt Prepared-probe; не закрывать как no-path.
+
 ### 6.2 `seed_prefix` LDM fill
+
+Статус: не гейтируется probe §6.1 (см. §6.1 — row-probe fill не изолирует); не done, не no-path.
 
 Если probe покажет, что fill меняет вывод: пробросить `fill_ldm_dict: bool` через `ResolvedFrame → FrameShared → BtOptShared::seed_prefix(..., fill_ldm_dict)`: Prepared → `false` (`loadDictionary`, `ls = NULL`), Raw → `true` (`insertDictionary`). TDD: `btopt_ldm_store_uses_dictionary_entries` (Raw) остаётся зелёным; новый Prepared + LDM golden.
 
 ### 6.3 CDict `hashSalt = 0` (row)
+
+Статус: gated on divergence — дивергенция подтверждена probe §6.1 (T: 78/90 vs param-matched CDict); не done. Фикс — для Raw и Prepared.
 
 Только при подтверждённой дивергенции: CDict tag tables с `hashSalt = 0` + `dictMatchState` для row (отдельные dict hash/tag tables в `RowSegmentDispatch`), main search — salted advanced; `resolve_dict_params` расширить на `Prepared`. Golden row+prepared dict 6144/131072. Если probe byte-exact — закрытие как investigated/no-path.
 

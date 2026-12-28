@@ -15,8 +15,8 @@ Scope: все gaps, оставшиеся после закрытия §11.1–§
 
 | Категория | Пункты |
 |---|---|
-| Закрываем кодом/доказательством | double_fast probe (proof), superblock `write_entropy`, DFast attachDict goldens, `dispatch_full_chunk`, `<= JOBSIZE_MIN` + stream MT, convention-only, ambiguous (unit-симуляция), MT-генератор, DoD upstream |
-| Закрываем как «доказано недостижимо / дивергенция» | Partition RLE, MT LIFO, `last_count_size` (если поиск пуст) |
+| Закрываем кодом/доказательством | double_fast probe (proof), superblock `write_entropy`, DFast attachDict goldens, `dispatch_full_chunk`, `<= JOBSIZE_MIN` + stream MT, convention-only, ambiguous (unit-симуляция), MT-генератор, DoD upstream, `last_count_size` guard (§4.3: триггер найден, фикс `565f663`) |
+| Закрываем как «доказано недостижимо / дивергенция» | Partition RLE, MT LIFO |
 | Gated: probe → код только при дивергенции | CDict `hashSalt = 0` (row), `seed_prefix` LDM fill |
 | Не закрываем (deferred / KEEP) | `highbit32` (const `TryFrom` нестабилен), §12.2/§12.5/§12.6/§12.9 KEEP, experimental gating, panic-версии dict |
 
@@ -136,7 +136,17 @@ Production-инвариант доказан в коде: capacity везде `s
 
 **Закрытие:** коммит `5d8c4e2` (chunk-loop guard + pinning-тесты + §4.2 анализ; production-инвариант доказан, дивергенция на искусственной capacity исправлена). `./checks.sh` — exit 0 на `5d8c4e2`. §11.2 не отмечен.
 
-- **`last_count_size` guard**: переборный поиск шире 224 вариантов (программно, в `target/`). Триггер → тест + фикс; нет → unproven, честная запись.
+### 4.3 `last_count_size` guard (non-superblock)
+
+Статус: done
+
+Триггер **найден** (не `unproven`): guard достижим на уровне sequences-encoding. C `ZSTD_entropyCompressSeqStore_internal` (`zstd_compress.c:2960-2965`): `lastCountSize && lastCountSize + bitstreamSize < 4` → `return 0` (caller — raw/RLE блок, entropy tables не подтверждаются). `lastCountSize` — размер NCount-заголовка **последнего** `Compressed` таблицы в порядке LL → OF → ML (`src/compress/sequences/entropy.rs:429-431`, C `zstd_compress.c:2780,2812,2842`); superblock уже имел guard (`src/compress/block/superblock/encode.rs:224`), non-superblock (`src/compress/sequences/encode.rs:194`) его отбрасывал (`_bitstream_size`, `last_count_size` в caller не использовались).
+
+Поиск (скрипт `target/probe-13-4.3/enumerate.py`, не коммитится): символический перебор по кодам (bitstream — функция только кодов: `LL_BITS`/`ML_BITS`/`of_bits` + FSE `encode_symbol` бит-числа), `prev = FseEntropy::default()`, преобраз — наименьший raw для кода. Семейства: A — `nb_seq` 1..16, одна не-uniform размерность (коды 0..2), остальные uniform 0, minority count 1..`nb-1` на first/last/middle; B — `nb_seq` 3..8, две размерности с одним minority (1/2, first/last), третья uniform 0; C — `nb_seq` 3..4, все размерности binary 0/1, все `2^(3·nb_seq)` назначений. Все 9 стратегий. Итог: **102384** проб, **1422** триггеров, 0 ошибок, `min(last + bitstream) = 3`; все триггеры — `last_count_size == 2` и `bitstream_size == 1` (A: 1350, C: 72, B: 0). Простейший: `nb_seq = 4`, LL/ML uniform 0, OF codes `0,0,0,1` (seqs `(0,1,3)×3, (0,2,3)`), `Lazy`+ — LL/ML RLE, OF Compressed (NCount 2), bitstream 1. Семейство D (prev `Valid` + RLE-таблицы) опущено как недостижимое: `RepeatMode::Valid` сохраняется только из dict-загруженной реальной таблицы, не из RLE (`zstd_compress_sequences.c:188,208,234`).
+
+Дивергенция (TDD, тест падал до фикса: `written == 7`, ожидалось 0): `encode_sequences_section` возвращал `Ok((out.len(), last))` вместо `0`. Фикс: guard в `src/compress/sequences/encode.rs` (`last_count_size > 0 && last_count_size + bitstream_size < 4` → `Ok((0, last_count_size))`); `encode_sequences_tail` пробрасывает decline (`written == 0 && last_count_size > 0`) в новое поле `EncodedLiteralSection.declined`; decision-сайты — `finish_compressed` (`src/compress/block/encode.rs`), `encode_single_block`/`encode_partition` (`src/compress/split/encode.rs`), probe `finish_block` (`src/compress/strategy/double_fast/run.rs`) — эмитируют raw (RLE-проверка сохраняется перед decline, как в C). Pinning-тесты: `encode_sequences_section_last_count_guard_returns_zero` (`src/compress/sequences/tests.rs`) и `encode_compressed_body_last_count_guard_declines` (`src/compress/block/tests.rs`). Frame-level golden не добавлялся: триггер pinned на sequences-уровне (как unit-симуляция 4.1/4.2), production-достижимость matchfinder'ом отдельно не доказывалась.
+
+**Закрытие:** коммит `565f663` (guard + plumbing + pinning-тесты). `./checks.sh` — exit 0 на `565f663`. §11.2 не отмечен.
 - **DoD upstream**: аудит инвентаря `docs/7.1.2` vs `tests/upstream_fuzzer.rs` (10) + `tests/upstream_zstream.rs` (9); корень `InvalidHuffmanTable` (`mixed_data ≥ 512 KiB` → `noise_data`): bug или ограничение — воспроизвести. Порт остатка либо gaps в `docs/7.4`.
 - **MT fixtures**: расширить `tests/data/scripts/generate-mt.sh` до всех 24 `.zst` в `tests/data/mt/` (dict/LDM/strategy/magicless/checksum), перегенерировать, sha256 byte-identical + decode-тест каждой.
 

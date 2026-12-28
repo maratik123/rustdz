@@ -164,7 +164,7 @@ fn prepared_full_dict_frame_emits_dict_id_and_roundtrips() {
             },
             &mut DecompressWorkspace::new(),
         ),
-        Err(Error::InvalidHeader)
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
     );
 
     let mut out3 = Vec::new();
@@ -294,7 +294,10 @@ fn cancelled_flag_aborts_frame_encoding() {
     flag.cancel();
     let settings = no_dict_settings(&data);
     let result = encode_frame_with_settings(&data, false, 3, None, &settings, flag);
-    assert_matches!(result, Err(Error::Cancelled));
+    assert_matches!(
+        result,
+        Err(e) if matches!(e, Error::Cancelled) && e.to_string() == "operation cancelled"
+    );
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]

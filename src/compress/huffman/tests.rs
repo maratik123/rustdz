@@ -85,14 +85,22 @@ fn assert_roundtrip(symbols: &[u8]) {
 #[test]
 fn empty_histogram_rejected() {
     let counts = [0u32; 256];
-    assert_matches!(build_table(&counts, 11), Err(Error::InvalidHuffmanTable));
+    assert_matches!(
+        build_table(&counts, 11),
+        Err(e) if matches!(e, Error::InvalidHuffmanTable)
+            && e.to_string() == "invalid huffman table"
+    );
 }
 
 #[test]
 fn single_symbol_rejected() {
     let mut counts = [0u32; 256];
     counts[7] = 10;
-    assert_matches!(build_table(&counts, 11), Err(Error::InvalidHuffmanTable));
+    assert_matches!(
+        build_table(&counts, 11),
+        Err(e) if matches!(e, Error::InvalidHuffmanTable)
+            && e.to_string() == "invalid huffman table"
+    );
 }
 
 #[test]
@@ -170,7 +178,8 @@ fn encode_stream_rejects_missing_symbol() {
     let mut src = Vec::new();
     assert_matches!(
         encode_stream(&table, &[123], &mut src),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode)
+            && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -382,6 +391,7 @@ fn repay_cost_without_any_lower_symbol_errors() {
     let mut rank_last = [NO_SYMBOL; HUF_TABLELOG_MAX as usize + 2];
     assert_matches!(
         repay_cost(&mut nodes, &mut rank_last, 1, 10, -1),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable)
+            && e.to_string() == "invalid huffman table"
     );
 }

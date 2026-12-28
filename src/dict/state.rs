@@ -18,6 +18,9 @@ pub(crate) const fn invalid_dictionary() -> Error {
 pub(crate) struct DictInfo {
     pub(crate) full_magic: bool,
     pub(crate) dict_id: u32,
+    /// Offset of the dictionary content within the dict bytes (after the
+    /// entropy header); `0` for raw-content dictionaries.
+    pub(crate) content_offset: usize,
 }
 
 /// Validates dictionary bytes, mirroring C `ZSTD_DDict`/`ZSTD_CDict` load:
@@ -35,29 +38,33 @@ pub(crate) fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
         return Ok(DictInfo {
             full_magic: false,
             dict_id: 0,
+            content_offset: 0,
         });
     };
     let (chunks, _) = head.as_chunks::<4>();
     let magic = chunks[0];
     let dict_id_bytes = chunks[1];
     if u32::from_le_bytes(magic) == ZSTD_MAGIC_DICTIONARY {
-        validate_full_header(rest)?;
+        let content_offset = 8 + validate_full_header(rest)?;
         Ok(DictInfo {
             full_magic: true,
             dict_id: u32::from_le_bytes(dict_id_bytes),
+            content_offset,
         })
     } else {
         Ok(DictInfo {
             full_magic: false,
             dict_id: 0,
+            content_offset: 0,
         })
     }
 }
 
 /// Parses the entropy header of a full dictionary (magic + dictID excluded),
 /// mirroring C `ZSTD_loadDEntropy`. Returns the error if the header is corrupt
-/// or truncated.
-fn validate_full_header(table: &[u8]) -> Result<(), Error> {
+/// or truncated, otherwise the offset of the content within `table` (after
+/// the Huffman table, three `NCount` headers and the 12-byte repStartValue).
+fn validate_full_header(table: &[u8]) -> Result<usize, Error> {
     use crate::decompress::compressed::fse_decode::parse_huffman_tree;
     use crate::decompress::fse::parse_ncount_body;
 
@@ -106,7 +113,7 @@ fn validate_full_header(table: &[u8]) -> Result<(), Error> {
             return Err(invalid_dictionary());
         }
     }
-    Ok(())
+    Ok(table.len() - rest.len() + 12)
 }
 
 /// Crate-internal dictionary state: raw bytes (borrowed or owned) or a
@@ -119,13 +126,20 @@ pub(crate) enum DictState<'a> {
 }
 
 /// Reference-window prefix from the dictionary: raw bytes verbatim; a prepared
-/// full dictionary exposes the bytes after its 8-byte magic+dictID header.
+/// full dictionary exposes only its content (after the entropy header), so
+/// matches cannot reach the header tables.
 pub(crate) fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
     match dict {
         DictState::Raw(b) => b,
-        DictState::Prepared(d) if d.full_magic() && d.bytes().len() >= 8 => &d.bytes()[8..],
+        DictState::Prepared(d) if d.full_magic() && d.content_offset() <= d.bytes().len() => {
+            &d.bytes()[d.content_offset()..]
+        }
         DictState::Prepared(d) => d.bytes(),
-        DictState::DecoderPrepared(d) if d.full_magic() && d.bytes().len() >= 8 => &d.bytes()[8..],
+        DictState::DecoderPrepared(d)
+            if d.full_magic() && d.content_offset() <= d.bytes().len() =>
+        {
+            &d.bytes()[d.content_offset()..]
+        }
         DictState::DecoderPrepared(d) => d.bytes(),
     }
 }

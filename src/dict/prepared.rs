@@ -26,6 +26,7 @@ pub(crate) struct DictInner<'a> {
     pub(crate) bytes: DictBytes<'a>,
     pub(crate) full_magic: bool,
     pub(crate) dict_id: u32,
+    pub(crate) content_offset: usize,
 }
 
 impl DictInner<'_> {
@@ -37,6 +38,9 @@ impl DictInner<'_> {
     }
     pub(crate) const fn full_magic(&self) -> bool {
         self.full_magic
+    }
+    pub(crate) const fn content_offset(&self) -> usize {
+        self.content_offset
     }
 }
 
@@ -64,6 +68,9 @@ impl CDict<'_> {
     pub(crate) const fn full_magic(&self) -> bool {
         self.inner.full_magic()
     }
+    pub(crate) const fn content_offset(&self) -> usize {
+        self.inner.content_offset()
+    }
 }
 
 /// Public mirror of zstd-rs `DDict<'a>`: a digested decompression dictionary.
@@ -82,6 +89,9 @@ impl DDict<'_> {
     pub(crate) const fn full_magic(&self) -> bool {
         self.inner.full_magic()
     }
+    pub(crate) const fn content_offset(&self) -> usize {
+        self.inner.content_offset()
+    }
 }
 
 fn make_dict_inner(bytes: DictBytes<'_>) -> Result<DictInner<'_>, Error> {
@@ -90,6 +100,7 @@ fn make_dict_inner(bytes: DictBytes<'_>) -> Result<DictInner<'_>, Error> {
         bytes,
         full_magic: info.full_magic,
         dict_id: info.dict_id,
+        content_offset: info.content_offset,
     })
 }
 
@@ -165,6 +176,9 @@ impl<'a> EncoderDictionary<'a> {
     pub(crate) const fn full_magic(&self) -> bool {
         self.cdict.full_magic()
     }
+    pub(crate) const fn content_offset(&self) -> usize {
+        self.cdict.content_offset()
+    }
 }
 
 /// Prepared dictionary for decompression.
@@ -222,5 +236,8 @@ impl<'a> DecoderDictionary<'a> {
     }
     pub(crate) const fn full_magic(&self) -> bool {
         self.ddict.full_magic()
+    }
+    pub(crate) const fn content_offset(&self) -> usize {
+        self.ddict.content_offset()
     }
 }

@@ -71,6 +71,37 @@ fn gear_feed_splits_for_rate_4() {
 }
 
 #[test]
+fn gear_reset_matches_feed_for_all_lengths() {
+    // Port of fuzzer.c `test_ldmGearReset`: with stop_mask 0 every byte
+    // is a split, so feeding in batches must land on the same rolling
+    // hash as a single `gear_reset` over the same bytes.
+    let data: Vec<u8> = (0..65)
+        .map(|i| u8::try_from(i * 17 + 31).unwrap_or_default())
+        .collect();
+    for len in [0usize, 1, 3, 4, 5, 63, 64, 65] {
+        let mut reset = RollingHashState {
+            rolling: 0x1234_5678,
+            stop_mask: 0,
+        };
+        let mut fed = reset;
+        gear_reset(&mut reset, &data[..len]);
+        let mut pos = 0;
+        while pos < len {
+            let mut splits = [0usize; LDM_BATCH_SIZE];
+            let mut num_splits = 0usize;
+            let consumed = gear_feed(&mut fed, &data[pos..len], &mut splits, &mut num_splits);
+            assert!(
+                consumed > 0 && consumed <= len - pos,
+                "len {len}: consumed {consumed}"
+            );
+            pos += consumed;
+        }
+        assert_eq!(reset.rolling, fed.rolling, "len {len}: rolling");
+        assert_eq!(reset.stop_mask, fed.stop_mask, "len {len}: stop_mask");
+    }
+}
+
+#[test]
 fn gear_feed_stops_after_batch_size_splits() {
     let data: Vec<u8> = (0..=255).collect();
     let params = test_params(1);

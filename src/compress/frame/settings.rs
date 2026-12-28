@@ -96,13 +96,11 @@ pub(crate) const fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
 }
 
 /// Reference-window prefix for match-finding: raw dictionary bytes are inserted
-/// verbatim (no magic framing); a prepared dictionary exposes the bytes after
-/// its 8-byte magic+dictID header (the reference window; digested entropy tables
-/// are not yet wired into the literal encoder and land with the decompress-side
-/// completion in 4.2.8b).
+/// verbatim (no magic framing); a prepared full dictionary exposes only its
+/// content (after the entropy header).
 /// Dictionary content size (raw prefix length) as used for parameter
 /// derivation: a raw dictionary counts verbatim; a prepared full dictionary
-/// counts its bytes after the 8-byte magic header.
+/// counts only its content bytes.
 pub(crate) fn dict_content_size(settings: &FrameSettings<'_>) -> u64 {
     match &settings.dictionary {
         Some(d) => dict_prefix(d).len() as u64,

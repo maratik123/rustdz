@@ -159,7 +159,13 @@ Production-инвариант доказан в коде: capacity везде `s
 Фикс (`71c5dde`): persistent `column_rep` / `column_next_to_update` в `FrameShared` (`src/compress/block/mod.rs`), инициализация как `row_rep`/`ldm_rep` из `REP_START`/`prefix_len` (`src/compress/frame/block_loop.rs`); в `plain_arm` — clamp `next_to_update` (window low limit + `+384`/`192`, как для row, вынесен в `clamp_next_to_update`), таблицы больше не очищаются (`ensure_table_size` уже персистит их); raw/RLE/declined fallback восстанавливает и column-состояние (`src/compress/block/encode.rs`, `restore_state`).
 
 TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655384_l3_byte_exact` (`tests/golden_13_4_4.rs`) с фикстурами `tests/data/audit/btlazy2-mixed-655384-{l1,l3}.zst` (генератор — `tests/data/scripts/generate-13-4.4.sh`) падали до фикса (`227389` vs `227376` на L3; L1 — аналогично) и проходят после. `./checks.sh` — exit 0.
-- **DoD upstream**: аудит инвентаря `docs/7.1.2` vs `tests/upstream_fuzzer.rs` (10) + `tests/upstream_zstream.rs` (9); корень `InvalidHuffmanTable` (`mixed_data ≥ 512 KiB` → `noise_data`): bug или ограничение — воспроизвести. Порт остатка либо gaps в `docs/7.4`.
+- **DoD upstream — НЕ done, аудит выполнен (стоп — HEAD `47f13d9`)**: инвентарь `docs/7.1.2` — 102 сценариев; ported только `tests/upstream_fuzzer.rs` (10) + `tests/upstream_zstream.rs` (9) — 19 из 102; остаток большой (см. `docs/7.4-port-upstream-zstd-suite.md` «Аудит остатка» — статус 7.4 исправлен на `open / partial`). BtLazy2 bug fixed в `71c5dde` (multi-block `rep`/`next_to_update` persistence, выше). `InvalidHuffmanTable` root-cause **NOT reproduced on HEAD**: probe `mixed_data` 512 KiB–4 MiB, все уровни/стратегии/window/dict — все round-trip; `noise_data` workaround — stale. Портирование остатка — granular groups (порядок):
+  1. **fuzzer negatives** — fuzzer main-loop negatives: truncated / too-small dst / noisy src, dest buffer too small, continue-without-begin, dict load errors, bound overflow, bad init params.
+  2. **fuzzer named portable** — именованные portable unit-тесты fuzzer.c (`basicUnitTests`/`longUnitTests`), валидные, не N-A.
+  3. **zstream inline** — inline-сценарии zstreamtest.c (`basicUnitTests`/`fuzzerTests`/`fuzzerTests_newAPI`), валидные.
+  4. **decodecorpus** — decodecorpus.c adversarial frame-generation/decode scenarios.
+  - **playTests multi-GB groups — N-A in CI** (multi-GB round-trip / MT battery — исключение, не porting); практичные playTests — в группе 2/3 по семантике.
+  - Full list — в аудите §4.4-note / `docs/7.4` «Аудит остатка» (cite); counts — из `docs/7.1.2` §4 (fuzzer ~40 named + ~13 loop; zstream ~70 + newAPI; playTests ~60; decodecorpus ~25).
 - **MT fixtures**: расширить `tests/data/scripts/generate-mt.sh` до всех 24 `.zst` в `tests/data/mt/` (dict/LDM/strategy/magicless/checksum), перегенерировать, sha256 byte-identical + decode-тест каждой.
 
 ## Этап 5 — Convention-only (решения: все, с верификацией)

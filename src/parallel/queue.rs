@@ -184,6 +184,15 @@ impl RingBuffer {
         &self.cancel_flag
     }
 
+    /// Every slot is `Free` (test-only: pins that abandon released all
+    /// dispatched handles, with no leaked `InProgress`/`Ready` slots).
+    #[cfg(test)]
+    pub(crate) fn all_slots_free(&self) -> bool {
+        self.slots
+            .iter()
+            .all(|slot| slot.state.load(Ordering::Acquire) == u8::from(SlotState::Free))
+    }
+
     /// Claim a free slot (state `FREE` -> `IN_PROGRESS`). Returns `Some(index)`
     /// when a slot was claimed, or `None` when every slot is in use.
     fn claim_free_slot(&self) -> Option<usize> {
@@ -298,6 +307,24 @@ impl RingBuffer {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
+            if let Some(r) = ready_output(slot) {
+                return r;
+            }
+            *lock(&slot.sync_waiter) = Some(std::thread::current());
+            if let Some(r) = ready_output(slot) {
+                return r;
+            }
+            std::thread::park();
+        }
+    }
+
+    /// Wait (synchronously) for slot `idx` to become READY, ignoring the
+    /// ring's cancellation flag. Used by MT abandon (`abandon_dispatched`):
+    /// already-dispatched jobs must be joined to `Ready` before their slots
+    /// are released, even when the caller cancelled the frame.
+    pub(crate) fn wait_ready_join(&self, idx: usize) -> Result<SlotOutput<'_>, Error> {
+        let slot = &self.slots[idx];
+        loop {
             if let Some(r) = ready_output(slot) {
                 return r;
             }

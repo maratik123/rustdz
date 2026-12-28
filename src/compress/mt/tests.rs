@@ -1051,3 +1051,102 @@ mod job_size_overlap_tests {
         assert_eq!(explicit_zero, default);
     }
 }
+
+/// Sequential boundary-stop after job 0 completes: a counting `CancelCheck`
+/// flips on the 8th check — this input/level makes each 512 KiB job do
+/// exactly 7 checks (job pre-check, frame-core entry, one sub-chunk, four
+/// 128 KiB blocks), so the 8th check is job 1's pre-check. Job 0's salt
+/// is stored, job 1 is never started, and the next call succeeds.
+#[test]
+fn sequential_boundary_stop_after_first_job_stores_only_completed_job_salt() {
+    use super::jobs::multi_job_compress;
+    use crate::cancel::CancelCheck;
+    use crate::error::Error;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Copy)]
+    struct CancelAfter<'a>(&'a AtomicUsize);
+    impl CancelCheck for CancelAfter<'_> {
+        fn is_cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed) >= 7
+        }
+    }
+    let chunk = fill_deterministic(1024 * 1024);
+    let opts = MTOptions {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        checksum: false,
+        magicbytes: true,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
+        job_size: Some(512 * 1024),
+        overlap_log: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+    };
+    let salt_pool = Arc::new(MtSaltPool::new());
+    let counter = AtomicUsize::new(0);
+    let result = multi_job_compress(&chunk, &opts, CancelAfter(&counter), &salt_pool);
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(salt_pool.states().len(), 1, "only job 0's salt stored");
+
+    let out = multi_job_compress(&chunk, &opts, NeverCancelled, &salt_pool).unwrap();
+    assert_eq!(crate::bulk::decompress(&out, chunk.len()).unwrap(), chunk);
+    assert_eq!(salt_pool.states().len(), 2);
+}
+
+/// Sequential boundary-stop abandon (B.6.2): `run_mt_jobs` is inline, so
+/// cancellation is observed only at a job/block boundary — the check before
+/// each job stops before the next job starts, no join is needed, and salt
+/// is stored only for jobs that completed.
+#[test]
+fn sequential_boundary_stop_pre_cancelled_stops_before_first_job_no_salt() {
+    use super::jobs::multi_job_compress;
+    use crate::cancel::CancelFlag;
+    use crate::error::Error;
+
+    let chunk = fill_deterministic(1024 * 1024);
+    let opts = MTOptions {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        checksum: false,
+        magicbytes: true,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
+        job_size: Some(512 * 1024),
+        overlap_log: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+    };
+    let salt_pool = Arc::new(MtSaltPool::new());
+    let cancelled = Arc::new(CancelFlag::default());
+    cancelled.cancel();
+    let result = multi_job_compress(&chunk, &opts, &cancelled, &salt_pool);
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(salt_pool.states(), Vec::<(u64, u32)>::new());
+
+    let fresh = Arc::new(CancelFlag::default());
+    let out = multi_job_compress(&chunk, &opts, &fresh, &salt_pool).unwrap();
+    assert_eq!(crate::bulk::decompress(&out, chunk.len()).unwrap(), chunk);
+    assert_eq!(salt_pool.states().len(), 2);
+}

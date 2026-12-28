@@ -148,6 +148,12 @@ pub(super) fn build_mt_jobs<'a>(
 }
 
 /// Encodes jobs inline (sequential) and returns the frame bytes.
+///
+/// Boundary-stop abandon (B.6.2): inline jobs need no join — cancellation
+/// is observed only at the check before each job (and per block inside a
+/// job), so the loop stops before the next job starts, returns
+/// `Err(Error::Cancelled)` without a partial frame, and salt is stored
+/// only for jobs that completed. The next call rebuilds `BuiltJobs`.
 fn run_mt_jobs(
     chunk: &[u8],
     jobs: &mut BuiltJobs,

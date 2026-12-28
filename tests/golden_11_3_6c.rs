@@ -778,6 +778,37 @@ fn dict_opt_6144_noldm_byte_exact() {
     }
 }
 
+#[test]
+fn dict_dfast_6144_byte_exact() {
+    // 13 1.3: DFast `attachDict`: dict 4096 deterministic (seed 0x5EED);
+    // input = fill_rng seed 1 (1024) + dict + fill_rng seed 2 (1024) =
+    // 6144 (< the DFast attach cutoff of 16 KiB), L3/W17, DFast, LDM
+    // off and on.
+    for (ldm, name) in [
+        (false, "dict-dfast-w17-6144-noldm.zst"),
+        (true, "dict-dfast-w17-6144-ldm.zst"),
+    ] {
+        let mut rng = SplitMix64::seed_from_u64(0x5EED);
+        let dict = fill_deterministic(&mut rng, 4096);
+        let mut rng = SplitMix64::seed_from_u64(1);
+        let mut input = fill_rng(&mut rng, 1024);
+        input.extend_from_slice(&dict);
+        let mut rng = SplitMix64::seed_from_u64(2);
+        input.extend_from_slice(&fill_rng(&mut rng, 1024));
+        let golden = std::fs::read(fixture_path(name)).unwrap();
+        let bytes = encode_with_dict(&input, &dict, 17, Strategy::DFast, ldm);
+        assert_eq!(
+            bytes,
+            golden,
+            "{name}: got {} golden {}",
+            bytes.len(),
+            golden.len()
+        );
+        let mut d = rustdz::bulk::Decompressor::with_dictionary(&dict).unwrap();
+        assert_eq!(d.decompress(&golden, input.len()).unwrap(), input);
+    }
+}
+
 fn double_fast_carried_history_input() -> Vec<u8> {
     // Three 1024-byte blocks (W10 caps the block size at 1024), DFast:
     // block 1 starts with all 256 byte values (so the fresh Huffman

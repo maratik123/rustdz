@@ -48,7 +48,11 @@ Scope: все gaps, оставшиеся после закрытия §11.1–§
 
 ### 1.1 `double_fast` probe — frame-level proof
 
+Статус: done
+
 Аудит сначала: все `DoubleFastSegmentInput` (`src/compress/block/dispatch.rs:212`, `src/compress/ldm/block/dispatch.rs:78`) обязаны передавать `shared.prev_huf` / `&shared.fse`; если где-то `None`/`default` — TDD-фикс. Затем golden: первый блок строит Huffman `Check`, второй — marginal (500 байт + repeat match), третий блок делает историю наблюдаемой. Тест `double_fast_carried_entropy_history_byte_exact` в `tests/golden_11_3_6c.rs`, генератор — `tests/data/scripts/generate-11.3.6c.sh`.
+
+Закрытие: аудит — оба production-сайта передают реальные `shared.prev_huf` / `&shared.fse` (`src/compress/block/dispatch.rs:226-227`, `src/compress/ldm/block/dispatch.rs:92-93`); `None`/`default` только в unit-хелперах first-block/single-block (`src/compress/strategy/double_fast/tests.rs`), фикс не потребовался. Golden: три блока по 1024 байта (W10, L3, DFast) — блок 1 (все 256 значений + 1/5 'A') строит Huffman `Check`, блок 2 (1/9 'A', один plain match offset 400) marginal: probe section 994 (compressed, с carried) vs 1021 (raw, `None`/`default`), блок 3 — repcode на offset 400. Фикстура `tests/data/audit/double-fast-carried-history-w10.zst` (sha256 `6247a75e4f8fadc332858e90935be5bb0016fc8e0ec8b4aa580c208747d52dd4`). Чувствительность проверена временно (не закоммичено): замена обоих dispatch-сайтов на `None`/`FseEntropy::default()` даёт 3033 байта вместо golden 3009 — тест падает. Коммит `7cd2270`; `./checks.sh` — exit 0.
 
 ### 1.2 `superblock write_entropy=true` — bounded search → unit-proof
 

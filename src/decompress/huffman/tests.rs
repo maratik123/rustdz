@@ -98,22 +98,22 @@ fn read_bits_consumes_and_matches_peek_skip() {
 
 #[test]
 fn empty_table_rejected() {
-    assert_matches!(HuffmanDecoder::new(&[]), Err(Error::InvalidHuffmanTable));
+    assert_matches!(HuffmanDecoder::new(&[]), Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table");
 }
 
 #[test]
 fn single_symbol_rejected() {
-    assert_matches!(HuffmanDecoder::new(&[1]), Err(Error::InvalidHuffmanTable));
+    assert_matches!(HuffmanDecoder::new(&[1]), Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table");
 }
 
 #[test]
 fn weight_out_of_range_rejected() {
-    assert_matches!(HuffmanDecoder::new(&[16]), Err(Error::InvalidHuffmanTable));
+    assert_matches!(HuffmanDecoder::new(&[16]), Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table");
 }
 
 #[test]
 fn table_with_no_weight_one_symbols_rejected() {
-    assert_matches!(HuffmanDecoder::new(&[2]), Err(Error::InvalidHuffmanTable));
+    assert_matches!(HuffmanDecoder::new(&[2]), Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table");
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn too_many_symbols_rejected() {
     let weights = vec![1u8; 257];
     assert_matches!(
         HuffmanDecoder::new(&weights),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -129,7 +129,7 @@ fn too_many_symbols_rejected() {
 fn stream_end_mid_code_errors() {
     let decoder = HuffmanDecoder::new(&[4, 3, 2, 0, 1, 1]).unwrap();
     let mut reader = MockReader::new(&bits("1"));
-    assert_matches!(decoder.decode(&mut reader), Err(Error::UnexpectedEof));
+    assert_matches!(decoder.decode(&mut reader), Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream");
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn invalid_code_errors() {
     // weights [1,1,3]: sum = 6, depth 3, codes 0 -> 000, 1 -> 001, 2 -> 1
     let decoder = HuffmanDecoder::new(&[1, 1, 3]).unwrap();
     let mut reader = MockReader::new(&bits("110"));
-    assert_matches!(decoder.decode(&mut reader), Err(Error::InvalidHuffmanCode));
+    assert_matches!(decoder.decode(&mut reader), Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code");
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn stream_reader_rejects_empty_stream() {
     let decoder = HuffmanDecoder::new(&[4, 3, 2, 0, 1, 1]).unwrap();
     assert_matches!(
         decode_stream(&decoder, &[], 4, &mut Vec::new()),
-        Err(Error::UnexpectedEof)
+        Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream"
     );
 }
 
@@ -173,7 +173,7 @@ fn stream_reader_rejects_zero_last_byte() {
     let src = vec![0x01, 0x00];
     assert_matches!(
         decode_stream(&decoder, &src, 4, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -184,7 +184,7 @@ fn stream_reader_rejects_invalid_code() {
     let src = vec![0x1C];
     assert_matches!(
         decode_stream(&decoder, &src, 1, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -196,7 +196,7 @@ fn stream_reader_rejects_truncated_stream() {
     let truncated = &src[..src.len() - 1];
     assert_matches!(
         decode_stream(&decoder, truncated, 4, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -223,7 +223,7 @@ fn four_stream_rejects_too_small_dst() {
     let src = encode_4stream(&weights, &[&[0, 1], &[4, 5], &[0, 1], &[0, 1]]);
     assert_matches!(
         decode_stream_4(&decoder, &src, 5, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -236,15 +236,15 @@ fn four_stream_rejects_short_src() {
     // UnexpectedEof now that the len() < 10 guard is dropped.
     assert_matches!(
         decode_stream_4(&decoder, &[0u8; 5], 8, &mut Vec::new()),
-        Err(Error::UnexpectedEof)
+        Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream"
     );
     assert_matches!(
         decode_stream_4(&decoder, &[0u8; 6], 8, &mut Vec::new()),
-        Err(Error::UnexpectedEof)
+        Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream"
     );
     assert_matches!(
         decode_stream_4(&decoder, &[0u8; 9], 8, &mut Vec::new()),
-        Err(Error::UnexpectedEof)
+        Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream"
     );
 }
 
@@ -260,7 +260,7 @@ fn four_stream_rejects_overflow_length4() {
     src.extend_from_slice(&[0u8; 4]);
     assert_matches!(
         decode_stream_4(&decoder, &src, 8, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -294,7 +294,7 @@ fn four_stream_rejects_bad_stream_end() {
     src.push(0x01);
     assert_matches!(
         decode_stream_4(&decoder, &src, 8, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -304,14 +304,14 @@ fn symbol_value_255_accepted() {
     let mut weights = vec![0u8; 256];
     weights[0] = 1;
     weights[255] = 1;
-    assert!(HuffmanDecoder::new(&weights).is_ok());
+    assert_matches!(HuffmanDecoder::new(&weights), Ok(_));
 }
 
 #[test]
 fn weight_15_is_rejected() {
     assert_matches!(
         HuffmanDecoder::new(&[1, 15, 1]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -328,19 +328,19 @@ fn stream_exhaustion_mid_code_rejected() {
     // Stream ends exactly after the consumed bits of a partial code.
     let decoder = HuffmanDecoder::new(&[1, 1, 2]).unwrap();
     let mut reader = MockReader::new(&bits("1"));
-    assert_matches!(decoder.decode(&mut reader), Err(Error::UnexpectedEof));
+    assert_matches!(decoder.decode(&mut reader), Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream");
 }
 
 #[test]
 fn all_zero_weights_rejected() {
-    assert_matches!(HuffmanDecoder::new(&[0]), Err(Error::InvalidHuffmanTable));
+    assert_matches!(HuffmanDecoder::new(&[0]), Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table");
 }
 
 #[test]
 fn single_weight_one_rejected() {
     assert_matches!(
         HuffmanDecoder::new(&[1, 2]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -348,7 +348,7 @@ fn single_weight_one_rejected() {
 fn odd_number_of_weight_one_symbols_rejected() {
     assert_matches!(
         HuffmanDecoder::new(&[1, 1, 2, 1]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -357,7 +357,7 @@ fn table_log_above_11_rejected() {
     // sum = 2048 + 1 + 1 = 2050 -> max_bits = 12 > 11.
     assert_matches!(
         HuffmanDecoder::new(&[12, 1, 1]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -376,7 +376,7 @@ fn decode_stream_rejects_trailing_bytes() {
     src.push(0xFF);
     assert_matches!(
         decode_stream(&decoder, &src, 4, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -387,6 +387,6 @@ fn decode_stream_rejects_zero_dst_size() {
     let src = encode_stream(&weights, &[0, 1, 4, 5]);
     assert_matches!(
         decode_stream(&decoder, &src, 0, &mut Vec::new()),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }

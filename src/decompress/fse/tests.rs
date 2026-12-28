@@ -91,11 +91,11 @@ fn lowprob_symbol_decodes() {
 fn table_log_out_of_range_rejected() {
     assert_matches!(
         FseDecoder::new(4, 1, &[16, 16]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
     assert_matches!(
         FseDecoder::new(13, 1, &[16, 16]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -103,7 +103,7 @@ fn table_log_out_of_range_rejected() {
 fn counter_len_mismatch_rejected() {
     assert_matches!(
         FseDecoder::new(5, 2, &[16, 16]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -111,7 +111,7 @@ fn counter_len_mismatch_rejected() {
 fn sum_mismatch_rejected() {
     assert_matches!(
         FseDecoder::new(5, 1, &[16, 15]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -119,7 +119,7 @@ fn sum_mismatch_rejected() {
 fn too_negative_count_rejected() {
     assert_matches!(
         FseDecoder::new(5, 1, &[-2, 34]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -129,7 +129,7 @@ fn empty_stream_rejected() {
     let mut out = Vec::new();
     assert_matches!(
         decoder.decode_stream(&[], 3, &mut out),
-        Err(Error::UnexpectedEof)
+        Err(e) if matches!(e, Error::UnexpectedEof) && e.to_string() == "unexpected end of bit stream"
     );
 }
 
@@ -139,7 +139,7 @@ fn zero_last_byte_rejected() {
     let mut out = Vec::new();
     assert_matches!(
         decoder.decode_stream(&[0x01, 0x00], 3, &mut out),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -152,7 +152,7 @@ fn trailing_bytes_rejected() {
     let mut out = Vec::new();
     assert_matches!(
         decoder.decode_stream(&src, symbols.len(), &mut out),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -165,7 +165,7 @@ fn truncated_stream_rejected() {
     let mut out = Vec::new();
     assert_matches!(
         decoder.decode_stream(truncated, symbols.len(), &mut out),
-        Err(Error::InvalidHuffmanCode)
+        Err(e) if matches!(e, Error::InvalidHuffmanCode) && e.to_string() == "invalid huffman code"
     );
 }
 
@@ -189,7 +189,7 @@ fn ncount_remaining_not_one_rejected() {
     let bytes = [0x20, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
     assert_matches!(
         parse_ncount_body(&bytes, 0, &mut Vec::new()),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -210,7 +210,7 @@ fn max_symbol_value_255_accepted() {
     counter[0] = 8;
     counter[1] = 12;
     counter[2] = 12;
-    assert!(FseDecoder::new(5, 255, &counter).is_ok());
+    assert_matches!(FseDecoder::new(5, 255, &counter), Ok(_));
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn symbol_count_larger_than_table_size_rejected() {
     counter[1] = -1;
     assert_matches!(
         FseDecoder::new(5, 1, &counter),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -254,7 +254,7 @@ fn new_with_base_custom_base_values_and_additional_bits() {
 fn new_with_base_base_values_len_mismatch_rejected() {
     assert_matches!(
         FseDecoder::new_with_base(5, 1, &[16, 16], &[10], &[2, 3]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -262,7 +262,7 @@ fn new_with_base_base_values_len_mismatch_rejected() {
 fn new_with_base_additional_bits_len_mismatch_rejected() {
     assert_matches!(
         FseDecoder::new_with_base(5, 1, &[16, 16], &[10, 20], &[2]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -270,11 +270,11 @@ fn new_with_base_additional_bits_len_mismatch_rejected() {
 fn new_with_base_table_log_out_of_range_rejected() {
     assert_matches!(
         FseDecoder::new_with_base(4, 1, &[16, 16], &[10, 20], &[0, 0]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
     assert_matches!(
         FseDecoder::new_with_base(13, 1, &[16, 16], &[10, 20], &[0, 0]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -282,7 +282,7 @@ fn new_with_base_table_log_out_of_range_rejected() {
 fn new_with_base_counter_len_mismatch_rejected() {
     assert_matches!(
         FseDecoder::new_with_base(5, 1, &[16], &[10, 20], &[0, 0]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -290,7 +290,7 @@ fn new_with_base_counter_len_mismatch_rejected() {
 fn new_with_base_sum_mismatch_rejected() {
     assert_matches!(
         FseDecoder::new_with_base(5, 1, &[16, 15], &[10, 20], &[0, 0]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -298,7 +298,7 @@ fn new_with_base_sum_mismatch_rejected() {
 fn all_zero_counter_rejected() {
     assert_matches!(
         FseDecoder::new(5, 1, &[0, 0]),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -306,7 +306,7 @@ fn all_zero_counter_rejected() {
 fn ncount_empty_input_rejected() {
     assert_matches!(
         parse_ncount_body(&[], 1, &mut Vec::new()),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }
 
@@ -317,6 +317,6 @@ fn ncount_single_symbol_remaining_mismatch_rejected() {
     let bytes = [0x20, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
     assert_matches!(
         parse_ncount_body(&bytes, 0, &mut Vec::new()),
-        Err(Error::InvalidHuffmanTable)
+        Err(e) if matches!(e, Error::InvalidHuffmanTable) && e.to_string() == "invalid huffman table"
     );
 }

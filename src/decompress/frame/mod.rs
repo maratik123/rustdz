@@ -344,7 +344,6 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
     // the reuse safe for direct callers that did not clear first.
     workspace.window.clear();
     workspace.window.extend_from_slice(prefix);
-    workspace.window.extend_from_slice(out);
     let mut last: Option<RepeatTables> = None;
     let rest_after = walk_frame_body(&header, rest, |block, consumed, r| {
         if cancel.is_cancelled() {
@@ -366,7 +365,6 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
         }
         Ok(())
     })?;
-    out.clear();
     out.extend_from_slice(&workspace.window[prefix_len..]);
     let mut rest = rest_after;
     if header.checksum {

@@ -41,7 +41,10 @@ pub(super) fn compress_mt_parallel(
 ) -> Result<Vec<u8>, Error> {
     let jobs = built.jobs.clone();
     let n_jobs = jobs.len();
-    let ring = RingBuffer::with_cancel_flag(executor, Arc::clone(cancel));
+    // Fresh flag for this temporary ring: its Drop cancels its own flag, not
+    // the caller's long-lived one (reused across frames by stream Encoders).
+    // Jobs still check `cancel` via their `cancel_arc`.
+    let ring = RingBuffer::with_cancel_flag(executor, Arc::default());
     let mut handles: Vec<usize> = Vec::with_capacity(n_jobs);
     // Custom executors may run the job later on spawned threads, so jobs must
     // own their captured data (one Arc<[u8]> per frame; jobs share it).

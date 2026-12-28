@@ -277,7 +277,8 @@ fn derive_block_splits_helper_splits_when_halves_cheaper() {
     };
     let mut entropy = EntropyScratch::default();
     derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx, &mut entropy).unwrap();
-    assert!(!out.is_empty() && out.len() <= MAX_NB_BLOCK_SPLITS);
+    assert_ne!(out, Vec::<usize>::new());
+    assert!(out.len() <= MAX_NB_BLOCK_SPLITS);
 }
 
 #[test]
@@ -481,8 +482,9 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     )
     .unwrap();
     assert_ne!(out, Vec::<u8>::new());
-    assert!(
-        !shared.matcher.splits.is_empty(),
+    assert_ne!(
+        shared.matcher.splits,
+        Vec::<usize>::new(),
         "split path must be taken"
     );
     let first_d_rep = shared.row_rep;
@@ -503,8 +505,9 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     )
     .unwrap();
     assert_ne!(out, Vec::<u8>::new());
-    assert!(
-        !shared.matcher.splits.is_empty(),
+    assert_ne!(
+        shared.matcher.splits,
+        Vec::<usize>::new(),
         "split path must be taken"
     );
     // Same seqs and dRep == cRep seeding on both calls: the write-back

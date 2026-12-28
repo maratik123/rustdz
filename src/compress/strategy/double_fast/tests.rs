@@ -240,8 +240,9 @@ fn probe_does_not_advance_history_on_rle_block() {
     run_block(&data, 0, 4096, &params, 131_072usize, &mut shared);
     let before = shared.offset;
     let (_literals, sequences) = run_block(&data, 4096, 5096, &params, 131_072usize, &mut shared);
-    assert!(
-        !sequences.is_empty(),
+    assert_ne!(
+        sequences,
+        Vec::<CompressSeq>::new(),
         "RLE fixture must emit a sequence that would advance dRep if compressed"
     );
     assert_eq!(
@@ -280,8 +281,9 @@ fn probe_does_not_advance_history_on_raw_block() {
     let mut shared = DoubleFastShared::default();
     let (_literals, sequences) =
         run_block(&data, 0, data.len(), &params, 131_072usize, &mut shared);
-    assert!(
-        !sequences.is_empty(),
+    assert_ne!(
+        sequences,
+        Vec::<CompressSeq>::new(),
         "raw fixture must emit a sequence that would advance dRep if compressed"
     );
     assert_eq!(
@@ -324,8 +326,9 @@ fn probe_treats_later_segment_of_first_block_as_first() {
         &FseEntropy::default(),
         true,
     );
-    assert!(
-        !sequences.is_empty(),
+    assert_ne!(
+        sequences,
+        Vec::<CompressSeq>::new(),
         "first-block segment fixture must emit a sequence that would advance dRep if compressed"
     );
     assert_ne!(
@@ -402,8 +405,9 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
         &FseEntropy::default(),
         false,
     );
-    assert!(
-        !seqs.is_empty(),
+    assert_ne!(
+        seqs,
+        Vec::<CompressSeq>::new(),
         "fixture must emit a plain match that would advance dRep if compressed"
     );
     assert_eq!(
@@ -424,8 +428,9 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
         &prev_fse,
         false,
     );
-    assert!(
-        !seqs.is_empty(),
+    assert_ne!(
+        seqs,
+        Vec::<CompressSeq>::new(),
         "fixture must emit a plain match that would advance dRep if compressed"
     );
     assert_ne!(
@@ -622,8 +627,9 @@ fn cross_block_rep_history_matches_decode_simulation() {
         .map(|(i, r, p)| format!("block {i} raw fallback ({r} REPCODE1 + {p} plain sequences by matcher, never decoded)"))
         .collect::<Vec<_>>()
         .join("; ");
-    assert!(
-        mismatches.is_empty(),
+    assert_eq!(
+        mismatches,
+        [],
         "cross-block rep history diverged from decode simulation: {detail}\n{fallback_detail}"
     );
 }
@@ -869,7 +875,11 @@ fn attach_repcode_target_in_dict_tail_is_rejected() {
     // ip = 256, offset_1 = 3 => repcode target = 256 + 1 - 3 = 254,
     // two bytes before the dictionary end.
     let (_literals, sequences) = run_block_attach(&data, 256, 512, &params, &mut shared);
-    assert!(!sequences.is_empty(), "fixture must emit a sequence");
+    assert_ne!(
+        sequences,
+        Vec::<CompressSeq>::new(),
+        "fixture must emit a sequence"
+    );
     assert!(
         sequences[0].off_base >= 4,
         "dict-tail repcode must be rejected (C overlap check); first sequence must be a plain match, got off_base={}",

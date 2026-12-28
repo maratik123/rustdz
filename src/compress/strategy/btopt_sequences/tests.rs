@@ -1,6 +1,6 @@
 use super::*;
 use super::{BtUltra2FrameInput, BtoptFrameInput};
-use crate::compress::ldm::LdmOverrides;
+use crate::compress::ldm::{LdmOverrides, RawSeq};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch::{MinMatch3, MinMatch5};
 use crate::compress::params::nz;
@@ -71,10 +71,7 @@ fn btopt_sequences_with_ldm_enabled_smoke() {
     let consumed = lit_sum + match_sum;
     let final_literals = literals.len() - lit_sum;
     assert_eq!(consumed + final_literals, data.len());
-    assert!(
-        !sequences.is_empty(),
-        "LDM-enabled btopt should emit sequences"
-    );
+    assert_ne!(sequences, [], "LDM-enabled btopt should emit sequences");
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
@@ -188,10 +185,7 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
     })
     .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
-    assert!(
-        !sequences.is_empty(),
-        "block 1 should emit at least one sequence"
-    );
+    assert_ne!(sequences, [], "block 1 should emit at least one sequence");
     assert_eq!(
         sequences[0].literals_length, 0,
         "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
@@ -232,10 +226,7 @@ fn btultra_block1_first_sequence_has_zero_litlen() {
     })
     .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
-    assert!(
-        !sequences.is_empty(),
-        "block 1 should emit at least one sequence"
-    );
+    assert_ne!(sequences, [], "block 1 should emit at least one sequence");
     assert_eq!(
         sequences[0].literals_length, 0,
         "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
@@ -274,10 +265,7 @@ fn btultra2_block1_first_sequence_has_zero_litlen() {
     })
     .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
-    assert!(
-        !sequences.is_empty(),
-        "block 1 should emit at least one sequence"
-    );
+    assert_ne!(sequences, [], "block 1 should emit at least one sequence");
     assert_eq!(
         sequences[0].literals_length, 0,
         "block 1 first sequence must start with litlen == 0 (C: ip starts at istart, only advances when ip == prefixStart)"
@@ -315,8 +303,9 @@ fn btopt_first_content_block_with_dict_skips_first_position() {
     })
     .expect("first content block should succeed");
     let sequences = scratch.seqs.as_slice();
-    assert!(
-        !sequences.is_empty(),
+    assert_ne!(
+        sequences,
+        [],
         "first content block should emit at least one sequence"
     );
     assert_eq!(
@@ -547,8 +536,9 @@ fn btopt_ldm_store_uses_dictionary_entries() {
     })
     .expect("ldm_store_for");
     assert!(enabled, "BtOpt window 27 must enable LDM");
-    assert!(
-        !scratch.raw_seq_store.seq.is_empty(),
+    assert_ne!(
+        scratch.raw_seq_store.seq,
+        Vec::<RawSeq>::new(),
         "expected LDM sequences matching into the dictionary prefix"
     );
     assert!(

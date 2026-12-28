@@ -1,6 +1,6 @@
 # 14 — План оставшихся gaps (price-теорема + API-expansion)
 
-Status: planned (не начат; имплементация — отдельными последовательными субагентами)
+Status: A.1–A.3 done (см. §A ниже — proof не получен; batch 11.3 не закрыт); B не начат (имплементация — отдельными последовательными субагентами)
 
 Scope: два направления, подтверждённые владельцем после финального аудита Этапа 7 (HEAD `ab15b05`): (1) price-теорема Partition RLE, (2) API-expansion upstream. Приняты как deferred/дивергенция и не являются блокерами: `highbit32` (deferred до стабильного `const TryFrom`, `E0658` на rustc 1.101), MT LIFO при `nbWorkers > 1` (race-dependent в C по определению, Rust — детерминированный job-index), playTests multi-GB (`-g270000000` … `-g5000000000`), `--memory=`, `--auto-threads=physical/logical`.
 
@@ -13,7 +13,21 @@ Scope: два направления, подтверждённые владел�
 
 ## A. Price-теорема Partition RLE
 
+Статус: **A.1–A.3 done, proof не получен.** Batch 11.3 **не закрыт**.
+
 Цель: превратить short-run «price-аргумент» из `docs/11.3-strategies-split.md` §11.3.8.6 в доказательство или найти контрпример.
+
+### Результат A.1–A.3 (честный verdict)
+
+- **A.1:** 198,332 parser cases, max `run_seqs = 1` (uniform histories).
+- **A.2:** price lemma «`<= 1` / second match never cheaper» **disproved** (price-level write below initial; parser split into 2).
+- **A.2b:** ~89,527 cases, max genuine 2 (literal-overlap apparent 3 was boundary artifact).
+- **A.2c:** `next_to_update` mechanism false as explanation; sub-claims (a)–(e) false/unproven.
+- **A.2d:** 126,681 cases, strict max **= 5** (small `target_length` 0..~8, runs-tail histories); `>= 10`: 0. A.2 skewed history reproduced as strict `= 2`.
+- **A.2e:** 18,668 cases (runs to 131072), max **= 5**; `>= 10`/`>= 150`: 0. Bound `< 150` **UNPROVEN** (telescoping sketch gaps: `litlen > 0` negative `ll_inc_price`, `goto_last` with `cur > initial last_pos`, finder ordering, weight monotonicity / `scale_stats` not formalized, `Predef` branch).
+- **A.3:** `docs/11.3-strategies-split.md` §11.3.8.6 corrected (long-run / partition `>= 150` / RLE condition exact; short-run `<= 1` and `<= 2` FALSE, `<= 5` empirical over ~436k cases total, `< 150` empirical-only, NOT proven); parser-level pinning tests added — strict `= 2` `[(0,1,31),(2,1,31)]` (65 A, repeated X+A*32 history) and strict `= 5` (128 A, `runs_r4`, opt 0, `MinMatch5`, target 8). No product code changed.
+
+Итог: эмпирический максимум **5**, граница `< 150` не доказана; residual gap — short-run bound. Не утверждается недостижимость для short runs как proven.
 
 1. **Поиск контрпримера / верхней границы** (инструментированные Rust/C probes в `target/`): перебор `opt_level`, `target_length`/`sufficient_len`, `PriceType::Predef` vs `Dynamic`, история статистики после `rescale_freqs`/`add_sequence_stats`, длина run `1..4095`, префикс (литералы/dict), offsets/rep. Фиксировать максимум `run_seqs` на чистом run. Если максимум `> 2`, но `< 150` — proof должен быть про границу `< 150`, а не про `≤ 2`; если `≥ 150` — claim ложен, искать frame-level golden.
 2. **Лемма цен** (если максимум `≤ 2`): доказать, что вторая match в `set_match_prices` (`src/compress/strategy/btopt_price/mod.rs:504-559`) никогда не строго дешевле initial stretch из `set_initial_match_prices` (`:430-473`) на уже покрытых позициях — границы приростов `get_match_price` (`:311-335`) по `ml_code`/`off_code`, стоимость `lit_length_price(0)`, монотонность по `mlen`, недостижимость `maybe_goto_last` при `max_ml <= sufficient_len` (`src/compress/strategy/btopt_sequences/opt.rs:137-164`). Сюда же — `fix_with_one_literal` и early-abort `opt_level == 0`.

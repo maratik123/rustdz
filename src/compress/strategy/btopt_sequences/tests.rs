@@ -550,3 +550,167 @@ fn btopt_ldm_store_uses_dictionary_entries() {
         "expected a sequence at offset 512 (dict/content counterpart)"
     );
 }
+
+fn probe_a_history(n: usize) -> Vec<u8> {
+    let xs: Vec<u8> = (1u16..=255)
+        .filter(|b| *b != 0x41)
+        .map(|b| u8::try_from(b).expect("byte"))
+        .collect();
+    let mut hist = Vec::new();
+    for i in 0..n {
+        hist.push(xs[i % xs.len()]);
+        hist.extend(std::iter::repeat_n(b'A', 32));
+    }
+    hist
+}
+
+fn probe_order_for_cycle(lo: usize, hi: usize, cycle: usize) -> Vec<usize> {
+    let count = hi - lo + 1;
+    let step = if count % 2 == 0 { 23 } else { 5 };
+    (0..count)
+        .map(|idx| lo + ((idx * step + cycle * 11) % count))
+        .collect()
+}
+
+fn probe_hist_runs(cycles: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for cycle in 0..cycles {
+        for l in probe_order_for_cycle(3, 64, cycle) {
+            out.push(b'Q');
+            out.extend(std::iter::repeat_n(b'A', l));
+            out.push(b'Z');
+        }
+    }
+    out
+}
+
+fn probe_strict_spans(
+    block_start: usize,
+    run_start: usize,
+    run_end: usize,
+    seqs: &[crate::compress::sequences::CompressSeq],
+) -> Vec<(usize, usize, u32, u32, u32)> {
+    let mut pos = block_start;
+    let mut spans = Vec::new();
+    for s in seqs {
+        let start = pos;
+        let end = pos + s.literals_length as usize + s.match_length as usize;
+        if start >= run_start && start < run_end {
+            spans.push((start, end, s.literals_length, s.off_base, s.match_length));
+        }
+        pos = end;
+    }
+    spans
+}
+
+#[test]
+fn btopt_skewed_xa32_history_splits_pure_run_65_into_two_sequences() {
+    let params = CParams::new(17, 15, 16, 2, MinMatch3, 4095, Strategy::BtOpt);
+    let hist = probe_a_history(200);
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &hist,
+        block_start: 0,
+        block_end: hist.len(),
+        params: &params,
+        opt_level: 2,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("history");
+    let mut frame = hist.clone();
+    frame.extend(std::iter::repeat_n(b'A', 65));
+    for i in 0..16 {
+        frame.push(u8::try_from(((i * 31 + 7) % 254) + 1).expect("byte"));
+    }
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &frame,
+        block_start: hist.len(),
+        block_end: frame.len(),
+        params: &params,
+        opt_level: 2,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("run block");
+    let seqs = &scratch.seqs;
+    // Pinning (A.2/A.2d): strict run_seqs == 2, exactly
+    // (lit, off, ml) = (0, 1, 31) then (2, 1, 31); 1 trailing literal.
+    assert_eq!(
+        seqs.iter()
+            .map(|s| (s.literals_length, s.off_base, s.match_length))
+            .collect::<Vec<_>>(),
+        [(0, 1, 31), (2, 1, 31)]
+    );
+    assert_eq!(
+        probe_strict_spans(hist.len(), hist.len(), hist.len() + 65, seqs),
+        [
+            (hist.len(), hist.len() + 31, 0, 1, 31),
+            (hist.len() + 31, hist.len() + 64, 2, 1, 31),
+        ]
+    );
+}
+
+#[test]
+fn btopt_runs_r4_history_splits_pure_run_128_into_five_sequences() {
+    // Pinning (A.2d/A.2e max): two-block, history block then a pure
+    // run of 128 'A'; strict run_seqs == 5 with the spans below
+    // (relative starts 0, 11, 37, 65, 98; all lit 0, off 1).
+    let params = CParams::new(17, 15, 16, 2, MinMatch5, 8, Strategy::BtOpt);
+    let hist = probe_hist_runs(4);
+    let mut data = hist.clone();
+    data.extend(std::iter::repeat_n(b'A', 128));
+    let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: 0,
+        block_end: hist.len(),
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("history block");
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: hist.len(),
+        block_end: data.len(),
+        params: &params,
+        opt_level: 0,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm: Some(false),
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("run block");
+    let seqs = &scratch.seqs;
+    assert_eq!(
+        seqs.iter()
+            .map(|s| (s.literals_length, s.off_base, s.match_length))
+            .collect::<Vec<_>>(),
+        [(0, 1, 11), (0, 1, 26), (0, 1, 28), (0, 1, 33), (0, 1, 30)]
+    );
+    let r = hist.len();
+    assert_eq!(
+        probe_strict_spans(r, r, r + 128, seqs),
+        [
+            (r, r + 11, 0, 1, 11),
+            (r + 11, r + 37, 0, 1, 26),
+            (r + 37, r + 65, 0, 1, 28),
+            (r + 65, r + 98, 0, 1, 33),
+            (r + 98, r + 128, 0, 1, 30),
+        ]
+    );
+}

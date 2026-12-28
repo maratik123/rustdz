@@ -7,8 +7,8 @@ use super::super::sequences::{
     CompressSeq, RepeatMode, demote_offcode_repeat_mode, resolve_repcode_to_raw_offset, update_rep,
 };
 use super::estimate::{
-    count_seq_store_literals_bytes, count_seq_store_match_bytes, derive_block_splits,
-    literal_offsets, literals_slice,
+    DeriveBlockSplitsInput, count_seq_store_literals_bytes, count_seq_store_match_bytes,
+    derive_block_splits, literal_offsets, literals_slice,
 };
 use crate::common::{REP_START_LEN, RepStartType};
 use crate::error::Error;
@@ -281,15 +281,16 @@ pub(crate) fn encode_split_block(
     seq_scratch: &mut SequenceScratch,
 ) -> Result<Vec<u8>, Error> {
     let nb_seq = shared.matcher.seqs.len();
-    derive_block_splits(
-        &shared.matcher.seqs,
-        &shared.matcher.literals_buf,
-        &input.params,
-        shared.prev_huf.as_ref(),
+    derive_block_splits(DeriveBlockSplitsInput {
+        sequences: &shared.matcher.seqs,
+        literals: &shared.matcher.literals_buf,
+        params: &input.params,
+        prev_huf: shared.prev_huf.as_ref(),
+        prev_fse: &shared.fse,
         entropy,
-        &mut shared.matcher.splits,
-        &mut shared.matcher.literal_offsets,
-    )?;
+        splits_out: &mut shared.matcher.splits,
+        lit_prefix_out: &mut shared.matcher.literal_offsets,
+    })?;
     let splits_len = shared.matcher.splits.len();
     if splits_len == 0 {
         return encode_single_block(input, shared, block, max_block_size, entropy, seq_scratch);

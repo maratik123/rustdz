@@ -193,10 +193,95 @@ pub(crate) struct ResolvedFrame {
     /// no `CDict` path is taken (dispatch falls back to the main params).
     pub(crate) dict_row_matchfinder: bool,
     /// Fill the LDM hash table with the dictionary prefix in `seed_prefix`:
-    /// `true` for `DictState::Raw` (the `insertDictionary` path, `ls != NULL`),
-    /// `false` for `DictState::Prepared` (`CDict` path: `loadDictionaryContent`
-    /// with `ls = NULL`, attach/copy never fill the `CCtx` LDM state).
+    /// only for MT overlap prefixes (`dict_size == 0`, the `insertDictionary`
+    /// path with `ls != NULL`). Real dictionaries (Raw or Prepared) go
+    /// through a `CDict` attach/copy, whose `resetCCtx_internal` leaves the
+    /// LDM state empty (`loadedDictEnd = 0`), so they never fill it.
     pub(crate) fill_ldm_dict: bool,
+}
+
+/// `CDict` parameters for a copy (`ZSTD_resetCCtx_byCopyingCDict`): the
+/// `CDict` window log is replaced by the main context's window log.
+fn copy_cdict_params(
+    params: crate::compress::params::CParams,
+    level: i32,
+    dict_size: u64,
+    window_log: Option<NonZeroU8>,
+    settings: &FrameSettings<'_>,
+    overrides: crate::compress::params::ParamOverrides,
+    is_raw: bool,
+) -> Result<crate::compress::params::CParams, Error> {
+    let mut cdict = cdict_params_for_level(
+        level,
+        dict_size,
+        window_log,
+        settings.strategy,
+        overrides,
+        is_raw,
+    )?;
+    cdict.window_log = params.window_log;
+    Ok(cdict)
+}
+
+/// Greedy/Lazy/Lazy2 with a `CDict` (Raw `loadDictionary` builds one
+/// internally, Prepared `refCDict`): attach at or below the 32 KiB cutoff
+/// (separate `dictMatchState` tables), copy above it
+/// (`ZSTD_resetCCtx_usingCDict`: the `CDict` gate passes for
+/// `compressionLevel == 0` `CDicts`, so copy is unconditional here). The
+/// row/chain decision follows the `CDict` parameters, not the main ones:
+/// the `CDict` window log is shrunk for the small-source assumption, so a
+/// 4096-byte dict uses the chain matchfinder.
+struct RowDictInput<'a> {
+    params: crate::compress::params::CParams,
+    data_len: usize,
+    level: i32,
+    dict_size: u64,
+    window_log: Option<NonZeroU8>,
+    settings: &'a FrameSettings<'a>,
+    overrides: crate::compress::params::ParamOverrides,
+    is_raw: bool,
+}
+
+fn row_dict_params(
+    input: &RowDictInput<'_>,
+) -> Result<
+    (
+        crate::compress::params::CParams,
+        bool,
+        Option<crate::compress::params::CParams>,
+        bool,
+        bool,
+    ),
+    Error,
+> {
+    let dict_params = cdict_params_for_level(
+        input.level,
+        input.dict_size,
+        input.window_log,
+        input.settings.strategy,
+        input.overrides,
+        input.is_raw,
+    )?;
+    let dict_row_matchfinder = resolve_row_match_finder(
+        None,
+        input.params.strategy,
+        u32::from(dict_params.window_log.get()),
+    );
+    if input.data_len as u64 <= attach_dict_cutoff(input.params.strategy) {
+        let main = attach_main_params_for_level(
+            input.level,
+            input.data_len as u64,
+            input.dict_size,
+            input.window_log,
+            input.settings.strategy,
+            input.overrides,
+            input.is_raw,
+        )?;
+        return Ok((main, true, Some(dict_params), false, dict_row_matchfinder));
+    }
+    let mut cdict = dict_params;
+    cdict.window_log = input.params.window_log;
+    Ok((cdict, false, None, true, dict_row_matchfinder))
 }
 
 /// Dictionary parameters: attachDict for opt/DFast small inputs (C
@@ -234,6 +319,10 @@ fn resolve_dict_params(
         settings.dictionary,
         Some(DictState::Raw(_) | DictState::Prepared(_))
     );
+    // MT overlap prefixes are passed as a Raw dictionary with `dict_size = 0`
+    // (noAttachDict mode); only a real Raw dictionary uses the two-stage
+    // `createCDict_advanced2` adjust.
+    let is_raw = matches!(settings.dictionary, Some(DictState::Raw(_))) && dict_size > 0;
     if has_cdict
         && matches!(
             params.strategy,
@@ -241,8 +330,14 @@ fn resolve_dict_params(
         )
         && data_len as u64 <= attach_dict_cutoff(params.strategy)
     {
-        let dict_params =
-            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        let dict_params = cdict_params_for_level(
+            level,
+            dict_size,
+            window_log,
+            settings.strategy,
+            overrides,
+            is_raw,
+        )?;
         let main = attach_main_params_for_level(
             level,
             data_len as u64,
@@ -250,25 +345,29 @@ fn resolve_dict_params(
             window_log,
             settings.strategy,
             overrides,
+            is_raw,
         )?;
         return Ok((main, true, Some(dict_params), false, false));
     }
     if params.strategy == Strategy::BtOpt && has_cdict && data_len as u64 > 32 * 1024 {
-        let mut cdict =
-            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
-        cdict.window_log = params.window_log;
+        let cdict = copy_cdict_params(
+            params, level, dict_size, window_log, settings, overrides, is_raw,
+        )?;
         return Ok((cdict, false, None, false, false));
     }
-    // Greedy/Lazy/Lazy2 with a `CDict` (Raw `loadDictionary` builds one
-    // internally, Prepared `refCDict`): attach at or below the 32 KiB
-    // cutoff (separate `dictMatchState` tables), copy above it
-    // (`ZSTD_resetCCtx_usingCDict`: the `CDict` gate passes for
-    // `compressionLevel == 0` CDicts, so copy is unconditional here).
-    // The row/chain decision follows the `CDict` parameters, not the
-    // main ones: the `CDict` window log is shrunk for the small-source
-    // assumption, so a 4096-byte dict uses the chain matchfinder.
-    // `dict_size > 0` excludes MT overlap prefixes (passed as a Raw
-    // dictionary with `dict_size = 0` in `noAttachDict` mode).
+    // Real dictionaries only: MT jobs use `dict_size == 0` (noAttachDict
+    // mode) and keep the main params, as before.
+    if matches!(params.strategy, Strategy::BtUltra | Strategy::BtUltra2)
+        && has_cdict
+        && dict_size > 0
+        && data_len as u64 > attach_dict_cutoff(params.strategy)
+    {
+        let cdict = copy_cdict_params(
+            params, level, dict_size, window_log, settings, overrides, is_raw,
+        )?;
+        return Ok((cdict, false, None, false, false));
+    }
+    // Greedy/Lazy/Lazy2 with a `CDict` (see `row_dict_params`).
     if has_cdict
         && dict_size > 0
         && matches!(
@@ -276,27 +375,16 @@ fn resolve_dict_params(
             Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
         )
     {
-        let dict_params =
-            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
-        let dict_row_matchfinder = resolve_row_match_finder(
-            None,
-            params.strategy,
-            u32::from(dict_params.window_log.get()),
-        );
-        if data_len as u64 <= attach_dict_cutoff(params.strategy) {
-            let main = attach_main_params_for_level(
-                level,
-                data_len as u64,
-                dict_size,
-                window_log,
-                settings.strategy,
-                overrides,
-            )?;
-            return Ok((main, true, Some(dict_params), false, dict_row_matchfinder));
-        }
-        let mut cdict = dict_params;
-        cdict.window_log = params.window_log;
-        return Ok((cdict, false, None, true, dict_row_matchfinder));
+        return row_dict_params(&RowDictInput {
+            params,
+            data_len,
+            level,
+            dict_size,
+            window_log,
+            settings,
+            overrides,
+            is_raw,
+        });
     }
     // `DFast` above the attach cutoff but inside the CDict range
     // (`ZSTD_compressBegin_internal`: pledged < 128 KiB or < dict*6):
@@ -308,9 +396,9 @@ fn resolve_dict_params(
         && data_len as u64 > attach_dict_cutoff(params.strategy)
         && ((data_len as u64) < 128 * 1024 || (data_len as u64) < dict_size.saturating_mul(6))
     {
-        let mut cdict =
-            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
-        cdict.window_log = params.window_log;
+        let cdict = copy_cdict_params(
+            params, level, dict_size, window_log, settings, overrides, is_raw,
+        )?;
         return Ok((cdict, false, None, false, false));
     }
     Ok((params, false, None, false, false))
@@ -422,6 +510,7 @@ pub(crate) fn resolve_header<C: CancelCheck>(
         dict_params,
         dict_copy,
         dict_row_matchfinder,
-        fill_ldm_dict: matches!(settings.dictionary, Some(DictState::Raw(_))),
+        fill_ldm_dict: matches!(settings.dictionary, Some(DictState::Raw(_)))
+            && input.dict_size == 0,
     })
 }

@@ -451,18 +451,25 @@ pub(crate) fn params_for_level_and_size(
     ))
 }
 
-/// `CDict` parameters for a raw dictionary (C `ZSTD_createCDict_advanced2`
-/// via `ZSTD_initLocalDict`): the table row is selected from the
-/// dictionary size alone (unknown source hint + 500), and
-/// `ZSTD_adjustCParams_internal` in `ZSTD_cpm_createCDict` mode assumes a
-/// small source (513 bytes). The caller replaces `window_log` with the
-/// main context's window log (C `ZSTD_resetCCtx_byCopyingCDict`).
+/// `CDict` parameters: the table row is selected from the dictionary size
+/// alone (unknown source hint + 500), and `ZSTD_adjustCParams_internal` in
+/// `ZSTD_cpm_createCDict` mode assumes a small source (513 bytes). The
+/// caller replaces `window_log` with the main context's window log (C
+/// `ZSTD_resetCCtx_byCopyingCDict`).
+/// For a raw dictionary (C `ZSTD_createCDict_advanced2` via
+/// `ZSTD_initLocalDict`), the level row is first adjusted with its base
+/// strategy, then the explicit overrides are applied and adjusted again —
+/// so a strategy override with a smaller `cycleLog` (e.g. `BtUltra`) does
+/// not undo the base-strategy chain shrink. For a prepared dictionary,
+/// the caller passes the full level-derived `cParams` as overrides, so a
+/// single adjust after applying the overrides is faithful.
 pub(crate) fn cdict_params_for_level(
     level: i32,
     dict_size: u64,
     window_log_override: Option<NonZeroU8>,
     strategy_override: Option<Strategy>,
     overrides: ParamOverrides,
+    is_raw: bool,
 ) -> Result<CParams, Error> {
     let ParamOverrides {
         hash_log: hash_log_override,
@@ -484,28 +491,41 @@ pub(crate) fn cdict_params_for_level(
         let clamped = level.max(-(i32::try_from(BLOCKSIZE_MAX).unwrap_or(0)));
         c_params.target_length = (-clamped).cast_unsigned();
     }
-    if let Some(log) = window_log_override {
-        c_params.window_log = log;
+    let apply_overrides = |mut p: CParams| -> CParams {
+        if let Some(log) = window_log_override {
+            p.window_log = log;
+        }
+        if let Some(log) = hash_log_override {
+            p.hash_log = log;
+        }
+        if let Some(log) = chain_log_override {
+            p.chain_log = log;
+        }
+        if let Some(log) = search_log_override {
+            p.search_log = log;
+        }
+        if let Some(mm) = min_match_override {
+            p.min_match = mm;
+        }
+        if let Some(tl) = target_length_override {
+            p.target_length = tl;
+        }
+        if let Some(strategy) = strategy_override {
+            p.strategy = strategy;
+        }
+        p
+    };
+    if is_raw {
+        c_params = adjust_cparams(clamp_params(c_params), 513, dict_size);
+        c_params = apply_overrides(c_params);
+        Ok(adjust_cparams(clamp_params(c_params), 513, dict_size))
+    } else {
+        Ok(adjust_cparams(
+            clamp_params(apply_overrides(c_params)),
+            513,
+            dict_size,
+        ))
     }
-    if let Some(log) = hash_log_override {
-        c_params.hash_log = log;
-    }
-    if let Some(log) = chain_log_override {
-        c_params.chain_log = log;
-    }
-    if let Some(log) = search_log_override {
-        c_params.search_log = log;
-    }
-    if let Some(mm) = min_match_override {
-        c_params.min_match = mm;
-    }
-    if let Some(tl) = target_length_override {
-        c_params.target_length = tl;
-    }
-    if let Some(strategy) = strategy_override {
-        c_params.strategy = strategy;
-    }
-    Ok(adjust_cparams(clamp_params(c_params), 513, dict_size))
 }
 
 /// `AttachDict` cutoff for a strategy (C `attachDictSizeCutoffs`).
@@ -530,6 +550,7 @@ pub(crate) fn attach_main_params_for_level(
     window_log_override: Option<NonZeroU8>,
     strategy_override: Option<Strategy>,
     overrides: ParamOverrides,
+    is_raw: bool,
 ) -> Result<CParams, Error> {
     let cdict = cdict_params_for_level(
         level,
@@ -537,6 +558,7 @@ pub(crate) fn attach_main_params_for_level(
         window_log_override,
         strategy_override,
         overrides,
+        is_raw,
     )?;
     let mut main = adjust_cparams(clamp_params(cdict), pledged_src_size, 0);
     // Restore `windowLog` as in `ZSTD_resetCCtx_byAttachingCDict`
@@ -844,6 +866,7 @@ mod tests {
             Some(nz(17)),
             Some(Strategy::DFast),
             ParamOverrides::default(),
+            false,
         )
         .unwrap();
         assert_eq!(main.window_log, nz(14));
@@ -866,6 +889,7 @@ mod tests {
             Some(nz(17)),
             Some(Strategy::DFast),
             ParamOverrides::default(),
+            false,
         )
         .unwrap();
         let main = attach_main_params_for_level(
@@ -875,6 +899,7 @@ mod tests {
             Some(nz(17)),
             Some(Strategy::DFast),
             ParamOverrides::default(),
+            false,
         )
         .unwrap();
         assert_eq!(main.min_match, dict.min_match);

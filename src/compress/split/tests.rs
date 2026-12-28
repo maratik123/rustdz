@@ -4,9 +4,10 @@ use super::encode::{
     encode_split_block, resolve_partition_repcodes,
 };
 use super::estimate::{
-    BlockSplitCtx, count_seq_store_literals_bytes, count_seq_store_match_bytes,
-    derive_block_splits, derive_block_splits_helper, estimate_literals_section, estimate_sequences,
-    literal_offsets, nb_seq_header_bytes, splitter_enabled,
+    BlockSplitCtx, DeriveBlockSplitsInput, count_seq_store_literals_bytes,
+    count_seq_store_match_bytes, derive_block_splits, derive_block_splits_helper,
+    estimate_literals_section, estimate_sequences, literal_offsets, nb_seq_header_bytes,
+    splitter_enabled,
 };
 use crate::common::{REP_START, REP_START_LEN};
 use crate::compress::block::{FrameShared, PrevHufTable};
@@ -15,7 +16,7 @@ use crate::compress::histogram::histogram;
 use crate::compress::huffman::{
     build_table as build_huf_table, estimate_compressed_size, optimal_huff_log,
 };
-use crate::compress::sequences::{CompressSeq, RepeatMode};
+use crate::compress::sequences::{CompressSeq, FseEntropy, RepeatMode};
 use crate::parameters::Strategy;
 use crate::workspace::{BlockScratch, EntropyScratch, SequenceScratch};
 use std::num::NonZeroU8;
@@ -79,15 +80,16 @@ fn derive_block_splits_refuses_few_sequences() {
     .unwrap();
     let mut splits = Vec::new();
     let mut lit_prefix = Vec::new();
-    derive_block_splits(
-        &seqs,
-        &literals,
-        &p,
-        None,
-        &mut EntropyScratch::default(),
-        &mut splits,
-        &mut lit_prefix,
-    )
+    derive_block_splits(DeriveBlockSplitsInput {
+        sequences: &seqs,
+        literals: &literals,
+        params: &p,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        entropy: &mut EntropyScratch::default(),
+        splits_out: &mut splits,
+        lit_prefix_out: &mut lit_prefix,
+    })
     .unwrap();
     assert_eq!(splits, []);
 }
@@ -117,15 +119,16 @@ fn derive_block_splits_caps_splits() {
     let mut entropy = EntropyScratch::default();
     let mut splits = Vec::new();
     let mut lit_prefix = Vec::new();
-    derive_block_splits(
-        &seqs,
-        &literals,
-        &p,
-        None,
-        &mut entropy,
-        &mut splits,
-        &mut lit_prefix,
-    )
+    derive_block_splits(DeriveBlockSplitsInput {
+        sequences: &seqs,
+        literals: &literals,
+        params: &p,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        entropy: &mut entropy,
+        splits_out: &mut splits,
+        lit_prefix_out: &mut lit_prefix,
+    })
     .unwrap();
     assert!(splits.len() <= MAX_NB_BLOCK_SPLITS);
 }
@@ -274,6 +277,7 @@ fn derive_block_splits_helper_splits_when_halves_cheaper() {
         lit_prefix: &lit_prefix,
         params: &params,
         prev_huf: None,
+        prev_fse: &FseEntropy::default(),
     };
     let mut entropy = EntropyScratch::default();
     derive_block_splits_helper(&mut out, 0, seqs.len(), &ctx, &mut entropy).unwrap();
@@ -594,7 +598,13 @@ fn estimate_literals_section_repeat_check_valid_reuses_table() {
 
 #[test]
 fn estimate_sequences_empty_seqs_header_only() {
-    let est = estimate_sequences(&[], Strategy::BtOpt, &mut EntropyScratch::default()).unwrap();
+    let est = estimate_sequences(
+        &[],
+        &FseEntropy::default(),
+        Strategy::BtOpt,
+        &mut EntropyScratch::default(),
+    )
+    .unwrap();
     assert_eq!(est, nb_seq_header_bytes(0));
 }
 
@@ -604,7 +614,13 @@ fn estimate_sequences_with_seqs_nonzero() {
         CompressSeq::plain(1, 4, 8).unwrap(),
         CompressSeq::plain(3, 8, 12).unwrap(),
     ];
-    let est = estimate_sequences(&seqs, Strategy::BtOpt, &mut EntropyScratch::default()).unwrap();
+    let est = estimate_sequences(
+        &seqs,
+        &FseEntropy::default(),
+        Strategy::BtOpt,
+        &mut EntropyScratch::default(),
+    )
+    .unwrap();
     assert!(est > nb_seq_header_bytes(2));
 }
 

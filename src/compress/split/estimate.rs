@@ -7,9 +7,9 @@ use super::super::huffman::{
 };
 use super::super::params::CParams;
 use super::super::sequences::{
-    CompressSeq, DEFAULTMAXOF, EntropyContext, LL_DEFAULT_LOG, LONGNBSEQ, ML_DEFAULT_LOG,
-    OF_DEFAULT_LOG, RepeatMode, SymbolEncodingType, build_table as build_fse_table, count_codes,
-    cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, select_encoding_type,
+    CompressSeq, DEFAULTMAXOF, EntropyContext, FseEntropy, LL_DEFAULT_LOG, LONGNBSEQ,
+    ML_DEFAULT_LOG, OF_DEFAULT_LOG, RepeatMode, SymbolEncodingType, build_table as build_fse_table,
+    count_codes, cross_entropy_cost, fse_bit_cost, llcode, mlcode, ofcode, select_encoding_type,
 };
 use crate::compress::consts::{
     BLOCKSIZE_MAX, LL_FSE_LOG, MAX_NB_BLOCK_SPLITS, MAXLL, MAXML, MIN_SEQUENCES_BLOCK_SPLITTING,
@@ -140,6 +140,8 @@ struct EstimateSectionCtx<'a> {
     default_log: u32,
     bits_table: &'a [u8],
     default_allowed_limit: Option<usize>,
+    prev_ctable: &'a CTable,
+    initial_repeat: RepeatMode,
     strategy: Strategy,
     nb_seq: usize,
     fse_tables_size: &'a mut usize,
@@ -158,13 +160,25 @@ struct SectionConsts {
     default_allowed_limit: Option<usize>,
 }
 
+/// Previous-block FSE table + repeat mode for one section (C `prevEntropy`).
+struct PrevSection<'a> {
+    ctable: &'a CTable,
+    repeat: RepeatMode,
+}
+
+/// Mutable size accumulators shared by the three section estimates.
+struct EstimateAccum<'a> {
+    fse_tables_size: &'a mut usize,
+    section_size: &'a mut usize,
+}
+
 fn estimate_section_for(
     consts: SectionConsts,
     codes: &[u8],
+    prev: &PrevSection<'_>,
     strategy: Strategy,
     nb_seq: usize,
-    fse_tables_size: &mut usize,
-    section_size: &mut usize,
+    accum: &mut EstimateAccum<'_>,
     entropy: &mut EntropyScratch,
 ) -> Result<(), Error> {
     estimate_section(
@@ -176,10 +190,12 @@ fn estimate_section_for(
             default_log: consts.default_log,
             bits_table: consts.bits_table,
             default_allowed_limit: consts.default_allowed_limit,
+            prev_ctable: prev.ctable,
+            initial_repeat: prev.repeat,
             strategy,
             nb_seq,
-            fse_tables_size,
-            section_size,
+            fse_tables_size: accum.fse_tables_size,
+            section_size: accum.section_size,
         },
         entropy,
     )
@@ -221,13 +237,13 @@ fn estimate_section(
     let (count, max, most_frequent) = count_codes(ctx.codes, ctx.max_code)?;
     let count_slice = &count[..=max];
     let default_allowed = ctx.default_allowed_limit.is_none_or(|limit| max <= limit);
-    let mut repeat = RepeatMode::None;
+    let mut repeat = ctx.initial_repeat;
     let entropy_ctx = EntropyContext {
         count: count_slice,
         max,
         nb_seq: ctx.nb_seq,
         fse_log: ctx.fse_log,
-        prev_ctable: &CTable::default(),
+        prev_ctable: ctx.prev_ctable,
         default_norm: ctx.default_norm,
         default_log: ctx.default_log,
     };
@@ -272,6 +288,7 @@ fn estimate_section(
 /// section size (header + table bytes + content, mirroring C's `writeEntropy=1`).
 pub(crate) fn estimate_sequences(
     seqs: &[CompressSeq],
+    prev_fse: &FseEntropy,
     strategy: Strategy,
     entropy: &mut EntropyScratch,
 ) -> Result<usize, Error> {
@@ -297,13 +314,20 @@ pub(crate) fn estimate_sequences(
     let mut section_size = 0usize;
 
     // LL
+    let mut accum = EstimateAccum {
+        fse_tables_size: &mut fse_tables_size,
+        section_size: &mut section_size,
+    };
     estimate_section_for(
         LL_SECTION_CONSTS,
         &ll_codes,
+        &PrevSection {
+            ctable: &prev_fse.litlength_c_table,
+            repeat: prev_fse.litlength_repeat_mode,
+        },
         strategy,
         nb_seq,
-        &mut fse_tables_size,
-        &mut section_size,
+        &mut accum,
         entropy,
     )?;
 
@@ -311,10 +335,13 @@ pub(crate) fn estimate_sequences(
     estimate_section_for(
         OF_SECTION_CONSTS,
         &of_codes,
+        &PrevSection {
+            ctable: &prev_fse.offcode_c_table,
+            repeat: prev_fse.offcode_repeat_mode,
+        },
         strategy,
         nb_seq,
-        &mut fse_tables_size,
-        &mut section_size,
+        &mut accum,
         entropy,
     )?;
 
@@ -322,10 +349,13 @@ pub(crate) fn estimate_sequences(
     estimate_section_for(
         ML_SECTION_CONSTS,
         &ml_codes,
+        &PrevSection {
+            ctable: &prev_fse.matchlength_c_table,
+            repeat: prev_fse.matchlength_repeat_mode,
+        },
         strategy,
         nb_seq,
-        &mut fse_tables_size,
-        &mut section_size,
+        &mut accum,
         entropy,
     )?;
 
@@ -339,10 +369,12 @@ fn estimate_chunk(
     seqs: &[CompressSeq],
     params: &CParams,
     prev_huf: Option<&PrevHufTable>,
+    prev_fse: &FseEntropy,
     entropy: &mut EntropyScratch,
 ) -> usize {
     let lit = estimate_literals_section(literals, prev_huf, params.strategy, entropy);
-    let seq = estimate_sequences(seqs, params.strategy, entropy).unwrap_or(seqs.len() * 10);
+    let seq =
+        estimate_sequences(seqs, prev_fse, params.strategy, entropy).unwrap_or(seqs.len() * 10);
     3 + lit + seq
 }
 
@@ -384,6 +416,7 @@ pub(crate) struct BlockSplitCtx<'a> {
     pub(crate) lit_prefix: &'a [usize],
     pub(crate) params: &'a CParams,
     pub(crate) prev_huf: Option<&'a PrevHufTable>,
+    pub(crate) prev_fse: &'a FseEntropy,
 }
 
 pub(crate) fn derive_block_splits_helper(
@@ -405,6 +438,7 @@ pub(crate) fn derive_block_splits_helper(
         &ctx.sequences[start_idx..end_idx],
         ctx.params,
         ctx.prev_huf,
+        ctx.prev_fse,
         entropy,
     );
     let estimated_first = estimate_chunk(
@@ -412,6 +446,7 @@ pub(crate) fn derive_block_splits_helper(
         &ctx.sequences[start_idx..mid_idx],
         ctx.params,
         ctx.prev_huf,
+        ctx.prev_fse,
         entropy,
     );
     let estimated_second = estimate_chunk(
@@ -419,6 +454,7 @@ pub(crate) fn derive_block_splits_helper(
         &ctx.sequences[mid_idx..end_idx],
         ctx.params,
         ctx.prev_huf,
+        ctx.prev_fse,
         entropy,
     );
     if estimated_first + estimated_second < estimated_original {
@@ -432,18 +468,32 @@ pub(crate) fn derive_block_splits_helper(
     Ok(())
 }
 
+/// Inputs for `derive_block_splits` (C `ZSTD_deriveBlockSplits`).
+pub(crate) struct DeriveBlockSplitsInput<'a> {
+    pub(crate) sequences: &'a [CompressSeq],
+    pub(crate) literals: &'a [u8],
+    pub(crate) params: &'a CParams,
+    pub(crate) prev_huf: Option<&'a PrevHufTable>,
+    pub(crate) prev_fse: &'a FseEntropy,
+    pub(crate) entropy: &'a mut EntropyScratch,
+    pub(crate) splits_out: &'a mut Vec<usize>,
+    pub(crate) lit_prefix_out: &'a mut Vec<usize>,
+}
+
 /// Port of C `ZSTD_deriveBlockSplits`. Returns the partition boundaries (split
 /// sequence indices, ascending); the final boundary (`sequences.len()`) is
 /// implied. Refuses to split when there are at most 4 sequences.
-pub(crate) fn derive_block_splits(
-    sequences: &[CompressSeq],
-    literals: &[u8],
-    params: &CParams,
-    prev_huf: Option<&PrevHufTable>,
-    entropy: &mut EntropyScratch,
-    splits_out: &mut Vec<usize>,
-    lit_prefix_out: &mut Vec<usize>,
-) -> Result<(), Error> {
+pub(crate) fn derive_block_splits(input: DeriveBlockSplitsInput<'_>) -> Result<(), Error> {
+    let DeriveBlockSplitsInput {
+        sequences,
+        literals,
+        params,
+        prev_huf,
+        prev_fse,
+        entropy,
+        splits_out,
+        lit_prefix_out,
+    } = input;
     let nb_seq = sequences.len();
     splits_out.clear();
     lit_prefix_out.clear();
@@ -457,6 +507,7 @@ pub(crate) fn derive_block_splits(
         lit_prefix: lit_prefix_out.as_slice(),
         params,
         prev_huf,
+        prev_fse,
     };
     derive_block_splits_helper(splits_out, 0, nb_seq, &ctx, entropy)?;
     splits_out.truncate(MAX_NB_BLOCK_SPLITS);

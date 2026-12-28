@@ -24,14 +24,17 @@ fn decompress_full(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
 }
 
 fn assert_decompress_err(data: &[u8], out: &mut Vec<u8>) {
-    assert!(decompress_full(data, out).is_err());
+    assert_matches!(
+        decompress_full(data, out),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
 fn compressed_block_with_trailing_slack_is_rejected() {
     let mut out = Vec::new();
     let result = decompress_full(&synthetic_slack_frame(&[0xFF]), &mut out);
-    assert_matches!(result, Err(Error::InvalidBlock));
+    assert_matches!(result, Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block");
 }
 
 fn compressed_block_body(weights: &[u8], symbols: &[u8], treeless: bool) -> Vec<u8> {
@@ -79,7 +82,7 @@ fn declared_content_size_above_literals_sum_errors() {
     data.extend_from_slice(b"12345");
     let mut out = Vec::new();
     let result = decompress_full(&data, &mut out);
-    assert_matches!(result, Err(Error::InvalidHeader));
+    assert_matches!(result, Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
     assert_eq!(out, Vec::<u8>::new());
 }
 
@@ -103,7 +106,7 @@ fn treeless_block_without_previous_compressed_block_errors() {
     data.extend_from_slice(&body);
     let mut out = Vec::new();
     let result = decompress_full(&data, &mut out);
-    assert_matches!(result, Err(Error::InvalidBlock));
+    assert_matches!(result, Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block");
 }
 
 #[test]
@@ -159,7 +162,7 @@ fn frame_with_dict_id_matches_and_mismatches() {
             },
             &mut DecompressWorkspace::new(),
         ),
-        Err(Error::InvalidHeader)
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
     );
 }
 
@@ -263,7 +266,7 @@ fn prepared_dict_with_wrong_dict_id_errors() {
         None,
         NeverCancelled,
     );
-    assert_matches!(out, Err(Error::InvalidHeader));
+    assert_matches!(out, Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
 }
 
 #[test]
@@ -314,10 +317,7 @@ fn treeless_size_format_2_four_stream_decodes() {
         2,
         &mut out,
     );
-    assert!(
-        decoded.is_ok(),
-        "4-stream treeless block must decode; got {decoded:?}"
-    );
+    assert_matches!(decoded, Ok(_), "4-stream treeless block must decode");
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn cancelled_flag_aborts_multi_block_decode() {
         },
         &mut DecompressWorkspace::new(),
     );
-    assert_matches!(result, Err(Error::Cancelled));
+    assert_matches!(result, Err(e) if matches!(e, Error::Cancelled) && e.to_string() == "operation cancelled");
 }
 
 #[test]
@@ -405,13 +405,13 @@ fn skip_skippable_short_and_truncated() {
     assert_matches!(skip_skippable(&[1, 2]), Ok(None));
     assert_matches!(
         skip_skippable(&0x184D_2A50_u32.to_le_bytes()),
-        Err(Error::InvalidHeader)
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
     );
     let mut truncated = Vec::new();
     truncated.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
     truncated.extend_from_slice(&10u32.to_le_bytes());
     truncated.extend_from_slice(&[0x01, 0x02]);
-    assert_matches!(skip_skippable(&truncated), Err(Error::InvalidHeader));
+    assert_matches!(skip_skippable(&truncated), Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header");
 }
 
 #[test]

@@ -179,7 +179,7 @@ TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655
   - Full list — в аудите §4.4-note / `docs/7.4` «Аудит остатка» (cite); counts — из `docs/7.1.2` §4 (fuzzer ~40 named + ~13 loop; zstream ~70 + newAPI; playTests ~60; decodecorpus ~25).
 - **Group 5 — playTests practical subset: done (коммит `58ab315`)**. Портированы в `tests/upstream_playtests.rs` (8 тест-функций, 35 сценариев, bulk/stream/MT): playTests.sh:964-970 — `g512K` default + `mml=3,tlen=48,strat=6` + `strat=6,wlog=23,clog=23,hlog=22,slog=6` + long-named эквивалент + `--long` с `ldmHashLog=20,ldmMinMatch=64,ldmBucketSizeLog=1,ldmHashRateLog=7` (long и short имена) + `g64K` level 19 `strat=9` (BtUltra2); 1632-1641 — default (64 KiB+1) + `g15K/g127K/g255K/g522K` + `g519K` level 6, `g517K` level 16, `g516K` level 19 + `file g500K` (stream); 1644-1653 — `--long` single-thread: `g0` levels 2/3, `g1000K` L1, `g517K` L6, `g516K` L16, `g518K` L19, `g2M` L22, `g9M` L2, `file g5M` L3 (stream), `g96K` L5 без `--long`; 1657-1665 — MT: `g4M` L1 `-T0`, `g8M` L3 `-T2`, `g8000K` L2 `--threads=2`, `g8M` L3 `--long=24 -T2`, `file g4M` L19 `-T2 --split=1M` (`JobSize(1 MiB)`); 1794-1802 — `g1M -P50` L1 `--long=29` / `--long=29 --zstd=wlog=28` / `--long=30` / `--long=30 --zstd=wlog=29`. Продукт-фикс не потребовался: все round-trip прошли (TDD — тесты написаны до фикса, падений не было). `./checks.sh` — exit 0 на `58ab315`.
   - **N-A / excluded**: multi-GB группы playTests.sh:1945-1994 (`-g270000000` … `-g5000000000`, включая `g4193M`/`g4103M`/`g400000000`) — N-A in CI по определению, не портированы и не запускались; `--memory=` (decompression-сторона `roundTripTest $4`) и `--auto-threads=physical`/`logical` — нет публичного API, не влияют на round-trip. Остальные разделы playTests.sh (train/bench/trace/asyncio/rsyncable/patch/adapt) — вне определения групп 1–5, не заявляются.
-- **MT fixtures**: 24 `.zst` в `tests/data/mt/` уже присутствуют и покрыты `tests/golden_mt.rs` (byte-exact + round-trip + decode), включая dict/LDM/strategy/magicless/checksum — bullet считается выполненным на HEAD `58ab315`.
+- **MT fixtures — done (коммит `d91d273`)**: `tests/data/scripts/generate-mt.sh` расширен до всех 24 `.zst` (+ `.dict`): dict (seed `0xDECA`: dict — первый fill 65536, input — следующий fill 1536 KiB, raw `loadDictionary`), LDM (каждый — fresh fill, L3/W17, `enableLongDistanceMatching`; column — `useRowMatchFinder=disable`, row — `enable`), strategy (BtUltra2, fresh fill), magicless/checksum (input — третий fill после small+single), targetcblock (MT 65536 — второй fill после strategy; single-thread t0 65536 — fresh fill). Перегенерация — все 24 `.zst` + `.dict` byte-identical по sha256 (коммиченных байтов не изменилось). Декодирование всех 24 — тест `all_mt_fixtures_decode` в `tests/golden_mt.rs` (dict — с `.dict`). `./checks.sh` — exit 0 на `d91d273`. §11.2 MT-fixtures отмечен `[x]` (см. Этап 7 ниже).
 - **Verdict — 4.4 done (ported-or-N-A)**: группы 1, 2a, 2b — done; группы 3 (zstream inline) и 4 (decodecorpus) — все portable сценарии портированы, остаток — только N-A без публичного API; группа 5 — практичный subset портирован, multi-GB — excluded. Консолидированный N-A-лист — в bullet'ах групп 1–5 выше (bufferless streaming, blockSplitter/SeqStore, multi-DDict, stable buffers/sequence producers, FSE writer/decompressBlock, multi-GB playTests). §11.2 **не** отмечен (финальный аудит — Этап 7).
 
 ## Этап 5 — Convention-only (решения: все, с верификацией)
@@ -298,7 +298,7 @@ Golden: `tests/golden_13_6_4.rs` — 168 кейсов (все уровни/ст�
 
 ### Аудит §11.2 (и неоднозначных пунктов) — только доказанные отмечены
 
-Отмечены `[x]` в `docs/11-code-review.md` (9 пунктов, проверено по коду/тестам на HEAD `4457cc0`):
+Отмечены `[x]` в `docs/11-code-review.md` (10 пунктов; первые 9 — проверено на HEAD `4457cc0`, MT fixtures — на HEAD `d91d273`):
 
 | Пункт | Доказательство |
 |---|---|
@@ -311,13 +311,13 @@ Golden: `tests/golden_13_6_4.rs` — 168 кейсов (все уровни/ст�
 | Неоднозначный LDM chunk capacity guard | Этап 4.2 (`5d8c4e2`): production-инвариант `capacity = size / min_match` доказан в коде; дивергенция на искусственной capacity исправлена (`break` при `seq.len() >= capacity`), pinning-тесты. |
 | Неоднозначный non-superblock `last_count_size` | Этап 4.3 (`565f663`): триггер найден перебором (102384 проб, 1422 триггеров), guard добавлен, pinning-тесты. Caveat: frame-level golden не добавлен — pinned на sequences-уровне, production-достижимость matchfinder'ом отдельно не доказывалась. |
 | Convention-only тест-конвенции | Этап 5 (§5.1–5.4, `dc17011` → `583a6fb`): residual ноль, кроме 13 задокументированных `leave`-сайтов — пере-проверено grep'ом на HEAD `4457cc0`: ровно 13 `is_*`-сайтов в `tests/` + `src/**/tests.rs` (7+4+0+2). |
+| MT fixtures воспроизводимость | `d91d273`: `generate-mt.sh` покрывает все 24 `.zst` + `.dict`; перегенерация byte-identical по sha256 для всех 25 файлов; декодирование всех 24 — `all_mt_fixtures_decode`; `./checks.sh` exit 0. |
 
 Оставлены `[ ]` (не отмечены — claim не доказан полностью):
 
 | Пункт | Почему не отмечен |
 |---|---|
 | DoD upstream | Этап 4.4 — вердикт **ported-or-N-A**, не полный порт: группы 1, 2a, 2b done (`f5f419b`, `4b9ce5f`, `11df24e`), группы 3–4 portable портированы (`18982bd`, `6ac703e`), группа 5 — практичный subset (`58ab315`); остаток — только N-A без публичного API (bufferless streaming, blockSplitter/SeqStore, multi-DDict, stable buffers/sequence producers, FSE writer/`decompressBlock`, multi-GB playTests). BtLazy2 bug fixed (`71c5dde`). Полный инвентарь 102 сценариев не портирован. |
-| MT fixtures воспроизводимость | Фикстуры (24 `.zst`) присутствуют и покрыты `tests/golden_mt.rs`, но `tests/data/scripts/generate-mt.sh` генерирует только 7 plain `gen_one`; остальные 17 (dict/LDM/strategy/magicless/checksum/targetcblock) — без коммитного генератора. Coverage ≠ reproducibility. |
 | DoD внизу `docs/11-code-review.md` (3 пункта) | HEAD в DoD (`19d6f95`) устарел; `./coverage.sh` на финальном HEAD не запускался в Этапе 7 (только `./checks.sh`); `docs/README.md` всё ещё описывает `13` как `planned` и `11` как `open`. |
 
 ### Этапы 0–6 — сверка коммитов
@@ -327,13 +327,13 @@ Golden: `tests/golden_13_6_4.rs` — 168 кейсов (все уровни/ст�
 - Этап 1: `7cd2270`, `4d68a75`, `41aead9`, `0307aa0`.
 - Этап 2: `6864ce5`, `e31af4b`, `60502b2` (2.3 — документация дивергенции).
 - Этап 3: `cd8eab6` (sweep), `1e89c53` (формальный аргумент). **Не полный proof:** long-run — точное доказательство; short-run — price-аргумент + pinning, не пере-доказанная price-теорема; sweep (4860 cases, 0 partition+RLE) — эмпирика. `docs/11.3-strategies-split.md` §11.3.8.6 это прямо фиксирует.
-- Этап 4: `2091215`, `5d8c4e2`, `565f663`, `71c5dde` (BtLazy2), группы upstream `f5f419b`, `4b9ce5f`, `11df24e`, `18982bd`, `6ac703e`, `58ab315`.
+- Этап 4: `2091215`, `5d8c4e2`, `565f663`, `71c5dde` (BtLazy2), группы upstream `f5f419b`, `4b9ce5f`, `11df24e`, `18982bd`, `6ac703e`, `58ab315`, MT fixtures `d91d273` (генератор всех 24, sha256 byte-identical).
 - Этап 5: `dc17011`, `340e42c`/`ae1ce4c`/`1eff6fa`, `7880bfc`/`55a833b`/`86bc1fc`, `74e219e`/`0105be7`/`d323379`, `60b6ae2`/`ff6ee75`/`583a6fb`.
 - Этап 6: `cc8cfaf` (6.1 probe), `24f9c6d` (6.2), `76c1b2a` (6.3), `2b2524b` (6.4).
 
 ### Вердикт по batch 11.3
 
-**Batch 11.3 НЕ закрыт.** Аудит Этапа 7 завершён, но остаются: (1) partition RLE — short-run price-аргумент не является полным доказательством; (2) MT LIFO — byte-exact при `nbWorkers > 1` недостижим по определению в C (race, LIFO по порядку завершения jobs), golden только `nbWorkers=1` — документированная дивергенция; (3) DoD upstream — ported-or-N-A с остатком N-A; (4) MT fixtures — генератор покрывает только 7 из 24. `highbit32` — deferred (E0658 на 1.101). Эти пункты не закрываются этим аудитом и не должны читаться как «доказано».
+**Batch 11.3 НЕ закрыт.** Аудит Этапа 7 завершён, но остаются: (1) partition RLE — short-run price-аргумент не является полным доказательством; (2) MT LIFO — byte-exact при `nbWorkers > 1` недостижим по определению в C (race, LIFO по порядку завершения jobs), golden только `nbWorkers=1` — документированная дивергенция; (3) DoD upstream — ported-or-N-A с остатком N-A. MT fixtures закрыты (`d91d273` — генератор всех 24, byte-identical). `highbit32` — deferred (E0658 на 1.101). Эти пункты не закрываются этим аудитом и не должны читаться как «доказано».
 
 ## Не входит в план как код
 

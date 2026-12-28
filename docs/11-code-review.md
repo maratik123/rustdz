@@ -156,8 +156,10 @@
   vs инвентарь `docs/7.1.2` ~40+13 fuzzer, ~70 zstream, ~60 playTests, ~25 decodecorpus. `docs/7.4` говорит
   «Статус: done» при «ported in spirit»; точная полнота не доказана. `mixed_data ≥ 512 KiB` заменён на `noise_data`
   из-за `InvalidHuffmanTable` бага.
-- [ ] **MT fixtures не воспроизводимы.** `tests/data/scripts/generate-mt.sh:151-157` — только 7 plain `gen_one`;
+- [x] **MT fixtures не воспроизводимы.** `tests/data/scripts/generate-mt.sh` — только 7 plain `gen_one`;
   `tests/data/mt/` — 24 `.zst` (dict, LDM, strategy, magicless, checksum) без коммитного генератора.
+  Закрыто в `d91d273`: генератор покрывает все 24 `.zst` + `.dict` (dict/LDM/strategy/magicless/checksum/targetcblock),
+  перегенерация byte-identical по sha256, декодирование всех 24 — `all_mt_fixtures_decode`.
 
 ## Опровергнутые (не чинить)
 

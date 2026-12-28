@@ -496,6 +496,31 @@ int main(int argc, char **argv) {
         }
         free(in); free(dict);
     }
+    /* 11.3.8.4: probe_repeat_pattern: dict 4096 deterministic (seed 0x5EED);
+       input = fill_repeat(n) with input[4096..8192] = dict, L3/W17,
+       DFast (2), LDM off. */
+    {
+        unsigned char *dict = malloc(4096); if (!dict) return 1;
+        s_rng = 0x5EED; fill_deterministic(dict, 4096, 4096);
+        struct { size_t n; const char *name; } cases[] = {
+            {8192, "probe2-dfast-w17-8192-noldm.zst"},
+            {16384, "probe2-dfast-w17-16384-noldm.zst"},
+            {32768, "probe2-dfast-w17-32768-noldm.zst"},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            unsigned char *in = malloc(cases[i].n); if (!in) { free(dict); return 1; }
+            fill_repeat(in, cases[i].n);
+            memcpy(in + 4096, dict, 4096);
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/%s", outdir, cases[i].name);
+            if (make_frame_dict(path, dict, 4096, in, cases[i].n, 3, 17, 2, 0)) {
+                fprintf(stderr, "failed: %s\n", cases[i].name);
+                free(in); free(dict); return 1;
+            }
+            free(in);
+        }
+        free(dict);
+    }
     return 0;
 }
 EOF

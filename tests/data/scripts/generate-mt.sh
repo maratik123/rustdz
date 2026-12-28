@@ -24,6 +24,7 @@ cat > "$BUILD/gen.c" <<'EOF'
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
 static uint64_t s_rng = 0x5EED;
@@ -75,13 +76,56 @@ static void fill_text2(unsigned char *buf, size_t n) {
     }
 }
 
-static int make_frame(const char *path, const unsigned char *in, size_t in_size,
-                      int level, int window_log, int nb_workers) {
+/* strategy < 0 = level default; row_mode < 0 = auto, 0 = disable, 1 = enable;
+   target_cblock_size < 0 = unset; dict NULL = no dictionary. */
+static int make_frame_opt(const char *path, const unsigned char *in, size_t in_size,
+                         int level, int window_log, int nb_workers, int strategy,
+                         int ldm, int checksum, int magicless, int target_cblock_size,
+                         int row_mode, const unsigned char *dict, size_t dict_size) {
     ZSTD_CCtx *ctx = ZSTD_createCCtx();
     if (!ctx) return 1;
-    ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level);
-    if (window_log >= 0) ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log);
-    ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, nb_workers);
+    if (ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (window_log >= 0 &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, window_log))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (strategy >= 0 &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_strategy, strategy))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (ldm &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_enableLongDistanceMatching,
+                                           ZSTD_ps_enable))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (checksum &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_checksumFlag, 1))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (magicless &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_format,
+                                           ZSTD_f_zstd1_magicless))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (target_cblock_size >= 0 &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_targetCBlockSize,
+                                           target_cblock_size))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (row_mode >= 0 &&
+        ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_useRowMatchFinder,
+                                           row_mode ? ZSTD_ps_enable : ZSTD_ps_disable))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_nbWorkers, nb_workers))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
+    if (dict &&
+        ZSTD_isError(ZSTD_CCtx_loadDictionary(ctx, dict, dict_size))) {
+        ZSTD_freeCCtx(ctx); return 1;
+    }
     size_t bound = ZSTD_compressBound(in_size);
     unsigned char *out = malloc(bound);
     if (!out) { ZSTD_freeCCtx(ctx); return 1; }
@@ -95,6 +139,12 @@ static int make_frame(const char *path, const unsigned char *in, size_t in_size,
     free(out);
     ZSTD_freeCCtx(ctx);
     return rc;
+}
+
+static int make_frame(const char *path, const unsigned char *in, size_t in_size,
+                      int level, int window_log, int nb_workers) {
+    return make_frame_opt(path, in, in_size, level, window_log, nb_workers,
+                         -1, 0, 0, 0, -1, -1, NULL, 0);
 }
 
 static void abort_mt(const char *ctx_label) {
@@ -144,10 +194,86 @@ static int gen_one(const char *outdir, const char *name, size_t input_kind,
     return 0;
 }
 
+/* Helpers for the ad-hoc fixtures: each consumes one 4096-byte block of
+   512 u64s from the shared RNG, so the ordinal of a fill is the number of
+   deterministic fills run since the last s_rng reset. */
+static unsigned char *alloc_fill(size_t n) {
+    unsigned char *in = malloc(n ? n : 1);
+    if (!in) return NULL;
+    memset(in, 0, n);
+    if (n) fill_deterministic(in, n, 4096);
+    return in;
+}
+
+static void skip_fill(size_t n) {
+    unsigned char *in = alloc_fill(n);
+    free(in);
+}
+
+static int encode_owned(const char *outdir, const char *name, unsigned char *in,
+                        size_t n, int level, int window_log, int nb_workers,
+                        int strategy, int ldm, int checksum, int magicless,
+                        int target_cblock_size, int row_mode,
+                        const unsigned char *dict, size_t dict_size) {
+    if (!in) return 1;
+    if (nb_workers != 0) {
+        ZSTD_CCtx *check = ZSTD_createCCtx();
+        if (!check) { free(in); return 1; }
+        size_t set_rc = ZSTD_CCtx_setParameter(check, ZSTD_c_nbWorkers, nb_workers);
+        if (ZSTD_isError(set_rc)) { free(in); ZSTD_freeCCtx(check); abort_mt(name); }
+        ZSTD_freeCCtx(check);
+    }
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", outdir, name);
+    int rc = make_frame_opt(path, in, n, level, window_log, nb_workers, strategy,
+                            ldm, checksum, magicless, target_cblock_size,
+                            row_mode, dict, dict_size);
+    free(in);
+    if (rc) { fprintf(stderr, "failed: %s\n", name); return rc; }
+    return 0;
+}
+
+static int gen_fresh(const char *outdir, const char *name, size_t n, int level,
+                     int window_log, int nb_workers, int strategy, int ldm,
+                     int checksum, int magicless, int target_cblock_size,
+                     int row_mode) {
+    s_rng = 0x5EED;
+    return encode_owned(outdir, name, alloc_fill(n), n, level, window_log,
+                        nb_workers, strategy, ldm, checksum, magicless,
+                        target_cblock_size, row_mode, NULL, 0);
+}
+
+/* Input is the third deterministic fill (small, then single, then multi). */
+static int gen_after_small_single(const char *outdir, const char *name,
+                                  int level, int window_log, int nb_workers,
+                                  int strategy, int ldm, int checksum,
+                                  int magicless, int target_cblock_size,
+                                  int row_mode) {
+    s_rng = 0x5EED;
+    skip_fill(100 * 1024);
+    skip_fill(512 * 1024);
+    return encode_owned(outdir, name, alloc_fill(1536 * 1024), 1536 * 1024,
+                        level, window_log, nb_workers, strategy, ldm, checksum,
+                        magicless, target_cblock_size, row_mode, NULL, 0);
+}
+
+static int write_dict_file(const char *outdir, const char *name,
+                           const unsigned char *dict, size_t dict_size) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s.dict", outdir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 1;
+    int rc = (fwrite(dict, 1, dict_size, f) != dict_size);
+    fclose(f);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     const char *outdir = argc > 1 ? argv[1] : "tests/data/mt";
     int nb_workers = argc > 2 ? atoi(argv[2]) : 1;
 
+    /* Original seven: one shared RNG sequence (empty, small, single,
+       multi-l3, text, multi-l1, multi-l19). */
     if (gen_one(outdir, "mt-empty-l3-w17-t1.zst",   0, 3, 17, nb_workers)) return 1;
     if (gen_one(outdir, "mt-small-l3-w17-t1.zst",    2, 3, 17, nb_workers)) return 1;
     if (gen_one(outdir, "mt-single-job-l3-w17-t1.zst", 3, 3, 17, nb_workers)) return 1;
@@ -155,6 +281,76 @@ int main(int argc, char **argv) {
     if (gen_one(outdir, "mt-text-l3-2mb-t1.zst",     5, 3, -1, nb_workers)) return 1;
     if (gen_one(outdir, "mt-multi-job-l1-w17-t1.zst", 4, 1, 17, nb_workers)) return 1;
     if (gen_one(outdir, "mt-multi-job-l19-w17-t1.zst", 4, 19, 17, nb_workers)) return 1;
+
+    /* Empty variants: no RNG consumption. */
+    if (gen_fresh(outdir, "mt-empty-with-checksum-l3-w17-t1.zst", 0, 3, 17,
+                   nb_workers, -1, 0, 1, 0, -1, -1)) return 1;
+    if (gen_fresh(outdir, "mt-empty-magicless-l3-w17-t1.zst", 0, 3, 17,
+                   nb_workers, -1, 0, 0, 1, -1, -1)) return 1;
+
+    /* Checksum / magicless multi-job: same input as mt-multi-job-l3. */
+    if (gen_after_small_single(outdir, "mt-multi-job-with-checksum-l3-w17-t1.zst",
+                               3, 17, nb_workers, -1, 0, 1, 0, -1, -1)) return 1;
+    if (gen_after_small_single(outdir, "mt-multi-job-magicless-l3-w17-t1.zst",
+                               3, 17, nb_workers, -1, 0, 0, 1, -1, -1)) return 1;
+
+    /* Strategy fixture: fresh fill, BtUltra2 override. The targetcblock
+       MT fixture is the next fill (see src/compress/mt/tests.rs). */
+    if (gen_fresh(outdir, "mt-multi-job-strategy-l3-w17-t1.zst", 1536 * 1024,
+                   3, 17, nb_workers, ZSTD_btultra2, 0, 0, 0, -1, -1)) return 1;
+    {
+        unsigned char *in = alloc_fill(1536 * 1024);
+        if (encode_owned(outdir, "mt-multi-job-targetcblock-l3-w17-t1.zst", in,
+                         1536 * 1024, 3, 17, nb_workers, -1, 0, 0, 0, 65536,
+                         -1, NULL, 0)) return 1;
+    }
+
+    /* Single-thread (nbWorkers=0) targetcblock fixtures: fresh fill,
+       targetCBlockSize=65536 (see src/compress/frame/tests.rs). */
+    if (gen_fresh(outdir, "mt-single-thread-targetcblock-l3-w17-t0.zst",
+                   1536 * 1024, 3, 17, 0, -1, 0, 0, 0, 65536, -1)) return 1;
+    if (gen_fresh(outdir, "mt-single-thread-targetcblock-empty-l3-w17-t0.zst",
+                   0, 3, 17, 0, -1, 0, 0, 0, 65536, -1)) return 1;
+
+    /* LDM fixtures: each is a fresh 1536 KiB fill, level 3, windowLog 17.
+       Column fixtures use useRowMatchFinder=disable, row fixtures enable
+       (docs/6.8.8-mt-ldm-column-strategies.md 6.8.8.9). */
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1.zst", 1536 * 1024,
+                   3, 17, nb_workers, -1, 1, 0, 0, -1, -1)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-greedy.zst", 1536 * 1024,
+                   3, 17, nb_workers, ZSTD_greedy, 1, 0, 0, -1, 0)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-greedy-row.zst",
+                   1536 * 1024, 3, 17, nb_workers, ZSTD_greedy, 1, 0, 0,
+                   -1, 1)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-lazy.zst", 1536 * 1024,
+                   3, 17, nb_workers, ZSTD_lazy, 1, 0, 0, -1, 0)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-lazy-row.zst",
+                   1536 * 1024, 3, 17, nb_workers, ZSTD_lazy, 1, 0, 0,
+                   -1, 1)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-lazy2.zst", 1536 * 1024,
+                   3, 17, nb_workers, ZSTD_lazy2, 1, 0, 0, -1, 0)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst",
+                   1536 * 1024, 3, 17, nb_workers, ZSTD_lazy2, 1, 0, 0,
+                   -1, 1)) return 1;
+    if (gen_fresh(outdir, "mt-multi-job-ldm-l3-w17-t1-btlazy2.zst",
+                   1536 * 1024, 3, 17, nb_workers, ZSTD_btlazy2, 1, 0, 0,
+                   -1, 0)) return 1;
+
+    /* Dictionary fixture: dict is the first fill from seed 0xDECA, input
+       is the next fill; raw dictionary via ZSTD_CCtx_loadDictionary. */
+    {
+        s_rng = 0xDECA;
+        unsigned char *dict = alloc_fill(65536);
+        if (!dict) return 1;
+        if (write_dict_file(outdir, "mt-multi-job-dict-l3-w17-t1.zst",
+                            dict, 65536)) { free(dict); return 1; }
+        unsigned char *in = alloc_fill(1536 * 1024);
+        int rc = encode_owned(outdir, "mt-multi-job-dict-l3-w17-t1.zst", in,
+                              1536 * 1024, 3, 17, nb_workers, -1, 0, 0, 0,
+                              -1, -1, dict, 65536);
+        free(dict);
+        if (rc) return 1;
+    }
     return 0;
 }
 EOF

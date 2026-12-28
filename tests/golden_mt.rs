@@ -21,6 +21,10 @@ const FIXTURES: &[(&str, i32, Option<u8>)] = &[
     ("mt-text-l3-2mb-t1.zst", 3, None),
 ];
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one include_bytes arm per committed MT fixture (24)"
+)]
 fn fixture(name: &str) -> Vec<u8> {
     match name {
         "mt-empty-l3-w17-t1.zst" => include_bytes!(concat!(
@@ -61,6 +65,86 @@ fn fixture(name: &str) -> Vec<u8> {
         "mt-multi-job-dict-l3-w17-t1.zst" => include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/mt/mt-multi-job-dict-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-empty-magicless-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-empty-magicless-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-empty-with-checksum-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-empty-with-checksum-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-magicless-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-magicless-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-with-checksum-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-with-checksum-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-strategy-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-strategy-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-targetcblock-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-targetcblock-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-single-thread-targetcblock-l3-w17-t0.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-single-thread-targetcblock-l3-w17-t0.zst"
+        ))
+        .to_vec(),
+        "mt-single-thread-targetcblock-empty-l3-w17-t0.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-single-thread-targetcblock-empty-l3-w17-t0.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-greedy.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-greedy.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-lazy.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-lazy2.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy2.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-btlazy2.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-btlazy2.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-greedy-row.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-greedy-row.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-lazy-row.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy-row.zst"
+        ))
+        .to_vec(),
+        "mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst"
         ))
         .to_vec(),
         _ => panic!("unknown fixture {name}"),
@@ -214,6 +298,86 @@ fn fixtures_decode_to_original() {
         let capacity = Decompressor::upper_bound(&golden).unwrap_or(usize::MAX);
         let out = decompress(&golden, capacity).unwrap();
         assert_eq!(out, original, "decoder mismatch for {name}");
+    }
+}
+
+/// Every committed MT fixture (24 `.zst` files) must decode.
+/// The dict fixture is decoded with its committed `.dict`; all others
+/// (including magicless and checksum variants) decode without a dictionary.
+/// Expected lengths are the input sizes used by the generator (see
+/// tests/data/scripts/generate-mt.sh).
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn all_mt_fixtures_decode() {
+    const ALL: &[(&str, usize, bool)] = &[
+        ("mt-empty-l3-w17-t1.zst", 0, false),
+        ("mt-empty-magicless-l3-w17-t1.zst", 0, false),
+        ("mt-empty-with-checksum-l3-w17-t1.zst", 0, false),
+        ("mt-multi-job-dict-l3-w17-t1.zst", 1536 * 1024, true),
+        ("mt-multi-job-l1-w17-t1.zst", 1536 * 1024, false),
+        ("mt-multi-job-l19-w17-t1.zst", 1536 * 1024, false),
+        ("mt-multi-job-l3-w17-t1.zst", 1536 * 1024, false),
+        ("mt-multi-job-ldm-l3-w17-t1-btlazy2.zst", 1536 * 1024, false),
+        (
+            "mt-multi-job-ldm-l3-w17-t1-greedy-row.zst",
+            1536 * 1024,
+            false,
+        ),
+        ("mt-multi-job-ldm-l3-w17-t1-greedy.zst", 1536 * 1024, false),
+        (
+            "mt-multi-job-ldm-l3-w17-t1-lazy-row.zst",
+            1536 * 1024,
+            false,
+        ),
+        ("mt-multi-job-ldm-l3-w17-t1-lazy.zst", 1536 * 1024, false),
+        (
+            "mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst",
+            1536 * 1024,
+            false,
+        ),
+        ("mt-multi-job-ldm-l3-w17-t1-lazy2.zst", 1536 * 1024, false),
+        ("mt-multi-job-ldm-l3-w17-t1.zst", 1536 * 1024, false),
+        ("mt-multi-job-magicless-l3-w17-t1.zst", 1536 * 1024, false),
+        ("mt-multi-job-strategy-l3-w17-t1.zst", 1536 * 1024, false),
+        (
+            "mt-multi-job-targetcblock-l3-w17-t1.zst",
+            1536 * 1024,
+            false,
+        ),
+        (
+            "mt-multi-job-with-checksum-l3-w17-t1.zst",
+            1536 * 1024,
+            false,
+        ),
+        ("mt-single-job-l3-w17-t1.zst", 512 * 1024, false),
+        (
+            "mt-single-thread-targetcblock-empty-l3-w17-t0.zst",
+            0,
+            false,
+        ),
+        (
+            "mt-single-thread-targetcblock-l3-w17-t0.zst",
+            1536 * 1024,
+            false,
+        ),
+        ("mt-small-l3-w17-t1.zst", 100 * 1024, false),
+        ("mt-text-l3-2mb-t1.zst", 2 * 1024 * 1024, false),
+    ];
+    assert_eq!(ALL.len(), 24, "all 24 MT fixtures must be listed");
+    for &(name, expected_len, with_dict) in ALL {
+        let golden = fixture(name);
+        let out = if with_dict {
+            let dict = dict_bytes(name);
+            let capacity = Decompressor::upper_bound(&golden).unwrap_or(usize::MAX);
+            Decompressor::with_dictionary(&dict)
+                .unwrap()
+                .decompress(&golden, capacity)
+                .unwrap()
+        } else {
+            let capacity = Decompressor::upper_bound(&golden).unwrap_or(usize::MAX);
+            decompress(&golden, capacity).unwrap()
+        };
+        assert_eq!(out.len(), expected_len, "decode length mismatch for {name}");
     }
 }
 

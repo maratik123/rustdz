@@ -197,6 +197,17 @@ TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655
 5. `assert_matches!` без guard (19) — message по варианту; multi-variant — guard на каждый.
 6. По файлам партиями, каждая — `./checks.sh`. Bullet закрывается только при нуле остатков (кроме задокументированных исключений, напр. control-flow guard в `tests/common/datagen.rs`).
 
+### 5.1 — Конверсия `tests/` по таблицам A+B (`docs/11.6-convention-residual.md`)
+
+Статус: done
+
+Конверсия `tests/` только (не `src/**/tests.rs`) завершена тремя коммитами (`340e42c`, `ae1ce4c`, `1eff6fa`); каждый — `./checks.sh` exit 0. Все варианты и сообщения получены по фактическому прогону (probe), включая disjunctive OR-guard для feature-дивергентных pledged-size ошибок. Остатки — только задокументированные `leave`-сайты (7 в `tests/`):
+
+- `tests/common/datagen.rs:76` — control-flow guard `is_empty()`
+- `tests/corrupted_inputs.rs:138`, `tests/corrupted_inputs.rs:183` — control-flow branches `is_ok()`
+- `tests/upstream_fuzzer_decompress.rs:267`, `tests/upstream_fuzzer_decompress.rs:280` — value-use `is_ok()`
+- `tests/upstream_zstream_inline.rs:141`, `tests/upstream_zstream_inline.rs:1062` — control-flow guard / disjunctive `is_err() || sink != produced`
+
 ## Этап 6 — Gated dict (probe → код только при дивергенции)
 
 ### 6.1 Probe

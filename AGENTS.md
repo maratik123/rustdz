@@ -86,4 +86,4 @@ Commit yourself as you work — do not wait for owner permission to commit. Comm
 
 ## Verification
 
-After making changes, run `./checks.sh`. Do not commit unrelated files.
+After making changes, run `./checks.sh`. Exception: commits touching only non-code parts (`docs/**`, `AGENTS.md`, `.gitignore`, and similar) do not require `./checks.sh` — verify the diff only. Do not commit unrelated files.

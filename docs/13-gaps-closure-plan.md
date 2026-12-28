@@ -98,7 +98,11 @@ Persist `MtSaltPool` в `Mode::Parallel` state (`src/stream/write/parallel.rs`),
 
 ### 2.3 MT LIFO — документация дивергенции
 
+Статус: done
+
 `docs/rfc-amendments.md` + `docs/11.3-strategies-split.md` §11.3.8.5: первый кадр детерминирован; второй — race-dependent в C (`ZSTDMT_getCCtx` LIFO), Rust — детерминированный job-index. Golden только `nbWorkers=1`.
+
+Закрытие: факты проверены в C-референсе (`zstdmt_compress.c:380-402` пул capped `totalCCtx=nbWorkers`, `:435-447` `getCCtx` поп `cctxs[avail--]` — LIFO, `:450-464` `releaseCCtx` append `cctxs[avail++]` с cap; `zstd_compress.c:2082, 2029-2031` advance только для row greedy/lazy/lazy2, `zstd_lazy.c:1259` `hashSaltEntropy` только накапливается, нигде не обнуляется; свежий `CCtx` zeroed (`:111`) → каждый первый job `FIRST_HASH_SALT` независимо от назначения). Rust: `MtSaltPool` (`src/compress/mt/encode.rs`) — job-index entries `(0,0)` для unseen. Golden `nbWorkers=1` уже существовал из 2.2 (`tests/data/audit/stream-mt-second-l5-w17-greedy-t1.zst`, sha256 `7a340859df740af57e2be84c7f3b49122888d6041a5bf61a27ef290dc19b1b4a`, тест `stream_mt_second_frame_nb_workers_1_byte_exact` в `tests/golden_13_2_2.rs` — проходит); дублирование не добавлено. Byte-exact при `nbWorkers>1` зафиксирован как недостижимый по определению в C (race LIFO), не баг Rust. Коммит `60502b2`; `./checks.sh` — docs-only, проверка diff.
 
 ## Этап 3 — Partition RLE (решения: sweep → формальный аргумент)
 

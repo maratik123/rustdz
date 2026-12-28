@@ -125,6 +125,64 @@ pub(crate) enum DictState<'a> {
     DecoderPrepared(&'a DecoderDictionary<'a>),
 }
 
+/// Dictionary ID of a `DictState`: full-magic prepared dictionaries carry
+/// their header ID; raw (and non-magic prepared) dictionaries are ID 0.
+pub(crate) const fn dict_id_of(dict: &DictState<'_>) -> u32 {
+    match dict {
+        DictState::Prepared(d) => d.dict_id(),
+        DictState::DecoderPrepared(d) => d.dict_id(),
+        DictState::Raw(_) => 0,
+    }
+}
+
+/// Borrowed dictionary set keyed by dictionary ID. ID 0 is a real key
+/// (raw / ID-0 entries), not absence. Adding an entry with an ID already
+/// present replaces the stored entry (last wins), mirroring C
+/// `ZSTD_DDictHashSet_addDDict` / `emplaceDDict`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal dictionary-set used only by tests and the incremental core until B.3"
+    )
+)]
+#[derive(Debug, Clone)]
+pub(crate) struct DictSet<'a> {
+    entries: Vec<&'a DictState<'a>>,
+}
+
+impl<'a> DictSet<'a> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, dict: &'a DictState<'a>) {
+        let id = dict_id_of(dict);
+        if let Some(pos) = self.entries.iter().position(|e| dict_id_of(e) == id) {
+            self.entries[pos] = dict;
+        } else {
+            self.entries.push(dict);
+        }
+    }
+
+    pub(crate) fn get(&self, id: u32) -> Option<&'a DictState<'a>> {
+        self.entries.iter().find(|e| dict_id_of(e) == id).copied()
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "DictSet::len used only by tests; production code uses get"
+        )
+    )]
+    pub(crate) const fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 /// Reference-window prefix from the dictionary: raw bytes verbatim; a prepared
 /// full dictionary exposes only its content (after the entropy header), so
 /// matches cannot reach the header tables.

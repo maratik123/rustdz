@@ -16,6 +16,7 @@
 - `rfc-amendments.md` — divergences from RFC 8878 (C implementation wins).
 - `11-code-review.md` — Code-review findings (перепроверка субагентами, HEAD `50caf1f`): подтверждённые баги, неоднозначные/условные, опровергнутые ложные срабатывания, convention-only; статус: open.
 - `12-refactoring-review.md` — Refactoring-review findings (субагенты по целям: расщепление, макросы, дублирование, структура модулей, dead code, `#[expect]`/`#[allow]`, идиоматичность, bound-check): статус: open.
+- `13-gaps-closure-plan.md` — План закрытия оставшихся gaps (partition RLE, MT LIFO, `<= JOBSIZE_MIN`, convention-only, неоднозначные, A1–A8): статус: planned (не начат).
 
 ## Status
 

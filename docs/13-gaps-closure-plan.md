@@ -1,0 +1,108 @@
+# 13 — План закрытия gaps
+
+Status: planned (не начат; имплементация — отдельными последовательными субагентами)
+
+Scope: все gaps, оставшиеся после закрытия §11.1–§11.6 и §12.1–§12.9 (HEAD `02d192a`): пять пунктов финального отчёта оркестрации + пункты A1–A8, не вошедшие в отчёт, + актуализация доки. Не входит: KEEP-вердикты §12.2/§12.5/§12.6/§12.9, experimental gating и panic-версии dict-конструкторов (deliberate divergences).
+
+## Принципы
+
+- Субагенты **строго последовательно**, никогда параллельно; каждый коммитит свою работу; push — только по явному разрешению владельца.
+- TDD: тест/фикстура сначала, затем реализация. После каждой партии — `./checks.sh` (exit 0).
+- Доки обновляются в той же партии, что и код; §11.2 отмечается только в финальном аудите.
+- Gated-пункты: probe сначала, код — только при подтверждённой дивергенции.
+
+## Классификация
+
+| Категория | Пункты |
+|---|---|
+| Закрываем кодом/доказательством | double_fast probe (proof), superblock `write_entropy`, DFast attachDict goldens, `dispatch_full_chunk`, `<= JOBSIZE_MIN` + stream MT, convention-only, ambiguous (unit-симуляция), MT-генератор, DoD upstream |
+| Закрываем как «доказано недостижимо / дивергенция» | Partition RLE, MT LIFO, `last_count_size` (если поиск пуст) |
+| Gated: probe → код только при дивергенции | CDict `hashSalt = 0` (row), `seed_prefix` LDM fill |
+| Не закрываем (deferred / KEEP) | `highbit32` (const `TryFrom` нестабилен), §12.2/§12.5/§12.6/§12.9 KEEP, experimental gating, panic-версии dict |
+
+Решения владельца (зафиксированы до плана): bugs перед refactoring; partition RLE — sweep → формальный аргумент; MT LIFO — принять детерминистическую job-index модель как документированную дивергенцию (golden только `nbWorkers=1`); `<= JOBSIZE_MIN` + stream `Encoder` MT — оба; convention-only остаток — все, с верификацией; неоднозначные — unit-симуляция + аудит.
+
+## Этап 0 — актуализация доки (docs-only, до кода)
+
+Цель: убрать «призраки», чтобы субагенты не гоняли за stale-утверждениями.
+
+- `docs/README.md:9` — Phase 10: убрать «2 open items», статус уже `done` в `:34` (`docs/10-split-path-parity.md:3`).
+- `docs/11.3-strategies-split.md` — пометить `superseded/fixed` с коммитами: 11.3.1 (lazy_row golden 11.3.6c), 11.3.2 (split golden 11.3.6c), 11.3.3 (probe уже получает реальные `prev_huf`/`prev_fse` — `src/compress/block/dispatch.rs:226-227`, `src/compress/ldm/block/dispatch.rs:78`), 11.3.4 (hashSalt within job), 11.3.5 (superblock unit), 11.3.7.2 (plain-path bypass `dict_window_sequences` удалён в 11.3.8.2), 11.3.7.4 case 2 (fixed в 11.3.8.1).
+- `docs/11-code-review.md` DoD — HEAD `50caf1f` устарел: актуализировать на текущий HEAD.
+
+## Этап 1 — дешёвые доказательства (без/мало кода)
+
+### 1.1 `double_fast` probe — frame-level proof
+
+Аудит сначала: все `DoubleFastSegmentInput` (`src/compress/block/dispatch.rs:212`, `src/compress/ldm/block/dispatch.rs:78`) обязаны передавать `shared.prev_huf` / `&shared.fse`; если где-то `None`/`default` — TDD-фикс. Затем golden: первый блок строит Huffman `Check`, второй — marginal (500 байт + repeat match), третий блок делает историю наблюдаемой. Тест `double_fast_carried_entropy_history_byte_exact` в `tests/golden_11_3_6c.rs`, генератор — `tests/data/scripts/generate-11.3.6c.sh`.
+
+### 1.2 `superblock write_entropy=true` — bounded search → unit-proof
+
+Unit-тест уже есть (`src/compress/block/superblock/tests.rs:404`). Ограниченный поиск frame-level edge `op - seqHead == 4` (target_cblock_size × уровни 1/3/9 × малые inputs). Если найден — golden. Если нет — закрытие структурным аргументом: guard — единственный `dst.len() - seq_head_pos < 4` после записи tables+bitstream (`src/compress/block/superblock/encode.rs:203-229`); `write_entropy` меняет только префикс. Фиксируем как unit-proven + граница поиска.
+
+### 1.3 DFast `attachDict` — committed goldens
+
+Расширить `tests/data/scripts/generate-11.3.6c.sh`: dict 4096, input 6144 (< DFast cutoff 16 KiB → attach), LDM on/off, W17. Тест `dict_dfast_6144_byte_exact` (зеркало `dict_opt_6144_noldm_byte_exact` в `tests/golden_11_3_6c.rs:751`). Scratch-goldens из `tests/probe_11_3_8_4.rs` перевести в committed fixtures.
+
+### 1.4 `dispatch_full_chunk` suppression
+
+Вынести `not(parallel)` в отдельный `dispatch_full_chunk_sync(inner, cancel, state, room, buf)` (без `queue`/`cx`); parallel-версия сохраняет `queue.poll_free_slot`. Проверка feature matrix (`--features async`, `parallel`, `async+parallel`, no-default).
+
+## Этап 2 — MT persistence (решения владельца: оба)
+
+### 2.1 Bulk `<= JOBSIZE_MIN`
+
+`src/compress/mt/options.rs` `compress_mt_single_job` — persistent single-thread workspace `Compressor` (`row_hash_salt`/`row_hash_salt_entropy`), не fresh. TDD: второй `compress()` маленького input (<512 KiB) через MT — salt продвигается.
+
+### 2.2 Stream `Encoder` MT reuse
+
+Persist `MtSaltPool` в `Mode::Parallel` state (`src/stream/write/parallel.rs`), `mt_encode` — через pool, как bulk. TDD: два `finish()` на одном `Encoder`, golden second frame `nbWorkers=1`.
+
+### 2.3 MT LIFO — документация дивергенции
+
+`docs/rfc-amendments.md` + `docs/11.3-strategies-split.md` §11.3.8.5: первый кадр детерминирован; второй — race-dependent в C (`ZSTDMT_getCCtx` LIFO), Rust — детерминированный job-index. Golden только `nbWorkers=1`.
+
+## Этап 3 — Partition RLE (решения: sweep → формальный аргумент)
+
+1. Расширенный sweep (debug-C, `target/probe-11.3.8.6/`): dict raw/prepared, LDM on/off, run 8…131072, уровни 1/3/5/9/19/22, W17/19/27, `a` у начала/середины/конца. Если `isPartition=1 && isRLE=1` — golden + тест.
+2. Если 0 — формальный аргумент: pure run в opt-стратегиях коллапсирует в ≤1 sequence (`handle_large_match`/`max_ml > sufficient_len`); партиция ≥150 seqs (`MIN_SEQUENCES_BLOCK_SPLITTING=300`, dyadic midpoint) не может быть all-identical. Фиксировать в §11.3.8.6 + существующие unit-тесты как pinning.
+
+## Этап 4 — «Неоднозначные» (решения: unit-симуляция + аудит)
+
+- **LDM `base == -2`**: unit-тесты на уровне `src/compress/ldm/generate.rs`/`src/compress/ldm/search.rs` с симулированным overflow (`window_correct_overflow` + искусственный `base`), без 3.5 GiB. Дивергенция → фикс; иначе — pinning + доказательство недостижимости.
+- **Chunk capacity guard**: direct-вызов `generate_sequences` с искусственной capacity; production-инвариант (`capacity = size/min_match`, disjoint bytes) доказывается в коде. Дивергенция → guard; иначе — unreachable.
+- **`last_count_size` guard**: переборный поиск шире 224 вариантов (программно, в `target/`). Триггер → тест + фикс; нет → unproven, честная запись.
+- **DoD upstream**: аудит инвентаря `docs/7.1.2` vs `tests/upstream_fuzzer.rs` (10) + `tests/upstream_zstream.rs` (9); корень `InvalidHuffmanTable` (`mixed_data ≥ 512 KiB` → `noise_data`): bug или ограничение — воспроизвести. Порт остатка либо gaps в `docs/7.4`.
+- **MT fixtures**: расширить `tests/data/scripts/generate-mt.sh` до всех 24 `.zst` в `tests/data/mt/` (dict/LDM/strategy/magicless/checksum), перегенерировать, sha256 byte-identical + decode-тест каждой.
+
+## Этап 5 — Convention-only (решения: все, с верификацией)
+
+1. Аудит-таблица: `grep` по `tests/` и `src/**/tests.rs` — site → тип результата → замена.
+2. io-граница `is_err` (30) → `assert_matches!` с `kind()` + message из фактического прогона.
+3. Corrupt-input — вариант только по фактическому прогону, не угадывание.
+4. `is_empty` (10) → `assert_eq!(v, [])`; при `E0282/E0283` — `Vec::<T>::new()`; negated — `assert_ne!(v, Vec::<T>::new())` (проверка компиляцией против `vec![]`).
+5. `assert_matches!` без guard (19) — message по варианту; multi-variant — guard на каждый.
+6. По файлам партиями, каждая — `./checks.sh`. Bullet закрывается только при нуле остатков (кроме задокументированных исключений, напр. control-flow guard в `tests/common/datagen.rs`).
+
+## Этап 6 — Gated dict (probe → код только при дивергенции)
+
+### 6.1 Probe
+
+Prepared (`EncoderDictionary`) + row-стратегии (Greedy/Lazy/Lazy2) byte-exact vs C, attach vs copy cutoffs. Аудит: различие Prepared/Raw доступно в `resolve_header` (`src/compress/frame/settings.rs:214-256` — attach/copy сейчас только для `Raw`), но `FrameShared` несёт только `dict_prefix` bool.
+
+### 6.2 `seed_prefix` LDM fill
+
+Если probe покажет, что fill меняет вывод: пробросить `fill_ldm_dict: bool` через `ResolvedFrame → FrameShared → BtOptShared::seed_prefix(..., fill_ldm_dict)`: Prepared → `false` (`loadDictionary`, `ls = NULL`), Raw → `true` (`insertDictionary`). TDD: `btopt_ldm_store_uses_dictionary_entries` (Raw) остаётся зелёным; новый Prepared + LDM golden.
+
+### 6.3 CDict `hashSalt = 0` (row)
+
+Только при подтверждённой дивергенции: CDict tag tables с `hashSalt = 0` + `dictMatchState` для row (отдельные dict hash/tag tables в `RowSegmentDispatch`), main search — salted advanced; `resolve_dict_params` расширить на `Prepared`. Golden row+prepared dict 6144/131072. Если probe byte-exact — закрытие как investigated/no-path.
+
+## Этап 7 — Финальный аудит
+
+- `highbit32` — deferred: пере-проверка только при bump `rust-version`; доки уже фиксируют `E0658` (`docs/12.7-expect-allow.md:139-145`).
+- Финальный аудит §11.2: отметить только доказанные пункты; если 6.3 не реализован (probe byte-exact) — записать как investigated, не как открытый баг. Batch 11.3 закрывается только при полном аудите.
+
+## Не входит в план как код
+
+MT LIFO byte-exact при `nbWorkers > 1` (race-dependent в C по определению), KEEP-вердикты §12, experimental gating, panic-версии dict.

@@ -94,7 +94,13 @@ fn btopt_branch(
             )
         });
         if !shared_btopt.seeded {
-            shared_btopt.seed_prefix(frame, prefix_len, params, dict_prefix)?;
+            shared_btopt.seed_prefix(
+                frame,
+                prefix_len,
+                params,
+                dict_prefix,
+                shared.fill_ldm_dict,
+            )?;
         }
     }
     if strategy == Strategy::BtOpt

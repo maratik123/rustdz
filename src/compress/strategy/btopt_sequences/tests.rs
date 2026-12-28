@@ -287,7 +287,7 @@ fn btopt_first_content_block_with_dict_skips_first_position() {
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     shared
-        .seed_prefix(&frame, dict_len, &params, true)
+        .seed_prefix(&frame, dict_len, &params, true, true)
         .expect("seed_prefix");
     btopt_sequences_frame(BtoptFrameInput {
         data: &frame,
@@ -332,7 +332,7 @@ fn btopt_two_blocks_with_dict_first_sequences() {
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     shared
-        .seed_prefix(&frame, dict_len, &params, true)
+        .seed_prefix(&frame, dict_len, &params, true, true)
         .expect("seed");
     btopt_sequences_frame(BtoptFrameInput {
         data: &frame,
@@ -522,7 +522,7 @@ fn btopt_ldm_store_uses_dictionary_entries() {
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
     shared
-        .seed_prefix(&frame, dict_len, &params, true)
+        .seed_prefix(&frame, dict_len, &params, true, true)
         .expect("seed_prefix");
     let enabled = ldm_store_for(LdmStoreInput {
         data: &frame,

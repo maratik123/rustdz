@@ -164,6 +164,10 @@ fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
 
 /// Resolved frame staging: header bits, the window/prefix bookkeeping and
 /// the sizing knobs derived from the input, ready for worker dispatch.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the bool flags mirror distinct C matchState/dict decisions (attach, copy, row matchfinder, LDM fill)"
+)]
 pub(crate) struct ResolvedFrame {
     pub(crate) header: FrameHeader,
     pub(crate) fh_size: usize,
@@ -188,6 +192,11 @@ pub(crate) struct ResolvedFrame {
     /// dict always uses the chain matchfinder even at W17. `false` when
     /// no `CDict` path is taken (dispatch falls back to the main params).
     pub(crate) dict_row_matchfinder: bool,
+    /// Fill the LDM hash table with the dictionary prefix in `seed_prefix`:
+    /// `true` for `DictState::Raw` (the `insertDictionary` path, `ls != NULL`),
+    /// `false` for `DictState::Prepared` (`CDict` path: `loadDictionaryContent`
+    /// with `ls = NULL`, attach/copy never fill the `CCtx` LDM state).
+    pub(crate) fill_ldm_dict: bool,
 }
 
 /// Dictionary parameters: attachDict for opt/DFast small inputs (C
@@ -413,5 +422,6 @@ pub(crate) fn resolve_header<C: CancelCheck>(
         dict_params,
         dict_copy,
         dict_row_matchfinder,
+        fill_ldm_dict: matches!(settings.dictionary, Some(DictState::Raw(_))),
     })
 }

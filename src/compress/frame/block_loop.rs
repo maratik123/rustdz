@@ -59,6 +59,7 @@ pub(crate) fn run<C: CancelCheck>(
         dict_params: resolved.dict_params,
         dict_row_matchfinder: resolved.dict_row_matchfinder,
         dict_copy: resolved.dict_copy,
+        fill_ldm_dict: resolved.fill_ldm_dict,
         dict_prefix: job_first && prefix_len > 0,
         enable_ldm: settings.enable_ldm,
         prev_rep: rep,

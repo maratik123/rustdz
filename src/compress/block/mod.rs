@@ -119,6 +119,9 @@ pub(crate) struct FrameShared {
     pub(crate) dict_row_matchfinder: bool,
     /// `CDict` copied into the `CCtx` (attach/copy only).
     pub(crate) dict_copy: bool,
+    /// Fill the LDM hash table with the dictionary prefix (`seed_prefix`):
+    /// Raw dictionaries only (see `ResolvedFrame::fill_ldm_dict`).
+    pub(crate) fill_ldm_dict: bool,
 
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
@@ -171,6 +174,7 @@ impl Default for FrameShared {
             dict_params: None,
             dict_row_matchfinder: false,
             dict_copy: false,
+            fill_ldm_dict: false,
             enable_ldm: None,
             ldm_rep: [0, 0, 0],
             ldm_next_to_update: 0,

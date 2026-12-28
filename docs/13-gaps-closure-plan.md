@@ -147,6 +147,18 @@ Production-инвариант доказан в коде: capacity везде `s
 Дивергенция (TDD, тест падал до фикса: `written == 7`, ожидалось 0): `encode_sequences_section` возвращал `Ok((out.len(), last))` вместо `0`. Фикс: guard в `src/compress/sequences/encode.rs` (`last_count_size > 0 && last_count_size + bitstream_size < 4` → `Ok((0, last_count_size))`); `encode_sequences_tail` пробрасывает decline (`written == 0 && last_count_size > 0`) в новое поле `EncodedLiteralSection.declined`; decision-сайты — `finish_compressed` (`src/compress/block/encode.rs`), `encode_single_block`/`encode_partition` (`src/compress/split/encode.rs`), probe `finish_block` (`src/compress/strategy/double_fast/run.rs`) — эмитируют raw (RLE-проверка сохраняется перед decline, как в C). Pinning-тесты: `encode_sequences_section_last_count_guard_returns_zero` (`src/compress/sequences/tests.rs`) и `encode_compressed_body_last_count_guard_declines` (`src/compress/block/tests.rs`). Frame-level golden не добавлялся: триггер pinned на sequences-уровне (как unit-симуляция 4.1/4.2), production-достижимость matchfinder'ом отдельно не доказывалась.
 
 **Закрытие:** коммит `565f663` (guard + plumbing + pinning-тесты). `./checks.sh` — exit 0 на `565f663`. §11.2 не отмечен.
+
+### 4.4-note — BtLazy2 multi-block rep persistence (bug, не закрыт как этап)
+
+Статус: bug fixed (коммит `71c5dde`), 4.4 **не** отмечен done — пункт не оформлен как отдельный этап, фикс зафиксирован как note.
+
+Воспроизведение (детерминированно): `datagen::mixed_data(0.5, len)` (`_p_seed` игнорируется, SplitMix64 seed `0x5EED`), `Compressor::new(level)` + явная стратегия `BtLazy2`, без dict. Порог: `len <= 655383` — OK, `len >= 655384` — corruption на уровнях 1 и 3 (уровень 5 на тех же длинах — OK); первое расхождение всегда на offset `655363` (шестой блок `655360..655384`, 24 байта после пяти полных блоков 128 KiB).
+
+Корень: plain-путь (`plain_arm` в `src/compress/block/dispatch.rs`) на каждый блок сбрасывал `rep` в `[1, 4, 8]`, `next_to_update` в `0` и очищал hash/chain таблицы, тогда как C `matchState` персистит их между блоками. Первый sequence шестого блока — repcode, разрешаемый по истории предыдущего блока, а rustdz использовал reset-историю, поэтому декодирование давало 5 неверных байт. Split-путь не задействован (`splitter_enabled` только для `BtOpt+` при `window_log >= 17`).
+
+Фикс (`71c5dde`): persistent `column_rep` / `column_next_to_update` в `FrameShared` (`src/compress/block/mod.rs`), инициализация как `row_rep`/`ldm_rep` из `REP_START`/`prefix_len` (`src/compress/frame/block_loop.rs`); в `plain_arm` — clamp `next_to_update` (window low limit + `+384`/`192`, как для row, вынесен в `clamp_next_to_update`), таблицы больше не очищаются (`ensure_table_size` уже персистит их); raw/RLE/declined fallback восстанавливает и column-состояние (`src/compress/block/encode.rs`, `restore_state`).
+
+TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655384_l3_byte_exact` (`tests/golden_13_4_4.rs`) с фикстурами `tests/data/audit/btlazy2-mixed-655384-{l1,l3}.zst` (генератор — `tests/data/scripts/generate-13-4.4.sh`) падали до фикса (`227389` vs `227376` на L3; L1 — аналогично) и проходят после. `./checks.sh` — exit 0.
 - **DoD upstream**: аудит инвентаря `docs/7.1.2` vs `tests/upstream_fuzzer.rs` (10) + `tests/upstream_zstream.rs` (9); корень `InvalidHuffmanTable` (`mixed_data ≥ 512 KiB` → `noise_data`): bug или ограничение — воспроизвести. Порт остатка либо gaps в `docs/7.4`.
 - **MT fixtures**: расширить `tests/data/scripts/generate-mt.sh` до всех 24 `.zst` в `tests/data/mt/` (dict/LDM/strategy/magicless/checksum), перегенерировать, sha256 byte-identical + decode-тест каждой.
 

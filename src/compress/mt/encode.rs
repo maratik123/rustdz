@@ -11,6 +11,7 @@ use crate::parallel::BlockExecutor;
 use crate::parallel::RayonExecutor;
 #[cfg(all(feature = "parallel", not(feature = "rayon")))]
 use crate::parallel::SequentialExecutor;
+use crate::workspace::CompressWorkspace;
 
 #[cfg(feature = "parallel")]
 use super::dispatch::compress_mt_parallel;
@@ -18,7 +19,7 @@ use super::dispatch::compress_mt_parallel;
 use super::jobs::build_mt_jobs;
 #[cfg(feature = "parallel")]
 use super::options::JOBSIZE_MIN;
-use super::options::{MTOptions, compress_mt_single_job};
+use super::options::{MTOptions, compress_mt_single_job_with_workspace};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -73,7 +74,9 @@ impl MtSaltPool {
 /// Sequential MT emission for tier-1/3 in non-`parallel` builds (and tier 1 in
 /// every build): identical slicing, no executor. `salt_pool` is the
 /// caller's persistent MT salt pool (a fresh pool starts every job at
-/// a zeroed `CCtx`).
+/// a zeroed `CCtx`); `workspace` is the caller's persistent single-thread
+/// workspace, reused for the `<= JOBSIZE_MIN` delegation so its row
+/// hash-salt state advances across calls.
 #[cfg(not(feature = "parallel"))]
 pub(crate) fn mt_encode_with_pool(
     chunk: &[u8],
@@ -81,8 +84,9 @@ pub(crate) fn mt_encode_with_pool(
     _nb_workers: u32,
     cancel: impl CancelCheck + Copy,
     salt_pool: &Arc<MtSaltPool>,
+    workspace: &mut CompressWorkspace,
 ) -> Result<Vec<u8>, Error> {
-    compress_mt_single_job(chunk, opts, cancel, salt_pool)
+    compress_mt_single_job_with_workspace(chunk, opts, cancel, salt_pool, workspace)
 }
 
 #[cfg(not(feature = "parallel"))]
@@ -93,7 +97,8 @@ pub(crate) fn mt_encode(
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
     let pool = Arc::new(MtSaltPool::new());
-    mt_encode_with_pool(chunk, opts, nb_workers, cancel, &pool)
+    let mut workspace = CompressWorkspace::new();
+    mt_encode_with_pool(chunk, opts, nb_workers, cancel, &pool, &mut workspace)
 }
 
 #[cfg(feature = "parallel")]
@@ -109,7 +114,9 @@ fn default_executor() -> Arc<dyn BlockExecutor> {
 /// of 0 or > 1 uses the resolved executor (custom from `with_executor` when
 /// set, else `RayonExecutor` under `rayon`, else `SequentialExecutor`) with
 /// the same MT-slicing. `salt_pool` is the caller's persistent MT salt
-/// pool (a fresh pool starts every job at a zeroed `CCtx`).
+/// pool (a fresh pool starts every job at a zeroed `CCtx`); `workspace`
+/// is the caller's persistent single-thread workspace, reused for the
+/// `<= JOBSIZE_MIN` delegation so its row hash-salt state advances.
 #[cfg(feature = "parallel")]
 pub(crate) fn mt_encode_with_pool(
     chunk: &[u8],
@@ -118,9 +125,10 @@ pub(crate) fn mt_encode_with_pool(
     custom: Option<&Arc<dyn BlockExecutor>>,
     cancel: &Arc<CancelFlag>,
     salt_pool: &Arc<MtSaltPool>,
+    workspace: &mut CompressWorkspace,
 ) -> Result<Vec<u8>, Error> {
     if nb_workers == 1 || chunk.len() <= JOBSIZE_MIN {
-        return compress_mt_single_job(chunk, opts, cancel, salt_pool);
+        return compress_mt_single_job_with_workspace(chunk, opts, cancel, salt_pool, workspace);
     }
     let custom_executor = custom.is_some();
     let executor = custom.map_or_else(default_executor, Clone::clone);
@@ -145,5 +153,14 @@ pub(crate) fn mt_encode(
     cancel: &Arc<CancelFlag>,
 ) -> Result<Vec<u8>, Error> {
     let pool = Arc::new(MtSaltPool::new());
-    mt_encode_with_pool(chunk, opts, nb_workers, custom, cancel, &pool)
+    let mut workspace = CompressWorkspace::new();
+    mt_encode_with_pool(
+        chunk,
+        opts,
+        nb_workers,
+        custom,
+        cancel,
+        &pool,
+        &mut workspace,
+    )
 }

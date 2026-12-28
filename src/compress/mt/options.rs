@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use crate::cancel::CancelCheck;
 use crate::compress::DEFAULT_MAX_BLOCK_SIZE;
-use crate::compress::frame::{FrameSettings, encode_frame_with_settings};
+use crate::compress::frame::{FrameSettings, encode_frame_with_settings_with_workspace};
 use crate::compress::params::{MinMatch, cycle_log};
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::parameters::Strategy;
+use crate::workspace::CompressWorkspace;
 
 use super::encode::MtSaltPool;
 use super::jobs::multi_job_compress;
@@ -132,11 +133,28 @@ pub(crate) struct MTOptions {
 /// # Errors
 ///
 /// Returns the underlying encoder error.
+#[cfg(test)]
 pub(crate) fn compress_mt_single_job(
     chunk: &[u8],
     opts: &MTOptions,
     cancel: impl CancelCheck + Copy,
     salt_pool: &Arc<MtSaltPool>,
+) -> Result<Vec<u8>, Error> {
+    let mut workspace = CompressWorkspace::new();
+    compress_mt_single_job_with_workspace(chunk, opts, cancel, salt_pool, &mut workspace)
+}
+
+/// The `<= JOBSIZE_MIN` single-thread delegation, reusing `workspace`
+/// instead of a fresh one. C sets `nbWorkers` to 0 there and runs the
+/// plain path on the main `CCtx`, so the persisted row hash-salt state
+/// must advance across calls on the same `Compressor`; larger inputs
+/// keep the multi-job `salt_pool` path.
+pub(crate) fn compress_mt_single_job_with_workspace(
+    chunk: &[u8],
+    opts: &MTOptions,
+    cancel: impl CancelCheck + Copy,
+    salt_pool: &Arc<MtSaltPool>,
+    workspace: &mut CompressWorkspace,
 ) -> Result<Vec<u8>, Error> {
     if chunk.len() <= JOBSIZE_MIN {
         if let Some(dict) = opts.dictionary.as_deref() {
@@ -162,12 +180,13 @@ pub(crate) fn compress_mt_single_job(
                 ldm_min_match: opts.ldm_min_match,
                 ldm_hash_rate_log: opts.ldm_hash_rate_log,
             };
-            return encode_frame_with_settings(
+            return encode_frame_with_settings_with_workspace(
                 chunk,
                 opts.checksum,
                 opts.level,
                 opts.window_log,
                 &settings,
+                workspace,
                 cancel,
             );
         }
@@ -191,12 +210,13 @@ pub(crate) fn compress_mt_single_job(
             ldm_min_match: opts.ldm_min_match,
             ldm_hash_rate_log: opts.ldm_hash_rate_log,
         };
-        return encode_frame_with_settings(
+        return encode_frame_with_settings_with_workspace(
             chunk,
             opts.checksum,
             opts.level,
             opts.window_log,
             &settings,
+            workspace,
             cancel,
         );
     }

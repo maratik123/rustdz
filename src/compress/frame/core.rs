@@ -307,6 +307,29 @@ pub(crate) fn encode_frame_with_settings(
     cancel: impl CancelCheck,
 ) -> Result<Vec<u8>, Error> {
     let mut workspace = CompressWorkspace::new();
+    encode_frame_with_settings_with_workspace(
+        data,
+        with_checksum,
+        level,
+        window_log,
+        settings,
+        &mut workspace,
+        cancel,
+    )
+}
+
+/// Encodes `data` as a zstd frame with explicit extra settings, reusing
+/// `workspace`. `clear()` preserves the persisted row hash-salt state, so
+/// a reused workspace advances it on each frame (as in C `CCtx`).
+pub(crate) fn encode_frame_with_settings_with_workspace(
+    data: &[u8],
+    with_checksum: bool,
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    settings: &FrameSettings<'_>,
+    workspace: &mut CompressWorkspace,
+    cancel: impl CancelCheck,
+) -> Result<Vec<u8>, Error> {
     workspace.clear();
     let mut blocks = Vec::new();
     let header = encode_frame_core(
@@ -322,7 +345,7 @@ pub(crate) fn encode_frame_with_settings(
             job_first: true,
             dict_size: dict_content_size(settings),
         },
-        &mut workspace,
+        workspace,
         &mut blocks,
         None,
     )?;

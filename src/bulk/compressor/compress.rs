@@ -147,7 +147,7 @@ impl<'a> Compressor<'a> {
         Ok(self.out.len())
     }
 
-    fn mt_compress(&self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
+    fn mt_compress(&mut self, data: &[u8], n_workers: u32) -> Result<Vec<u8>, Error> {
         let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
         #[cfg(feature = "parallel")]
         let frame = {
@@ -159,6 +159,7 @@ impl<'a> Compressor<'a> {
                 None,
                 &cancel,
                 &self.mt_salt_pool,
+                &mut self.workspace,
             )?
         };
         #[cfg(not(feature = "parallel"))]
@@ -168,6 +169,7 @@ impl<'a> Compressor<'a> {
             n_workers,
             NeverCancelled,
             &self.mt_salt_pool,
+            &mut self.workspace,
         )?;
         Ok(frame)
     }

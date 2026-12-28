@@ -472,6 +472,46 @@ fn second_mt_compress_on_same_compressor_advances_pool_hash_salt() {
     }
 }
 
+#[test]
+fn second_mt_compress_small_on_same_compressor_advances_workspace_row_hash_salt() {
+    use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
+    let mut data = Vec::new();
+    while data.len() < 65536 {
+        data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+    }
+    data.truncate(65536);
+    let configure = |c: &mut Compressor| {
+        c.window_log(Some(NonZeroU8::new(17).unwrap())).unwrap();
+        c.set_parameter(crate::parameters::CParameter::Strategy(
+            crate::parameters::Strategy::Greedy,
+        ))
+        .unwrap();
+        c.multithread(Some(1));
+    };
+    let mut c = Compressor::new(5).unwrap();
+    configure(&mut c);
+    let first = c.compress(&data).unwrap();
+    assert_eq!(c.workspace.row_hash_salt, FIRST_HASH_SALT);
+    assert_ne!(c.workspace.row_hash_salt_entropy, 0);
+    let entropy_after_first = c.workspace.row_hash_salt_entropy;
+    let second = c.compress(&data).unwrap();
+    assert_eq!(crate::test_util::decompress_golden(&first, None), data);
+    assert_eq!(crate::test_util::decompress_golden(&second, None), data);
+    assert_eq!(
+        c.workspace.row_hash_salt,
+        advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)
+    );
+    assert_ne!(c.workspace.row_hash_salt_entropy, entropy_after_first);
+    // A fresh Compressor starts from the zeroed CCtx, so its first frame
+    // is byte-identical to `first`; the salt progression above (not a
+    // byte difference, which this input's matches do not expose) pins
+    // that `second` was encoded from the advanced salt state.
+    let mut fresh = Compressor::new(5).unwrap();
+    configure(&mut fresh);
+    let fresh_first = fresh.compress(&data).unwrap();
+    assert_eq!(first, fresh_first);
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn second_mt_compress_parallel_advances_pool_hash_salt() {

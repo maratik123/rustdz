@@ -14,9 +14,11 @@ pub(crate) mod block_loop;
 pub(crate) mod core;
 pub(crate) mod settings;
 
+#[cfg(test)]
+pub(crate) use core::encode_frame_with_settings;
 pub(crate) use core::{
-    FrameCoreInput, JobBlocksInput, encode_frame_into_out, encode_frame_with_settings,
-    encode_job_blocks_into_out,
+    FrameCoreInput, JobBlocksInput, encode_frame_into_out,
+    encode_frame_with_settings_with_workspace, encode_job_blocks_into_out,
 };
 pub(crate) use settings::{FrameSettings, dict_content_size, encode_frame_with_window};
 

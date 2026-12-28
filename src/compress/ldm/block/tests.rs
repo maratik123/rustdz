@@ -3,6 +3,7 @@ use crate::compress::block::{BlockPipelineCtx, FrameShared, build_sequences};
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch::MinMatch5;
+use crate::compress::sequences::CompressSeq;
 use crate::parameters::Strategy;
 use crate::workspace::CompressWorkspace;
 
@@ -48,8 +49,9 @@ fn build_sequences_dispatches_greedy_with_external_seqs() {
         store.pos > 0,
         "external sequence store must be consumed by the LDM wrapper"
     );
-    assert!(
-        !shared.matcher.seqs.is_empty(),
+    assert_ne!(
+        shared.matcher.seqs,
+        Vec::<CompressSeq>::new(),
         "LDM wrapper must push the LDM match sequence"
     );
 }

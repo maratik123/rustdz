@@ -921,10 +921,7 @@ fn row_path_carries_rep_across_blocks() {
     .unwrap();
 
     let seqs = shared.matcher.seqs.as_slice();
-    assert!(
-        !seqs.is_empty(),
-        "second block must produce at least one sequence"
-    );
+    assert_ne!(seqs, [], "second block must produce at least one sequence");
     assert_eq!(
         seqs[0].off_base, 1,
         "second block's first sequence must be a repcode (REPCODE1_TO_OFFBASE=1) \
@@ -967,8 +964,9 @@ fn split_path_triggers_on_btopt_w17_deterministic_input() {
         external_seqs: None,
     })
     .unwrap();
-    assert!(
-        !shared.matcher.splits.is_empty(),
+    assert_ne!(
+        shared.matcher.splits,
+        Vec::<usize>::new(),
         "BtOpt/W17 deterministic input must produce splits (not single-block fallback)"
     );
     assert!(

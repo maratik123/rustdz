@@ -518,6 +518,7 @@ mod enablement_tests {
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::error::Error;
     use crate::parameters::Strategy;
+    use std::assert_matches;
     use std::num::NonZeroU8;
 
     const fn params_for(strategy: Strategy, window_log: u8) -> CParams {
@@ -669,8 +670,9 @@ mod enablement_tests {
         let mut store = RawSeqStore::new(data.len() / params.min_match_length as usize + 1);
         generate_sequences(&mut state, &mut store, &params, &data, 0, data.len())
             .expect("should succeed");
-        assert!(
-            !store.seq.is_empty(),
+        assert_ne!(
+            store.seq,
+            Vec::<RawSeq>::new(),
             "expected LDM sequences on repetitive data"
         );
         let mut covered = 0usize;
@@ -731,10 +733,7 @@ mod enablement_tests {
         let mut state = LdState::new(-2, &params);
         let mut store = RawSeqStore::new(0);
         let result = generate_sequences(&mut state, &mut store, &params, &data, 0, data.len());
-        assert!(
-            result.is_ok(),
-            "capacity 0 must skip the chunk loop: {result:?}"
-        );
+        assert_matches!(result, Ok(_), "capacity 0 must skip the chunk loop");
         assert_eq!(store.seq.len(), 0);
     }
 
@@ -776,9 +775,10 @@ mod enablement_tests {
             0,
             data.len(),
         );
-        assert!(
-            result.is_ok(),
-            "capacity full at chunk boundary must stop the loop: {result:?}"
+        assert_matches!(
+            result,
+            Ok(_),
+            "capacity full at chunk boundary must stop the loop"
         );
         assert_eq!(capped.seq.len(), first_count);
     }

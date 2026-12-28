@@ -5,12 +5,14 @@ use super::options::{
 };
 use crate::cancel::NeverCancelled;
 use crate::compress::frame::{FrameSettings, encode_frame_with_settings};
+use crate::compress::ldm::RawSeq;
 use crate::compress::parity_fixtures::{fill_deterministic, fill_deterministic_with, fill_text2};
 use crate::dict::DictState;
 use crate::format::magic::MAGIC;
 use crate::parameters::Strategy;
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
+use std::assert_matches;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 
@@ -347,7 +349,10 @@ fn checksum_flag_in_header_and_tail() {
         crate::format::checksum::parse_checksum(tail).unwrap(),
         expected
     );
-    assert!(crate::format::checksum::verify_checksum(&data, expected).is_ok());
+    assert_matches!(
+        crate::format::checksum::verify_checksum(&data, expected),
+        Ok(())
+    );
     // non-checksum frame is the reference shape (no checksum flag / tail)
     assert!(!crate::format::checksum::checksum_flag(golden[4]));
 }
@@ -715,8 +720,9 @@ fn serial_ldm_pre_phase_populates_per_job_stores() {
     );
     for (store, &(offset, len)) in built.serial_ldm.iter().zip(built.jobs.iter()) {
         let _ = offset;
-        assert!(
-            !store.seq.is_empty(),
+        assert_ne!(
+            store.seq,
+            Vec::<RawSeq>::new(),
             "expected >=1 LDM sequence for job (len {len})"
         );
     }
@@ -814,8 +820,9 @@ fn serial_ldm_dict_offset_matches_repeated_block() {
         enable_ldm: Some(true),
     };
     let built = build_mt_jobs(&chunk, &opts).unwrap();
-    assert!(
-        !built.serial_ldm[0].seq.is_empty(),
+    assert_ne!(
+        built.serial_ldm[0].seq,
+        Vec::<RawSeq>::new(),
         "expected LDM sequences matching into the dictionary"
     );
     assert!(

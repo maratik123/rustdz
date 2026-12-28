@@ -1,7 +1,9 @@
 use super::*;
+use crate::error::Error;
 use crate::parameters::CParameter;
 use crate::parameters::DParameter;
 use crate::test_util::{compressed_frame, raw_frame, skippable_frame};
+use std::assert_matches;
 
 fn prepared_dict_frame(bytes: &[u8], data: &[u8]) -> Vec<u8> {
     use crate::dict::EncoderDictionary;
@@ -94,7 +96,10 @@ fn checksum_mismatch_errors() {
     frame[n - 1] ^= 0xFF;
     let mut d = Decoder::new(io::Cursor::new(frame));
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "checksum mismatch"
+    );
 }
 
 #[test]
@@ -103,7 +108,10 @@ fn single_frame_rejects_multi_frame_input() {
     data.extend_from_slice(&raw_frame(b"second", false));
     let mut d = Decoder::new(io::Cursor::new(data)).single_frame();
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
@@ -130,7 +138,7 @@ fn finish_frame_ok_when_frame_not_started() {
     // No read has happened yet: reference treats this as a no-op, Ok.
     let frame = raw_frame(b"data", false);
     let mut d = Decoder::new(io::Cursor::new(frame));
-    assert!(d.finish_frame().is_ok());
+    assert_matches!(d.finish_frame(), Ok(()));
 }
 
 #[test]
@@ -141,7 +149,10 @@ fn finish_frame_errors_when_frame_not_complete() {
     let mut buf = [0u8; 2];
     let n = d.read(&mut buf).unwrap();
     assert!(n > 0);
-    assert!(d.finish_frame().is_err());
+    assert_matches!(
+        d.finish_frame(),
+        Err(e) if matches!(e, Error::InvalidState) && e.to_string() == "invalid state"
+    );
 }
 
 #[test]
@@ -150,7 +161,7 @@ fn finish_frame_and_finish_return_reader() {
     let mut d = Decoder::new(io::Cursor::new(frame.clone()));
     let mut out = Vec::new();
     d.read_to_end(&mut out).unwrap();
-    assert!(d.finish_frame().is_ok());
+    assert_matches!(d.finish_frame(), Ok(()));
     let reader = d.finish();
     assert_eq!(reader.into_inner().into_inner(), frame);
 }
@@ -180,7 +191,10 @@ fn malformed_compressed_frame_errors() {
     frame[n - 1] = 1;
     let mut d = Decoder::new(io::Cursor::new(frame));
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
 }
 
 #[test]
@@ -270,7 +284,10 @@ fn dict_id_mismatch_at_read_decompression_errors() {
     let buf = prepared_dict_frame(&right, data);
     let mut d = Decoder::with_prepared_dictionary(io::Cursor::new(buf), &wrong_dec_dict);
     let mut out = Vec::new();
-    assert!(d.read_to_end(&mut out).is_err());
+    assert_matches!(
+        d.read_to_end(&mut out),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
@@ -331,12 +348,24 @@ fn read_side_encoder_with_dictionary_and_prepared_ok() {
 #[test]
 fn read_side_encoder_with_dictionary_rejects_corrupt_dict() {
     let corrupt = vec![0x37, 0xA4, 0x30, 0xEC];
-    assert!(Encoder::with_dictionary(io::Cursor::new(Vec::new()), 3, &corrupt).is_err());
+    let Err(err) = Encoder::with_dictionary(io::Cursor::new(Vec::new()), 3, &corrupt) else {
+        panic!("corrupt dictionary must error");
+    };
+    assert_matches!(
+        err,
+        Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+    );
 }
 
 #[test]
 fn read_side_encoder_rejects_invalid_level() {
-    assert!(Encoder::with_dictionary(io::Cursor::new(Vec::new()), 99, b"dict").is_err());
+    let Err(err) = Encoder::with_dictionary(io::Cursor::new(Vec::new()), 99, b"dict") else {
+        panic!("invalid level must error");
+    };
+    assert_matches!(
+        err,
+        Error::InvalidLevel(_) if err.to_string() == "invalid compression level: 99"
+    );
 }
 
 #[test]
@@ -395,7 +424,10 @@ fn read_decoder_set_parameter_window_log_max_ok_and_enforced() {
     let mut d2 = Decoder::new(io::Cursor::new(frame));
     d2.set_parameter(DParameter::WindowLogMax(12)).unwrap();
     let mut out2 = Vec::new();
-    assert!(d2.read_to_end(&mut out2).is_err());
+    assert_matches!(
+        d2.read_to_end(&mut out2),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
@@ -462,7 +494,10 @@ fn read_decoder_include_magicbytes_true_rejects_magicless() {
     let mut d = Decoder::new(io::Cursor::new(&out[..n]));
     d.include_magicbytes(true);
     let mut got = Vec::new();
-    assert!(d.read_to_end(&mut got).is_err());
+    assert_matches!(
+        d.read_to_end(&mut got),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
@@ -474,7 +509,10 @@ fn read_decoder_include_magicbytes_false_rejects_magic_bearing() {
     let mut d = Decoder::new(io::Cursor::new(&out[..n]));
     d.include_magicbytes(false);
     let mut got = Vec::new();
-    assert!(d.read_to_end(&mut got).is_err());
+    assert_matches!(
+        d.read_to_end(&mut got),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
@@ -517,7 +555,10 @@ fn read_decoder_include_magicbytes_false_rejects_skippable_magic_frame() {
     let mut d = Decoder::new(io::Cursor::new(data));
     d.include_magicbytes(false);
     let mut got = Vec::new();
-    assert!(d.read_to_end(&mut got).is_err());
+    assert_matches!(
+        d.read_to_end(&mut got),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
@@ -554,11 +595,11 @@ fn read_encoder_set_parameter_strategy_btultra_roundtrip() {
 #[test]
 fn read_encoder_set_parameter_job_size_and_overlap_log_ok() {
     let mut enc = Encoder::new(io::Cursor::new(b"x"), 3).unwrap();
-    assert!(enc.set_parameter(CParameter::JobSize(1024)).is_ok());
-    assert!(enc.set_parameter(CParameter::OverlapSizeLog(9)).is_ok());
-    assert!(
-        enc.set_parameter(CParameter::EnableLongDistanceMatching(false))
-            .is_ok()
+    assert_matches!(enc.set_parameter(CParameter::JobSize(1024)), Ok(()));
+    assert_matches!(enc.set_parameter(CParameter::OverlapSizeLog(9)), Ok(()));
+    assert_matches!(
+        enc.set_parameter(CParameter::EnableLongDistanceMatching(false)),
+        Ok(())
     );
 }
 
@@ -591,7 +632,11 @@ fn read_encoder_set_pledged_src_size_validated_at_flush() {
     let mut enc = Encoder::new(data.as_slice(), 3).unwrap();
     enc.set_pledged_src_size(Some(999));
     let mut out = vec![0u8; 32 * 1024];
-    assert!(enc.flush(&mut out).is_err());
+    assert_matches!(
+        enc.flush(&mut out),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size"
+    );
 
     // Matching pledged size encodes fine.
     let mut enc = Encoder::new(data.as_slice(), 3).unwrap();

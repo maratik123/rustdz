@@ -6,17 +6,18 @@
 //! The core is exercised only by tests until B.3 wires it into `Decoder`,
 //! so non-test builds mark it `allow(dead_code)` via `cfg_attr`.
 //!
-//! B.2.2a limitation: full-magic dictionaries registered via `ref_*` /
-//! `begin` still load only `dict_prefix` (content after the entropy header)
-//! and the dictID check; no entropy tables or dict rep seeding are built
-//! (that is B.2.2b). First-block decoding depending on dict entropy/reps
-//! may fail as before.
+//! B.2.2b: full-magic dictionaries seed the first block via
+//! `build_dict_entropy` at `decode_frame_header` (after selection and the
+//! strict ID check). The bulk `decompress_frame_with_dict` path remains
+//! unseeded (known gap, see docs/14 §B.2).
 
 use crate::cancel::CancelCheck;
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
 use crate::decompress::frame::{decode_compressed_block, skippable_magic};
 use crate::decompress::sequences::RepeatTables;
-use crate::dict::state::{DictSet, DictState, dict_id_of, dict_prefix};
+use crate::dict::state::{
+    DictSet, DictState, build_dict_entropy, dict_id_of, dict_prefix, full_dict_bytes,
+};
 use crate::error::Error;
 use crate::format::header::FrameHeader;
 use crate::format::header::parse::parse_header;
@@ -400,8 +401,8 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             return Err(Error::InvalidHeader);
         }
         // Deferred selection: only after a complete valid header. Load the
-        // prefix here, not at `begin`. Full-magic dicts still load only
-        // `dict_prefix` / dictID (B.2.2b entropy pending, see module doc).
+        // prefix here, not at `begin`. Full-magic dicts also seed entropy
+        // (B.2.2b) before the window extension.
         let selected: Option<&'a DictState<'a>> = if self.use_explicit {
             self.explicit
         } else {
@@ -427,6 +428,18 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         }
         self.selected = selected;
         if let Some(d) = selected {
+            // Seed first-block entropy from a full-magic prepared dict
+            // (C `ZSTD_loadDEntropy`); raw / non-magic dicts stay unseeded.
+            // Built after the header parse + ID check (C installs it at
+            // `begin`); prepared dicts are pre-validated, so builder
+            // failures are defensive and poison the decoder.
+            if let Some(bytes) = full_dict_bytes(d)
+                && let Some(rest) = bytes.get(8..)
+            {
+                let entropy = build_dict_entropy(rest)?;
+                self.workspace.huf_weights = entropy.huf_weights;
+                self.last_repeat = Some(entropy.tables);
+            }
             self.workspace.window.extend_from_slice(dict_prefix(d));
         }
         self.header = Some(header);
@@ -1668,6 +1681,122 @@ mod tests {
             decode_one_with_registration(&mut dec, &frame).unwrap(),
             data
         );
+    }
+
+    // FUZ-style dict (id 1, reps 4/4/4, content A*16): Huffman 80 10,
+    // three FSE stubs f0 03, then reps and content.
+    fn fuz_dict_bytes() -> Vec<u8> {
+        let mut d = vec![
+            0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4,
+            0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
+        ];
+        d.extend_from_slice(&[0x41; 16]);
+        d
+    }
+
+    fn decode_with_dict_frame(frame: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        use crate::dict::{DecoderDictionary, DictState};
+        let dict = DecoderDictionary::try_new(dict_bytes).unwrap();
+        let state = DictState::DecoderPrepared(&dict);
+        decode_all_incremental(frame, false, Some(&state))
+    }
+
+    fn frame_with_dict_id1(body: &[u8]) -> Vec<u8> {
+        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
+        f.extend_from_slice(body);
+        f
+    }
+
+    #[test]
+    fn dict_reps_discriminate_first_block() {
+        // One literal X + RLE sequence LL=1, OF=0 (uses dict rep[0]=4),
+        // ML=5 (8 bytes). Dict reps give XAAAXAAAX; REP_START[0]=1 would
+        // give XXXXXXXXX.
+        let frame = frame_with_dict_id1(&[
+            0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+        ]);
+        let out = decode_with_dict_frame(&frame, &fuz_dict_bytes()).unwrap();
+        assert_eq!(out, b"XAAAXAAAX");
+    }
+
+    #[test]
+    fn original_fuz_frame_decodes_with_dict() {
+        let frame =
+            frame_with_dict_id1(&[0x3d, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x00, 0x05, 0x01]);
+        let out = decode_with_dict_frame(&frame, &fuz_dict_bytes()).unwrap();
+        assert_eq!(out, vec![0x41; 8]);
+    }
+
+    #[test]
+    fn first_block_mode3_uses_dict_tables() {
+        use crate::compress::fse::write_ncount_body;
+        // Single-symbol FSE tables (log 5): OF=0, ML=5, LL=0. Content is
+        // distinct so rep[1]=7 (not REP_START[1]=4) is observable.
+        let mut entropy = vec![0x80, 0x10];
+        let mut off = Vec::new();
+        let mut n = vec![0i16; 32];
+        n[0] = 32;
+        write_ncount_body(&mut off, &n, 31, 5).unwrap();
+        entropy.extend_from_slice(&off);
+        let mut ml = Vec::new();
+        let mut n = vec![0i16; 53];
+        n[5] = 32;
+        write_ncount_body(&mut ml, &n, 52, 5).unwrap();
+        entropy.extend_from_slice(&ml);
+        let mut ll = Vec::new();
+        let mut n = vec![0i16; 36];
+        n[0] = 32;
+        write_ncount_body(&mut ll, &n, 35, 5).unwrap();
+        entropy.extend_from_slice(&ll);
+        for r in [4u32, 7, 3] {
+            entropy.extend_from_slice(&r.to_le_bytes());
+        }
+        let mut dict = vec![0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0];
+        dict.extend_from_slice(&entropy);
+        dict.extend_from_slice(b"0123456789ABCDEF");
+        // Raw literals 0, one mode-0xFC sequence, zero initial states,
+        // end mark: LL=0, OF=0 -> offset rep[1]=7, ML=8.
+        let frame = frame_with_dict_id1(&[0x2d, 0x00, 0x00, 0x00, 0x01, 0xfc, 0x00, 0x80]);
+        let out = decode_with_dict_frame(&frame, &dict).unwrap();
+        assert_eq!(out, b"9ABCDEF9");
+    }
+
+    #[test]
+    fn first_block_treeless_uses_dict_huffman() {
+        // Dict Huffman weights [1,1]: treeless stream 03 decodes byte 1.
+        let frame = frame_with_dict_id1(&[0x2d, 0x00, 0x00, 0x13, 0x40, 0x00, 0x03, 0x00]);
+        let out = decode_with_dict_frame(&frame, &fuz_dict_bytes()).unwrap();
+        assert_eq!(out, vec![1]);
+    }
+
+    #[test]
+    fn second_block_uses_its_own_tables_and_reps() {
+        // Block 1 (non-last): literal X + RLE LL=1, OF=2 (explicit offset 3),
+        // ML=5. Block 2 (last): literal Y + LL/ML mode 3 (reuse block 1),
+        // OF RLE 0 -> offset = block 1 rep[0]=3, not dict rep[0]=4.
+        let mut dict = fuz_dict_bytes();
+        dict[28..].copy_from_slice(b"ABCDEFGHIJKLMNOP");
+        let frame = frame_with_dict_id1(&[
+            0x44, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x02, 0x05, 0x06, 0x35, 0x00, 0x00,
+            0x08, 0x59, 0x01, 0xdc, 0x00, 0x01,
+        ]);
+        let out = decode_with_dict_frame(&frame, &dict).unwrap();
+        assert_eq!(out, b"XOPXOPXOPYOPYOPYOP");
+    }
+
+    #[test]
+    fn raw_dict_preserves_rep_start() {
+        // Same body as the discriminating frame, but header dict ID 0 and a
+        // raw dict: no entropy seeding, so REP_START[0]=1 -> all X.
+        let mut frame = frame_with_dict_id1(&[
+            0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+        ]);
+        frame[6..10].fill(0);
+        let dict = [0x41u8; 16];
+        let out =
+            decode_all_incremental(&frame, false, Some(&DictState::Raw(Cow::Borrowed(&dict))))
+                .unwrap();
+        assert_eq!(out, b"XXXXXXXXX");
     }
 
     #[test]

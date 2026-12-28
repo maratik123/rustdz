@@ -167,10 +167,10 @@ fn build_decoder(mode: u8, rest: &mut &[u8], config: &DecoderConfig) -> Result<F
 /// mirroring the C reference's `dctx->entropy.rep`.
 #[derive(Debug, Clone)]
 pub struct RepeatTables {
-    literals: FseDecoder,
-    offsets: FseDecoder,
-    match_: FseDecoder,
-    rep: RepStartType,
+    pub(crate) literals: FseDecoder,
+    pub(crate) offsets: FseDecoder,
+    pub(crate) match_: FseDecoder,
+    pub(crate) rep: RepStartType,
 }
 
 /// Builds the decoder for one symbol type: mode 3 (Repeat) reuses the previous

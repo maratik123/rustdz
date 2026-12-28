@@ -90,7 +90,11 @@ Unit-тест уже есть (`src/compress/block/superblock/tests.rs:404`). О
 
 ### 2.2 Stream `Encoder` MT reuse
 
+Статус: done
+
 Persist `MtSaltPool` в `Mode::Parallel` state (`src/stream/write/parallel.rs`), `mt_encode` — через pool, как bulk. TDD: два `finish()` на одном `Encoder`, golden second frame `nbWorkers=1`.
+
+Закрытие: `Mode::Parallel` теперь владеет `mt_salt_pool: Arc<MtSaltPool>` и `mt_workspace: CompressWorkspace` (инициализируются в `encoder_base`, `build_parallel`, `new_state`); `emit_final_frame` вызывает `mt_encode_with_pool` с persistent pool/workspace вместо fresh `mt_encode` (parallel-вариант `mt_encode` удалён, non-`parallel` `Mode::Single` — вне scope 2.2, по-прежнему fresh). TDD: сначала тест падал на отсутствии поля `mt_salt_pool`; после фикса `encoder_multithread_second_frame_advances_mt_salt_pool` (`src/stream/write/tests.rs`) — `flush()` + `do_finish()` на одном `Encoder` (600000 байт, L5/W17/Greedy, `nbWorkers=1`, один job): pool entry `FIRST_HASH_SALT` → `advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)`, первый кадр byte-identical fresh-`Encoder`; `encoder_multithread_second_small_frame_advances_mt_workspace_row_hash_salt` — `<= JOBSIZE_MIN` через persistent `mt_workspace`. Golden second frame `nbWorkers=1`: фикстура `tests/data/audit/stream-mt-second-l5-w17-greedy-t1.zst` (4562 байта, sha256 `7a340859df740af57e2be84c7f3b49122888d6041a5bf61a27ef290dc19b1b4a`) из двух `ZSTD_e_end` на одном `CCtx` (первый — repeating text, второй — deterministic fill seed 0x5EED), генератор — `tests/data/scripts/generate-13-2.2.sh`; тест `stream_mt_second_frame_nb_workers_1_byte_exact` в `tests/golden_13_2_2.rs` — byte-exact. Чувствительность: байты этого входа не экспонируют соль (fresh-`Encoder` даёт те же байты второго кадра, проверено на repeating/deterministic/word входах), поэтому продвижение соли pinned именно state-ассершнами выше, как в 2.1. Коммит `e31af4b`; targeted `cargo test --features parallel --lib encoder_multithread` (6), `--features "async parallel"` (6), `--features "parallel rayon" encoder_multithread_second` (2), golden в `parallel`/`async+parallel`; `./checks.sh` — exit 0.
 
 ### 2.3 MT LIFO — документация дивергенции
 

@@ -220,7 +220,8 @@ fn compress_too_small_dest_buffer_errors_and_preserves_sentinel() {
             let result = c.compress_to_buffer(&data, &mut backing[..too_small]);
             assert_matches!(
                 result,
-                Err(Error::DestinationTooSmall),
+                Err(e) if matches!(e, Error::DestinationTooSmall)
+                    && e.to_string() == "destination buffer is too small",
                 "level {level}, missing {missing}: compress into too-small buffer must fail"
             );
             assert_eq!(
@@ -249,7 +250,8 @@ fn truncated_src_decompression_errors() {
         let result = Decompressor::default().decompress(&compressed[..too_small], data.len());
         assert_matches!(
             result,
-            Err(_),
+            Err(e) if (matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block")
+                || (matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"),
             "truncated src of {too_small} bytes (missing {missing}) must fail"
         );
     }
@@ -271,7 +273,8 @@ fn decompress_too_small_dst_errors_and_preserves_token() {
             Decompressor::default().decompress_to_buffer(&compressed, &mut backing[..too_small]);
         assert_matches!(
             result,
-            Err(Error::DestinationTooSmall),
+            Err(e) if matches!(e, Error::DestinationTooSmall)
+                && e.to_string() == "destination buffer is too small",
             "missing {missing}: decompress into too-small dst must fail"
         );
         assert_eq!(
@@ -280,7 +283,8 @@ fn decompress_too_small_dst_errors_and_preserves_token() {
         );
         assert_matches!(
             Decompressor::default().decompress(&compressed, too_small),
-            Err(Error::DestinationTooSmall),
+            Err(e) if matches!(e, Error::DestinationTooSmall)
+                && e.to_string() == "destination buffer is too small",
             "missing {missing}: capacity-bounded decompress must fail"
         );
     }

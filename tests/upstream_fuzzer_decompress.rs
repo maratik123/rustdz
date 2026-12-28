@@ -86,13 +86,13 @@ fn decompress_malformed_huffman_literals_table_errors() {
         let frame = frame_with_block(true, 2, &block);
         assert_matches!(
             Decompressor::default().decompress(&frame, 32),
-            Err(_),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
             "cLiteralSize {c_literal_size}: malformed Huffman table must error"
         );
         let mut with_dict = Decompressor::with_dictionary(b"0123456789abcdef").unwrap();
         assert_matches!(
             with_dict.decompress(&frame, 32),
-            Err(_),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
             "cLiteralSize {c_literal_size}: malformed Huffman table must error with a dict"
         );
         // Two-block form: a malformed first block must stop the frame
@@ -100,7 +100,7 @@ fn decompress_malformed_huffman_literals_table_errors() {
         let two = frame_with_blocks(&[(&block, 2), (b"ABCD", 0)]);
         assert_matches!(
             Decompressor::default().decompress(&two, 32),
-            Err(_),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
             "cLiteralSize {c_literal_size}: malformed first block must stop the frame"
         );
     }
@@ -164,7 +164,7 @@ fn decompress_split_lit_buffer_frame_rejects_over_block_size_max() {
         frame.extend_from_slice(&block);
         assert_matches!(
             Decompressor::default().decompress(&frame, 128 * 1024 + SPLIT_LIT_SIZE + 64),
-            Err(_),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
             "extra {extra}: frame decoding past blockSizeMax must be rejected"
         );
     }
@@ -205,7 +205,7 @@ fn decompress_zero_byte_block_preserves_dictionary_history() {
         );
         assert_matches!(
             Decompressor::default().decompress(&frame, 4),
-            Err(_),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
             "empty block {empty:?}: match with no history must error"
         );
     }
@@ -272,7 +272,12 @@ fn decompress_stream_split_header_matches_unsplit() {
                 "unsplit valid frame must decode"
             );
         } else {
-            assert!(reference.is_err(), "unsplit malformed frame must error");
+            assert_matches!(
+                reference,
+                Err(e) if (matches!(e, Error::Io(_)) && e.to_string() == "I/O error: invalid block")
+                    || (matches!(e, Error::Io(_)) && e.to_string() == "I/O error: invalid frame header"),
+                "unsplit malformed frame must error"
+            );
         }
         for split in 0..frame.len() {
             let result = stream_decode_split(frame, split);
@@ -309,7 +314,7 @@ fn decompress_ddict_header_match_into_header_rejected_for_prepared_dict() {
         } else {
             assert_matches!(
                 result,
-                Err(_),
+                Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
                 "offset {offset}: match into the dictionary header must be rejected"
             );
         }

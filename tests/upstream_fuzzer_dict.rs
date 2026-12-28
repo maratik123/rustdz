@@ -104,7 +104,11 @@ fn mdict_one_shot_single_dict_selection() {
     // decodes the good frame.
     let prepared_a = prepared_decoder(&dict_a);
     let mut d = Decompressor::with_prepared_dictionary(&prepared_a);
-    assert_matches!(d.decompress(&[0xff; 5], 8), Err(_));
+    let r107 = d.decompress(&[0xff; 5], 8);
+    assert_matches!(
+        r107,
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
     assert_eq!(
         d.decompress(&fuzzer_frames::mdict_make_frame(1111, 0), 8)
             .unwrap(),
@@ -121,7 +125,7 @@ fn mdict_explicit_dictionary_id_must_match() {
     let frame_a = fuzzer_frames::mdict_make_frame(1111, 0);
     assert_matches!(
         decompress_prepared(&dict_b, &frame_a, 8),
-        Err(Error::InvalidHeader),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
         "prepared B must reject a frame carrying dictID 1111"
     );
     assert_eq!(
@@ -131,7 +135,10 @@ fn mdict_explicit_dictionary_id_must_match() {
     // Switching the explicit dictionary between calls changes the verdict.
     let prepared_b = prepared_decoder(&dict_b);
     let mut d = Decompressor::with_prepared_dictionary(&prepared_b);
-    assert_matches!(d.decompress(&frame_a, 8), Err(Error::InvalidHeader));
+    assert_matches!(
+        d.decompress(&frame_a, 8),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
     let prepared_a = prepared_decoder(&dict_a);
     d.set_prepared_dictionary(&prepared_a);
     assert_eq!(d.decompress(&frame_a, 8).unwrap(), b"AAAAAAAA");
@@ -183,16 +190,26 @@ fn mdict_dictionary_replacement_and_clearing() {
     let prepared_b = prepared_decoder(&dict_b);
     let mut d = Decompressor::with_prepared_dictionary(&prepared_b);
     assert_eq!(d.decompress(&frame_b, 8).unwrap(), b"BBBBBBBB");
-    assert_matches!(d.decompress(&frame_a, 8), Err(Error::InvalidHeader));
+    assert_matches!(
+        d.decompress(&frame_a, 8),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
     let prepared_a = prepared_decoder(&dict_a);
     d.set_prepared_dictionary(&prepared_a);
     assert_eq!(d.decompress(&frame_a, 8).unwrap(), b"AAAAAAAA");
-    assert_matches!(d.decompress(&frame_b, 8), Err(Error::InvalidHeader));
+    assert_matches!(
+        d.decompress(&frame_b, 8),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
 
     // Clearing the dictionary (empty raw dict) makes dict frames fail,
     // then restoring it restores decoding.
     d.set_dictionary(&[]).unwrap();
-    assert_matches!(d.decompress(&frame_a, 8), Err(_));
+    let r195 = d.decompress(&frame_a, 8);
+    assert_matches!(
+        r195,
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
     d.set_dictionary(&dict_a).unwrap();
     // Raw form of the A dict has no dictID check, but its content
     // (last 16 bytes) still supplies the match history.
@@ -244,9 +261,10 @@ fn mdict_strict_matching_single_dict() {
         b"BBBBBBBB"
     );
     for missing_id in [1111u32, 9999, 3333] {
+        let r247 = decompress_prepared(&dict_b, &fuzzer_frames::mdict_make_frame(missing_id, 0), 8);
         assert_matches!(
-            decompress_prepared(&dict_b, &fuzzer_frames::mdict_make_frame(missing_id, 0), 8),
-            Err(Error::InvalidHeader),
+            r247,
+            Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
             "missing id {missing_id} must be rejected by prepared B"
         );
     }
@@ -311,23 +329,26 @@ fn dictionary_truncated_full_header_rejected() {
     let truncated = &valid[..8];
     assert_matches!(
         EncoderDictionary::try_copy(truncated, 1),
-        Err(Error::InvalidDictionary)
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
     );
     assert_matches!(
         DecoderDictionary::try_copy(truncated),
-        Err(Error::InvalidDictionary)
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
     );
     assert_matches!(
         Compressor::with_dictionary(1, truncated),
-        Err(Error::InvalidDictionary)
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
     );
-    assert!(
-        matches!(
-            Decompressor::with_dictionary(truncated),
-            Err(Error::InvalidDictionary)
+    match Decompressor::with_dictionary(truncated) {
+        Err(e) => assert_matches!(
+            e,
+            Error::InvalidDictionary if e.to_string() == "zstd could not load the dictionary"
         ),
-        "Decompressor::with_dictionary must reject a truncated full dict"
-    );
+        Ok(_) => panic!("Decompressor::with_dictionary must reject a truncated full dict"),
+    }
     // The valid dictionary still round-trips after the failures.
     let enc = EncoderDictionary::try_copy(&valid, 3).unwrap();
     let dec = DecoderDictionary::try_copy(&valid).unwrap();

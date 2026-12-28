@@ -57,7 +57,10 @@ fn from_sample_iterator_returns_valid_dict() {
 fn from_continuous_mismatched_sizes_errors() {
     let data = training_sample(0, 100);
     let err = rustdz::dict::from_continuous(&data, &[10, 10], 1024).unwrap_err();
-    assert_matches!(err, Error::InvalidArgument(_));
+    assert_matches!(
+        err,
+        Error::InvalidArgument(_) if err.to_string() == "invalid argument: sample sizes don't add up"
+    );
 }
 
 #[test]
@@ -65,21 +68,32 @@ fn from_continuous_overflowing_sizes_errors() {
     // Sizes only add up by wrapping around (zstd-rs regression).
     let data = vec![0u8; 100];
     let err = rustdz::dict::from_continuous(&data, &[usize::MAX - 99, 200], 1024).unwrap_err();
-    assert_matches!(err, Error::InvalidArgument(_));
+    assert_matches!(
+        err,
+        Error::InvalidArgument(_) if err.to_string() == "invalid argument: sample sizes don't add up"
+    );
 }
 
 #[test]
 fn from_continuous_huge_max_size_errors() {
     let sample = training_sample(0, 512);
     let err = rustdz::dict::from_continuous(&sample, &[sample.len()], usize::MAX).unwrap_err();
-    assert_matches!(err, Error::OutOfMemory(_));
+    assert_matches!(
+        err,
+        Error::OutOfMemory(_) if err.to_string()
+            == "out of memory: memory allocation failed because the computed capacity exceeded the collection's maximum"
+    );
 }
 
 #[test]
 fn from_samples_huge_max_size_errors() {
     let sample = training_sample(0, 512);
     let err = rustdz::dict::from_samples(&[&sample[..]], usize::MAX).unwrap_err();
-    assert_matches!(err, Error::OutOfMemory(_));
+    assert_matches!(
+        err,
+        Error::OutOfMemory(_) if err.to_string()
+            == "out of memory: memory allocation failed because the computed capacity exceeded the collection's maximum"
+    );
 }
 
 #[test]

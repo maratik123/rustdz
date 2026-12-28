@@ -178,7 +178,7 @@ fn seq_roundtrip_generate_roundtrip_all_kinds() {
         let enc = Encoder::new(&mut buf, 3).unwrap();
         enc.finish().unwrap();
     }
-    assert!(!buf.is_empty(), "empty input still emits a frame");
+    assert_ne!(buf, Vec::<u8>::new(), "empty input still emits a frame");
     assert_eq!(decode_read(&buf), Vec::<u8>::new());
 }
 
@@ -241,6 +241,7 @@ fn bad_min_match_rejected_and_compressor_usable() {
     assert_matches!(
         enc.set_parameter(CParameter::MinMatch(2)),
         Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: param out of bounds"
     );
     enc.write_all(&data).unwrap();
     enc.finish().unwrap();
@@ -272,11 +273,17 @@ fn decompress_again_without_reinit() {
 #[test]
 fn early_decompression_error_on_bad_first_bytes() {
     let mut d = Decompressor::default();
-    assert_matches!(d.decompress(&[0u8; 3], 0), Err(_));
-    assert_matches!(d.decompress(&[0xffu8; 5], 0), Err(_));
+    assert_matches!(
+        d.decompress(&[0u8; 3], 0),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
+    assert_matches!(
+        d.decompress(&[0xffu8; 5], 0),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
     assert_matches!(
         d.decompress(&[0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00], 0),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
         "reserved header bit"
     );
     // The same decompressor still decodes a good frame afterwards.
@@ -285,10 +292,16 @@ fn early_decompression_error_on_bad_first_bytes() {
     let mut out = Vec::new();
     let mut dec = WriteDecoder::new(&mut out);
     dec.write_all(&[0u8; 3]).unwrap();
-    assert!(dec.flush().is_err());
+    assert_matches!(
+        dec.flush(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
     let mut r = ReadDecoder::new(&[0u8; 3][..]);
     let mut sink = Vec::new();
-    assert!(r.read_to_end(&mut sink).is_err());
+    assert_matches!(
+        r.read_to_end(&mut sink),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -314,7 +327,10 @@ fn frame_window_and_bounds_are_checkable() {
     // WindowLogMax(10) rejects this 1<<17 window frame; 17 accepts it.
     let mut d = Decompressor::default();
     d.window_log_max(NonZeroU8::new(10)).unwrap();
-    assert_matches!(d.decompress(&frame, data.len()), Err(_));
+    assert_matches!(
+        d.decompress(&frame, data.len()),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
     let mut d2 = Decompressor::default();
     d2.window_log_max(NonZeroU8::new(17)).unwrap();
     assert_eq!(d2.decompress(&frame, data.len()).unwrap(), data);
@@ -350,12 +366,16 @@ fn truncated_and_too_small_decompression_errors() {
     let frame = Compressor::new(3).unwrap().compress(&data).unwrap();
     let mut d = Decompressor::default();
     // Missing the last byte: no complete frame.
-    assert_matches!(d.decompress(&frame[..frame.len() - 1], data.len()), Err(_));
+    assert_matches!(
+        d.decompress(&frame[..frame.len() - 1], data.len()),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
     // Destination one byte short: DestinationTooSmall, not silent success.
     let mut dst = vec![0u8; data.len() - 1];
     assert_matches!(
         d.decompress_to_slice(&frame, &mut dst),
-        Err(Error::DestinationTooSmall)
+        Err(e) if matches!(e, Error::DestinationTooSmall)
+            && e.to_string() == "destination buffer is too small"
     );
     // Exact destination succeeds and is byte-exact.
     let mut dst = vec![0u8; data.len()];
@@ -366,7 +386,10 @@ fn truncated_and_too_small_decompression_errors() {
     let mut out = Vec::new();
     let mut dec = WriteDecoder::new(&mut out);
     dec.write_all(&frame[..frame.len() - 1]).unwrap();
-    assert!(dec.flush().is_err());
+    assert_matches!(
+        dec.flush(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -441,12 +464,14 @@ fn pledged_src_size_exact_too_large_too_small() {
     assert_matches!(
         c.compress(&data),
         Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual size"
     );
     let mut c = Compressor::new(1).unwrap();
     c.set_pledged_src_size(Some((data.len() - 1) as u64));
     assert_matches!(
         c.compress(&data),
         Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual size"
     );
     // !contentSizeFlag with a wrong pledged size still errors.
     let mut c = Compressor::new(1).unwrap();
@@ -455,13 +480,18 @@ fn pledged_src_size_exact_too_large_too_small() {
     assert_matches!(
         c.compress(&data),
         Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual size"
     );
     // Stream side: mismatched pledged size errors at flush.
     let mut buf = Vec::new();
     let mut enc = Encoder::new(&mut buf, 1).unwrap();
     enc.set_pledged_src_size(Some(999));
     enc.write_all(&data).unwrap();
-    assert!(enc.flush().is_err());
+    assert_matches!(
+        enc.flush(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput
+            && e.to_string() == "invalid argument: pledged size does not match actual input size"
+    );
     let mut buf = Vec::new();
     let mut enc = Encoder::new(&mut buf, 1).unwrap();
     enc.set_pledged_src_size(Some(data.len() as u64));
@@ -544,7 +574,8 @@ fn compress_to_buffer_reuse_and_parameters_persist() {
     let mut small = vec![0xA5u8; 4];
     assert_matches!(
         c.compress_to_slice(&data, &mut small),
-        Err(Error::DestinationTooSmall)
+        Err(e) if matches!(e, Error::DestinationTooSmall)
+            && e.to_string() == "destination buffer is too small"
     );
     assert_eq!(small, vec![0xA5u8; 4]);
 }
@@ -561,13 +592,19 @@ fn window_log_max_below_frame_requirement_errors() {
     let frame = c.compress(&data).unwrap();
     let mut d = Decompressor::default();
     d.window_log_max(NonZeroU8::new(10)).unwrap();
-    assert_matches!(d.decompress(&frame, data.len()), Err(_));
+    assert_matches!(
+        d.decompress(&frame, data.len()),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
     // Stream write Decoder: WindowLogMax(10) errors at flush.
     let mut out = Vec::new();
     let mut dec = WriteDecoder::new(&mut out);
     dec.set_parameter(DParameter::WindowLogMax(10)).unwrap();
     dec.write_all(&frame).unwrap();
-    assert!(dec.flush().is_err());
+    assert_matches!(
+        dec.flush(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid frame header"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +674,7 @@ fn decompress_with_dictionary_and_clearing() {
     // Without a dictionary the frame fails (it matches into the dict).
     assert_matches!(
         Decompressor::default().decompress(&frame, data.len()),
-        Err(_)
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
     );
     let mut d = Decompressor::with_dictionary(&dict).unwrap();
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
@@ -647,7 +684,10 @@ fn decompress_with_dictionary_and_clearing() {
         "dictionary persists"
     );
     d.set_dictionary(&[]).unwrap();
-    assert_matches!(d.decompress(&frame, data.len()), Err(_));
+    assert_matches!(
+        d.decompress(&frame, data.len()),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
     d.set_dictionary(&dict).unwrap();
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
 }
@@ -666,7 +706,10 @@ fn decompress_with_prepared_ddict_and_clearing() {
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
     d.set_dictionary(&[]).unwrap();
-    assert_matches!(d.decompress(&frame, data.len()), Err(_));
+    assert_matches!(
+        d.decompress(&frame, data.len()),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
     d.set_prepared_dictionary(&dec_dict);
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
 }
@@ -680,7 +723,7 @@ fn prefix_compress_and_decompress_single_use() {
     let frame = c.compress_with_prefix(&data, &prefix).unwrap();
     assert_matches!(
         Decompressor::default().decompress(&frame, data.len()),
-        Err(_)
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
     );
     let mut d = Decompressor::with_dictionary(&prefix).unwrap();
     assert_eq!(d.decompress(&frame, data.len()).unwrap(), data);
@@ -708,7 +751,7 @@ fn prefix_compress_and_decompress_single_use() {
         Decompressor::with_dictionary(&prefix)
             .unwrap()
             .decompress(&bad, 0),
-        Err(_)
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
     );
 }
 
@@ -908,14 +951,23 @@ fn dictionary_uncompressible_and_small_blocks_roundtrip() {
 #[test]
 fn legacy_frame_header_rejected() {
     let legacy: Vec<u8> = vec![0x26, 0xb5, 0x2f, 0xfd, 0x50, 0x91, 0xfd, 0xd8, 0xb5];
-    assert_matches!(Decompressor::default().decompress(&legacy, 0), Err(_));
+    assert_matches!(
+        Decompressor::default().decompress(&legacy, 0),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
     let mut out = Vec::new();
     let mut dec = WriteDecoder::new(&mut out);
     dec.write_all(&legacy).unwrap();
-    assert!(dec.flush().is_err());
+    assert_matches!(
+        dec.flush(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
     let mut r = ReadDecoder::new(&legacy[..]);
     let mut sink = Vec::new();
-    assert!(r.read_to_end(&mut sink).is_err());
+    assert_matches!(
+        r.read_to_end(&mut sink),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
 }
 
 #[test]
@@ -961,9 +1013,17 @@ fn mt_pledged_src_size_too_large_too_small_exact() {
     c.multithread(Some(2));
     c.set_parameter(CParameter::JobSize(1 << 20)).unwrap();
     c.set_pledged_src_size(Some((data.len() + 1) as u64));
-    assert_matches!(c.compress(&data), Err(e) if matches!(e, Error::InvalidArgument(_)));
+    assert_matches!(
+        c.compress(&data),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual size"
+    );
     c.set_pledged_src_size(Some((data.len() - 1) as u64));
-    assert_matches!(c.compress(&data), Err(e) if matches!(e, Error::InvalidArgument(_)));
+    assert_matches!(
+        c.compress(&data),
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual size"
+    );
     c.set_pledged_src_size(Some(data.len() as u64));
     let frame = c.compress(&data).unwrap();
     assert_eq!(rustdz::decompressed_size(&frame), Some(data.len() as u64));

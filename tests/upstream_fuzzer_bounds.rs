@@ -98,11 +98,13 @@ fn compress_bound_at_and_above_max_input_size_errors() {
     const MAX_INPUT_SIZE: usize = 0xFF00_FF00;
     assert_matches!(
         rustdz::compress_bound(MAX_INPUT_SIZE + 1),
-        Err(Error::InvalidArgument(_))
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: input size exceeds ZSTD_MAX_INPUT_SIZE"
     );
     assert_matches!(
         rustdz::compress_bound(MAX_INPUT_SIZE),
-        Err(Error::InvalidArgument(_))
+        Err(e) if matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: input size exceeds ZSTD_MAX_INPUT_SIZE"
     );
 }
 

@@ -647,7 +647,11 @@ fn frame_header_single_segment_and_window_descriptors() {
         None,
     );
     assert_eq!(decode_bulk(&frame, 10).unwrap(), payload);
-    assert_matches!(decode_bulk(&MAGIC, 10), Err(_), "header-only must fail");
+    assert_matches!(
+        decode_bulk(&MAGIC, 10),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
+        "header-only must fail"
+    );
 }
 
 #[test]
@@ -658,12 +662,12 @@ fn frame_header_no_magic_rejected() {
     frame.extend_from_slice(b"abc");
     assert_matches!(
         decode_bulk(&frame, 3),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum",
         "no-magic frame must be rejected"
     );
     assert_matches!(
         decode_stream_write(&frame),
-        Err(_),
+        Err(e) if matches!(e, Error::Io(_)) && e.to_string() == "I/O error: invalid checksum",
         "no-magic stream must be rejected"
     );
 }
@@ -727,7 +731,11 @@ fn literals_simple_raw_and_rle_all_size_formats() {
         &[(true, 2, u32::try_from(bad.len()).unwrap(), bad)],
         None,
     );
-    assert_matches!(decode_bulk(&frame, 5), Err(_), "missing nbSeq must fail");
+    assert_matches!(
+        decode_bulk(&frame, 5),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
+        "missing nbSeq must fail"
+    );
     let mut bad2 = compressed_block(rle_literals(b'Z', 5), vec![0]);
     bad2.pop();
     bad2.pop();
@@ -741,7 +749,7 @@ fn literals_simple_raw_and_rle_all_size_formats() {
     );
     assert_matches!(
         decode_bulk(&frame2, 5),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "missing RLE symbol must fail"
     );
     let mut trailing = compressed_block(raw_literals(b"hi"), vec![0]);
@@ -756,7 +764,7 @@ fn literals_simple_raw_and_rle_all_size_formats() {
     );
     assert_matches!(
         decode_bulk(&frame3, 2),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "trailing byte in block must fail"
     );
 }
@@ -809,7 +817,7 @@ fn literals_compressed_direct_huffman_1_and_4_stream() {
     );
     assert_matches!(
         decode_bulk(&frame, 4),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "invalid Huffman tree must fail"
     );
     let mut truncated = compressed_literals_block_1stream(&data);
@@ -825,7 +833,7 @@ fn literals_compressed_direct_huffman_1_and_4_stream() {
     );
     assert_matches!(
         decode_bulk(&frame2, 32),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "truncated Huffman stream must fail"
     );
 }
@@ -866,7 +874,7 @@ fn literals_treeless_reuses_previous_tree() {
     );
     assert_matches!(
         decode_bulk(&frame2, 16),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "treeless first block must fail"
     );
 }
@@ -888,7 +896,7 @@ fn sequences_rle_single_and_multi() {
     assert_eq!(decode_bulk_dict(&frame, DICT16, 7).unwrap(), b"XY23456");
     assert_matches!(
         decode_bulk(&frame, 7),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "dict offset without dict must fail"
     );
     let block2 = compressed_block(
@@ -1058,7 +1066,7 @@ fn sequences_repeat_after_rle_and_repeat_without_history() {
     );
     assert_matches!(
         decode_bulk_dict(&frame2, DICT16, 7),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "repeat without history must fail"
     );
 }
@@ -1077,7 +1085,7 @@ fn sequences_invalid_tables_and_offsets_rejected() {
     );
     assert_matches!(
         decode_bulk_dict(&frame, DICT16, 7),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "reserved seqHead bits must fail"
     );
     for (ll, of, ml) in [(36u8, 4u8, 2u8), (2, 32, 2), (2, 4, 53)] {
@@ -1093,7 +1101,7 @@ fn sequences_invalid_tables_and_offsets_rejected() {
         );
         assert_matches!(
             decode_bulk_dict(&frame, DICT16, 7),
-            Err(_),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
             "RLE symbol ({ll},{of},{ml}) out of range must fail"
         );
     }
@@ -1111,7 +1119,7 @@ fn sequences_invalid_tables_and_offsets_rejected() {
     );
     assert_matches!(
         decode_bulk_dict(&frame, DICT16, 6),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "offset beyond window must fail"
     );
     let block2 = compressed_block(raw_literals(b"XY"), vec![1, 0xA8, 0x00]);
@@ -1125,7 +1133,7 @@ fn sequences_invalid_tables_and_offsets_rejected() {
     );
     assert_matches!(
         decode_bulk_dict(&frame2, DICT16, 6),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "truncated Compressed table must fail"
     );
     let block3 = compressed_block(
@@ -1145,7 +1153,7 @@ fn sequences_invalid_tables_and_offsets_rejected() {
     );
     assert_matches!(
         decode_bulk_dict(&frame3, DICT16, 7),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "bitstream without end mark must fail"
     );
 }
@@ -1185,7 +1193,7 @@ fn blocks_raw_rle_empty_and_multi_block_frame() {
     no_last.extend_from_slice(b"abc");
     assert_matches!(
         decode_bulk(&no_last, 3),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "missing last block must fail"
     );
     let mut bad_kind = Vec::new();
@@ -1194,7 +1202,7 @@ fn blocks_raw_rle_empty_and_multi_block_frame() {
     bad_kind.push(b'A');
     assert_matches!(
         decode_bulk(&bad_kind, 1),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "reserved block kind must fail"
     );
     let mut mismatch = Vec::new();
@@ -1203,7 +1211,7 @@ fn blocks_raw_rle_empty_and_multi_block_frame() {
     mismatch.extend_from_slice(b"hello");
     assert_matches!(
         decode_bulk(&mismatch, 10),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
         "content-size mismatch must fail"
     );
 }
@@ -1222,11 +1230,15 @@ fn checksum_correct_wrong_and_truncated() {
     let mut bad = good.clone();
     let last = bad.len() - 1;
     bad[last] ^= 0xFF;
-    assert_matches!(decode_bulk(&bad, 5), Err(_), "wrong checksum must fail");
+    assert_matches!(
+        decode_bulk(&bad, 5),
+        Err(e) if matches!(e, Error::ChecksumMismatch) && e.to_string() == "checksum mismatch",
+        "wrong checksum must fail"
+    );
     let truncated = good[..good.len() - 2].to_vec();
     assert_matches!(
         decode_bulk(&truncated, 5),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum",
         "truncated checksum must fail"
     );
     let mut no_checksum = Vec::new();
@@ -1235,7 +1247,7 @@ fn checksum_correct_wrong_and_truncated() {
     no_checksum.extend_from_slice(b"hello");
     assert_matches!(
         decode_bulk(&no_checksum, 5),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum",
         "missing checksum must fail"
     );
 }
@@ -1338,7 +1350,7 @@ fn prepared_dict_hand_built_frame() {
     );
     assert_matches!(
         d.decompress(&frame2, 6),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "match into prepared dict header must fail"
     );
 }
@@ -1348,17 +1360,20 @@ fn bare_compressed_block_without_header_is_rejected() {
     let block = compressed_block(raw_literals(b"hello"), vec![0]);
     assert_matches!(
         decode_bulk(&block, 5),
-        Err(_),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
         "bare block must be rejected"
     );
     assert_matches!(
         decode_stream_write(&block),
-        Err(_),
+        Err(e) if matches!(e, Error::Io(_)) && e.to_string() == "I/O error: invalid frame header",
         "bare block stream must be rejected"
     );
     let mut with_block_header = block_header(true, 2, u32::try_from(block.len()).unwrap()).to_vec();
     with_block_header.extend_from_slice(&block);
-    assert_matches!(decode_bulk(&with_block_header, 5), Err(_));
+    assert_matches!(
+        decode_bulk(&with_block_header, 5),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
 }
 
 struct SplitMix64(u64);
@@ -1477,13 +1492,15 @@ fn stream_split_every_position_matches_unsplit() {
         );
     }
     let truncated = &frame[..frame.len() - 1];
-    assert!(
-        decode_stream_write(truncated).is_err(),
+    assert_matches!(
+        decode_stream_write(truncated),
+        Err(e) if matches!(e, Error::Io(_)) && e.to_string() == "I/O error: invalid block",
         "truncated frame must fail unsplit"
     );
     for split in 0..truncated.len() {
-        assert!(
-            decode_stream_write_split(truncated, split).is_err(),
+        assert_matches!(
+            decode_stream_write_split(truncated, split),
+            Err(e) if matches!(e, Error::Io(_)) && e.to_string() == "I/O error: invalid block",
             "truncated split {split} must fail"
         );
     }

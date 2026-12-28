@@ -65,7 +65,10 @@ fn dict_id_mismatch_errors() {
     let frame = c.compress(data).unwrap();
     let mut d = Decompressor::with_prepared_dictionary(&decoder);
     let err = d.decompress(&frame, data.len()).unwrap_err();
-    assert_matches!(err, Error::InvalidHeader);
+    assert_matches!(
+        err,
+        Error::InvalidHeader if err.to_string() == "invalid frame header"
+    );
 }
 
 #[test]
@@ -101,5 +104,8 @@ fn set_dictionary_rejects_invalid_full_dict() {
     let mut c = Compressor::new(3).unwrap();
     let corrupt = 0xEC30_A437u32.to_le_bytes();
     let err = c.set_dictionary(3, &corrupt).unwrap_err();
-    assert_matches!(err, Error::InvalidDictionary);
+    assert_matches!(
+        err,
+        Error::InvalidDictionary if err.to_string() == "zstd could not load the dictionary"
+    );
 }

@@ -6,6 +6,7 @@
 //!
 
 pub(crate) mod entropy;
+pub(crate) mod finalize;
 pub(crate) mod prepared;
 pub(crate) mod state;
 pub(crate) mod stats;

@@ -18,6 +18,7 @@
 - `12-refactoring-review.md` — Refactoring-review findings (субагенты по целям: расщепление, макросы, дублирование, структура модулей, dead code, `#[expect]`/`#[allow]`, идиоматичность, bound-check): статус: open.
 - `13-gaps-closure-plan.md` — План закрытия оставшихся gaps (partition RLE, MT LIFO, `<= JOBSIZE_MIN`, convention-only, неоднозначные, A1–A8): статус: done (Пункт 0 и Этапы 0–7 done; batch 11.3 remains open — partition RLE short-run price argument, MT LIFO `nbWorkers > 1`, DoD upstream ported-or-N-A).
 - `14-remaining-gaps-plan.md` — План оставшихся gaps: price-теорема Partition RLE + API-expansion upstream (incremental decompression → dictionary set → stable buffers → FSE writer/SeqStore → decodecorpus finalize → MT job abandon); статус: A.1–A.3 done (proof NOT obtained; batch 11.3 NOT closed); B.1.1–B.6.2 done INTERNAL ONLY (no public API anywhere). Deferred/open: public bufferless API (B.1.3), public `compressStream2` / `getParameter` / `estimate*` / `sizeof_*`, public `SeqStore` / `blockSplitter`, byte-parity finalize + `genRandomDict`, streaming-MT abandon + public cancel, bulk dict-entropy path, MT job `maxBlockSize` wiring. Plan / §B NOT closed for public parts. Deferred, не блокеры: `highbit32`, MT LIFO `nbWorkers > 1`, playTests multi-GB / `--memory=` / `--auto-threads`.
+- `15-crate-split-plan.md` — Разделение на crate: core / zstd-rs-compat / c-compat / cli (ядро не 1:1 с C; C-специфика — только в c-compat); статус: planned (имплементация — отдельной сессией субагентами).
 
 ## Status
 

@@ -305,6 +305,25 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         self.expected
     }
 
+    pub(crate) const fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub(crate) fn window_size(&self) -> Option<u64> {
+        self.header.as_ref().map(|header| header.window_size)
+    }
+
+    /// Effective block cap for staging: `min(window_size, BLOCKSIZE_MAX)`
+    /// once the header is parsed, else `BLOCKSIZE_MAX`.
+    pub(crate) fn effective_block_cap(&self) -> usize {
+        match self.header.as_ref() {
+            Some(header) => usize::try_from(header.window_size)
+                .unwrap_or(usize::MAX)
+                .min(crate::compress::consts::BLOCKSIZE_MAX as usize),
+            None => crate::compress::consts::BLOCKSIZE_MAX as usize,
+        }
+    }
+
     pub(crate) const fn next_input(&self) -> NextInput {
         match self.stage {
             Stage::DecodeBlockHeader => NextInput::BlockHeader,
@@ -719,6 +738,25 @@ mod tests {
             encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
         assert!(!frame.starts_with(&MAGIC));
         frame
+    }
+
+    #[test]
+    fn window_and_block_cap_accessors() {
+        let frame = crate::compress::encode_frame(b"hello", false, 3).unwrap();
+        let mut dec = new_decoder();
+        assert_eq!(dec.window_size(), None);
+        assert_eq!(dec.effective_block_cap(), 131_072);
+        dec.begin(None).unwrap();
+        let mut dst = [0u8; 16];
+        feed(&mut dec, &frame[..5], &mut dst);
+        assert_eq!(dec.window_size(), None);
+        let total = header_total_len(&frame, false);
+        feed(&mut dec, &frame[5..total], &mut dst);
+        let window = dec.window_size().unwrap();
+        assert_eq!(
+            dec.effective_block_cap(),
+            usize::try_from(window).unwrap_or(usize::MAX).min(131_072)
+        );
     }
 
     #[test]

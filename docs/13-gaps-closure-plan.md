@@ -1,6 +1,6 @@
 # 13 — План закрытия gaps
 
-Status: planned (не начат; имплементация — отдельными последовательными субагентами)
+Status: done (Этап 7 — финальный аудит завершён на HEAD `4457cc0`; batch 11.3 НЕ закрыт — см. §7: residual gaps остаются)
 
 Scope: все gaps, оставшиеся после закрытия §11.1–§11.6 и §12.1–§12.9 (HEAD `02d192a`): пять пунктов финального отчёта оркестрации + пункты A1–A8, не вошедшие в отчёт, + актуализация доки. Не входит: KEEP-вердикты §12.2/§12.5/§12.6/§12.9, experimental gating и panic-версии dict-конструкторов (deliberate divergences).
 
@@ -290,8 +290,50 @@ Golden: `tests/golden_13_6_4.rs` — 168 кейсов (все уровни/ст�
 
 ## Этап 7 — Финальный аудит
 
-- `highbit32` — deferred: пере-проверка только при bump `rust-version`; доки уже фиксируют `E0658` (`docs/12.7-expect-allow.md:139-145`).
-- Финальный аудит §11.2: отметить только доказанные пункты; если 6.3 не реализован (probe byte-exact) — записать как investigated, не как открытый баг. Batch 11.3 закрывается только при полном аудите.
+Статус: done (аудит на HEAD `4457cc0`; `./checks.sh` — exit 0 перед коммитом аудита; коммит аудита — docs-only, его hash не заносится в этот файл).
+
+### `highbit32` — deferred, пере-проверен на rustc 1.101
+
+Остаётся deferred: cast-фикс НЕ предпринимался. Пере-проверка на `rustc 1.101.0` (probe `target/probe-highbit32-1.101/probe.rs`, gitignored, не коммитится): кандидат `const fn` с `u32::try_from(...).unwrap_or(...)` даёт `E0658` — `TryFrom` не стабилен как const trait и `Result::unwrap_or` не стабилен как const fn (issue #143874). Casts в `src/compress/sequences/seq_store.rs:67,82,97` (`llcode`/`mlcode`/`ofcode`) остаются. Существующая запись точна: `docs/12.7-expect-allow.md:143-145` («stay until const `TryFrom` is stable») и `docs/12-refactoring-review.md:140` (E0658 на 1.100.1). Закрытие — только при следующем bump `rust-version`, если const `TryFrom` станет стабильным.
+
+### Аудит §11.2 (и неоднозначных пунктов) — только доказанные отмечены
+
+Отмечены `[x]` в `docs/11-code-review.md` (9 пунктов, проверено по коду/тестам на HEAD `4457cc0`):
+
+| Пункт | Доказательство |
+|---|---|
+| §11.2 `lazy_row` `lazy_skipping` | `a85c3ae`; depth-поиски используют `ctx.lazy_skipping` (`src/compress/strategy/lazy_row.rs:58,91`), pinning-тест `depth_search_after_lazy_skipping_uses_lazy_skipping`. |
+| §11.2 split minGain/RLE | `ce8430a`; `encode_single_block`/`encode_partition` (`src/compress/split/encode.rs`) — RLE promotion, `declined`/minGain/raw fallback, entropy confirm только на compressed. |
+| §11.2 `double_fast` probe | `dd6c15b` + `6e83c9e` (реальные entropy-таблицы, per-block `first_block`); Этап 1.1 golden `7cd2270` с проверенной чувствительностью (замена dispatch на `None`/`default` — тест падает). |
+| §11.2 row `hashSalt` | `43afb5a` + `3e8bb0b` (перенос по блокам), `5f9fb2e`/`38e55e4` (persist по кадрам/пул), Этапы 2.1–2.2 (`6864ce5`, `e31af4b`), Этап 6.3 dict `hashSalt = 0` (`76c1b2a`). |
+| §11.2 superblock off-by-one | `1c0242a`; guard `dst.len() - seq_head_pos < 4` (`src/compress/block/superblock/encode.rs`); Этап 1.2 golden `4d68a75` (`seqHead + 4`). |
+| Неоднозначный LDM `base == -2` | Этап 4.1 (`2091215`): код пробрасывает сдвинутый `state.base`, не захардкоженный `-2`; pinning-симуляция с искусственным сдвигом `4_000_000_000` — Rust совпадает с C на триггере. Caveat: production-прогон > ~3.5 GiB не выполнялся — доказана логика пути + симуляция, не полный frame-level прогон. |
+| Неоднозначный LDM chunk capacity guard | Этап 4.2 (`5d8c4e2`): production-инвариант `capacity = size / min_match` доказан в коде; дивергенция на искусственной capacity исправлена (`break` при `seq.len() >= capacity`), pinning-тесты. |
+| Неоднозначный non-superblock `last_count_size` | Этап 4.3 (`565f663`): триггер найден перебором (102384 проб, 1422 триггеров), guard добавлен, pinning-тесты. Caveat: frame-level golden не добавлен — pinned на sequences-уровне, production-достижимость matchfinder'ом отдельно не доказывалась. |
+| Convention-only тест-конвенции | Этап 5 (§5.1–5.4, `dc17011` → `583a6fb`): residual ноль, кроме 13 задокументированных `leave`-сайтов — пере-проверено grep'ом на HEAD `4457cc0`: ровно 13 `is_*`-сайтов в `tests/` + `src/**/tests.rs` (7+4+0+2). |
+
+Оставлены `[ ]` (не отмечены — claim не доказан полностью):
+
+| Пункт | Почему не отмечен |
+|---|---|
+| DoD upstream | Этап 4.4 — вердикт **ported-or-N-A**, не полный порт: группы 1, 2a, 2b done (`f5f419b`, `4b9ce5f`, `11df24e`), группы 3–4 portable портированы (`18982bd`, `6ac703e`), группа 5 — практичный subset (`58ab315`); остаток — только N-A без публичного API (bufferless streaming, blockSplitter/SeqStore, multi-DDict, stable buffers/sequence producers, FSE writer/`decompressBlock`, multi-GB playTests). BtLazy2 bug fixed (`71c5dde`). Полный инвентарь 102 сценариев не портирован. |
+| MT fixtures воспроизводимость | Фикстуры (24 `.zst`) присутствуют и покрыты `tests/golden_mt.rs`, но `tests/data/scripts/generate-mt.sh` генерирует только 7 plain `gen_one`; остальные 17 (dict/LDM/strategy/magicless/checksum/targetcblock) — без коммитного генератора. Coverage ≠ reproducibility. |
+| DoD внизу `docs/11-code-review.md` (3 пункта) | HEAD в DoD (`19d6f95`) устарел; `./coverage.sh` на финальном HEAD не запускался в Этапе 7 (только `./checks.sh`); `docs/README.md` всё ещё описывает `13` как `planned` и `11` как `open`. |
+
+### Этапы 0–6 — сверка коммитов
+
+- Пункт 0: `1cf7f31` (bump), `b5d5ea7`, `7c01963`, `dbb1931`, `b6ff5bc`; `./checks.sh` exit 0 на `b6ff5bc`.
+- Этап 0: `fffacee` (docs-only актуализация).
+- Этап 1: `7cd2270`, `4d68a75`, `41aead9`, `0307aa0`.
+- Этап 2: `6864ce5`, `e31af4b`, `60502b2` (2.3 — документация дивергенции).
+- Этап 3: `cd8eab6` (sweep), `1e89c53` (формальный аргумент). **Не полный proof:** long-run — точное доказательство; short-run — price-аргумент + pinning, не пере-доказанная price-теорема; sweep (4860 cases, 0 partition+RLE) — эмпирика. `docs/11.3-strategies-split.md` §11.3.8.6 это прямо фиксирует.
+- Этап 4: `2091215`, `5d8c4e2`, `565f663`, `71c5dde` (BtLazy2), группы upstream `f5f419b`, `4b9ce5f`, `11df24e`, `18982bd`, `6ac703e`, `58ab315`.
+- Этап 5: `dc17011`, `340e42c`/`ae1ce4c`/`1eff6fa`, `7880bfc`/`55a833b`/`86bc1fc`, `74e219e`/`0105be7`/`d323379`, `60b6ae2`/`ff6ee75`/`583a6fb`.
+- Этап 6: `cc8cfaf` (6.1 probe), `24f9c6d` (6.2), `76c1b2a` (6.3), `2b2524b` (6.4).
+
+### Вердикт по batch 11.3
+
+**Batch 11.3 НЕ закрыт.** Аудит Этапа 7 завершён, но остаются: (1) partition RLE — short-run price-аргумент не является полным доказательством; (2) MT LIFO — byte-exact при `nbWorkers > 1` недостижим по определению в C (race, LIFO по порядку завершения jobs), golden только `nbWorkers=1` — документированная дивергенция; (3) DoD upstream — ported-or-N-A с остатком N-A; (4) MT fixtures — генератор покрывает только 7 из 24. `highbit32` — deferred (E0658 на 1.101). Эти пункты не закрываются этим аудитом и не должны читаться как «доказано».
 
 ## Не входит в план как код
 

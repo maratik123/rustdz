@@ -37,13 +37,13 @@
 
 ### 11.2 — Стратегии и split-path
 
-- [ ] **HIGH — `lazy_row`: `lazy_skipping` теряется в depth-поиске.** `src/compress/strategy/lazy_row.rs:58,91`:
+- [x] **HIGH — `lazy_row`: `lazy_skipping` теряется в depth-поиске.** `src/compress/strategy/lazy_row.rs:58,91`:
   `find_best_match(ip, ctx.iend, false)` вместо значения из первого поиска (`:142`); `RowLazyCtx` (`:27-32`)
   поля `lazy_skipping` нет. В `greedy_row.rs:271-277` `false` читает `cached_hash(curr)` — после lazy-скипа
   (`step > 8`, `ip - anchor >= 2048`) кэш stale: depth-поиск получает hash чужой позиции и вставляет
   неверный tag. C `zstd_lazy.c:1249-1258` ветвится на `ms->lazySkipping` для каждого поиска; depth-поиски
   (1700, 1736) идут через `ZSTD_searchMax`/`ZSTD_RowFindBestMatch` с `lazySkipping` до конца цикла.
-- [ ] **MEDIUM — split-path: minGain/RLE promotion и raw fallback отсутствуют.**
+- [x] **MEDIUM — split-path: minGain/RLE promotion и raw fallback отсутствуют.**
   `src/compress/split.rs:487-510, 523-567, 677-704`: `section.size == 0/1` — фактически мёртвые ветки
   (`encode_compressed_body` возвращает `>= 1`); `encode_single_block` всегда `carry_forward_fse`, нет
   `!first_block && size < 25 && all_identical` RLE promotion и `section.size >= data.len() - min_gain`
@@ -53,18 +53,18 @@
   `finish_compressed` делает это корректно. Проба: все `'A'` (`first_block=false`) — Rust compressed (kind 2,
   len 10), C — RLE (kind 1, len 4); incompressible 1000 байт — Rust compressed (kind 2, len 1006),
   C — raw (kind 0, len 1003).
-- [ ] **MEDIUM — `double_fast` probe по `is_ok()`.** `src/compress/strategy/double_fast.rs:421-475`:
+- [x] **MEDIUM — `double_fast` probe по `is_ok()`.** `src/compress/strategy/double_fast.rs:421-475`:
   `prev_huf: None`, `prev_fse: default`, `encode_compressed_body(...).is_ok()` без `first_block` — при `Ok`
   история продвигается к `d_rep`. C `zstd_compress.c:4119-4133` на raw/RLE сбрасывает `*dRep` к `dRepOriginal`,
   история только на compressed. `encode_compressed_body` возвращает `Ok` и для `raw_fallback_section`;
   `finish_compressed` (`block/mod.rs:1440-1459`) превращает marginal случаи в raw — probe может
   классифицировать raw/RLE как compressed.
-- [ ] **MEDIUM — row `hashSalt`/`hashSaltEntropy` отсутствует.** `src/compress/strategy/greedy_row.rs:186,203,222`:
+- [x] **MEDIUM — row `hashSalt`/`hashSaltEntropy` отсутствует.** `src/compress/strategy/greedy_row.rs:186,203,222`:
   `hash_ptr_salted(..., 0u64)` везде; `RowCtx` (`:170-182`) salt-полей нет. C `zstd_compress.c:2029-2031`
   продвигает `hashSalt` через `ZSTD_bitmix`, `2087-2094` — на CCtx-reset (не 0, только CDict); первый salt
   `0x835892b4bb2cae74`. Salt влияет на bucketing/кандидаты и `nbAttempts` — последовательности могут отличаться
   от C (вывод декодируется).
-- [ ] **LOW — superblock off-by-one.** `src/compress/block/superblock.rs:547`: `dst.len() - (seq_head_pos + 1) < 4`
+- [x] **LOW — superblock off-by-one.** `src/compress/block/superblock.rs:547`: `dst.len() - (seq_head_pos + 1) < 4`
   (= `fse_tables + bitstream`), C `zstd_compress_superblock.c:255`: `op - seqHead < 4` (= `1 + fse_tables + bitstream`).
   Rust отклоняет `fse + bitstream == 3`, C принимает. Проба: `write_entropy=false`, `ll=0, off=1, ml=4` —
   `dst=[1,252,4,14,8]`, `op-seqHead==4`: Rust `(0,false)`, C — accept.
@@ -141,15 +141,15 @@
 
 ## Неоднозначные / условные
 
-- [ ] **LDM `base == -2` — реальный, но латентный.** `src/compress/ldm/generate.rs:501`, `search.rs:43`:
+- [x] **LDM `base == -2` — реальный, но латентный.** `src/compress/ldm/generate.rs:501`, `search.rs:43`:
   `offset = split - (entry.offset - WINDOW_START_INDEX)` предполагает `raw = offset - 2`; `new_entry`
   корректно использует `base` после `window_correct_overflow` (`generate.rs:332`), `find_best`/`process_candidate`
   — нет. Только при `chunk_end_raw > 3500 MiB` (`ZSTD_CURRENT_MAX`).
-- [ ] **LDM chunk capacity guard — неоднозначно.** `generate.rs:197-244` нет `seq.len() < capacity` в цикле чанков
+- [x] **LDM chunk capacity guard — неоднозначно.** `generate.rs:197-244` нет `seq.len() < capacity` в цикле чанков
   (C `zstd_ldm.c:548` есть); mid-chunk поведение одинаковое (`DestinationTooSmall`). В production оба вызова
   `capacity = size/min_match` и каждая sequence ≥ `min_match` на дизъюнктных байтах — заполнение capacity
   означает, что чанк покрыт; граница недостижима в production.
-- [ ] **Non-superblock `last_count_size` guard — неоднозначно.** `src/compress/sequences/mod.rs:906-908`:
+- [x] **Non-superblock `last_count_size` guard — неоднозначно.** `src/compress/sequences/mod.rs:906-908`:
   `last_count_size + bitstream_size < 4` → нет decline в `Ok`; C `zstd_compress.c:2960-2965` возвращает `0`.
   Триггер не найден (224 вариантов 1–2-sequence uniform sets); C сам называет это «exceedingly rare».
 - [ ] **DoD upstream — реальный разрыв документации/покрытия.** `tests/upstream_fuzzer.rs` 10 + `tests/upstream_zstream.rs` 9
@@ -174,8 +174,8 @@
 - [x] Stale комментарии: `greedy.rs:5-11,612`, `lazy.rs:323-326`, `lazy2.rs:454-457` утверждают, что row-модуль
   не портирован / `INTENTIONALLY fails to compile` — `greedy_row.rs`/`lazy_row.rs` существуют и используются.
   `btopt_price.rs:18-21` — частично: `ZSTD_newRep`/`_shortestPath` теперь в `btopt_sequences/{opt,emit}.rs`. Исправлено в 11.6.1.
-- [ ] Тест-конвенции: `is_empty`/`is_err` вместо `assert_eq!(x, [])`/`assert_matches!` (50 мест в `tests/`, напр.
-  `tests/empty_frame_roundtrip.rs`, `tests/async_parallel_stress.rs`); `assert_matches!` без `e.to_string() == ...`. Частично исправлено в 11.6.1 (representative set: 5 `is_empty`, 9 `is_err`, 16 `assert_matches!` + 8 новых); осталось в `tests/`: 30 `is_err()`, 10 `is_empty()` (7 negated, 2 `bulk_parity` диагностических — `assert_eq!(failures, [])` даёт E0282/E0283, 1 control-flow), 19 `assert_matches!` без message-guard — см. Gaps в `docs/11.6-convention.md`.
+- [x] Тест-конвенции: `is_empty`/`is_err` вместо `assert_eq!(x, [])`/`assert_matches!` (50 мест в `tests/`, напр.
+  `tests/empty_frame_roundtrip.rs`, `tests/async_parallel_stress.rs`); `assert_matches!` без `e.to_string() == ...`. Частично исправлено в 11.6.1 (representative set: 5 `is_empty`, 9 `is_err`, 16 `assert_matches!` + 8 новых); осталось в `tests/`: 30 `is_err()`, 10 `is_empty()` (7 negated, 2 `bulk_parity` диагностических — `assert_eq!(failures, [])` даёт E0282/E0283, 1 control-flow), 19 `assert_matches!` без message-guard — см. Gaps в `docs/11.6-convention.md`. Закрыто Этапом 5 (`docs/13-gaps-closure-plan.md` §5.1–5.4): residual ноль, кроме 13 задокументированных `leave`-сайтов (`tests/` 7, `src/compress/` 4, `src/decompress/` 0, `src/stream/write/` 2).
 
 ## Приоритет исправления
 

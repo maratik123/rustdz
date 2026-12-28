@@ -116,13 +116,15 @@ Persist `MtSaltPool` в `Mode::Parallel` state (`src/stream/write/parallel.rs`),
 
 ### 4.1 LDM `base == -2`
 
-Статус: pending marking
+Статус: done
 
 `base == -2` — только начальное значение `LdState::new(-2, …)` (`src/compress/ldm/hash.rs:430-435`): `frame_start (0) - ZSTD_WINDOW_START_INDEX (2)`, окно-относительный offset = `raw - base` = `raw + 2`. В поисковом пути `-2` не захардкожен: `generate_sequences` (`src/compress/ldm/generate.rs:206-227`) при `chunk_end_raw - base > ZSTD_CURRENT_MAX` (3500 MiB) вызывает `window_correct_overflow` + `ldm_reduce_table`, затем `window_enforce_max_dist`; `generate_sequences_internal` (`:622`) захватывает уже сдвинутый `state.base` и пробрасывает его в `process_candidate` (`new_entry` `:517`, `split_offset` `:565`) и `find_best` (`src/compress/ldm/search.rs:118-120,146` — `offset_to_raw(base, …)`). Это зеркало C (`zstd_ldm.c:354,413,446,472` — `split - base` после `ZSTD_window_correctOverflow`, `zstd_compress_internal.h:1188`).
 
 Триггер **достижим в production**, а не недостижим: все production-вызовы — на абсолютном `block_end`/`job end` (`src/compress/ldm/block/mod.rs:144-160`, `src/compress/strategy/btopt_sequences/emit.rs:51-58`, `src/compress/mt/ldm.rs:56,78-86`), размер кадра не ограничен; `window_enforce_max_dist` двигает только `low_limit`/`dict_limit`, не `base`, а `window_log ≤ 31` (2 GiB) < `ZSTD_CURRENT_MAX`. При входе > ~3.5 GiB коррекция срабатывает неоднократно. Поэтому «`chunk_end_raw ≤ window`» — ложно; закрытие — симуляция, а не доказательство недостижимости.
 
 Симуляция без 3.5 GiB — тест `generate_sequences_overflow_correction_uses_reduced_base_for_cross_chunk_match` (`src/compress/ldm/tests.rs`): фаза 1 заполняет таблицу при `base == -2` (chunk 4096, `0..=255` cycle); затем `base` и каждый entry offset сдвигаются на `4_000_000_000` (offset остаётся `raw - base`), `low_limit`/`dict_limit` ставятся в `correction + 2`; фаза 2 (`chunk 4096..8192`) вызывает коррекцию и должна дать ровно одну sequence `offset == 4096, lit_length == 0, match_length == 4096` (первый split чанка 2 — entry чанка 1 после `reduce_table`), `base == chunk_start - (max_dist + 2)`, limits `== chunk + 2`. Чувствительность проверена временно (не закоммичено): `split_offset` с `-2` вместо `base` даёт `offset == 0` — тест падает. Rust совпадает с C на симулированном триггере; product-фикс не потребовался.
+
+**Закрытие:** коммит `2091215` (pinning-тест + §4.1 анализ; триггер достижим в production, недостижимость не утверждается). `./checks.sh` — exit 0 на `2091215`. §11.2 не отмечен.
 
 - **Chunk capacity guard**: direct-вызов `generate_sequences` с искусственной capacity; production-инвариант (`capacity = size/min_match`, disjoint bytes) доказывается в коде. Дивергенция → guard; иначе — unreachable.
 - **`last_count_size` guard**: переборный поиск шире 224 вариантов (программно, в `target/`). Триггер → тест + фикс; нет → unproven, честная запись.

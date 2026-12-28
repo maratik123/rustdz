@@ -207,6 +207,7 @@ pub(crate) fn encode_load_chunk<C: CancelCheck>(
             block_size_max,
             params.strategy,
             *savings,
+            0,
         )?;
         let block_size = optimal.min(remaining_in_sub);
         let is_last_block = is_last && sub_start + block_size == load_end;

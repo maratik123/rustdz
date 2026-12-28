@@ -542,12 +542,23 @@ pub(crate) fn encode_compressed_body(
     literals: &[u8],
     sequences: &[CompressSeq],
     out: &mut Vec<u8>,
-    mut ctx: EncodeBodyCtx<'_>,
+    ctx: EncodeBodyCtx<'_>,
 ) -> Result<EncodedLiteralSection, Error> {
-    let ctx = &mut ctx;
     if data.is_empty() {
         return Err(Error::InvalidBlock);
     }
+    encode_literals_body(literals, sequences, out, ctx)
+}
+
+/// Literals + sequences section without a source slice (external-sequence
+/// blocks have no regenerated source to check emptiness against).
+pub(crate) fn encode_literals_body(
+    literals: &[u8],
+    sequences: &[CompressSeq],
+    out: &mut Vec<u8>,
+    mut ctx: EncodeBodyCtx<'_>,
+) -> Result<EncodedLiteralSection, Error> {
+    let ctx = &mut ctx;
     let src_size = literals.len();
     let src_size_u32 = u32::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
     // minLiteralsToCompress (C `ZSTD_minLiteralsToCompress`).

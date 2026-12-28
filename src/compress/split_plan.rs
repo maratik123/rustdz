@@ -177,14 +177,18 @@ const SPLIT_LEVELS: [u32; 9] = [0, 1, 2, 2, 3, 3, 4, 4, 4];
 /// Picks the size of the next block (C reference: `ZSTD_optimalBlockSize`).
 ///
 /// Blocks smaller than 128 KiB are never split, and splitting is only attempted
-/// once savings >= 3. The default `preBlockSplitter_level` is 0, so the split-level
-/// is derived from the strategy.
+/// once savings >= 3. `level` is `preBlockSplitter_level`: 1 = no split,
+/// 0 = split level from the strategy table, 2..=6 = split level `level - 2`.
 pub(crate) fn optimal_block_size(
     src: &[u8],
     block_size_max: usize,
     strategy: Strategy,
     savings: isize,
+    level: u32,
 ) -> Result<usize, Error> {
+    if !(0..=6).contains(&level) {
+        return Err(Error::InvalidArgument("block splitter level out of range"));
+    }
     let src_size = src.len();
     if src_size < MAX_FULL_BLOCK || block_size_max < MAX_FULL_BLOCK {
         return Ok(src_size.min(block_size_max));
@@ -192,7 +196,14 @@ pub(crate) fn optimal_block_size(
     if savings < MIN_SAVINGS_FOR_SPLIT {
         return Ok(MAX_FULL_BLOCK);
     }
-    let split_level = SPLIT_LEVELS[strategy as usize];
+    if level == 1 {
+        return Ok(MAX_FULL_BLOCK);
+    }
+    let split_level = if level == 0 {
+        SPLIT_LEVELS[strategy as usize]
+    } else {
+        level - 2
+    };
     let block = BlockRef::new(&src[..MAX_FULL_BLOCK], MAX_FULL_BLOCK)?;
     Ok(split_block(&block, split_level as usize))
 }
@@ -219,11 +230,11 @@ mod tests {
     fn optimal_block_size_min_when_small() {
         let data = vec![0xABu8; 5_000];
         assert_eq!(
-            optimal_block_size(&data, 131_072, Strategy::Greedy, 0).unwrap(),
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 0, 0).unwrap(),
             5_000
         );
         assert_eq!(
-            optimal_block_size(&data, 4_096, Strategy::Greedy, 0).unwrap(),
+            optimal_block_size(&data, 4_096, Strategy::Greedy, 0, 0).unwrap(),
             4_096
         );
     }
@@ -233,11 +244,11 @@ mod tests {
     fn optimal_block_size_full_when_savings_low() {
         let data = vec![0xABu8; 300_000];
         assert_eq!(
-            optimal_block_size(&data, 131_072, Strategy::Greedy, 0).unwrap(),
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 0, 0).unwrap(),
             131_072
         );
         assert_eq!(
-            optimal_block_size(&data, 131_072, Strategy::Greedy, 2).unwrap(),
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 2, 0).unwrap(),
             131_072
         );
     }
@@ -250,7 +261,58 @@ mod tests {
         for b in &mut data[65_536..] {
             *b = 0xCDu8;
         }
-        let size = optimal_block_size(&data, 131_072, Strategy::Greedy, 100).unwrap();
+        let size = optimal_block_size(&data, 131_072, Strategy::Greedy, 100, 0).unwrap();
         assert!(size <= 131_072);
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn optimal_block_size_level_1_is_full() {
+        let mut data = vec![0xABu8; 131_072];
+        for b in &mut data[65_536..] {
+            *b = 0xCDu8;
+        }
+        assert_eq!(
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 100, 1).unwrap(),
+            131_072
+        );
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn optimal_block_size_level_0_uses_strategy_table() {
+        // Greedy's strategy-table split level is 2, which level 4 maps to
+        // (level - 2); both must agree on the same input.
+        let mut data = vec![0xABu8; 131_072];
+        for b in &mut data[65_536..] {
+            *b = 0xCDu8;
+        }
+        let by_strategy = optimal_block_size(&data, 131_072, Strategy::Greedy, 100, 0).unwrap();
+        let by_level = optimal_block_size(&data, 131_072, Strategy::Greedy, 100, 4).unwrap();
+        assert_eq!(by_strategy, by_level);
+        assert!(by_strategy <= 131_072);
+    }
+
+    #[cfg_attr(miri, ignore = "slow under miri")]
+    #[test]
+    fn optimal_block_size_level_2_to_6_shift_by_two() {
+        // DFast's strategy-table split level is 1, which level 3 maps to.
+        let mut data = vec![0xABu8; 131_072];
+        for b in &mut data[65_536..] {
+            *b = 0xCDu8;
+        }
+        let by_strategy = optimal_block_size(&data, 131_072, Strategy::DFast, 100, 0).unwrap();
+        let by_level = optimal_block_size(&data, 131_072, Strategy::DFast, 100, 3).unwrap();
+        assert_eq!(by_strategy, by_level);
+    }
+
+    #[test]
+    fn optimal_block_size_level_above_6_is_rejected() {
+        let data = vec![0xABu8; 131_072];
+        assert_matches!(
+            optimal_block_size(&data, 131_072, Strategy::Greedy, 100, 7),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: block splitter level out of range"
+        );
     }
 }

@@ -7,6 +7,14 @@
 
 pub(crate) mod encode;
 pub(crate) mod entropy;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal external-sequence entry points used only by tests until the public surface is decided"
+    )
+)]
+pub(crate) mod external;
 pub(crate) mod seq_store;
 
 pub(crate) use encode::{encode_sequences_body, encode_sequences_section};

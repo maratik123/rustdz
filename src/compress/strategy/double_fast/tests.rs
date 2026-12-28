@@ -530,7 +530,7 @@ fn run_savings_scenario() -> Vec<ScenarioBlock> {
     while base < n {
         let rest = &data[base..];
         let block_size =
-            optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
+            optimal_block_size(rest, block_size_max, params.strategy, savings, 0).unwrap();
         let block_end = base + block_size;
         let (literals, sequences) =
             run_block(&data, base, block_end, &params, block_size_max, &mut shared);
@@ -657,7 +657,7 @@ fn rep2_remains_inherited_across_blocks() {
     while base < n {
         let rest = &data[base..];
         let block_size =
-            optimal_block_size(rest, block_size_max, params.strategy, savings).unwrap();
+            optimal_block_size(rest, block_size_max, params.strategy, savings, 0).unwrap();
         let block_end = base + block_size;
         let (literals, sequences) =
             run_block(&data, base, block_end, &params, block_size_max, &mut shared);

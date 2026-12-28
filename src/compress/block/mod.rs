@@ -25,7 +25,8 @@ pub(crate) use header::{
     encode_rle_block, max_block_size, min_gain,
 };
 pub(crate) use literals::{
-    EncodeBodyCtx, encode_compressed_body, encode_stream_with, write_raw_literals,
+    EncodeBodyCtx, encode_compressed_body, encode_literals_body, encode_stream_with,
+    write_raw_literals,
 };
 pub(crate) use superblock::{TargetCblockCtx, TargetCblockFlags, target_cblock_encode_block};
 

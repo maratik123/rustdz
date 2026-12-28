@@ -1,50 +1,51 @@
 # 15 — Разделение на crate: core / zstd-rs-compat / c-compat / cli
 
-Status: planned (имплементация — отдельной сессией субагентами; этот файл — только план)
+Status: planned (Option B — core самодостаточен; имплементация — последовательными субагентами по `docs/15.1`–`docs/15.6`; этот файл — только план)
 
-## Принцип
+## Принцип (Option B)
 
-Ядро **не** 1:1 с C. Faithful port rule (см. `AGENTS.md`): сохранять видимое поведение (параметры, решения стратегий, фреймы), не буквальный код C. C-специфика (exact-feed, poison, hints, stable-buffer pointer-identity) живёт только в `c-compat`; API близкое к `zstd` crate — в `zstd-rs-compat`; алгоритм — в `core` (Sans-I/O, caller-owned buffers, `pub(crate)`-cores из B.1–B.6 становятся `pub` внутри workspace).
+Ядро **не** 1:1 с C. Faithful port rule (см. `AGENTS.md`): сохранять видимое поведение (параметры, решения стратегий, фреймы), не буквальный код C. Core — самодостаточный: содержит алгоритм + `bulk`/`stream`/`dict`/`format`/`parameters` (всё текущее `src/`), low-level `Incremental*`/`BufferedDecompressor`/`external`/`finalize`. Новые потребители пользуются `rustdz_core`; CLI — только `rustdz_core`. `zstd-rs-compat` — тонкий re-export (lib name `rustdz`, drop-in форма `zstd` crate: `bulk`/`dict`/`stream` + top-level). `c-compat` — тонкие врапперы `DCtx`/`CCtx` над core low-level API (exact-feed, poison, hints, stable-buffer pointer-identity). C-специфика живёт только в `c-compat`; `bulk`/`stream` **не** переезжают в compat.
 
 ## Целевая структура
 
 ```
-Cargo.toml            # workspace root: [workspace] members = ["crates/core", "crates/zstd-rs-compat", "crates/c-compat", "crates/cli"]; workspace lints (existing); no dependencies
+Cargo.toml            # workspace root: [workspace] members = ["crates/core", "crates/zstd-rs-compat", "crates/c-compat", "crates/cli"]; workspace lints (existing); no [package]/[dependencies]
 crates/core/
-  Cargo.toml         # package rustdz-core, edition 2024, rust-version 1.101; deps: thiserror, tinyvec, xxhash-rust, futures-io/pin-project-lite/atomic-waker/rayon (optional, features std/async/parallel/rayon)
-  src/              # moved from src/: cancel.rs, common.rs, format/, compress/, decompress/, dict/, parameters.rs, workspace.rs, frame_toggles.rs, error.rs, write_buf.rs
-  src/lib.rs        # pub modules: format, compress, decompress, dict, parameters, error, write_buf, cancel; IncrementalDecoder/IncrementalCompressor/BufferedDecompressor/external/finalize become pub (workspace-internal API)
-  tests/            # unit tests stay in src/** (#[cfg(test)]); integration tests: tests/*.rs that only exercise core internals; tests/data/ stays at repo root (shared fixtures; generator scripts in tests/data/scripts/)
+  Cargo.toml         # package rustdz-core, lib rustdz_core, edition 2024, rust-version 1.101; deps: thiserror, tinyvec, xxhash-rust, futures-io/pin-project-lite/atomic-waker/rayon (optional, features std/async/parallel/rayon); dev-deps + [[bench]] as today
+  src/              # git mv of src/ (all: bulk/, stream/, dict/, format/, compress/, decompress/, cancel.rs, common.rs, parameters.rs, workspace.rs, frame_toggles.rs, error.rs, write_buf.rs, parallel/)
+  benches/         # git mv of benches/ (histogram, workspace_reuse -> rustdz_core:: imports)
+  tests/           # only tests using rustdz::compress::encode_frame / internals (compress.rs, corrupted_inputs.rs) as rustdz_core::; unit tests stay in src/** (#[cfg(test)])
 crates/zstd-rs-compat/
-  Cargo.toml       # package zstd-rs-compat (crate name rustdz? — decide at implementation; lib name zstd_rs_compat), depends on rustdz-core (path)
-  src/            # moved from src/: bulk/, stream/, dict training facade (train.rs), lib.rs re-exporting core Error/parameters + bulk/stream API
-  tests/          # tests/upstream_*.rs, tests/golden_*.rs, tests/*.rs exercising public bulk/stream API
+  Cargo.toml       # package zstd-rs-compat, [lib] name = "rustdz", depends on rustdz-core (path); features std/async/parallel/rayon forwarding to core
+  src/lib.rs       # thin re-export only: rustdz_core::{bulk, dict, stream, format, parameters, error, write_buf, parallel}; top-level compress_bound/compression_level_range/DEFAULT_COMPRESSION_LEVEL/CancelFlag/Async*/stream functions. No code.
+  tests/          # all current tests/*.rs except the two core-internal ones; tests/common/ (format-only); imports stay rustdz::
 crates/c-compat/
-  Cargo.toml       # package c-compat (crate name zstd_c_compat), depends on rustdz-core (path)
-  src/            # DCtx/CCtx wrappers over core IncrementalDecoder/IncrementalCompressor/BufferedDecompressor/external/finalize: nextSrcSize, decompressContinue, decompressBegin, compressStream2, stable buffers, SeqStore/compressSequences, getParameter/estimate*/sizeof_*, refDDict/refMultipleDDicts/refPrefix, finalize/genRandomDict
+  Cargo.toml       # package c-compat, lib zstd_c_compat, depends on rustdz-core (path); no features (std only)
+  src/            # DCtx/CCtx wrappers over core IncrementalDecoder/IncrementalCompressor/BufferedDecompressor/external/finalize: nextSrcSize, decompressContinue, decompressBegin, compressStream2, stable buffers, SeqStore (internal re-export, public shape deferred), getParameter/estimate*/sizeof_*, refDDict/refMultipleDDicts/refPrefix, finalize/genRandomDict (deferred byte-parity)
   tests/          # C-semantics tests: exact-feed, poison, hints, stableOut, SeqStore round-trips, dictID set
 crates/cli/
-  Cargo.toml       # package zstd-cli, [[bin]] name = "zstd", depends on zstd-rs-compat (and/or c-compat)
-  src/main.rs     # CLI flags -> compat API; no algorithm code
+  Cargo.toml       # package zstd-cli, [[bin]] name = "zstd", depends on rustdz-core only (no compat)
+  src/main.rs     # CLI flags -> core bulk/stream/Incremental* API; no algorithm code
+tests/data/         # stays at repo root (shared fixtures; generator scripts in tests/data/scripts/)
 ```
 
 ## Правила
 
-- Root `Cargo.toml` становится workspace-only (без `[package]`/`[dependencies]`); `checks.sh`/`coverage.sh` уже используют `--workspace` — обновить только feature-matrix (`cargo test --workspace --features ...` per member).
+- Root `Cargo.toml` становится workspace-only; `checks.sh`/`coverage.sh` уже используют `--workspace` — обновить feature matrix per `-p` (см. `docs/15.1`).
 - `Cargo.toml` каждого crate self-contained; local `path` deps only; **не** зависеть от `zstd-rs/` (gitignored, read-only).
 - `unsafe` запрещён во всех crates (`forbid(unsafe_code)`); `unwrap`/`expect`/`panic!`/`assert!` в product code — запрещены; public errors — `Error` (core), `io::Error` только на `Read`/`Write` границах.
-- Fixtures: `tests/data/` остаётся в корне репо (tracked); generator scripts — там же; `cargo clean` не должен ломать тесты.
-- Public API: только entry points consumers call; всё остальное `pub` только внутри workspace (`pub` в core = workspace-internal, не обещание стабильности).
+- Fixtures: `tests/data/` остаётся в корне репо (tracked); `CARGO_MANIFEST_DIR`-based paths в core unit tests → `../../tests/data/...`.
+- Public API core = workspace-internal superset (Incremental*, workspace, compress/decompress internals — не обещание стабильности); compat — curated drop-in subset.
 - `highbit32`, MT LIFO `nbWorkers > 1`, playTests multi-GB / `--memory=` / `--auto-threads` — deferred, не блокеры split.
 
 ## Этапы (последовательные субагенты, каждый коммитит)
 
-1. **Workspace scaffolding** — root `Cargo.toml` -> workspace; `crates/core` с текущим `src/` (git mv); `checks.sh`/`coverage.sh` на `--workspace`; `./checks.sh` exit 0. Никаких изменений кода.
-2. **core visibility** — internal `pub(crate)` cores (IncrementalDecoder, IncrementalCompressor, BufferedDecompressor, external, finalize, DictSet) -> `pub` в core; `compress`/`decompress` internals остаются `pub` (как сейчас); тесты core остаются в `src/**`.
-3. **zstd-rs-compat** — `bulk/` + `stream/` + dict-training facade переезжают; `lib.rs` re-export'ит core `Error`/`parameters`; integration tests (`upstream_*`, `golden_*`) переезжают; `./checks.sh` exit 0.
-4. **c-compat** — DCtx/CCtx + SeqStore + getParameter/estimate/sizeof + dict ref* поверх core (TDD: exact-feed/poison/hints/stableOut); public shape — только из этого crate.
-5. **cli** — бинарь `zstd` поверх compat; smoke tests (compress/decompress round-trip через CLI).
-6. **Final audit** — `docs/14` + `docs/15` статусы, coverage на финальном HEAD, `docs/README.md` index.
+1. **Workspace scaffolding** — `docs/15.1`
+2. **core visibility** — `docs/15.2`
+3. **zstd-rs-compat (тонкий re-export)** — `docs/15.3`
+4. **c-compat (тонкие DCtx/CCtx)** — `docs/15.4`
+5. **cli на core** — `docs/15.5`
+6. **Final audit** — `docs/15.6`
 
 ## Не входит
 

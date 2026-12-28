@@ -184,6 +184,12 @@ TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655
 
 ## Этап 5 — Convention-only (решения: все, с верификацией)
 
+### 5.0 — Аудит-таблица (audit only)
+
+Статус: done
+
+Аудит выполнен на HEAD `f86b624` в `docs/11.6-convention-residual.md` (таблицы A — 198 сайтов `is_err`/`is_ok`/`is_empty`, B — 149 сайтов `assert_matches!` без `to_string()`; классификация io/err/corrupt/ok/empty/negated/leave и pinned/pinned-multi/generic/io-kind; 246 сайтов требуют верификации по прогону, 47 — по компиляции). Числа в пунктах 2–5 ниже — измерение §11.6.1.4 (`tests/` only); на HEAD они superseded таблицей аудита. Код тестов в 5.0 не менялся; конверсия — пункты 2–6.
+
 1. Аудит-таблица: `grep` по `tests/` и `src/**/tests.rs` — site → тип результата → замена.
 2. io-граница `is_err` (30) → `assert_matches!` с `kind()` + message из фактического прогона.
 3. Corrupt-input — вариант только по фактическому прогону, не угадывание.

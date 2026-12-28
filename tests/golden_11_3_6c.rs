@@ -777,3 +777,68 @@ fn dict_opt_6144_noldm_byte_exact() {
         assert_eq!(d.decompress(&golden, input.len()).unwrap(), input);
     }
 }
+
+fn double_fast_carried_history_input() -> Vec<u8> {
+    // Three 1024-byte blocks (W10 caps the block size at 1024), DFast:
+    // block 1 starts with all 256 byte values (so the fresh Huffman
+    // table covers every symbol and validates as `Check`) plus 768
+    // bytes at 1/5 'A'; block 2 (1/9 'A') has a single plain match
+    // at offset 400 (bytes 100..112 repeated at 500), and its probe
+    // classification flips with the carried tables (section 994,
+    // compressed, with them; 1021, raw, with `None`/`default`), so
+    // the carried `dRep` history must advance to 400; block 3 copies
+    // 32 bytes from 400 bytes behind its first byte, so it emits a
+    // repcode only when that history was advanced.
+    let mut state: u64 = 0x1234_5678_9abc_def0;
+    let mut next = || {
+        state = state.wrapping_mul(1_000_000_009).wrapping_add(12_345);
+        state
+    };
+    let mut input = Vec::with_capacity(3072);
+    for b in 0..=255u8 {
+        input.push(b);
+    }
+    for i in 0..768usize {
+        let s = next();
+        if i.is_multiple_of(5) {
+            input.push(b'A');
+        } else {
+            input.push(((s >> 32) & 0xff) as u8);
+        }
+    }
+    let block2_start = input.len();
+    for i in 0..1024usize {
+        let s = next();
+        if i.is_multiple_of(9) {
+            input.push(b'A');
+        } else {
+            input.push(((s >> 32) & 0xff) as u8);
+        }
+    }
+    let chunk = input[block2_start + 100..block2_start + 112].to_vec();
+    input[block2_start + 500..block2_start + 512].copy_from_slice(&chunk);
+    // Block 3: first byte from the LCG, then 32 bytes copied from
+    // data[1649..1681] (400 bytes behind block 3's first byte).
+    input.push(((next() >> 32) & 0xff) as u8);
+    let rep_src = input[1649..1681].to_vec();
+    input.extend_from_slice(&rep_src);
+    for _ in 33..1024 {
+        input.push(((next() >> 32) & 0xff) as u8);
+    }
+    input
+}
+
+#[test]
+fn double_fast_carried_entropy_history_byte_exact() {
+    let input = double_fast_carried_history_input();
+    let golden = std::fs::read(fixture_path("double-fast-carried-history-w10.zst")).unwrap();
+    let bytes = encode_simple(&input, 3, 10, Some(Strategy::DFast));
+    assert_eq!(
+        bytes,
+        golden,
+        "double-fast-carried-history-w10.zst: got {} golden {}",
+        bytes.len(),
+        golden.len()
+    );
+    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+}

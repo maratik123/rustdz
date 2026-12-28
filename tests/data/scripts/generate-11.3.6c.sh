@@ -138,6 +138,29 @@ static void fill_rng(unsigned char *buf, size_t n) {
     }
 }
 
+/* 13 1.1: three 1024-byte blocks (W10), LCG state 0x123456789ABCDEF0,
+   mirroring the Rust test's double_fast_carried_history_input(). */
+static void fill_double_fast_carried_history(unsigned char *buf) {
+    uint64_t state = 0x123456789ABCDEF0ULL;
+    for (size_t i = 0; i < 256; i++) buf[i] = (unsigned char)i;
+    for (size_t i = 0; i < 768; i++) {
+        state = state * 1000000009ULL + 12345ULL;
+        buf[256 + i] = (i % 5 == 0) ? (unsigned char)'A' : (unsigned char)((state >> 32) & 0xff);
+    }
+    for (size_t i = 0; i < 1024; i++) {
+        state = state * 1000000009ULL + 12345ULL;
+        buf[1024 + i] = (i % 9 == 0) ? (unsigned char)'A' : (unsigned char)((state >> 32) & 0xff);
+    }
+    memcpy(buf + 1024 + 500, buf + 1024 + 100, 12);
+    state = state * 1000000009ULL + 12345ULL;
+    buf[2048] = (unsigned char)((state >> 32) & 0xff);
+    memcpy(buf + 2049, buf + 1649, 32);
+    for (size_t i = 33; i < 1024; i++) {
+        state = state * 1000000009ULL + 12345ULL;
+        buf[2048 + i] = (unsigned char)((state >> 32) & 0xff);
+    }
+}
+
 static void fill_lazy_crafted(unsigned char *buf, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -520,6 +543,14 @@ int main(int argc, char **argv) {
             free(in);
         }
         free(dict);
+    }
+    /* 13 1.1: double_fast carried entropy history: 3x1024 (W10, L3,
+       DFast=2, LDM off). */
+    {
+        unsigned char *in = malloc(3072); if (!in) return 1;
+        fill_double_fast_carried_history(in);
+        if (write_one(outdir, "double-fast-carried-history-w10.zst", in, 3072, 3, 10, 2, -1, 0)) return 1;
+        free(in);
     }
     return 0;
 }

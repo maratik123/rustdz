@@ -12,12 +12,14 @@ mod datagen;
 
 mod common;
 
+use rustdz::Error;
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::compress::encode_frame;
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
 use rustdz::format::header::FrameHeader;
 use rustdz::format::header::write::write_header;
 use rustdz::format::magic::write_magic;
+use std::assert_matches;
 use std::num::NonZeroU8;
 
 /// A deterministic, valid frame plus the bytes actually produced.
@@ -89,7 +91,7 @@ fn mini_frames() -> Vec<MiniFrame> {
 
 /// Decode `bytes` must not panic; returns Err per the rustdz contract on
 /// corrupted input (truncation/checksum/magic corruption).
-fn decode_ok(bytes: &[u8], capacity: usize) -> Result<usize, rustdz::Error> {
+fn decode_ok(bytes: &[u8], capacity: usize) -> Result<usize, Error> {
     let mut d = Decompressor::default();
     d.decompress(bytes, capacity).map(|v| v.len())
 }
@@ -111,8 +113,13 @@ fn truncation_sweep() {
         while cut < len {
             let prefix = &frame.bytes[..cut];
             let result = decode_ok(prefix, frame.capacity);
-            assert!(
-                result.is_err(),
+            assert_matches!(
+                result,
+                Err(e) if (matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header")
+                    || (matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block")
+                    || (matches!(e, Error::InvalidChecksum) && e.to_string() == "invalid checksum")
+                    || (matches!(e, Error::InvalidContentSize)
+                        && e.to_string() == "invalid content size"),
                 "truncation sweep [{}] prefix {}/{} must fail (got Ok)",
                 frame.name,
                 cut,
@@ -142,8 +149,9 @@ fn bit_flip_header_region() {
         // Magic byte must never decode.
         let mut first = bytes.clone();
         first[0] ^= 0xFF;
-        assert!(
-            decode_ok(&first, frame.capacity).is_err(),
+        assert_matches!(
+            decode_ok(&first, frame.capacity),
+            Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
             "[{}] magic flip must fail",
             frame.name
         );
@@ -212,8 +220,11 @@ fn dict_frame_truncation_sweep() {
         let prefix = &frame[..cut];
         let mut d = Decompressor::with_prepared_dictionary(&decoder);
         let result = d.decompress(prefix, payload.len());
-        assert!(
-            result.is_err(),
+        assert_matches!(
+            result,
+            Err(e) if (matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header")
+                || (matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block")
+                || (matches!(e, Error::InvalidContentSize) && e.to_string() == "invalid content size"),
             "dict frame prefix {cut} must fail (got Ok)"
         );
     }
@@ -241,8 +252,9 @@ fn dict_frame_header_flip() {
     let mut first = frame;
     first[0] ^= 0xFF;
     let mut d = Decompressor::with_prepared_dictionary(&decoder);
-    assert!(
-        d.decompress(&first, payload.len()).is_err(),
+    assert_matches!(
+        d.decompress(&first, payload.len()),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
         "magic flip must fail"
     );
 }
@@ -271,7 +283,11 @@ fn frame_content_size_u64_max_no_oom() {
     // capacity is deliberately small so decompression must error early
     // instead of pre-allocating a u64::MAX buffer.
     let result = d.decompress(&frame, 1024);
-    assert!(result.is_err(), "false content size must fail");
+    assert_matches!(
+        result,
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header",
+        "false content size must fail"
+    );
 }
 
 #[test]
@@ -293,7 +309,11 @@ fn block_size_field_overflow_fails() {
 
     let mut d = Decompressor::default();
     let result = d.decompress(&frame, content.len());
-    assert!(result.is_err(), "oversized raw block must fail");
+    assert_matches!(
+        result,
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
+        "oversized raw block must fail"
+    );
 }
 
 #[test]
@@ -321,7 +341,11 @@ fn garbage_table_bytes_fail_cleanly() {
 
     let mut d = Decompressor::default();
     let result = d.decompress(&frame, content.len());
-    assert!(result.is_err(), "garbage table bytes must fail");
+    assert_matches!(
+        result,
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
+        "garbage table bytes must fail"
+    );
 }
 
 #[test]
@@ -352,5 +376,9 @@ fn checksum_corruption_fails() {
     frame[n - 1] ^= 0xFF;
     let mut d = Decompressor::default();
     let result = d.decompress(&frame, 300);
-    assert!(result.is_err(), "checksum corruption must fail");
+    assert_matches!(
+        result,
+        Err(e) if matches!(e, Error::ChecksumMismatch) && e.to_string() == "checksum mismatch",
+        "checksum corruption must fail"
+    );
 }

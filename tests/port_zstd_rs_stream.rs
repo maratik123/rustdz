@@ -16,15 +16,17 @@
 
 #![allow(clippy::similar_names, reason = "test code with short local names")]
 
+use std::assert_matches;
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 
 use partial_io::{PartialOp, PartialRead, PartialWrite};
 
+use rustdz::Error;
 use rustdz::stream::read::{Decoder as ReadDecoder, Encoder as ReadEncoder};
 use rustdz::stream::write::{Decoder as WriteDecoder, Encoder as WriteEncoder};
 
-fn io_kind(err: rustdz::Error) -> io::ErrorKind {
+fn io_kind(err: Error) -> io::ErrorKind {
     io::Error::from(err).kind()
 }
 
@@ -529,7 +531,7 @@ fn stream_auto_finish_callback_receives_ok_and_writer() {
         // Dropped without an explicit finish: the wrapper finishes on drop.
     }
     let result = rx.recv().unwrap();
-    assert!(result.is_ok(), "expected Ok from the finish callback");
+    assert_matches!(&result, &Ok(_), "expected Ok from the finish callback");
     let compressed = result.unwrap();
     assert_eq!(decode_all(&compressed), input);
 }
@@ -586,8 +588,22 @@ fn stream_encode_all_records_short_sizes() {
 fn stream_compress_with_wrong_size_fails() {
     let data = repeat_text(64 * 1024 + 7);
 
-    assert!(rustdz::compress_sized(&data[..], 3, data.len() as u64 + 1).is_err());
-    assert!(rustdz::compress_sized(&data[..], 3, data.len() as u64 - 1).is_err());
+    assert_matches!(
+        rustdz::compress_sized(&data[..], 3, data.len() as u64 + 1),
+        Err(e) if (matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size")
+            || (matches!(e, Error::Io(_))
+                && e.to_string()
+                    == "I/O error: invalid argument: pledged size does not match actual input size")
+    );
+    assert_matches!(
+        rustdz::compress_sized(&data[..], 3, data.len() as u64 - 1),
+        Err(e) if (matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size")
+            || (matches!(e, Error::Io(_))
+                && e.to_string()
+                    == "I/O error: invalid argument: pledged size does not match actual input size")
+    );
 }
 
 #[test]
@@ -611,7 +627,14 @@ fn stream_copy_compress_with_wrong_size_fails() {
     let data = repeat_text(32 * 1024);
 
     let mut frame = Vec::new();
-    assert!(rustdz::compress_sized_into(&data[..], &mut frame, 3, data.len() as u64 + 1).is_err());
+    assert_matches!(
+        rustdz::compress_sized_into(&data[..], &mut frame, 3, data.len() as u64 + 1),
+        Err(e) if (matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size")
+            || (matches!(e, Error::Io(_))
+                && e.to_string()
+                    == "I/O error: invalid argument: pledged size does not match actual input size")
+    );
 }
 
 #[test]
@@ -641,10 +664,20 @@ fn stream_compress_file_roundtrips_and_records_size() {
 
 #[test]
 fn stream_compress_from_missing_file_fails() {
-    assert!(rustdz::compress_file("definitely/does-not-exist.zst", 3).is_err());
+    assert_matches!(
+        rustdz::compress_file("definitely/does-not-exist.zst", 3),
+        Err(Error::Io(ref inner))
+            if inner.kind() == io::ErrorKind::NotFound
+                && inner.to_string() == "No such file or directory (os error 2)"
+    );
 
     let mut frame = Vec::new();
-    assert!(rustdz::compress_file_into("definitely/does-not-exist.zst", &mut frame, 3).is_err());
+    assert_matches!(
+        rustdz::compress_file_into("definitely/does-not-exist.zst", &mut frame, 3),
+        Err(Error::Io(ref inner))
+            if inner.kind() == io::ErrorKind::NotFound
+                && inner.to_string() == "No such file or directory (os error 2)"
+    );
 }
 
 #[test]
@@ -683,8 +716,22 @@ fn stream_compress_file_empty_input_roundtrips() {
 fn stream_compress_sized_wrong_size_errors() {
     // The declared size must match the actual source size.
     let data = repeat_text(1_000);
-    assert!(rustdz::compress_sized(&data[..], 3, data.len() as u64 + 1).is_err());
-    assert!(rustdz::compress_sized(&data[..], 3, data.len() as u64 - 1).is_err());
+    assert_matches!(
+        rustdz::compress_sized(&data[..], 3, data.len() as u64 + 1),
+        Err(e) if (matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size")
+            || (matches!(e, Error::Io(_))
+                && e.to_string()
+                    == "I/O error: invalid argument: pledged size does not match actual input size")
+    );
+    assert_matches!(
+        rustdz::compress_sized(&data[..], 3, data.len() as u64 - 1),
+        Err(e) if (matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size")
+            || (matches!(e, Error::Io(_))
+                && e.to_string()
+                    == "I/O error: invalid argument: pledged size does not match actual input size")
+    );
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]

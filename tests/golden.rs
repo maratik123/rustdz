@@ -2,8 +2,10 @@
 //! Fixtures are committed under tests/data/golden/ and embedded via
 //! `include_bytes!` so the tests do not depend on zstd-rs/.
 
+use std::assert_matches;
 use std::io::{Cursor, Read};
 
+use rustdz::Error;
 use rustdz::bulk::Decompressor;
 use rustdz::bulk::decompress;
 use rustdz::stream::read::Decoder;
@@ -140,7 +142,11 @@ fn golden_off0_bulk_decompressor_upper_bound_errors() {
     };
     let mut d = Decompressor::default();
     let out = d.decompress(OFF0_BIN, size);
-    assert!(out.is_err(), "corrupt off0 frame must be rejected");
+    assert_matches!(
+        out,
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
+        "corrupt off0 frame must be rejected"
+    );
 }
 
 #[test]
@@ -148,7 +154,11 @@ fn golden_off0_stream_decode_errors() {
     let mut d = Decoder::new(Cursor::new(OFF0_BIN));
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
-    assert!(r.is_err(), "corrupt off0 frame must be rejected");
+    assert_matches!(
+        r,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block",
+        "corrupt off0 frame must be rejected"
+    );
 }
 
 const TRUNCATED_HUFF_STATE: &[u8] = include_bytes!(concat!(
@@ -163,8 +173,9 @@ fn golden_truncated_huff_state_bulk_decompressor_errors() {
     };
     let mut d = Decompressor::default();
     let out = d.decompress(TRUNCATED_HUFF_STATE, size);
-    assert!(
-        out.is_err(),
+    assert_matches!(
+        out,
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "corrupt truncated_huff_state frame must be rejected"
     );
 }
@@ -174,8 +185,9 @@ fn golden_truncated_huff_state_stream_decode_errors() {
     let mut d = Decoder::new(Cursor::new(TRUNCATED_HUFF_STATE));
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
-    assert!(
-        r.is_err(),
+    assert_matches!(
+        r,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block",
         "corrupt truncated_huff_state frame must be rejected"
     );
 }
@@ -192,8 +204,9 @@ fn golden_zero_seq_extraneous_bulk_decompressor_errors() {
     };
     let mut d = Decompressor::default();
     let out = d.decompress(ZERO_SEQ_EXTRANEOUS, size);
-    assert!(
-        out.is_err(),
+    assert_matches!(
+        out,
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block",
         "corrupt zeroSeq_extraneous frame must be rejected"
     );
 }
@@ -203,8 +216,9 @@ fn golden_zero_seq_extraneous_stream_decode_errors() {
     let mut d = Decoder::new(Cursor::new(ZERO_SEQ_EXTRANEOUS));
     let mut out = Vec::new();
     let r = d.read_to_end(&mut out);
-    assert!(
-        r.is_err(),
+    assert_matches!(
+        r,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block",
         "corrupt zeroSeq_extraneous frame must be rejected"
     );
 }

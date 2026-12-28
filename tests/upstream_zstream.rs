@@ -170,7 +170,14 @@ fn pledged_src_size_zero_handling() {
     let mut enc = Encoder::new(Vec::new(), 3).unwrap();
     enc.set_pledged_src_size(Some(0));
     enc.write_all(&[1u8; 10]).unwrap();
-    assert!(enc.finish().is_err());
+    assert_matches!(
+        enc.finish(),
+        Err(e) if (matches!(e, Error::InvalidArgument(_))
+            && e.to_string() == "invalid argument: pledged size does not match actual input size")
+            || (matches!(e, Error::Io(_))
+                && e.to_string()
+                    == "I/O error: invalid argument: pledged size does not match actual input size")
+    );
 
     // Bulk path: pledged size 0 with empty input round-trips.
     let mut c = Compressor::new(3).unwrap();

@@ -4,6 +4,7 @@
 //! `tests/bulk_dict_roundtrip.rs` and `tests/stream_dict_roundtrip.rs` are
 //! not duplicated.
 
+use std::assert_matches;
 use std::cell::Cell;
 use std::io::{BufRead, Cursor, Read, Write};
 use std::num::NonZeroU32;
@@ -15,6 +16,7 @@ use std::rc::Rc;
 #[path = "common/datagen.rs"]
 mod datagen;
 
+use rustdz::Error;
 use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::dict::{DecoderDictionary, EncoderDictionary};
 use rustdz::format::header::parse::parse_header;
@@ -93,7 +95,12 @@ fn issue_382_dictionary_error_returns_the_owned_reader_without_io() {
 fn issue_382_legacy_dictionary_constructor_still_returns_an_error() {
     let (reader, dropped) = tracked_reader();
     let result = Decoder::with_dictionary(reader, &CORRUPT_DICTIONARY);
-    assert!(result.is_err());
+    match result {
+        Err(e)
+            if matches!(e, Error::InvalidDictionary)
+                && e.to_string() == "zstd could not load the dictionary" => {}
+        _ => panic!("expected InvalidDictionary: zstd could not load the dictionary"),
+    }
     assert!(dropped.get());
 }
 
@@ -141,7 +148,10 @@ fn issue_382_invalid_compressed_input_fails_on_read_and_keeps_the_reader() {
     let (reader, dropped) = tracked_reader();
     let mut decoder = Decoder::with_buffer(reader);
     assert_eq!(decoder.get_ref().calls, 0);
-    assert!(decoder.read(&mut [0u8; 16]).is_err());
+    assert_matches!(
+        decoder.read(&mut [0u8; 16]),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
     assert!(!dropped.get());
     let calls = decoder.get_ref().calls;
     let reader = decoder.into_inner();
@@ -200,7 +210,10 @@ fn decompress_with_missing_dictionary_errors() {
     let frame = c.compress(&data).unwrap();
 
     let mut d = Decompressor::default();
-    assert!(d.decompress(&frame, data.len()).is_err());
+    assert_matches!(
+        d.decompress(&frame, data.len()),
+        Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+    );
 }
 
 #[test]
@@ -215,7 +228,7 @@ fn mismatched_raw_dictionaries_are_not_detectable() {
     let frame = c.compress(data).unwrap();
 
     let mut d = Decompressor::with_dictionary(b"some other raw dictionary attempt").unwrap();
-    assert!(d.decompress(&frame, data.len()).is_ok());
+    assert_matches!(d.decompress(&frame, data.len()), Ok(_));
 }
 
 #[test]
@@ -229,7 +242,10 @@ fn mismatched_formatted_dictionaries_error() {
     let frame = c.compress(&data).unwrap();
 
     let mut d = Decompressor::with_prepared_dictionary(&decoder);
-    assert!(d.decompress(&frame, data.len()).is_err());
+    assert_matches!(
+        d.decompress(&frame, data.len()),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
 }
 
 // ---- dict x multithread(1)/(0) ----
@@ -263,5 +279,5 @@ fn multithread_zero_with_prepared_dictionary_is_rejected() {
     let mut c = Compressor::with_prepared_dictionary(&encoder).unwrap();
     c.multithread(Some(0));
     let err = c.compress(data).unwrap_err();
-    assert!(matches!(err, rustdz::Error::InvalidArgument(_)));
+    assert!(matches!(err, Error::InvalidArgument(_)));
 }

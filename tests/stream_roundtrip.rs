@@ -4,6 +4,7 @@
 //! finish (explicitly or via auto-finish), then decode and compare, across
 //! several levels.
 
+use std::assert_matches;
 use std::cell::RefCell;
 use std::io::{Read, Write};
 
@@ -115,7 +116,10 @@ fn stream_write_after_finish_errors() {
     let mut encoder = Encoder::new(Vec::new(), 3).unwrap();
     encoder.write_all(&[1u8; 100]).unwrap();
     encoder.do_finish().unwrap();
-    assert!(encoder.write_all(&[2u8; 10]).is_err());
+    assert_matches!(
+        encoder.write_all(&[2u8; 10]),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput && e.to_string() == "invalid state"
+    );
 }
 
 #[test]

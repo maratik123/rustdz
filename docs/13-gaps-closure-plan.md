@@ -208,6 +208,17 @@ TDD: golden-тесты `btlazy2_mixed_655384_l1_byte_exact` / `btlazy2_mixed_655
 - `tests/upstream_fuzzer_decompress.rs:267`, `tests/upstream_fuzzer_decompress.rs:280` — value-use `is_ok()`
 - `tests/upstream_zstream_inline.rs:141`, `tests/upstream_zstream_inline.rs:1062` — control-flow guard / disjunctive `is_err() || sink != produced`
 
+### 5.2 — Конверсия `src/compress/**/tests.rs` по таблицам A+B (`docs/11.6-convention-residual.md`)
+
+Статус: done
+
+Конверсия `src/compress/**/tests.rs` только (не другие модули `src/**/tests.rs`) завершена тремя коммитами (`7880bfc`, `55a833b`, `86bc1fc`); каждый — `./checks.sh` exit 0. Конвертировано 31 сайт: Table A — 25 (`negated`/`ok`/`empty`, включая conjunctive `split/tests.rs:280` с сохранением len-проверки; `Ok(())` для unit-возврата `verify_checksum`, `Ok(_)` для `Result<usize>`), Table B — 6 `pinned` (`frame`/`huffman`: variant + `to_string() ==` из фактического прогона тестов). Остатки — только задокументированные `leave`-сайты (4 в `src/compress/`):
+
+- `src/compress/block/superblock/tests.rs:325` — disjunctive `size > 0 || out.is_empty()`
+- `src/compress/block/tests.rs:352` — disjunctive negated `!literals_buf.is_empty() || !seqs.is_empty()`
+- `src/compress/strategy/btopt_finder/tests.rs:33` — control-flow guard `line.is_empty() || line.starts_with('#')`
+- `src/compress/strategy/double_fast/tests.rs:681` — value-use `.is_ok()` (bool assigned to `compressed`)
+
 ## Этап 6 — Gated dict (probe → код только при дивергенции)
 
 ### 6.1 Probe

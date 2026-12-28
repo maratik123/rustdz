@@ -318,7 +318,7 @@ Golden: `tests/golden_13_6_4.rs` — 168 кейсов (все уровни/ст�
 | Пункт | Почему не отмечен |
 |---|---|
 | DoD upstream | Этап 4.4 — вердикт **ported-or-N-A**, не полный порт: группы 1, 2a, 2b done (`f5f419b`, `4b9ce5f`, `11df24e`), группы 3–4 portable портированы (`18982bd`, `6ac703e`), группа 5 — практичный subset (`58ab315`); остаток — только N-A без публичного API (bufferless streaming, blockSplitter/SeqStore, multi-DDict, stable buffers/sequence producers, FSE writer/`decompressBlock`, multi-GB playTests). BtLazy2 bug fixed (`71c5dde`). Полный инвентарь 102 сценариев не портирован. |
-| DoD внизу `docs/11-code-review.md` (3 пункта) | HEAD в DoD (`19d6f95`) устарел; `./coverage.sh` на финальном HEAD не запускался в Этапе 7 (только `./checks.sh`); `docs/README.md` всё ещё описывает `13` как `planned` и `11` как `open`. |
+| DoD внизу `docs/11-code-review.md` (3 пункта) | На HEAD аудита (`4457cc0`) HEAD в DoD (`19d6f95`) устарел, `./coverage.sh` на финальном HEAD не запускался в Этапе 7, `docs/README.md` описывал `13` как `planned`. Superseded финальной docs-актуализацией после Этапа 7: HEAD обновлён на `3b5758d`, `./coverage.sh` — exit 0 (96.20% lines, 97.33% functions, 84.70% branches), `13` в README — `done`; `11` остаётся `open` (batch 11.3 / DoD upstream). |
 
 ### Этапы 0–6 — сверка коммитов
 

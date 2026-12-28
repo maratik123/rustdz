@@ -1,6 +1,6 @@
 # Phase 6: Async, concurrency and cancellation (Cargo features)
 
-Статус: in progress — 6.1–6.7 done; 6.8 pending
+Статус: done — 6.1–6.8 done (см. `6.8-mt-parity.md`)
 
 Цель: заложить архитектурный каркас для async-обёрток, многопоточности и
 отмены долгих операций — без раздвоения кода (один Sans-I/O автомат) и без
@@ -34,7 +34,7 @@ rayon = { version = "1.10", optional = true }
 - [x] 6.5 — Async обёртки (futures-io, AsyncEncoder/AsyncDecoder) ([6.5-async-wrappers.md](6.5-async-wrappers.md))
 - [x] 6.6 — Sync обёртки поверх той же очереди ([6.6-sync-parallel-wrappers.md](6.6-sync-parallel-wrappers.md))
 - [x] 6.7 — Verification: matrix, no blocking in poll_*, leak/Drop tests ([6.7-verification.md](6.7-verification.md))
-- [ ] 6.8 — ZSTDMT single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md), [6.8.3b-chunk-loop.md](6.8.3b-chunk-loop.md), [6.8.3b.2a.1-fast-window-index.md](6.8.3b.2a.1-fast-window-index.md), [6.8.3b.2a.2-fast-repcode.md](6.8.3b.2a.2-fast-repcode.md), [6.8.3b.2a.3-fast-integration.md](6.8.3b.2a.3-fast-integration.md), [6.8.3b.2b-prefix-seeding-dfast.md](6.8.3b.2b-prefix-seeding-dfast.md), [6.8.3b.2c-prefix-seeding-btultra2.md](6.8.3b.2c-prefix-seeding-btultra2.md), [6.8.3b.2d-cleanup.md](6.8.3b.2d-cleanup.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
+- [x] 6.8 — ZSTDMT single-frame MT-пайплайн ([6.8-mt-parity.md](6.8-mt-parity.md)) ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md), [6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md), [6.8.3a-single-job-mt.md](6.8.3a-single-job-mt.md), [6.8.3b-chunk-loop.md](6.8.3b-chunk-loop.md), [6.8.3b.2a.1-fast-window-index.md](6.8.3b.2a.1-fast-window-index.md), [6.8.3b.2a.2-fast-repcode.md](6.8.3b.2a.2-fast-repcode.md), [6.8.3b.2a.3-fast-integration.md](6.8.3b.2a.3-fast-integration.md), [6.8.3b.2b-prefix-seeding-dfast.md](6.8.3b.2b-prefix-seeding-dfast.md), [6.8.3b.2c-prefix-seeding-btultra2.md](6.8.3b.2c-prefix-seeding-btultra2.md), [6.8.3b.2d-cleanup.md](6.8.3b.2d-cleanup.md), [6.8.4-multithread-routing.md](6.8.4-multithread-routing.md), [6.8.5-golden-tests.md](6.8.5-golden-tests.md))
   - [x] 6.8.1 — generate-mt.sh + фикстуры tests/data/mt/ ([6.8.1-generate-mt-fixtures.md](6.8.1-generate-mt-fixtures.md))
   - [x] 6.8.2 — fprintf-проба C-референса в target/mt-probe/ ([6.8.2-probe-mt-internals.md](6.8.2-probe-mt-internals.md))
 

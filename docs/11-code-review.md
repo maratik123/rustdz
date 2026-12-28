@@ -9,14 +9,15 @@
 подтверждённые находки; опровергнутые и неоднозначные — с явным вердиктом, чтобы не чинить
 несуществующие проблемы.
 
-## Verification baseline
+## Verification baseline (актуализация на HEAD `3b5758d`)
 
-- `./checks.sh` — exit 0: shellcheck, fmt, check (all/no-default features), clippy `-D warnings -W clippy::all`,
-  тесты: 10,017 passed, 0 failed (all-features / i686 / 6 feature combos).
-- `./coverage.sh` — exit 0: 95.75% lines, 97.08% functions, 82.16% branches.
-  Худшие файлы: `compress/ldm/block.rs` 81.31% lines, `compress/block/superblock.rs` 83.88% (branches 49.02%),
-  `stream/async_io/mod.rs` 86.83% (14 пропущенных функций), `stream/write/mod.rs` 87.10% (10 пропущенных).
-  `split_plan.rs` 97.45%, `decompress/compressed/fse_decode.rs` 96.88%, `compress/mt.rs` 99.25%, `compress/params.rs` 98.06%.
+- `./coverage.sh` — exit 0 на HEAD `3b5758d`: 96.20% lines (21860, missed 831), 97.33% functions
+  (1538, missed 41), 84.70% branches (3269, missed 500). Худшие файлы по lines:
+  `stream/async_io/decoder.rs` 76.00%, `stream/write/wrappers.rs` 81.59%, `stream/write/parallel.rs` 84.27%
+  (branches 59.38%), `compress/block/superblock/encode.rs` 85.33% (branches 60.53%),
+  `stream/async_io/encoder.rs` 85.07%.
+- `./checks.sh` — не запускался в этой docs-only актуализации (исключение AGENTS.md); exit 0 на HEAD
+  `4457cc0` зафиксирован в `docs/13-gaps-closure-plan.md` §7 (Этап 7).
 - Docs-only исправление panic-версий словарей — коммит `a1086fc` (12 docs-файлов, без `src/`/`tests/`).
 
 ## Подтверждённые реальные баги
@@ -191,5 +192,7 @@
 ## DoD
 
 - [ ] Все findings зафиксированы с вердиктами после перепроверки; исправления — не в этом документе.
-- [ ] `./checks.sh` и `./coverage.sh` — exit 0 на HEAD `19d6f95`.
+- [ ] `./checks.sh` и `./coverage.sh` — exit 0 на HEAD `3b5758d`: `./coverage.sh` — exit 0
+  (96.20% lines, 97.33% functions, 84.70% branches — см. Verification baseline); `./checks.sh` —
+  не запускался в docs-only актуализации.
 - [ ] `docs/README.md` — индекс обновлён.

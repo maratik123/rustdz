@@ -189,5 +189,5 @@
 ## DoD
 
 - [ ] Все findings зафиксированы с вердиктами после перепроверки; исправления — не в этом документе.
-- [ ] `./checks.sh` и `./coverage.sh` — exit 0 на HEAD `50caf1f`.
+- [ ] `./checks.sh` и `./coverage.sh` — exit 0 на HEAD `19d6f95`.
 - [ ] `docs/README.md` — индекс обновлён.

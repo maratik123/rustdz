@@ -36,6 +36,8 @@ Scope: все gaps, оставшиеся после закрытия §11.1–§
 
 ## Этап 0 — актуализация доки (docs-only, до кода)
 
+Статус: done (актуализация на базе HEAD `19d6f95`; fixing-коммиты — в `docs/11.3-strategies-split.md`).
+
 Цель: убрать «призраки», чтобы субагенты не гоняли за stale-утверждениями.
 
 - `docs/README.md:9` — Phase 10: убрать «2 open items», статус уже `done` в `:34` (`docs/10-split-path-parity.md:3`).

@@ -82,7 +82,11 @@ Unit-тест уже есть (`src/compress/block/superblock/tests.rs:404`). О
 
 ### 2.1 Bulk `<= JOBSIZE_MIN`
 
+Статус: done
+
 `src/compress/mt/options.rs` `compress_mt_single_job` — persistent single-thread workspace `Compressor` (`row_hash_salt`/`row_hash_salt_entropy`), не fresh. TDD: второй `compress()` маленького input (<512 KiB) через MT — salt продвигается.
+
+Закрытие: `compress_mt_single_job_with_workspace` переиспользует `Compressor.workspace` в `<= JOBSIZE_MIN` делегировании (C: `nbWorkers` обнуляется, plain path на основном `CCtx` — `zstd_compress.c:6422-6452`); `Compressor::mt_compress` теперь `&mut self` и пробрасывает `&mut self.workspace` через `mt_encode_with_pool` (обе cfg-версии); `encode_frame_with_settings_with_workspace` вынесен из `encode_frame_with_settings` (`clear()` сохраняет соль). Большие inputs по-прежнему идут через multi-job `salt_pool`. Тест `second_mt_compress_small_on_same_compressor_advances_workspace_row_hash_salt` (`src/bulk/compressor/tests.rs`): TDD — падал на `workspace.row_hash_salt == 0`; после фикса первый кадр `FIRST_HASH_SALT`, второй — `advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)`, первый кадр byte-identical fresh-`Compressor` (байтового различия на этом входе нет — матчи не экспонируют соль, как и в single-thread тесте). Коммит `6864ce5`; `cargo test --lib mt` (34 passed), `--features parallel mt` (35), `--features "parallel rayon" second_mt_compress` (3); `./checks.sh` — exit 0.
 
 ### 2.2 Stream `Encoder` MT reuse
 

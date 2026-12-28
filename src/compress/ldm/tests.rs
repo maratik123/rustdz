@@ -357,6 +357,66 @@ fn generate_sequences_applies_window_overflow_correction() {
 }
 
 #[test]
+fn generate_sequences_overflow_correction_uses_reduced_base_for_cross_chunk_match() {
+    // Simulates the > ZSTD_CURRENT_MAX (3500 MiB) overflow trigger without
+    // 3.5 GiB of input: phase 1 populates the hash table at base == -2, then
+    // the state is shifted by `shift` (base and every entry offset move by
+    // the same amount, so offsets stay `raw - base`), with limits set to
+    // `correction + 2` (the max-dist envelope a real pre-correction state
+    // has). Phase 2 then fires `window_correct_overflow`, which must
+    // `ldm_reduce_table` the entries by the correction and thread the new
+    // base through `find_best` / `process_candidate`: the first split of
+    // chunk 2 matches chunk 1's entry only then, at raw distance 4096.
+    // Hardcoding base == -2 in the search path would saturate the offset
+    // to 0 instead.
+    let params = test_params(7);
+    let chunk = 4096usize;
+    let chunk_u32_val = u32::try_from(chunk).unwrap();
+    let chunk_signed = i64::try_from(chunk).unwrap();
+    let frame: Vec<u8> = (0..=255).cycle().take(2 * chunk).collect();
+    let mut state = LdState::new(-2, &params);
+    let mut store1 = RawSeqStore::new(chunk / params.min_match_length as usize + 1);
+    generate_sequences(&mut state, &mut store1, &params, &frame, 0, chunk).expect("first chunk");
+    assert_eq!(state.base, -2);
+
+    let shift = 4_000_000_000i64;
+    let artificial_base = state.base - shift;
+    let shift_u32 = u32::try_from(shift).unwrap();
+    for entry in &mut state.hash_table {
+        entry.offset = entry.offset.wrapping_add(shift_u32);
+    }
+    state.base = artificial_base;
+    state.dict_base_raw = artificial_base;
+    let max_dist = 1u32 << params.window_log;
+    // correction = (chunk_start - artificial_base) - (max_dist + WINDOW_START_INDEX)
+    let correction =
+        chunk_signed - artificial_base - i64::from(max_dist) - i64::from(WINDOW_START_INDEX);
+    state.low_limit = u32::try_from(correction + i64::from(WINDOW_START_INDEX)).unwrap();
+    state.dict_limit = u32::try_from(correction + i64::from(WINDOW_START_INDEX)).unwrap();
+
+    let mut store2 = RawSeqStore::new(chunk / params.min_match_length as usize + 1);
+    generate_sequences(&mut state, &mut store2, &params, &frame, chunk, 2 * chunk)
+        .expect("second chunk");
+    // Correction leaves base at chunk_start - (max_dist + WINDOW_START_INDEX);
+    // `window_enforce_max_dist` then raises both limits to
+    // (chunk_end - base) - max_dist = chunk + WINDOW_START_INDEX.
+    assert_eq!(
+        state.base,
+        chunk_signed - i64::from(max_dist) - i64::from(WINDOW_START_INDEX)
+    );
+    assert_eq!(state.low_limit, chunk_u32_val + WINDOW_START_INDEX);
+    assert_eq!(state.dict_limit, chunk_u32_val + WINDOW_START_INDEX);
+    assert_eq!(
+        store2.seq,
+        vec![RawSeq {
+            offset: chunk_u32_val,
+            lit_length: 0,
+            match_length: chunk_u32_val,
+        }]
+    );
+}
+
+#[test]
 fn maybe_add_match_rejects_position_before_start() {
     let mut store = RawSeqStore::default();
     let mut opt_ldm = OptLdm::new(&mut store);

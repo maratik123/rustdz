@@ -522,7 +522,7 @@ fn decoder_finish_pending_then_ready() {
     let reader = PendingOnceReader {
         seen: Arc::new(AtomicUsize::new(0)),
     };
-    let mut finish = Box::pin(DecoderFinish {
+    let mut finish = std::pin::pin!(DecoderFinish {
         encoder: AsyncDecoder::new(reader),
     });
     let r = finish.as_mut().poll(&mut cx());
@@ -660,7 +660,7 @@ fn poll_write_drain_pending_error_breaks() {
 
 #[test]
 fn poll_flush_error_returned() {
-    let mut enc = Box::pin(AsyncEncoder::new(TestWriter::flush_error("flush boom"), 0));
+    let mut enc = std::pin::pin!(AsyncEncoder::new(TestWriter::flush_error("flush boom"), 0));
     let r = enc.as_mut().poll_flush(&mut cx());
     let Poll::Ready(Err(e)) = r else {
         panic!("expected Ready(Err)")
@@ -703,7 +703,7 @@ fn finish_future_error_returned() {
         Arc::new(SequentialExecutor),
     );
     enc.state.buffered = vec![0u8; 4];
-    let mut future = Box::pin(enc.finish());
+    let mut future = std::pin::pin!(enc.finish());
     let r = future.as_mut().poll(&mut cx());
     let Poll::Ready(Err(_)) = r else {
         panic!("expected Ready(Err)")
@@ -712,7 +712,7 @@ fn finish_future_error_returned() {
 
 #[test]
 fn decoder_poll_read_error_reader() {
-    let mut r = Box::pin(AsyncDecoder::new(ErrorReader));
+    let mut r = std::pin::pin!(AsyncDecoder::new(ErrorReader));
     let mut buf = [0u8; 16];
     let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
     let Poll::Ready(Err(e)) = resp else {
@@ -727,7 +727,7 @@ fn decoder_poll_read_invalid_input_error() {
         data: vec![0xde, 0xad, 0xbe, 0xef],
         pos: 0,
     };
-    let mut r = Box::pin(AsyncDecoder::new(reader));
+    let mut r = std::pin::pin!(AsyncDecoder::new(reader));
     let mut buf = [0u8; 16];
     let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
     let Poll::Ready(Err(_)) = resp else {
@@ -739,7 +739,7 @@ fn decoder_poll_read_invalid_input_error() {
 fn decoder_poll_read_ok_then_eof() {
     let data = crate::compress::encode_frame(b"hello world", false, 3).unwrap();
     let reader = FixedReader { data, pos: 0 };
-    let mut r = Box::pin(AsyncDecoder::new(reader));
+    let mut r = std::pin::pin!(AsyncDecoder::new(reader));
     let mut buf = [0u8; 64];
     let resp = r.as_mut().poll_read(&mut cx(), &mut buf);
     let Poll::Ready(Ok(n)) = resp else {
@@ -763,7 +763,7 @@ fn poll_write_drain_pending_pending_breaks() {
 
 #[test]
 fn poll_write_small_buf_accepted_without_drain() {
-    let mut enc = Box::pin(AsyncEncoder::new(TestWriter::fixed(), 0));
+    let mut enc = std::pin::pin!(AsyncEncoder::new(TestWriter::fixed(), 0));
     let buf = vec![0u8; 10];
     let r = enc.as_mut().poll_write(&mut cx(), &buf);
     let Poll::Ready(Ok(n)) = r else {

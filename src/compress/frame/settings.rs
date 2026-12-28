@@ -404,18 +404,31 @@ fn resolve_dict_params(
     Ok((params, false, None, false, false))
 }
 
-/// Determination stage: derives params, header and fhSize from the input.
-pub(crate) fn resolve_header<C: CancelCheck>(
-    input: &FrameCoreInput<'_, C>,
+/// Determination stage: derives params, header and fhSize from an effective
+/// size (pledged, or `srcSizeHint` when pledged is unknown; `0` = UNKNOWN),
+/// without any data. The whole-frame `resolve_header` wrapper passes
+/// `data.len()`; the incremental compressor passes the pledged/hint size.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the C `ZSTD_getCParamsFromCCtxParams` input set (level, window_log, settings, dict_size, effective_size, header content/single-check sizes, job_first, checksum)"
+)]
+pub(crate) fn resolve_header_init(
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    settings: &FrameSettings<'_>,
+    dict_size: u64,
+    effective_size: u64,
+    header_content_size: Option<u64>,
+    single_check_size: Option<u64>,
+    job_first: bool,
+    with_checksum: bool,
 ) -> Result<ResolvedFrame, Error> {
-    let data = input.data;
-    let settings = input.settings;
     let mut params = params_for_level_and_size(
-        input.level,
-        data.len() as u64,
-        input.window_log,
+        level,
+        effective_size,
+        window_log,
         None,
-        input.dict_size,
+        dict_size,
         crate::compress::params::ParamOverrides {
             hash_log: settings.hash_log,
             chain_log: settings.chain_log,
@@ -433,32 +446,26 @@ pub(crate) fn resolve_header<C: CancelCheck>(
         // Re-derive the strategy-dependent knobs (cycle_log, hash_log, search_log
         // clamp) for the overridden strategy so they match the C reference, whose
         // ZSTD_c_strategy is applied before ZSTD_adjustCParams.
-        let r_size = if data.is_empty() {
+        let r_size = if effective_size == 0 {
             u64::MAX
         } else {
-            data.len() as u64
+            effective_size
         };
-        params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
+        params = adjust_cparams(clamp_params(params), r_size, dict_size);
     }
+    let effective_len = usize::try_from(effective_size).unwrap_or(usize::MAX);
     let (params, attach_dict, dict_params, dict_copy, dict_row_matchfinder) = resolve_dict_params(
         params,
-        data.len(),
-        input.level,
-        input.dict_size,
-        input.window_log,
+        effective_len,
+        level,
+        dict_size,
+        window_log,
         settings,
     )?;
-    let prefix: &[u8] = match &settings.dictionary {
-        Some(d) => dict_prefix(d),
-        None => &[],
+    let prefix_len = match &settings.dictionary {
+        Some(d) => dict_prefix(d).len(),
+        None => 0,
     };
-    let mut full = Vec::new();
-    if !prefix.is_empty() {
-        full.extend_from_slice(prefix);
-        full.extend_from_slice(data);
-    }
-    let prefix_len = prefix.len();
-    let total = data.len();
     let config_max = if settings.block_size_max == 0 {
         DEFAULT_MAX_BLOCK_SIZE
     } else {
@@ -469,26 +476,27 @@ pub(crate) fn resolve_header<C: CancelCheck>(
 
     // C reference: single-segment frames always encode the content size; the
     // content size doubles as the window size.
-    let single_segment = settings.content_size.is_some() && window_size >= total as u64;
-    let content_size = if single_segment {
-        Some(total as u64)
-    } else {
-        settings.content_size
+    let single_segment = match single_check_size {
+        Some(cs) => window_size >= cs,
+        None => false,
     };
     let header = FrameHeader {
-        window_size: if single_segment {
-            total as u64
-        } else {
-            window_size
+        window_size: match single_check_size {
+            Some(cs) if single_segment => cs,
+            _ => window_size,
         },
         single_segment,
-        checksum: input.with_checksum,
-        content_size,
+        checksum: with_checksum,
+        content_size: if single_segment {
+            single_check_size
+        } else {
+            header_content_size
+        },
         dict_id: dict_id_for(settings),
     };
     // fhSize: the frame header bytes emitted on the first chunk call of the
     // job (tracked for savings bookkeeping; assembly happens outside).
-    let fh_size = if input.job_first {
+    let fh_size = if job_first {
         (if header_magicbytes(settings) {
             MAGIC.len()
         } else {
@@ -505,12 +513,40 @@ pub(crate) fn resolve_header<C: CancelCheck>(
         prefix_len,
         block_size_max,
         target,
-        full,
+        full: Vec::new(),
         attach_dict,
         dict_params,
         dict_copy,
         dict_row_matchfinder,
-        fill_ldm_dict: matches!(settings.dictionary, Some(DictState::Raw(_)))
-            && input.dict_size == 0,
+        fill_ldm_dict: matches!(settings.dictionary, Some(DictState::Raw(_))) && dict_size == 0,
     })
+}
+
+/// Determination stage for a whole-frame input: `resolve_header_init` from
+/// `data.len()`, then build the prefix+data window.
+pub(crate) fn resolve_header<C: CancelCheck>(
+    input: &FrameCoreInput<'_, C>,
+) -> Result<ResolvedFrame, Error> {
+    let data = input.data;
+    let settings = input.settings;
+    let mut resolved = resolve_header_init(
+        input.level,
+        input.window_log,
+        settings,
+        input.dict_size,
+        data.len() as u64,
+        settings.content_size,
+        settings.content_size.map(|_| data.len() as u64),
+        input.job_first,
+        input.with_checksum,
+    )?;
+    let prefix: &[u8] = match &settings.dictionary {
+        Some(d) => dict_prefix(d),
+        None => &[],
+    };
+    if !prefix.is_empty() {
+        resolved.full.extend_from_slice(prefix);
+        resolved.full.extend_from_slice(data);
+    }
+    Ok(resolved)
 }

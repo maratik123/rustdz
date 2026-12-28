@@ -50,6 +50,9 @@ pub(crate) struct FastSegmentInput<'a> {
     /// prefix: C keeps the dictionary valid while `iend - window <= prefix_len`,
     /// using the extDict bounds instead of the noDict `iend - window` bound.
     pub dict_prefix: bool,
+    /// Buffered `inBuff` wrap: non-contiguous segment, rep clamp low bound
+    /// is `block_start` (C `dictLimit` jump).
+    pub input_wrap: bool,
 }
 
 /// Runs the fast matchfinder over `frame[block_start..block_end]` (absolute
@@ -408,6 +411,7 @@ pub(crate) fn fast_sequences(
         table,
         state,
         dict_prefix,
+        input_wrap,
     } = input;
     let data = frame;
 
@@ -434,7 +438,15 @@ pub(crate) fn fast_sequences(
     } else {
         block_start + usize::from(block_start == prefix_start)
     };
-    let clamp_window = if dict_valid { ip } else { window_size };
+    // As in DFast: dict-valid low bound 0; `inBuff` wrap low bound
+    // `block_start`; otherwise the window floor (`ip - window_size`).
+    let clamp_window = if dict_valid {
+        ip
+    } else if input_wrap {
+        ip.saturating_sub(block_start)
+    } else {
+        window_size
+    };
     clamp_rep_offsets(&mut rep_offset, &mut offset_saved, ip, clamp_window)?;
 
     let mut block = FastBlock {

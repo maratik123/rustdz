@@ -157,6 +157,10 @@ pub(crate) struct FrameShared {
     /// `LdState` per job, mirroring C `zc->ldmState`; lazily created on the
     /// first LDM block of a job).
     pub(crate) ldm_state: Option<crate::compress::ldm::LdState>,
+    /// Buffered `inBuff` wrap for the current block (incremental path only):
+    /// the segment is non-contiguous, so rep clamps use low bound
+    /// `block_start` (C `dictLimit` jump after `ZSTD_window_update`).
+    pub(crate) in_buff_wrap: bool,
 }
 
 impl Default for FrameShared {
@@ -188,6 +192,7 @@ impl Default for FrameShared {
             dfast: DoubleFastShared::default(),
             ldm_overrides: crate::compress::ldm::LdmOverrides::default(),
             ldm_state: None,
+            in_buff_wrap: false,
         }
     }
 }

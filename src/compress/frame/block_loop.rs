@@ -1,7 +1,7 @@
 // Block iteration: `run()` dispatches the block loop.
 
 use super::core::{BlockWork, FrameCoreInput, encode_blocks};
-use super::settings::ResolvedFrame;
+use super::settings::{FrameSettings, ResolvedFrame};
 use crate::cancel::CancelCheck;
 use crate::common::REP_START;
 use crate::compress::block::{FrameShared, encode_raw_block};
@@ -11,29 +11,16 @@ use crate::compress::strategy::row::advance_hash_salt;
 use crate::error::Error;
 use crate::workspace::CompressWorkspace;
 
-/// Execution stage: dispatches the block loop into `out` and appends the
-/// trailing empty raw block for empty frames. `out` is cleared by the caller.
-pub(crate) fn run<C: CancelCheck>(
-    input: FrameCoreInput<'_, C>,
+/// Creates the persisted `FrameShared` for one frame/job: salt advance and
+/// `REP_START` seeding happen exactly once, here, not per block. The
+/// incremental compressor calls this once at frame init and reuses the
+/// returned state across loads; whole-frame `run()` calls it once per frame.
+pub(crate) fn init_frame_state(
     resolved: &ResolvedFrame,
-    workspace: &mut CompressWorkspace,
-    out: &mut Vec<u8>,
-    external_seqs: Option<&mut RawSeqStore>,
-) -> Result<(), Error> {
-    let FrameCoreInput {
-        data,
-        settings,
-        sub_chunk_size,
-        job_last,
-        job_first,
-        cancel,
-        ..
-    } = input;
-    let window: &[u8] = if resolved.full.is_empty() {
-        data
-    } else {
-        &resolved.full
-    };
+    workspace: &CompressWorkspace,
+    job_first: bool,
+    settings: &FrameSettings<'_>,
+) -> FrameShared {
     let prefix_len = resolved.prefix_len;
     let rep = if job_first { REP_START } else { [0, 0, 0] };
     // C `ZSTD_reset_matchState` advances the row hash salt only when the
@@ -53,7 +40,7 @@ pub(crate) fn run<C: CancelCheck>(
     } else {
         workspace.row_hash_salt
     };
-    let mut shared = FrameShared {
+    FrameShared {
         prefix_len,
         attach_dict: resolved.attach_dict,
         dict_params: resolved.dict_params,
@@ -78,7 +65,33 @@ pub(crate) fn run<C: CancelCheck>(
             hash_rate_log: settings.ldm_hash_rate_log,
         },
         ..FrameShared::default()
+    }
+}
+
+/// Execution stage: dispatches the block loop into `out` and appends the
+/// trailing empty raw block for empty frames. `out` is cleared by the caller.
+pub(crate) fn run<C: CancelCheck>(
+    input: FrameCoreInput<'_, C>,
+    resolved: &ResolvedFrame,
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+    external_seqs: Option<&mut RawSeqStore>,
+) -> Result<(), Error> {
+    let FrameCoreInput {
+        data,
+        settings,
+        sub_chunk_size,
+        job_last,
+        job_first,
+        cancel,
+        ..
+    } = input;
+    let window: &[u8] = if resolved.full.is_empty() {
+        data
+    } else {
+        &resolved.full
     };
+    let mut shared = init_frame_state(resolved, workspace, job_first, settings);
     let mut work = BlockWork {
         window,
         prefix_len: resolved.prefix_len,

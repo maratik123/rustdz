@@ -149,6 +149,116 @@ fn encode_target_cblock_block(input: TargetBlockInput<'_>) -> Result<Vec<u8>, Er
     Ok(dst)
 }
 
+/// Encodes one load (one `inBuff` chunk) into `out`: the `optimal_block_size`
+/// loop over `load_start..load_end` (data offsets, `window` = prefix+data).
+/// `savings` and `first_block` persist across loads; `last_block` is set
+/// only on the final block of a load when `is_last`. Returns block bytes
+/// written (excluding any header). The whole-window `encode_blocks` driver
+/// calls this per sub-chunk; the incremental compressor calls it per load.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the per-load dispatch threading (window, prefix, block cap, target, params, shared, workspace, out, cancel, external_seqs, range, flags, buffered inBuff state)"
+)]
+pub(crate) fn encode_load_chunk<C: CancelCheck>(
+    window: &[u8],
+    prefix_len: usize,
+    block_size_max: usize,
+    target: Option<usize>,
+    params: crate::compress::params::CParams,
+    shared: &mut FrameShared,
+    workspace: &mut CompressWorkspace,
+    out: &mut Vec<u8>,
+    cancel: &C,
+    mut external_seqs: Option<&mut RawSeqStore>,
+    load_start: usize,
+    load_end: usize,
+    is_last: bool,
+    first_block: &mut bool,
+    savings: &mut isize,
+    buffered: bool,
+    in_buff_pos: &mut usize,
+    in_buff_wrap_next: &mut bool,
+) -> Result<isize, Error> {
+    let mut sub_start = load_start;
+    let mut sub_block_bytes = 0isize;
+    let in_buff_size = (1usize << params.window_log.get()) + block_size_max;
+    // Once `in_buff_pos` resets inside a last-chunk load, C takes the direct
+    // `e_end` shortcut: the remaining sub-blocks share one `window_update`,
+    // so only the first one after the reset is a wrap; the rest are contiguous.
+    let mut direct_mode = false;
+    let mut direct_first_done = false;
+    while sub_start < load_end {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // Buffered `inBuff` wrap: when the previous block reset `in_buff_pos`,
+        // this block starts a non-contiguous segment (C `dictLimit` jump).
+        shared.in_buff_wrap = if direct_mode {
+            !direct_first_done
+        } else {
+            buffered && *in_buff_wrap_next
+        };
+        if direct_mode {
+            direct_first_done = true;
+        }
+        let remaining_in_sub = load_end - sub_start;
+        let optimal = optimal_block_size(
+            &window[prefix_len + sub_start..prefix_len + load_end],
+            block_size_max,
+            params.strategy,
+            *savings,
+        )?;
+        let block_size = optimal.min(remaining_in_sub);
+        let is_last_block = is_last && sub_start + block_size == load_end;
+        let block = if let Some(t) = target {
+            encode_target_cblock_block(TargetBlockInput {
+                window,
+                block_start: prefix_len + sub_start,
+                block_end: prefix_len + sub_start + block_size,
+                is_last_block,
+                first_block: *first_block,
+                target: t,
+                params,
+                shared,
+                workspace,
+                block_size_max,
+                external_seqs: external_seqs.as_deref_mut(),
+            })?
+        } else {
+            encode_block(EncodeBlockCtx {
+                frame: window,
+                range: prefix_len + sub_start..prefix_len + sub_start + block_size,
+                last_block: is_last_block,
+                first_block: *first_block,
+                params,
+                shared,
+                workspace,
+                max_block_size: block_size_max,
+                external_seqs: external_seqs.as_deref_mut(),
+            })?
+        };
+        *savings += block_size.cast_signed() - block.len().cast_signed();
+        sub_block_bytes += block.len().cast_signed();
+        *first_block = false;
+        out.extend_from_slice(&block);
+        sub_start += block_size;
+        if buffered {
+            *in_buff_pos += block_size;
+            if *in_buff_pos + block_size_max > in_buff_size {
+                *in_buff_pos = 0;
+                *in_buff_wrap_next = true;
+                if is_last && !direct_mode {
+                    direct_mode = true;
+                    direct_first_done = false;
+                }
+            } else {
+                *in_buff_wrap_next = false;
+            }
+        }
+    }
+    Ok(sub_block_bytes)
+}
+
 pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Result<(), Error> {
     let window = work.window;
     let prefix_len = work.prefix_len;
@@ -159,10 +269,6 @@ pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Resu
     let job_first = work.job_first;
     let fh_size = work.fh_size;
     let params = work.params;
-    let shared = &mut *work.shared;
-    let workspace = &mut *work.workspace;
-    let out = &mut *work.out;
-    let cancel = &work.cancel;
     // `window` is the prefix followed by `data`, so `data` starts at `prefix_len`.
     let total = window.len() - prefix_len;
     let sub_size = sub_chunk_size.map_or(usize::MAX, NonZeroUsize::get);
@@ -171,60 +277,32 @@ pub(crate) fn encode_blocks<C: CancelCheck>(work: &mut BlockWork<'_, C>) -> Resu
     let mut produced = 0isize;
     let mut consumed = 0isize;
     while base < total {
-        if cancel.is_cancelled() {
+        if work.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         let sub_end = (base + sub_size).min(total);
-        let is_last_sub = sub_end == total;
+        let is_last = sub_end == total && job_last;
         let mut savings = consumed - produced;
-        let mut sub_start = base;
-        let mut sub_block_bytes = 0isize;
-        while sub_start < sub_end {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let remaining_in_sub = sub_end - sub_start;
-            let optimal = optimal_block_size(
-                &window[prefix_len + sub_start..prefix_len + sub_end],
-                block_size_max,
-                params.strategy,
-                savings,
-            )?;
-            let block_size = optimal.min(remaining_in_sub);
-            let is_last_block = is_last_sub && sub_start + block_size == total && job_last;
-            let block = if let Some(t) = target {
-                encode_target_cblock_block(TargetBlockInput {
-                    window,
-                    block_start: prefix_len + sub_start,
-                    block_end: prefix_len + sub_start + block_size,
-                    is_last_block,
-                    first_block,
-                    target: t,
-                    params,
-                    shared,
-                    workspace,
-                    block_size_max,
-                    external_seqs: work.external_seqs.as_deref_mut(),
-                })?
-            } else {
-                encode_block(EncodeBlockCtx {
-                    frame: window,
-                    range: prefix_len + sub_start..prefix_len + sub_start + block_size,
-                    last_block: is_last_block,
-                    first_block,
-                    params,
-                    shared,
-                    workspace,
-                    max_block_size: block_size_max,
-                    external_seqs: work.external_seqs.as_deref_mut(),
-                })?
-            };
-            savings += block_size.cast_signed() - block.len().cast_signed();
-            sub_block_bytes += block.len().cast_signed();
-            first_block = false;
-            out.extend_from_slice(&block);
-            sub_start += block_size;
-        }
+        let sub_block_bytes = encode_load_chunk(
+            window,
+            prefix_len,
+            block_size_max,
+            target,
+            params,
+            &mut *work.shared,
+            &mut *work.workspace,
+            &mut *work.out,
+            &work.cancel,
+            work.external_seqs.as_deref_mut(),
+            base,
+            sub_end,
+            is_last,
+            &mut first_block,
+            &mut savings,
+            false,
+            &mut 0usize,
+            &mut false,
+        )?;
         consumed += (sub_end - base).cast_signed();
         let mut sub_produced = sub_block_bytes;
         if base == 0 && job_first {
@@ -269,6 +347,38 @@ fn encode_frame_core<C: CancelCheck>(
     Ok(resolved.header)
 }
 
+/// Writes the frame header (magic + descriptor) once into `out`, appending.
+/// Returns the bytes written. The incremental compressor calls this before
+/// the first block (or before the epilogue for an empty frame).
+pub(crate) fn write_frame_header_once(
+    header: &FrameHeader,
+    settings: &FrameSettings<'_>,
+    out: &mut Vec<u8>,
+) -> Result<usize, Error> {
+    let start = out.len();
+    if header_magicbytes(settings) {
+        out.extend_from_slice(&MAGIC);
+    }
+    write_header(header, out)?;
+    Ok(out.len() - start)
+}
+
+/// Writes the frame epilogue into `out`: an empty last raw block iff no block
+/// was marked last (`!ended`), then the 4-byte checksum iff `checksum` is
+/// `Some`. Returns the bytes written. The whole-frame path passes `ended`
+/// from the presence of blocks (`run` already appended an empty last block
+/// for empty frames); the incremental path tracks it per load.
+pub(crate) fn write_epilogue(ended: bool, checksum: Option<u32>, out: &mut Vec<u8>) -> usize {
+    let start = out.len();
+    if !ended {
+        out.extend_from_slice(&encode_raw_block(&[], true));
+    }
+    if let Some(value) = checksum {
+        write_checksum(value, out);
+    }
+    out.len() - start
+}
+
 /// Assembles a frame into `destination`, returning the number of bytes written.
 fn assemble_frame(
     header: &FrameHeader,
@@ -277,23 +387,24 @@ fn assemble_frame(
     data: &[u8],
     destination: &mut (impl WriteBuf + ?Sized),
 ) -> Result<usize, Error> {
-    let mut pos = 0usize;
-    if header_magicbytes(settings) {
-        destination.write_bytes(pos, &MAGIC)?;
-        pos += MAGIC.len();
-    }
     let mut header_buf = Vec::new();
-    write_header(header, &mut header_buf)?;
-    destination.write_bytes(pos, &header_buf)?;
-    pos += header_buf.len();
+    let header_len = write_frame_header_once(header, settings, &mut header_buf)?;
+    destination.write_bytes(0, &header_buf)?;
+    let mut pos = header_len;
     destination.write_bytes(pos, blocks)?;
     pos += blocks.len();
-    if header.checksum {
-        let mut buf = Vec::new();
-        write_checksum(checksum(data), &mut buf);
-        destination.write_bytes(pos, &buf)?;
-        pos += buf.len();
-    }
+    let mut epilogue = Vec::new();
+    let n = write_epilogue(
+        !blocks.is_empty(),
+        if header.checksum {
+            Some(checksum(data))
+        } else {
+            None
+        },
+        &mut epilogue,
+    );
+    destination.write_bytes(pos, &epilogue)?;
+    pos += n;
     Ok(pos)
 }
 

@@ -58,6 +58,10 @@ impl DoubleFastShared {
 
 /// Shared segment inputs for a double-fast pass (frame range + per-job tables
 /// + scratch buffers), grouping the per-segment threading arguments.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the bool flags mirror distinct C matchState decisions (first_block, dict_prefix, attach, input_wrap)"
+)]
 pub(crate) struct DoubleFastSegmentInput<'a> {
     pub(crate) data: &'a [u8],
     pub(crate) block_start: usize,
@@ -88,4 +92,7 @@ pub(crate) struct DoubleFastSegmentInput<'a> {
     pub(crate) dict_params: Option<CParams>,
     pub(crate) dict_long_table: &'a mut Vec<u32>,
     pub(crate) dict_small_table: &'a mut Vec<u32>,
+    /// Buffered `inBuff` wrap: the segment is non-contiguous, so the rep
+    /// clamp low bound is `block_start` (C `dictLimit` jump).
+    pub(crate) input_wrap: bool,
 }

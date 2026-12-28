@@ -14,13 +14,17 @@ pub(crate) mod block_loop;
 pub(crate) mod core;
 pub(crate) mod settings;
 
+pub(crate) use block_loop::init_frame_state;
 #[cfg(test)]
 pub(crate) use core::encode_frame_with_settings;
 pub(crate) use core::{
     FrameCoreInput, JobBlocksInput, encode_frame_into_out,
-    encode_frame_with_settings_with_workspace, encode_job_blocks_into_out,
+    encode_frame_with_settings_with_workspace, encode_job_blocks_into_out, encode_load_chunk,
+    write_epilogue, write_frame_header_once,
 };
-pub(crate) use settings::{FrameSettings, dict_content_size, encode_frame_with_window};
+pub(crate) use settings::{
+    FrameSettings, dict_content_size, encode_frame_with_window, resolve_header_init,
+};
 
 /// Encodes `data` as a zstd frame.
 ///

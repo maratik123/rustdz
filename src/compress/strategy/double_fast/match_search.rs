@@ -264,7 +264,7 @@ impl DoubleFastState<'_> {
             )?; // OFFSET_TO_OFFBASE
             self.offset[1] = self.offset[0];
             self.offset[0] = offset;
-            if ctx.step < 4 {
+            if ctx.step < 4 && !self.attach {
                 self.hash_long[ctx.hl1] =
                     u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
             }
@@ -296,7 +296,7 @@ impl DoubleFastState<'_> {
             )?;
             self.offset[1] = self.offset[0];
             self.offset[0] = offset;
-            if ctx.step < 4 {
+            if ctx.step < 4 && !self.attach {
                 self.hash_long[ctx.hl1] =
                     u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
             }
@@ -392,7 +392,7 @@ impl DoubleFastState<'_> {
         )?;
         self.offset[1] = self.offset[0];
         self.offset[0] = offset;
-        if ctx.step < 4 {
+        if ctx.step < 4 && !self.attach {
             self.hash_long[ctx.hl1] = u32::try_from(ip1).map_err(|_| Error::InvalidBlock)?;
         }
         self.anchor = *ctx.ip + m_length;

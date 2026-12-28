@@ -194,7 +194,6 @@ pub(crate) fn run_outer(
                 state.dict_hlog_small,
             );
             let curr = *ip;
-
             // curr <= ilimit <= iend < u32::MAX (checked above).
             #[expect(
                 clippy::cast_possible_truncation,
@@ -289,6 +288,7 @@ pub(crate) fn init_double_fast_state<'a, 'b>(
     dict_small_table: &'a mut Vec<u32>,
     dict_params: Option<&'b CParams>,
     attach: bool,
+    input_wrap: bool,
     shared: &'b mut DoubleFastShared,
 ) -> Result<(DoubleFastState<'a>, usize, usize, u8, usize), Error> {
     let hlog_long = params.hash_log.get();
@@ -390,10 +390,19 @@ pub(crate) fn init_double_fast_state<'a, 'b>(
     } else {
         block_start + usize::from(block_start == prefix_start)
     };
-    // Dict-valid rep clamp uses low bound 0 (max_rep = ip), not window.
-    let clamp_window = if dict_valid { ip } else { window_size };
+    // Dict-valid rep clamp uses low bound 0 (max_rep = ip). A buffered
+    // `inBuff` wrap makes the segment non-contiguous: C `dictLimit` jumps to
+    // the previous segment end, so the low bound is `block_start`
+    // (max_rep = ip - block_start). Otherwise the low bound is the window
+    // floor (`ip - window_size`, C `dictLimit` after `enforceMaxDist`).
+    let clamp_window = if dict_valid {
+        ip
+    } else if input_wrap {
+        ip.saturating_sub(block_start)
+    } else {
+        window_size
+    };
     clamp_rep_offsets(&mut state.offset, &mut state.offset_saved, ip, clamp_window)?;
-
     Ok((state, ip, prefix_start, hlog_long, iend))
 }
 
@@ -424,6 +433,7 @@ pub(crate) fn double_fast_sequences(
         dict_params,
         dict_long_table,
         dict_small_table,
+        input_wrap,
     } = input;
     if block_end <= block_start {
         return Ok(());
@@ -442,6 +452,7 @@ pub(crate) fn double_fast_sequences(
         dict_small_table,
         dict_params.as_ref(),
         attach,
+        input_wrap,
         shared,
     )?;
 

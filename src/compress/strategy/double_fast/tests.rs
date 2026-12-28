@@ -47,6 +47,7 @@ fn run_block_explicit(
             dict_params: None,
             dict_long_table: &mut dict_long_table,
             dict_small_table: &mut dict_small_table,
+            input_wrap: false,
         },
         &mut literals,
         &mut sequences,
@@ -737,6 +738,7 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
         &mut dict_small_table,
         Some(&params),
         true,
+        false,
         &mut shared,
     )
     .unwrap();
@@ -841,6 +843,7 @@ fn run_block_attach(
             dict_params: Some(*params),
             dict_long_table: &mut dict_long_table,
             dict_small_table: &mut dict_small_table,
+            input_wrap: false,
         },
         &mut literals,
         &mut sequences,

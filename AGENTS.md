@@ -25,6 +25,8 @@ Pure-Rust port of the C reference implementation of zstd (in `zstd-rs/zstd-safe/
 
 Work TDD: write/port the failing test first, then implement.
 
+Test fixtures must live in `tests/data/` (tracked by git), never in gitignored `target/` — a fixture under `target/` disappears on `cargo clean` and breaks tests in a fresh checkout. Scratch/probe artefacts in `target/` are fine for investigation, but any fixture a test reads must be a committed file under `tests/data/` (with its generator script there).
+
 ## Commands
 
 - Build/check: `cargo check` / `cargo test` (from repo root)

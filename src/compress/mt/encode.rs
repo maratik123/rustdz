@@ -143,24 +143,3 @@ pub(crate) fn mt_encode_with_pool(
         salt_pool,
     )
 }
-
-#[cfg(feature = "parallel")]
-pub(crate) fn mt_encode(
-    chunk: &[u8],
-    opts: &MTOptions,
-    nb_workers: u32,
-    custom: Option<&Arc<dyn BlockExecutor>>,
-    cancel: &Arc<CancelFlag>,
-) -> Result<Vec<u8>, Error> {
-    let pool = Arc::new(MtSaltPool::new());
-    let mut workspace = CompressWorkspace::new();
-    mt_encode_with_pool(
-        chunk,
-        opts,
-        nb_workers,
-        custom,
-        cancel,
-        &pool,
-        &mut workspace,
-    )
-}

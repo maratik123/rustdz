@@ -3,12 +3,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::cancel::CancelFlag;
+use crate::compress::mt::MtSaltPool;
 use crate::error::Error;
 use crate::parallel::{BlockExecutor, SequentialExecutor};
 use crate::stream::{
     check_pledged_size,
     sync_parallel::{self, JOB_SIZE, ParallelState},
 };
+use crate::workspace::CompressWorkspace;
 
 use super::encoder::{Encoder, Mode, encoder_base};
 
@@ -26,6 +28,8 @@ impl<W: Write> Encoder<'_, W> {
         encoder.mode = Mode::Parallel {
             state: Some(parallel),
             custom_executor: None,
+            mt_salt_pool: Arc::new(MtSaltPool::new()),
+            mt_workspace: CompressWorkspace::new(),
         };
         encoder
     }
@@ -108,8 +112,12 @@ impl<W: Write> Encoder<'_, W> {
             } => custom_executor.clone(),
         };
         let workers = self.nb_workers;
-        let mt_input: Option<(Vec<u8>, Arc<CancelFlag>, NonZeroU32)> = match &mut self.mode {
-            Mode::Parallel { state, .. } => {
+        let mt_input = match &mut self.mode {
+            Mode::Parallel {
+                state,
+                mt_salt_pool,
+                ..
+            } => {
                 let Some(state) = state.as_mut() else {
                     return Err(Error::InvalidState);
                 };
@@ -133,20 +141,26 @@ impl<W: Write> Encoder<'_, W> {
                         std::mem::take(&mut state.buffered),
                         state.cancel.clone(),
                         count,
+                        Arc::clone(mt_salt_pool),
                     )),
                     None => None,
                 }
             }
         };
-        if let Some((chunk, cancel, n_workers)) = mt_input {
+        if let Some((chunk, cancel, n_workers, salt_pool)) = mt_input {
             let opts = crate::compress::mt::mt_opts_from_encoder(self)?;
-            let frame = match crate::compress::mt::mt_encode(
-                &chunk,
-                &opts,
-                n_workers.get(),
-                custom_executor.as_ref(),
-                &cancel,
-            ) {
+            let encoded = match &mut self.mode {
+                Mode::Parallel { mt_workspace, .. } => crate::compress::mt::mt_encode_with_pool(
+                    &chunk,
+                    &opts,
+                    n_workers.get(),
+                    custom_executor.as_ref(),
+                    &cancel,
+                    &salt_pool,
+                    mt_workspace,
+                ),
+            };
+            let frame = match encoded {
                 Ok(frame) => frame,
                 Err(e) => {
                     match &mut self.mode {

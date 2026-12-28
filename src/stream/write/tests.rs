@@ -32,6 +32,23 @@ fn parallel_state_mut<'a, W>(enc: &'a mut Encoder<'_, W>) -> Option<&'a mut Para
     }
 }
 
+#[cfg(feature = "parallel")]
+fn mt_salt_pool_states<W>(enc: &Encoder<'_, W>) -> Vec<(u64, u32)> {
+    match &enc.mode {
+        Mode::Parallel { mt_salt_pool, .. } => mt_salt_pool.states(),
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn mt_workspace_state<W>(enc: &Encoder<'_, W>) -> (u64, u32) {
+    match &enc.mode {
+        Mode::Parallel { mt_workspace, .. } => (
+            mt_workspace.row_hash_salt,
+            mt_workspace.row_hash_salt_entropy,
+        ),
+    }
+}
+
 fn encode_frame(data: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
     {
@@ -1193,6 +1210,108 @@ fn encoder_multithread_flush_emits_frame_per_flush() {
     let mut out = Vec::new();
     dec.read_to_end(&mut out).unwrap();
     assert_eq!(out, b"firstsecond");
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn encoder_multithread_second_frame_advances_mt_salt_pool() {
+    use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
+    let mut data = Vec::new();
+    while data.len() < 600_000 {
+        data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+    }
+    data.truncate(600_000);
+    let mut buf = Vec::new();
+    let mut enc = Encoder::new(&mut buf, 5).unwrap();
+    enc.set_parameter(CParameter::WindowLog(17)).unwrap();
+    enc.set_parameter(CParameter::Strategy(crate::parameters::Strategy::Greedy))
+        .unwrap();
+    enc.multithread(Some(1));
+    enc.write_all(&data).unwrap();
+    enc.flush().unwrap();
+    let first_frame = (**enc.get_ref()).clone();
+    let pool_after_first = mt_salt_pool_states(&enc);
+    assert_ne!(pool_after_first, []);
+    for (salt, entropy) in &pool_after_first {
+        assert_eq!(*salt, FIRST_HASH_SALT);
+        assert_ne!(*entropy, 0);
+    }
+    enc.write_all(&data).unwrap();
+    enc.do_finish().unwrap();
+    let pool_after_second = mt_salt_pool_states(&enc);
+    assert_eq!(pool_after_second.len(), pool_after_first.len());
+    for ((salt, entropy), (first_salt, first_entropy)) in
+        pool_after_second.iter().zip(&pool_after_first)
+    {
+        assert_eq!(*first_salt, FIRST_HASH_SALT);
+        assert_eq!(*salt, advance_hash_salt(FIRST_HASH_SALT, *first_entropy));
+        assert_ne!(*entropy, *first_entropy);
+    }
+    drop(enc);
+    let mut fresh = Encoder::new(Vec::new(), 5).unwrap();
+    fresh.set_parameter(CParameter::WindowLog(17)).unwrap();
+    fresh
+        .set_parameter(CParameter::Strategy(crate::parameters::Strategy::Greedy))
+        .unwrap();
+    fresh.multithread(Some(1));
+    fresh.write_all(&data).unwrap();
+    let fresh_first = fresh.finish().unwrap();
+    // First frame is byte-identical to a fresh encoder; the second frame's
+    // bytes need not differ (this input's matches do not expose the salt),
+    // so the pool-state assertions above pin the advancement.
+    assert_eq!(first_frame, fresh_first);
+    assert_eq!(buf.len(), first_frame.len() + fresh_first.len());
+    let mut expected = data.clone();
+    expected.extend_from_slice(&data);
+    assert_eq!(decode_all(&buf[..]).unwrap(), expected);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn encoder_multithread_second_small_frame_advances_mt_workspace_row_hash_salt() {
+    use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
+    let mut data = Vec::new();
+    while data.len() < 65536 {
+        data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
+    }
+    data.truncate(65536);
+    let mut buf = Vec::new();
+    let mut enc = Encoder::new(&mut buf, 5).unwrap();
+    enc.set_parameter(CParameter::WindowLog(17)).unwrap();
+    enc.set_parameter(CParameter::Strategy(crate::parameters::Strategy::Greedy))
+        .unwrap();
+    enc.multithread(Some(1));
+    enc.write_all(&data).unwrap();
+    enc.flush().unwrap();
+    let first_frame = (**enc.get_ref()).clone();
+    let (salt_after_first, entropy_after_first) = mt_workspace_state(&enc);
+    assert_eq!(salt_after_first, FIRST_HASH_SALT);
+    assert_ne!(entropy_after_first, 0);
+    enc.write_all(&data).unwrap();
+    enc.do_finish().unwrap();
+    let (salt_after_second, entropy_after_second) = mt_workspace_state(&enc);
+    assert_eq!(
+        salt_after_second,
+        advance_hash_salt(FIRST_HASH_SALT, entropy_after_first)
+    );
+    assert_ne!(entropy_after_second, entropy_after_first);
+    drop(enc);
+    let mut fresh = Encoder::new(Vec::new(), 5).unwrap();
+    fresh.set_parameter(CParameter::WindowLog(17)).unwrap();
+    fresh
+        .set_parameter(CParameter::Strategy(crate::parameters::Strategy::Greedy))
+        .unwrap();
+    fresh.multithread(Some(1));
+    fresh.write_all(&data).unwrap();
+    let fresh_first = fresh.finish().unwrap();
+    // A fresh encoder starts from the zeroed workspace, so its first frame
+    // is byte-identical to `first_frame`; the salt progression above (not a
+    // byte difference, which this input's matches do not expose) pins that
+    // the second frame was encoded from the advanced workspace state.
+    assert_eq!(first_frame, fresh_first);
+    let mut expected = data.clone();
+    expected.extend_from_slice(&data);
+    assert_eq!(decode_all(&buf[..]).unwrap(), expected);
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]

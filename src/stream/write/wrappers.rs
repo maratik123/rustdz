@@ -247,6 +247,8 @@ fn new_state<W: Write>(
                 dictionary_bytes,
             )),
             custom_executor: None,
+            mt_salt_pool: Arc::new(crate::compress::mt::MtSaltPool::new()),
+            mt_workspace: crate::workspace::CompressWorkspace::new(),
         };
         Ok(encoder)
     }

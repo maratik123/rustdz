@@ -1,5 +1,7 @@
 #[cfg(not(feature = "parallel"))]
 use crate::cancel::NeverCancelled;
+#[cfg(feature = "parallel")]
+use crate::compress::mt::MtSaltPool;
 #[cfg(not(feature = "parallel"))]
 use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
 use crate::dict::DictState;
@@ -11,7 +13,6 @@ use crate::parallel::BlockExecutor;
 use crate::stream::sync_parallel::ParallelState;
 #[cfg(not(feature = "parallel"))]
 use crate::stream::{FrameSettingsInput, check_pledged_size, make_frame_settings};
-#[cfg(not(feature = "parallel"))]
 use crate::workspace::CompressWorkspace;
 use std::io::{self, Write};
 use std::num::NonZeroU8;
@@ -36,6 +37,14 @@ pub(super) enum Mode {
     Parallel {
         state: Option<ParallelState>,
         custom_executor: Option<Arc<dyn BlockExecutor>>,
+        /// Persistent MT salt pool, like `Compressor::mt_salt_pool`: each MT
+        /// job's `(hashSalt, hashSaltEntropy)` advances across `flush`/`finish`
+        /// frames on this encoder instead of restarting from a zeroed `CCtx`.
+        mt_salt_pool: Arc<MtSaltPool>,
+        /// Persistent single-thread workspace for the `<= JOBSIZE_MIN`
+        /// delegation, like `Compressor::workspace`: its row hash-salt state
+        /// advances across frames on this encoder.
+        mt_workspace: CompressWorkspace,
     },
 }
 
@@ -107,6 +116,8 @@ pub(super) fn encoder_base<W: Write>(
         mode: Mode::Parallel {
             state: None,
             custom_executor: None,
+            mt_salt_pool: Arc::new(MtSaltPool::new()),
+            mt_workspace: CompressWorkspace::new(),
         },
         nb_workers: None,
     }

@@ -64,7 +64,11 @@ Unit-тест уже есть (`src/compress/block/superblock/tests.rs:404`). О
 
 ### 1.3 DFast `attachDict` — committed goldens
 
+Статус: done
+
 Расширить `tests/data/scripts/generate-11.3.6c.sh`: dict 4096, input 6144 (< DFast cutoff 16 KiB → attach), LDM on/off, W17. Тест `dict_dfast_6144_byte_exact` (зеркало `dict_opt_6144_noldm_byte_exact` в `tests/golden_11_3_6c.rs:751`). Scratch-goldens из `tests/probe_11_3_8_4.rs` перевести в committed fixtures.
+
+Закрытие: фикстуры `tests/data/audit/dict-dfast-w17-6144-noldm.zst` и `tests/data/audit/dict-dfast-w17-6144-ldm.zst` (оба 2069 байт, sha256 `e6282ba07f4f908c5bf8345aad8f050686f27358719858c816eaa9808d5a6743` — LDM on/off дают одинаковые C-байты на этом входе; Rust byte-exact для обоих). Вход зеркалит `dict_opt_6144`: dict 4096 deterministic (seed 0x5EED), input = `fill_rng` seed 1 (1024) + dict + `fill_rng` seed 2 (1024) = 6144, L3/W17, DFast. Генератор — `tests/data/scripts/generate-11.3.6c.sh` (перегенерация остальных фикстур не изменила их байты); тест `dict_dfast_6144_byte_exact` в `tests/golden_11_3_6c.rs` (TDD: сначала падал на отсутствующих фикстурах). Остатков scratch-goldens в `tests/probe_11_3_8_4.rs` нет: в файле только `probe_repeat_pattern`, его 3 фикстуры уже committed (`b6ff5bc`); остальные probe были target-only и в файле не сохранились. Коммит `41aead9`; `./checks.sh` — exit 0.
 
 ### 1.4 `dispatch_full_chunk` suppression
 

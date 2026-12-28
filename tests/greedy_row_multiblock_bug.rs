@@ -2,6 +2,7 @@
 
 use rustdz::bulk::Compressor;
 use rustdz::parameters::{CParameter, Strategy};
+use std::assert_matches;
 use std::num::NonZeroU8;
 
 fn text_data(n: usize) -> Vec<u8> {
@@ -26,9 +27,5 @@ fn greedy_row_multi_block_succeeds() {
     c.set_parameter(CParameter::Strategy(Strategy::Greedy))
         .unwrap();
     let res = c.compress(&data);
-    assert!(
-        res.is_ok(),
-        "multi-block Greedy row encode returned an error: {:?}",
-        res.err(),
-    );
+    assert_matches!(res, Ok(_));
 }

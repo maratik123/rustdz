@@ -25,6 +25,8 @@ use futures::future::Future;
 #[cfg(feature = "async")]
 use futures_io::{AsyncRead, AsyncWrite};
 #[cfg(feature = "async")]
+use std::assert_matches;
+#[cfg(feature = "async")]
 use std::io;
 #[cfg(feature = "async")]
 use std::pin::Pin;
@@ -371,7 +373,7 @@ fn fragmented_async_decoder_concatenated_frames() {
     });
 
     let compressed = compressed_out.lock().expect("sink lock").clone();
-    assert!(!compressed.is_empty(), "encoder produced no output");
+    assert_ne!(compressed, Vec::<u8>::new(), "encoder produced no output");
 
     let dec = rustdz::AsyncDecoder::new(FragmentedReader::new(compressed));
     let decoded = run_async(async { drive_decode_fragmented(dec).await }).expect("decode failed");
@@ -403,13 +405,14 @@ fn fragmented_async_decoder_truncated_frame_is_graceful() {
     });
 
     let compressed = compressed_out.lock().expect("sink lock").clone();
-    assert!(!compressed.is_empty(), "encoder produced no output");
+    assert_ne!(compressed, Vec::<u8>::new(), "encoder produced no output");
     let truncated = compressed[..compressed.len() * 3 / 5].to_vec();
 
     let dec = rustdz::AsyncDecoder::new(FragmentedReader::new(truncated));
     let result = run_async(async { drive_decode_fragmented(dec).await });
-    assert!(
-        result.is_err(),
+    assert_matches!(
+        result,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid block",
         "truncated frame must fail gracefully (no panic/hang)"
     );
 }

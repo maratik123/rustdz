@@ -9,6 +9,7 @@
 
 #![cfg(feature = "async")]
 
+use std::assert_matches;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -22,7 +23,7 @@ use futures::executor::block_on;
 use futures::future::poll_fn;
 use futures_io::{AsyncRead, AsyncWrite};
 
-use rustdz::{AsyncDecoder, AsyncEncoder, CancelFlag};
+use rustdz::{AsyncDecoder, AsyncEncoder, CancelFlag, Error};
 
 const INPUT_LEN: usize = 300_000;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -190,7 +191,7 @@ fn futures_io_roundtrip_no_parallel() {
     run_future(async move { drive_encode(enc, data_owned).await }).expect("encode failed");
 
     let compressed = out.lock().expect("sink lock").clone();
-    assert!(!compressed.is_empty(), "encoder produced no output");
+    assert_ne!(compressed, Vec::<u8>::new(), "encoder produced no output");
 
     let dec = AsyncDecoder::new(Reader {
         data: compressed,
@@ -423,16 +424,16 @@ fn async_finish_future_completes_and_writes_all_bytes() {
             while off < data.len() {
                 let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..]))
                     .await
-                    .map_err(rustdz::Error::from)?;
+                    .map_err(Error::from)?;
                 off += n;
             }
         }
         enc.finish().await
     });
-    assert!(outcome.is_ok(), "finish() returned error");
+    assert_matches!(outcome, Ok(()), "finish() returned error");
 
     let out = out.lock().expect("sink lock").clone();
-    assert!(!out.is_empty(), "finish() wrote no output");
+    assert_ne!(out, Vec::<u8>::new(), "finish() wrote no output");
 }
 
 #[test]
@@ -452,14 +453,16 @@ fn async_finish_future_propagates_close_error() {
             while off < data.len() {
                 let n = poll_fn(|cx| pinned.as_mut().poll_write(cx, &data[off..]))
                     .await
-                    .map_err(rustdz::Error::from)?;
+                    .map_err(Error::from)?;
                 off += n;
             }
         }
         enc.finish().await
     });
-    assert!(
-        outcome.is_err(),
+    assert_matches!(
+        outcome,
+        Err(Error::Io(ref inner))
+            if inner.kind() == io::ErrorKind::Other && inner.to_string() == "close failed",
         "finish() must surface the writer close error"
     );
 }
@@ -477,7 +480,7 @@ fn decoder_finish_future_completes_and_returns_eof() {
         pos: 0,
     });
     let outcome = run_future(async { dec.finish().await });
-    assert!(outcome.is_ok(), "decoder finish() returned error");
+    assert_matches!(outcome, Ok(()), "decoder finish() returned error");
 }
 
 #[test]
@@ -489,8 +492,9 @@ fn async_decoder_poll_read_error_path() {
         pos: 0,
     });
     let outcome = run_future(async { drive_decode(dec).await });
-    assert!(
-        outcome.is_err(),
+    assert_matches!(
+        outcome,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid frame header",
         "invalid input must surface a decode error"
     );
 }
@@ -509,7 +513,7 @@ fn decoder_finish_future_drains_without_error_on_clean_input() {
     });
     // Drain via the future; must not return an error and must not leave decoding pending.
     let outcome = run_future(async { dec.finish().await });
-    assert!(outcome.is_ok());
+    assert_matches!(outcome, Ok(()));
 }
 
 #[test]
@@ -522,5 +526,5 @@ fn decoder_finish_future_swallows_decode_error() {
         pos: 0,
     });
     let outcome = run_future(async { dec.finish().await });
-    assert!(outcome.is_ok(), "DecoderFinish should discard the error");
+    assert_matches!(outcome, Ok(()), "DecoderFinish should discard the error");
 }

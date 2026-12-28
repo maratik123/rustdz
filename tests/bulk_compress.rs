@@ -116,10 +116,10 @@ fn invalid_level_rejected_in_compress() {
 #[test]
 fn level_bounds_accepted() {
     // 0 is valid (default); the range endpoints are accepted.
-    assert!(Compressor::new(0).is_ok());
+    assert_matches!(Compressor::new(0), Ok(_));
     let range = compression_level_range();
-    assert!(Compressor::new(*range.start()).is_ok());
-    assert!(Compressor::new(*range.end()).is_ok());
+    assert_matches!(Compressor::new(*range.start()), Ok(_));
+    assert_matches!(Compressor::new(*range.end()), Ok(_));
 }
 
 #[test]
@@ -237,7 +237,10 @@ fn decompress_with_insufficient_capacity_errors() {
 #[test]
 fn decompress_invalid_data_errors() {
     let err = decompress(&[0xFF, 0xFF, 0xFF, 0xFF], 64).unwrap_err();
-    assert_matches!(err, Error::InvalidMagic | Error::InvalidHeader);
+    assert_matches!(
+        err,
+        Error::InvalidHeader if err.to_string() == "invalid frame header"
+    );
 }
 
 #[test]

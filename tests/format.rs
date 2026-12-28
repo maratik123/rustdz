@@ -57,7 +57,7 @@ fn checksum_roundtrip() {
     let mut out = Vec::new();
     write_checksum(c, &mut out);
     assert_eq!(parse_checksum(&out).unwrap(), c);
-    assert!(verify_checksum(data, c).is_ok());
+    assert_matches!(verify_checksum(data, c), Ok(()));
     assert_matches!(
         verify_checksum(data, c ^ 1),
         Err(e) if matches!(e, Error::ChecksumMismatch) && e.to_string() == "checksum mismatch"

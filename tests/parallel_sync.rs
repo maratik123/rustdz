@@ -67,7 +67,7 @@ fn sequential_executor_roundtrip() {
         enc.finish().expect("finish");
         sink
     });
-    assert!(!compressed.is_empty(), "encoder produced no output");
+    assert_ne!(compressed, Vec::<u8>::new(), "encoder produced no output");
     assert_eq!(decode_all(&compressed[..]).expect("decode"), expected);
 }
 
@@ -86,7 +86,7 @@ fn rayon_executor_roundtrip() {
         enc.finish().expect("finish");
         sink
     });
-    assert!(!compressed.is_empty(), "encoder produced no output");
+    assert_ne!(compressed, Vec::<u8>::new(), "encoder produced no output");
     assert_eq!(decode_all(&compressed[..]).expect("decode"), expected);
 }
 

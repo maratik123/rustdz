@@ -29,7 +29,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn decompresses_cli_fixtures_and_matches_manifest() {
     let dir = data_dir();
     let manifest = std::fs::read_to_string(dir.join("manifest.txt")).unwrap();
-    assert!(!manifest.trim().is_empty(), "manifest.txt is empty");
+    assert_ne!(manifest.trim(), "", "manifest.txt is empty");
 
     for line in manifest.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();

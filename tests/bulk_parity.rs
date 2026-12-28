@@ -178,8 +178,9 @@ fn bulk_compress_matches_golden_fixtures() {
             ));
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "parity bulk compress failures:\n{}",
         failures.join("\n")
     );
@@ -202,8 +203,9 @@ fn bulk_decompress_matches_golden_fixtures() {
             Err(e) => failures.push(format!("{}: decompress failed: {e}", f.name)),
         }
     }
-    assert!(
-        failures.is_empty(),
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
         "parity bulk decompress failures:\n{}",
         failures.join("\n")
     );

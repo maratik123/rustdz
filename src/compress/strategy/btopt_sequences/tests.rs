@@ -2,7 +2,8 @@ use super::*;
 use super::{BtUltra2FrameInput, BtoptFrameInput};
 use crate::compress::ldm::{LdmOverrides, RawSeq};
 use crate::compress::params::CParams;
-use crate::compress::params::MinMatch::{MinMatch3, MinMatch5};
+use crate::compress::params::MinMatch;
+use crate::compress::params::MinMatch::{MinMatch3, MinMatch4, MinMatch5, MinMatch6};
 use crate::compress::params::nz;
 use crate::compress::parity_fixtures::fill_deterministic;
 use crate::parameters::Strategy;
@@ -713,4 +714,326 @@ fn btopt_runs_r4_history_splits_pure_run_128_into_five_sequences() {
             (r + 98, r + 128, 0, 1, 30),
         ]
     );
+}
+
+fn sweep_params(window_log: u8, min_match: MinMatch, target_length: u32) -> CParams {
+    match window_log {
+        17 => CParams::new(17, 15, 16, 2, min_match, target_length, Strategy::BtOpt),
+        19 => CParams::new(19, 14, 14, 6, min_match, target_length, Strategy::BtOpt),
+        27 => CParams::new(27, 15, 16, 2, min_match, target_length, Strategy::BtOpt),
+        _ => unreachable!("sweep only uses window logs 17, 19 and 27"),
+    }
+}
+
+fn sweep_filler(n: usize, seed: usize) -> Vec<u8> {
+    (0..n)
+        .map(|i| {
+            let mut v = u8::try_from(((i * 37 + seed * 13 + 11) % 254) + 1)
+                .expect("filler byte fits in u8");
+            if v == b'A' {
+                v = b'B';
+            }
+            v
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SweepHistory {
+    RunsR4,
+    RunsR1,
+    MlCycle,
+    Skewed,
+    DictAllA,
+    DictNonA,
+}
+
+fn sweep_history_bytes(kind: SweepHistory) -> Vec<u8> {
+    match kind {
+        SweepHistory::RunsR4 => probe_hist_runs(4),
+        SweepHistory::RunsR1 => probe_hist_runs(1),
+        SweepHistory::MlCycle => {
+            let mut out = Vec::new();
+            for cycle in 0..3 {
+                for l in probe_order_for_cycle(3, 32, cycle) {
+                    out.push(b'M');
+                    out.extend(std::iter::repeat_n(b'A', l));
+                    out.push(b'Z');
+                }
+            }
+            out
+        }
+        SweepHistory::Skewed => probe_a_history(200),
+        SweepHistory::DictAllA => std::iter::repeat_n(b'A', 512).collect(),
+        SweepHistory::DictNonA => sweep_filler(512, 7),
+    }
+}
+
+fn sweep_run_seqs_history(
+    params: &CParams,
+    opt_level: i32,
+    history: &[u8],
+    run_len: usize,
+    prefix_len: usize,
+    suffix_len: usize,
+    enable_ldm: Option<bool>,
+) -> usize {
+    let mut data = history.to_vec();
+    data.extend(sweep_filler(prefix_len, 2));
+    let run_start = data.len();
+    data.extend(std::iter::repeat_n(b'A', run_len));
+    data.extend(sweep_filler(suffix_len, 3));
+    let mut shared = BtOptShared::new(params, &LdmOverrides::default(), false, None);
+    let mut scratch = MatchFinderScratch::default();
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: 0,
+        block_end: history.len(),
+        params,
+        opt_level,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm,
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("sweep history block");
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &data,
+        block_start: history.len(),
+        block_end: data.len(),
+        params,
+        opt_level,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm,
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("sweep run block");
+    probe_strict_spans(history.len(), run_start, run_start + run_len, &scratch.seqs).len()
+}
+
+fn sweep_run_seqs_dict(
+    params: &CParams,
+    opt_level: i32,
+    dict: &[u8],
+    run_len: usize,
+    prefix_len: usize,
+    suffix_len: usize,
+    enable_ldm: Option<bool>,
+) -> usize {
+    let mut frame = dict.to_vec();
+    frame.extend(sweep_filler(prefix_len, 2));
+    let run_start = frame.len();
+    frame.extend(std::iter::repeat_n(b'A', run_len));
+    frame.extend(sweep_filler(suffix_len, 3));
+    let dict_len = dict.len();
+    let mut shared = BtOptShared::new(params, &LdmOverrides::default(), false, None);
+    let mut scratch = MatchFinderScratch::default();
+    shared
+        .seed_prefix(&frame, dict_len, params, true, true)
+        .expect("sweep seed_prefix");
+    btopt_sequences_frame(BtoptFrameInput {
+        data: &frame,
+        block_start: dict_len,
+        block_end: frame.len(),
+        params,
+        opt_level,
+        shared: &mut shared,
+        scratch: &mut scratch,
+        enable_ldm,
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+    .expect("sweep dict content block");
+    probe_strict_spans(dict_len, run_start, run_start + run_len, &scratch.seqs).len()
+}
+
+#[derive(Clone, Copy)]
+struct SweepConfig {
+    opt_level: i32,
+    window_log: u8,
+    min_match: MinMatch,
+    target_length: u32,
+    ldm_default: bool,
+    prefix_len: usize,
+    suffix_len: usize,
+}
+
+fn sweep_config(
+    opt_level: i32,
+    window_log: u8,
+    min_match: MinMatch,
+    target_length: u32,
+    ldm_default: bool,
+    prefix_len: usize,
+    suffix_len: usize,
+) -> SweepConfig {
+    SweepConfig {
+        opt_level,
+        window_log,
+        min_match,
+        target_length,
+        ldm_default,
+        prefix_len,
+        suffix_len,
+    }
+}
+
+fn sweep_stage_a(cases: &mut usize, max_seen: &mut usize) {
+    // Full run lengths for two dangerous configs, reusing the exact
+    // pinning history definitions and block shapes. Reduced for the 60 s
+    // debug gate: runs_r1 full sweep dropped (sampled in Stage B) and
+    // the skewed sweep capped at 2048 (4095 is sampled in Stage B).
+    let stage_a: [(SweepHistory, i32, MinMatch, u32, usize, usize, usize); 2] = [
+        (SweepHistory::RunsR4, 0, MinMatch5, 8, 0, 0, 4095),
+        (SweepHistory::Skewed, 2, MinMatch3, 4095, 0, 16, 2048),
+    ];
+    for (kind, opt_level, min_match, target_length, prefix_len, suffix_len, max_run_len) in stage_a
+    {
+        let params = sweep_params(17, min_match, target_length);
+        let history = sweep_history_bytes(kind);
+        for run_len in 1..=max_run_len {
+            let run_seqs = sweep_run_seqs_history(
+                &params,
+                opt_level,
+                &history,
+                run_len,
+                prefix_len,
+                suffix_len,
+                Some(false),
+            );
+            *cases += 1;
+            if run_seqs > *max_seen {
+                *max_seen = run_seqs;
+                eprintln!(
+                    "Stage A new max {max_seen}: {kind:?} opt {opt_level} min_match {min_match:?} target {target_length} run_len {run_len}"
+                );
+            }
+            assert!(
+                run_seqs < 150,
+                "Stage A {kind:?} opt {opt_level} min_match {min_match:?} target {target_length} run_len {run_len}: run_seqs {run_seqs} >= 150"
+            );
+        }
+    }
+}
+
+fn sweep_configs() -> Vec<SweepConfig> {
+    // Coordinate variations from a base config plus six interaction
+    // configs. LDM default (None) is only meaningful at window 27,
+    // where it differs from off; window 17/19 default is off.
+    let mut v = vec![sweep_config(0, 17, MinMatch5, 8, false, 0, 16)];
+    for opt in [1, 2, 3] {
+        v.push(sweep_config(opt, 17, MinMatch5, 8, false, 0, 16));
+    }
+    for target in [0u32, 1, 2, 4, 16, 32, 128, 512, 4095] {
+        v.push(sweep_config(0, 17, MinMatch5, target, false, 0, 16));
+    }
+    for mm in [MinMatch3, MinMatch4, MinMatch6] {
+        v.push(sweep_config(0, 17, mm, 8, false, 0, 16));
+    }
+    for window in [19u8, 27] {
+        v.push(sweep_config(0, window, MinMatch5, 8, false, 0, 16));
+    }
+    v.push(sweep_config(0, 27, MinMatch5, 8, true, 0, 16));
+    v.push(sweep_config(0, 17, MinMatch5, 8, false, 16, 16));
+    v.push(sweep_config(0, 17, MinMatch5, 8, false, 512, 0));
+    v.push(sweep_config(2, 17, MinMatch3, 4095, false, 0, 16));
+    v.push(sweep_config(0, 17, MinMatch5, 0, false, 0, 16));
+    v.push(sweep_config(3, 19, MinMatch6, 1, false, 16, 16));
+    v.push(sweep_config(1, 27, MinMatch4, 16, true, 16, 16));
+    v.push(sweep_config(2, 27, MinMatch3, 512, false, 512, 0));
+    v.push(sweep_config(3, 19, MinMatch4, 32, false, 512, 0));
+    v
+}
+
+fn sweep_stage_b(cases: &mut usize, max_seen: &mut usize) {
+    // Sampled run lengths for every history (including dict prefixes).
+    // Placements: first (prefix 0 + suffix 16), interior (prefix 16 +
+    // suffix 16), trailing (prefix 512, run at block end).
+    // Reduced from 16 sampled lengths to 8 for the 60 s debug gate.
+    let run_lengths = [1usize, 2, 5, 16, 128, 512, 2048, 4095];
+    let histories = [
+        SweepHistory::RunsR4,
+        SweepHistory::RunsR1,
+        SweepHistory::MlCycle,
+        SweepHistory::Skewed,
+        SweepHistory::DictAllA,
+        SweepHistory::DictNonA,
+    ];
+    for kind in histories {
+        let bytes = sweep_history_bytes(kind);
+        for cfg in &sweep_configs() {
+            let params = sweep_params(cfg.window_log, cfg.min_match, cfg.target_length);
+            let enable_ldm = if cfg.ldm_default { None } else { Some(false) };
+            for run_len in run_lengths {
+                let run_seqs = match kind {
+                    SweepHistory::DictAllA | SweepHistory::DictNonA => sweep_run_seqs_dict(
+                        &params,
+                        cfg.opt_level,
+                        &bytes,
+                        run_len,
+                        cfg.prefix_len,
+                        cfg.suffix_len,
+                        enable_ldm,
+                    ),
+                    _ => sweep_run_seqs_history(
+                        &params,
+                        cfg.opt_level,
+                        &bytes,
+                        run_len,
+                        cfg.prefix_len,
+                        cfg.suffix_len,
+                        enable_ldm,
+                    ),
+                };
+                *cases += 1;
+                if run_seqs > *max_seen {
+                    *max_seen = run_seqs;
+                    eprintln!(
+                        "Stage B new max {max_seen}: {0:?} opt {1} window {2} min_match {3:?} target {4} ldm_default {5} prefix {6} suffix {7} run_len {8}",
+                        kind,
+                        cfg.opt_level,
+                        cfg.window_log,
+                        cfg.min_match,
+                        cfg.target_length,
+                        cfg.ldm_default,
+                        cfg.prefix_len,
+                        cfg.suffix_len,
+                        run_len
+                    );
+                }
+                assert!(
+                    run_seqs < 150,
+                    "Stage B {0:?} opt {1} window {2} min_match {3:?} target {4} ldm_default {5} prefix {6} suffix {7} run_len {8}: run_seqs {9} >= 150",
+                    kind,
+                    cfg.opt_level,
+                    cfg.window_log,
+                    cfg.min_match,
+                    cfg.target_length,
+                    cfg.ldm_default,
+                    cfg.prefix_len,
+                    cfg.suffix_len,
+                    run_len,
+                    run_seqs
+                );
+            }
+        }
+    }
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_run_seqs_below_150() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a(&mut cases, &mut max_seen);
+    sweep_stage_b(&mut cases, &mut max_seen);
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }

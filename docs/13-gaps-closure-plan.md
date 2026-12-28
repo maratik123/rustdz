@@ -270,9 +270,11 @@ T vs B: дивергентов 78 — по уровням 26/26/26, по стр�
 
 ### 6.3 CDict `hashSalt = 0` (row)
 
-Статус: gated on divergence — дивергенция подтверждена probe §6.1 (T: 78/90 vs param-matched CDict); не done. Фикс — для Raw и Prepared.
+Статус: done. Фикс закоммичен в `76c1b2a` (TDD-батч `273a609`: failing goldens до фикса). Golden-тесты `tests/golden_13_6_3.rs`: 72 кейса (dict 4096, text family, уровни 1/3/5, Greedy/Lazy/Lazy2, размеры 6144 и 131072, LDM on/off, W17; Prepared — param-matched `createCDict_advanced`, Raw — `loadDictionary`) — byte-exact против C, decompress с dict. `./checks.sh` — exit 0.
 
-Только при подтверждённой дивергенции: CDict tag tables с `hashSalt = 0` + `dictMatchState` для row (отдельные dict hash/tag tables в `RowSegmentDispatch`), main search — salted advanced; `resolve_dict_params` расширить на `Prepared`. Golden row+prepared dict 6144/131072. Если probe byte-exact — закрытие как investigated/no-path.
+Фактический путь в C для dict 4096: `N6144` — attach (`dictMatchState`, chain, CDict-derived windowLog 13); `N131072` — copy (`extDict`, main params, windowLog 17). Реализованы оба: chain `dictMatchState` (отдельные dict hash/chain tables, `nb_attempts` остаток, repcode guard `repIndex + 4 > prefix_len`), `extDict` generic (свои repcode/catch-up/drain и шаг `step + 1`), row `dictMatchState` (отдельные dict hash/tag tables, `hashSalt = 0`), `resolve_dict_params` attach/copy для Greedy/Lazy/Lazy2 (Prepared и Raw; MT overlap-prefix с `dict_size = 0` исключён). `ZSTD_ps_*`: `auto=0`, `enable=1`, `disable=2` — CDict gate проходит для level 0 CDicts, copy unconditional для dict 4096.
+
+Остаётся открытым §6.2 (`seed_prefix` BtOpt) — отдельный BtOpt Prepared-probe; §11.2 не отмечен.
 
 ## Этап 7 — Финальный аудит
 

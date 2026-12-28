@@ -264,9 +264,11 @@ T vs B: дивергентов 78 — по уровням 26/26/26, по стр�
 
 ### 6.2 `seed_prefix` LDM fill
 
-Статус: не гейтируется probe §6.1 (см. §6.1 — row-probe fill не изолирует); не done, не no-path.
+Статус: done. Probe подтвердил дивергенцию, фикс закоммичен в `24f9c6d` (TDD: golden падал до фикса — `L3-N8192-LDM1` 1202 vs 1200, first diff byte 7). `./checks.sh` — exit 0.
 
-Если probe покажет, что fill меняет вывод: пробросить `fill_ldm_dict: bool` через `ResolvedFrame → FrameShared → BtOptShared::seed_prefix(..., fill_ldm_dict)`: Prepared → `false` (`loadDictionary`, `ls = NULL`), Raw → `true` (`insertDictionary`). TDD: `btopt_ldm_store_uses_dictionary_entries` (Raw) остаётся зелёным; новый Prepared + LDM golden.
+**Probe.** C-goldens в `target/probe-13-6.2/` (amalgamation, param-matched `createCDict_advanced` для Prepared, `loadDictionary` для Raw). Простые семейства (deterministic/text/dict-repeat, dict 4096, W17, уровни 3/5/9, BtOpt/BtUltra/BtUltra2, размеры 6144–262144): BtOpt Prepared byte-exact во всех 126 кейсах, дивергенции BtUltra/BtUltra2 — не LDM-специфичны (есть и при LDM off). Изолирующая decoy-семья (dict = 64-byte pattern × 64; вход: decoys с первыми 4 байтами pattern и разными 64-byte окнами, затем 20 pattern repeats + SplitMix64 filler): C `LDM0 == LDM1` для BtOpt на 6144/262144, но Rust (fill) расходится на 8192/32768/131072 — все уровни 3/5/9, LDM1 только (LDM0 — control exact). Gate только `fill_dict_hash_table` (сохранение `window_update`/`loaded_dict_end`) исправляет все BtOpt decoy-кейсы.
+
+**Фикс.** `fill_ldm_dict: bool` через `ResolvedFrame` (`matches!(DictState::Raw(_))`) → `FrameShared` → `BtOptShared::seed_prefix(..., fill_ldm_dict)`: Prepared → `false`, Raw → `true`. Golden: `tests/golden_13_6_2.rs` — 18 кейсов (BtOpt, уровни 3/5/9, размеры 8192/32768/131072, LDM on/off, W17, Prepared, decompress с dict), фикстуры `tests/data/audit/btopt-decoy-prep-*.zst`, генератор `tests/data/scripts/generate-13-6.2.sh`. `btopt_ldm_store_uses_dictionary_entries` (Raw, `fill_ldm_dict = true`) остаётся зелёным. BtUltra/BtUltra2 text-дивергенции при LDM off — вне scope 6.2 (params/CDict attach, не LDM fill), не закрыты.
 
 ### 6.3 CDict `hashSalt = 0` (row)
 
@@ -274,7 +276,7 @@ T vs B: дивергентов 78 — по уровням 26/26/26, по стр�
 
 Фактический путь в C для dict 4096: `N6144` — attach (`dictMatchState`, chain, CDict-derived windowLog 13); `N131072` — copy (`extDict`, main params, windowLog 17). Реализованы оба: chain `dictMatchState` (отдельные dict hash/chain tables, `nb_attempts` остаток, repcode guard `repIndex + 4 > prefix_len`), `extDict` generic (свои repcode/catch-up/drain и шаг `step + 1`), row `dictMatchState` (отдельные dict hash/tag tables, `hashSalt = 0`), `resolve_dict_params` attach/copy для Greedy/Lazy/Lazy2 (Prepared и Raw; MT overlap-prefix с `dict_size = 0` исключён). `ZSTD_ps_*`: `auto=0`, `enable=1`, `disable=2` — CDict gate проходит для level 0 CDicts, copy unconditional для dict 4096.
 
-Остаётся открытым §6.2 (`seed_prefix` BtOpt) — отдельный BtOpt Prepared-probe; §11.2 не отмечен.
+§6.2 закрыт (см. выше); §11.2 не отмечен.
 
 ## Этап 7 — Финальный аудит
 

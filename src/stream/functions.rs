@@ -14,7 +14,13 @@ pub fn decompressed_size(data: &[u8]) -> Option<u64> {
         return None;
     }
     let (header, _) = parse_header(&data[4..]).ok()?;
-    header.content_size
+    // Reserved sentinel sizes (`ZSTD_CONTENTSIZE_ERROR` / `_UNKNOWN`) are
+    // not a recorded size.
+    let content_size = header.content_size?;
+    if content_size >= u64::MAX - 1 {
+        return None;
+    }
+    Some(content_size)
 }
 
 /// Decompresses from the given source.

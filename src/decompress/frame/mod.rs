@@ -499,9 +499,15 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
     Ok(())
 }
 
+/// C `ZSTD_CONTENTSIZE_ERROR` (`u64::MAX - 1`): reserved sentinel, so the
+/// largest representable bound is `CONTENTSIZE_ERROR - 1`.
+const CONTENTSIZE_ERROR: u64 = u64::MAX - 1;
+
 /// Exact total decompressed size if every frame in `data` records its content
 /// size (via the header FCS field); otherwise `None`. Skippable frames are
-/// stepped over without affecting the total.
+/// stepped over without affecting the total. A recorded size at or above
+/// `CONTENTSIZE_ERROR`, or a total at or above it, is `None` (C
+/// `decompressBound` returns `CONTENTSIZE_ERROR`).
 pub(crate) fn total_decompressed_size(data: &[u8], magicbytes: Option<bool>) -> Option<u64> {
     if data.is_empty() {
         return None;
@@ -518,8 +524,14 @@ pub(crate) fn total_decompressed_size(data: &[u8], magicbytes: Option<bool>) -> 
         }
         let (header, header_rest) = parse_frame_start(rest, magicbytes).ok()?;
         let content_size = header.content_size?;
+        if content_size >= CONTENTSIZE_ERROR {
+            return None;
+        }
         let r = walk_frame_body(&header, header_rest, |_, _, _| Ok(())).ok()?;
         total = total.checked_add(content_size)?;
+        if total >= CONTENTSIZE_ERROR {
+            return None;
+        }
         let mut len = rest.len() - r.len();
         if header.checksum {
             if r.len() < 4 {
@@ -536,19 +548,18 @@ pub(crate) fn total_decompressed_size(data: &[u8], magicbytes: Option<bool>) -> 
 
 /// Best-effort estimate of the decompressed size.
 ///
-/// Returns the sum of each frame's recorded content size when every frame
-/// records one; otherwise the sum of the block regenerated sizes (raw block
-/// size, RLE size, or literals regenerated size for compressed blocks). Note
-/// that for compressed blocks the regenerated size is the literals count
-/// before sequences expand the output, so this is not a guaranteed upper
-/// bound — clients must not rely on it for sizing without a recorded content
-/// size.
+/// Each frame contributes its recorded content size when it records one,
+/// otherwise the sum of its block regenerated sizes (raw block size, RLE
+/// size, or literals regenerated size for compressed blocks). A recorded
+/// size at or above `CONTENTSIZE_ERROR`, or a total at or above it, is
+/// `None` (C `decompressBound` returns `CONTENTSIZE_ERROR`). Note that for
+/// compressed blocks without a recorded size the regenerated size is the
+/// literals count before sequences expand the output, so this is not a
+/// guaranteed upper bound — clients must not rely on it for sizing without
+/// a recorded content size.
 pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize> {
     if data.is_empty() {
         return None;
-    }
-    if let Some(exact) = total_decompressed_size(data, magicbytes) {
-        return usize::try_from(exact).ok();
     }
     let mut total = 0u64;
     let mut rest = data;
@@ -561,15 +572,30 @@ pub(crate) fn upper_bound(data: &[u8], magicbytes: Option<bool>) -> Option<usize
             return None;
         }
         let (header, header_rest) = parse_frame_start(rest, magicbytes).ok()?;
-        let mut frame_total = 0u64;
-        let r = walk_frame_body(&header, header_rest, |block, _consumed, r| {
-            frame_total = frame_total
-                .checked_add(regenerated_size(block, r)?)
-                .ok_or(Error::InvalidBlock)?;
-            Ok(())
-        })
-        .ok()?;
+        let (frame_total, r) = match header.content_size {
+            Some(content_size) => {
+                if content_size >= CONTENTSIZE_ERROR {
+                    return None;
+                }
+                let r = walk_frame_body(&header, header_rest, |_, _, _| Ok(())).ok()?;
+                (content_size, r)
+            }
+            None => {
+                let mut frame_total = 0u64;
+                let r = walk_frame_body(&header, header_rest, |block, _consumed, r| {
+                    frame_total = frame_total
+                        .checked_add(regenerated_size(block, r)?)
+                        .ok_or(Error::InvalidBlock)?;
+                    Ok(())
+                })
+                .ok()?;
+                (frame_total, r)
+            }
+        };
         total = total.checked_add(frame_total)?;
+        if total >= CONTENTSIZE_ERROR {
+            return None;
+        }
         let mut len = rest.len() - r.len();
         if header.checksum {
             if r.len() < 4 {

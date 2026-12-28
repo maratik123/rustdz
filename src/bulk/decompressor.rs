@@ -239,11 +239,13 @@ impl<'a> Decompressor<'a> {
 
     /// Gets an upper bound on the decompressed size of data, if available.
     ///
-    /// Returns the sum of recorded content sizes when every frame records one;
-    /// otherwise the sum of block regenerated sizes (literals regenerated size
-    /// for compressed blocks). For compressed blocks this is the literal count
-    /// before sequence expansion, so it is not a guaranteed upper bound —
+    /// Each frame contributes its recorded content size when it records one,
+    /// otherwise the sum of its block regenerated sizes (literals regenerated
+    /// size for compressed blocks). For compressed blocks this is the literal
+    /// count before sequence expansion, so it is not a guaranteed upper bound —
     /// do not use it to size a destination without a recorded content size.
+    /// Returns `None` when a recorded size is reserved or the total exceeds
+    /// the largest representable bound.
     #[must_use]
     pub fn upper_bound(data: &[u8]) -> Option<usize> {
         upper_bound(data, None)

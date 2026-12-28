@@ -17,6 +17,7 @@
 - `11-code-review.md` — Code-review findings (перепроверка субагентами, HEAD `50caf1f`): подтверждённые баги, неоднозначные/условные, опровергнутые ложные срабатывания, convention-only; статус: open.
 - `12-refactoring-review.md` — Refactoring-review findings (субагенты по целям: расщепление, макросы, дублирование, структура модулей, dead code, `#[expect]`/`#[allow]`, идиоматичность, bound-check): статус: open.
 - `13-gaps-closure-plan.md` — План закрытия оставшихся gaps (partition RLE, MT LIFO, `<= JOBSIZE_MIN`, convention-only, неоднозначные, A1–A8): статус: done (Пункт 0 и Этапы 0–7 done; batch 11.3 remains open — partition RLE short-run price argument, MT LIFO `nbWorkers > 1`, DoD upstream ported-or-N-A).
+- `14-remaining-gaps-plan.md` — План оставшихся gaps: price-теорема Partition RLE + API-expansion upstream (incremental decompression → dictionary set → stable buffers → FSE writer/SeqStore → decodecorpus finalize → MT job abandon); статус: planned (не начат). Deferred, не блокеры: `highbit32`, MT LIFO `nbWorkers > 1`, playTests multi-GB / `--memory=` / `--auto-threads`.
 
 ## Status
 

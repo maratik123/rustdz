@@ -741,6 +741,64 @@ fn encode_partition_emits_rle_block_for_identical_data() {
 }
 
 #[test]
+fn encode_partition_many_identical_sequences_stay_compressed_not_rle() {
+    // 11.3.8.6: a partition has >= 150 sequences (MIN_SEQUENCES_BLOCK_SPLITTING
+    // = 300, dyadic midpoint). Even a fabricated all-identical store with
+    // 150 sequences of (lit 0, off 1, ml 4) must not take the RLE path:
+    // its compressed section is 45 bytes (> RLE_MAX_LENGTH = 25), so the
+    // `section.size < RLE_MAX_LENGTH` condition fails. Pins the size barrier
+    // that a >= 150-sequence partition cannot cross, complementing the
+    // 1-sequence RLE tests above (which use boundary = 1).
+    let n = 150usize;
+    let data = vec![b'A'; n * 4];
+    let seqs: Vec<CompressSeq> = (0..n)
+        .map(|_| CompressSeq::plain(0, 1, 4).unwrap())
+        .collect();
+    let input = SplitBlockInput {
+        data: &data,
+        last_block: true,
+        first_block: false,
+        params: params_for_level_and_size(
+            22,
+            1_048_576,
+            Some(NonZeroU8::new(17).unwrap()),
+            None,
+            0,
+            crate::compress::params::ParamOverrides::default(),
+        )
+        .unwrap(),
+    };
+    let mut shared = FrameShared::default();
+    shared.matcher.literals_buf = Vec::new();
+    shared.matcher.seqs = seqs;
+    let mut block = BlockScratch::default();
+    let mut out = Vec::new();
+    let mut state = PartitionState {
+        out: &mut out,
+        src_bytes_total: 0,
+        partition_start: 0,
+        d_rep: [0, 0, 0],
+        c_rep: [0, 0, 0],
+    };
+    let mut ctx = PartitionCtx {
+        input: &input,
+        state: &mut state,
+        boundary: n,
+        last_partition: true,
+        shared: &mut shared,
+        block: &mut block,
+        max_block_size: 128 * 1024,
+        entropy: &mut EntropyScratch::default(),
+        seq_scratch: &mut SequenceScratch::default(),
+    };
+    encode_partition(&mut ctx).unwrap();
+    // Compressed kind (2), not RLE (1): the 150-sequence section exceeds
+    // RLE_MAX_LENGTH, so the RLE promotion cannot fire.
+    assert_eq!((out[0] >> 1) & 3, 2);
+    assert!(out.len() > 3 + 25);
+}
+
+#[test]
 fn encode_partition_plain_path_output_nonempty() {
     let mut data = Vec::new();
     for i in 0..64usize {

@@ -79,7 +79,7 @@ fn encode_sequences_tail(
     prev: &FseEntropy,
     entropy: &mut EntropyScratch,
     seq_scratch: &mut SequenceScratch,
-) -> Result<FseEntropy, Error> {
+) -> Result<(FseEntropy, bool), Error> {
     {
         let store = &mut seq_scratch.seq_store;
         store.clear_keep_capacity();
@@ -87,7 +87,7 @@ fn encode_sequences_tail(
         store.sequences.extend_from_slice(sequences);
     }
     let mut next = FseEntropy::default();
-    encode_sequences_section(
+    let (written, last_count_size) = encode_sequences_section(
         &mut seq_scratch.seq_store,
         prev,
         &mut next,
@@ -95,7 +95,10 @@ fn encode_sequences_tail(
         out,
         entropy,
     )?;
-    Ok(next)
+    // Decline sentinel: `encode_sequences_section` returns 0 only on the
+    // `last_count_size` guard (`nb_seq == 0` returns `out.len()` with
+    // `last_count_size == 0`, so `last_count_size > 0` distinguishes it).
+    Ok((next, written == 0 && last_count_size > 0))
 }
 
 fn raw_literals_section(
@@ -109,11 +112,13 @@ fn raw_literals_section(
 ) -> Result<EncodedLiteralSection, Error> {
     let start = out.len();
     write_raw_literals(out, literals)?;
-    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
+    let (next_fse, declined) =
+        encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
         fresh_table: None,
         next_fse: Some(next_fse),
+        declined,
     })
 }
 
@@ -155,11 +160,13 @@ fn encode_rle_literals_section(
         }
     }
     out.push(literals[0]);
-    let next_fse = encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
+    let (next_fse, declined) =
+        encode_sequences_tail(sequences, params, out, prev_fse, entropy, seq_scratch)?;
     Ok(EncodedLiteralSection {
         size: out.len() - start,
         fresh_table: None,
         next_fse: Some(next_fse),
+        declined,
     })
 }
 
@@ -591,7 +598,7 @@ pub(crate) fn encode_compressed_body(
 
     let start = out.len();
     let fresh_table = emit_stream_section(outcome, ctx, out, src_size_u32)?;
-    let next_fse = encode_sequences_tail(
+    let (next_fse, declined) = encode_sequences_tail(
         sequences,
         ctx.params,
         out,
@@ -607,5 +614,6 @@ pub(crate) fn encode_compressed_body(
         size,
         fresh_table,
         next_fse: Some(next_fse),
+        declined,
     })
 }

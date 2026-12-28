@@ -189,6 +189,18 @@ fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
             last_block,
         ));
     }
+    // Sequences-section decline (`last_count_size` guard): C returns 0,
+    // so emit a raw block without confirming entropy tables (RLE above
+    // takes precedence, as in C `cSeqsSize < rleMaxLength` check).
+    if section.declined {
+        return Ok(raw_fallback(
+            shared,
+            saved_row_rep,
+            saved_next_to_update,
+            data,
+            last_block,
+        ));
+    }
     // Savings accounting (C reference: `ZSTD_minGain`).
     let max_c_size = data.len() - min_gain(data.len(), params.strategy);
     if c_size >= max_c_size {

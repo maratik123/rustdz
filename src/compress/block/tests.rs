@@ -59,6 +59,52 @@ fn single_symbol_literals_emit_rle_section_not_raw_fallback() {
 }
 
 #[test]
+fn encode_compressed_body_last_count_guard_declines() {
+    // Same trigger as `encode_sequences_section_last_count_guard_returns_zero`
+    // (OF codes 0,0,0,1; Lazy): the section must be flagged declined so
+    // callers emit a raw block instead of confirming the entropy tables.
+    let data = vec![b'A'; 13];
+    let literals: Vec<u8> = Vec::new();
+    let sequences = vec![
+        CompressSeq {
+            literals_length: 0,
+            off_base: 1,
+            match_length: 3,
+        },
+        CompressSeq {
+            literals_length: 0,
+            off_base: 1,
+            match_length: 3,
+        },
+        CompressSeq {
+            literals_length: 0,
+            off_base: 1,
+            match_length: 3,
+        },
+        CompressSeq {
+            literals_length: 0,
+            off_base: 2,
+            match_length: 3,
+        },
+    ];
+    let params = CParams::new(20, 16, 8, 2, MinMatch3, 0, Strategy::Lazy);
+    let mut body = Vec::new();
+    let mut entropy = EntropyScratch::default();
+    let mut seq_scratch = SequenceScratch::default();
+    let ctx = EncodeBodyCtx {
+        params,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        max_block_size: 131_072usize,
+        entropy: &mut entropy,
+        sequences: &mut seq_scratch,
+    };
+    let section = encode_compressed_body(&data, &literals, &sequences, &mut body, ctx)
+        .expect("sequences section must encode");
+    assert!(section.declined);
+}
+
+#[test]
 fn build_sequences_finds_known_match() {
     let data = b"ABCDEFGHABCDEFGHABCDEFGH";
     let mut shared = FrameShared::default();

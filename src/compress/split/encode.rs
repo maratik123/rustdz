@@ -82,10 +82,11 @@ pub(crate) fn encode_single_block(
             input.last_block,
         ));
     }
-    if section.size
-        >= data
-            .len()
-            .saturating_sub(min_gain(data.len(), input.params.strategy))
+    if section.declined
+        || section.size
+            >= data
+                .len()
+                .saturating_sub(min_gain(data.len(), input.params.strategy))
         || block.block_body.len() >= data.len()
     {
         shared.row_rep = saved_row_rep;
@@ -231,10 +232,11 @@ pub(crate) fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartTyp
                     rle_bytes,
                     last_block_flag,
                 ));
-            } else if section.size
-                >= data
-                    .len()
-                    .saturating_sub(min_gain(data.len(), input.params.strategy))
+            } else if section.declined
+                || section.size
+                    >= data
+                        .len()
+                        .saturating_sub(min_gain(data.len(), input.params.strategy))
                 || ctx.block.block_body.len() >= data.len()
             {
                 // Raw fallback (C `ZSTD_entropyCompressSeqStore` returns 0 when

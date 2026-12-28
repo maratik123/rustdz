@@ -191,7 +191,14 @@ pub(crate) fn encode_sequences_section(
     let seq_head = ((ll_type as u8) << 6) | ((of_type as u8) << 4) | ((ml_type as u8) << 2);
     out[seq_head_pos] = seq_head;
 
-    let _bitstream_size = encode_sequences_body(store, next, out, entropy)?;
+    let bitstream_size = encode_sequences_body(store, next, out, entropy)?;
+
+    // C `ZSTD_entropyCompressSeqStore_internal`: `lastCountSize &&
+    // lastCountSize + bitstreamSize < 4` returns 0 (decline; caller emits
+    // a raw block, entropy tables not confirmed).
+    if last_count_size > 0 && last_count_size + bitstream_size < 4 {
+        return Ok((0, last_count_size));
+    }
 
     Ok((out.len(), last_count_size))
 }

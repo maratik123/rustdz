@@ -82,6 +82,10 @@ pub(crate) struct EncodedLiteralSection {
     /// mirror). `Some` whenever the sequence section was built, including raw/RLE
     /// literals sections (C propagates entropy even when literals fall back to raw).
     pub(crate) next_fse: Option<FseEntropy>,
+    /// Sequences section declined by the `last_count_size` guard
+    /// (`lastCountSize + bitstreamSize < 4`): C returns 0 and the caller
+    /// emits a raw block without confirming entropy tables.
+    pub(crate) declined: bool,
 }
 
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,

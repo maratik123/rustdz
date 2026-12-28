@@ -3,6 +3,7 @@ use crate::compress::consts::{LL_FSE_LOG, MAXLL, MAXML};
 use crate::compress::fse::CTable;
 use crate::decompress::sequences::LL_DEFAULT_NORM;
 use crate::error::Error;
+use crate::parameters::Strategy;
 use crate::workspace::EntropyScratch;
 
 fn seq(literals: u32, off_base: u32, match_len: u32) -> CompressSeq {
@@ -289,4 +290,29 @@ fn build_table_compressed_success() {
     .expect("compressed table");
     assert!(size > 0);
     assert_eq!(scratch.huf_header_buf.len(), size);
+}
+
+#[test]
+fn encode_sequences_section_last_count_guard_returns_zero() {
+    // C `ZSTD_entropyCompressSeqStore_internal` (zstd_compress.c:2960):
+    // `lastCountSize && lastCountSize + bitstreamSize < 4` returns 0
+    // (decline, caller emits a raw block). Here LL/ML are RLE, OF is
+    // Compressed with a 2-byte NCount header and a 1-byte bitstream
+    // (nb_seq=4, OF codes 0,0,0,1, Lazy): sum 3 < 4.
+    let mut s = SeqStore::new();
+    s.sequences = vec![seq(0, 1, 3), seq(0, 1, 3), seq(0, 1, 3), seq(0, 2, 3)];
+    let mut next = FseEntropy::default();
+    let mut out = Vec::new();
+    let mut scratch = EntropyScratch::default();
+    let (written, last_count_size) = encode_sequences_section(
+        &mut s,
+        &FseEntropy::default(),
+        &mut next,
+        Strategy::Lazy,
+        &mut out,
+        &mut scratch,
+    )
+    .expect("sequences section must encode");
+    assert_eq!(written, 0);
+    assert_eq!(last_count_size, 2);
 }

@@ -98,6 +98,7 @@ pub(crate) fn finish_block(
                 && !block_data.is_empty()
                 && block_data.iter().all(|&b| b == block_data[0]);
             !is_rle
+                && !section.declined
                 && section.size
                     < block_data
                         .len()

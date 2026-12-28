@@ -565,6 +565,7 @@ pub(crate) fn btlazy2_sequences(
         params,
         hash_table,
         chain_table,
+        ..
     } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();

@@ -91,6 +91,10 @@ pub(crate) struct EncodedLiteralSection {
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,
 /// which persists across blocks of a frame so matches may point back into a
 /// previous block within the window.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the bool flags mirror distinct C matchState/dict decisions (dict_prefix, attach_dict, dict_row_matchfinder, dict_copy)"
+)]
 pub(crate) struct FrameShared {
     /// Matchfinder-owned tables, literals, sequences and scratch buffers.
     pub(crate) matcher: MatchFinderScratch,
@@ -111,6 +115,11 @@ pub(crate) struct FrameShared {
     pub(crate) attach_dict: bool,
     /// `CDict` parameters for the dict finder (attachDict only).
     pub(crate) dict_params: Option<CParams>,
+    /// Row/chain decision from the `CDict` parameters (attach/copy only).
+    pub(crate) dict_row_matchfinder: bool,
+    /// `CDict` copied into the `CCtx` (attach/copy only).
+    pub(crate) dict_copy: bool,
+
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
     /// Wrapper-owned rep history for the non-opt LDM path (persisted across blocks).
@@ -160,6 +169,8 @@ impl Default for FrameShared {
             btopt: None,
             attach_dict: false,
             dict_params: None,
+            dict_row_matchfinder: false,
+            dict_copy: false,
             enable_ldm: None,
             ldm_rep: [0, 0, 0],
             ldm_next_to_update: 0,

@@ -5,7 +5,7 @@
 
 use super::common::{HASH_READ_SIZE, OFFSET_BASE_CANDIDATE, row_layout};
 use crate::common::{RepStartType, count_match, offset_to_offbase, read_le32, read_ne32};
-use crate::compress::hash_table::ensure_table_size;
+use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
@@ -171,6 +171,19 @@ pub(crate) const fn row_next_index(tag_row: &mut [u8], row_mask: usize) -> usize
 
 /// Shared tables/layout/search state for the row-based matchfinders, mirroring
 /// the C row match state. Owns the borrowed tables and current insert cursor.
+/// Separate `dictMatchState` tables for the attachDict path (C `dms`):
+/// built once per job from the `CDict` parameters with the unsalted hash
+/// (`hashSalt = 0`), searched with the remaining `nbAttempts` after the
+/// main (salted) search.
+pub(crate) struct DictRowCtx<'a> {
+    pub hash_table: &'a mut Vec<u32>,
+    pub tag_table: &'a mut Vec<u8>,
+    pub mls: MinMatch,
+    pub row_log: u8,
+    pub row_hash_log_plus: u8,
+    pub row_mask: usize,
+}
+
 pub(crate) struct RowCtx<'a> {
     pub data: &'a [u8],
     pub hash_table: &'a mut Vec<u32>,
@@ -185,6 +198,7 @@ pub(crate) struct RowCtx<'a> {
     pub next_to_update: usize,
     pub hash_salt: u64,
     pub hash_salt_entropy: u32,
+    pub dict: Option<DictRowCtx<'a>>,
 }
 
 impl RowCtx<'_> {
@@ -263,6 +277,10 @@ impl RowCtx<'_> {
 
     /// `ZSTD_RowFindBestMatch` (noDict, SWAR row path). Returns `(ml, offbase)`;
     /// `offbase == u32::MAX` when nothing improved the baseline.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "mirrors the single C ZSTD_RowFindBestMatch SWAR search loop"
+    )]
     pub(crate) fn find_best_match(
         &mut self,
         ip: usize,
@@ -356,6 +374,60 @@ impl RowCtx<'_> {
             curr_match += 1;
         }
 
+        // `dictMatchState` (attachDict): search the separate salt-0 dict
+        // tables with the `nbAttempts` left after the main search. Dict
+        // positions are absolute frame positions (prefix only), so the
+        // offset is `curr - match_index` and `count_match` on the
+        // contiguous frame spans the dict/input boundary.
+        if let Some(dict) = &self.dict {
+            let dict_entries = 1usize << dict.row_log;
+            let dict_hash = hash_ptr(&self.data[ip..], dict.row_hash_log_plus, dict.mls);
+            let dict_rel_row = ((dict_hash >> ROW_HASH_TAG_BITS) as usize) << dict.row_log as usize;
+            let dict_tag = (dict_hash & 0xFF) as u8;
+            let dict_row = &dict.hash_table[dict_rel_row..dict_rel_row + dict_entries];
+            let dict_tag_row = &dict.tag_table[dict_rel_row..dict_rel_row + dict_entries];
+            let dict_head = dict_tag_row[0] as usize & dict.row_mask;
+            let mut dict_matches =
+                row_get_match_mask(dict_tag_row, dict_tag, dict_head, dict_entries);
+            let mut dict_buffer: [u32; 64] = [0; 64];
+            let mut dict_num = 0usize;
+            while dict_matches > 0 && nb_attempts > 0 {
+                let match_pos =
+                    (dict_head + dict_matches.trailing_zeros() as usize) & dict.row_mask;
+                let match_index = dict_row[match_pos] as usize;
+                if match_pos == 0 {
+                    dict_matches &= dict_matches - 1;
+                    continue;
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "row positions/tags are bounded by the fixed table dimensions"
+                )]
+                {
+                    dict_buffer[dict_num] = match_index as u32;
+                }
+                dict_num += 1;
+                nb_attempts -= 1;
+                dict_matches &= dict_matches - 1;
+            }
+            let mut dict_match = 0usize;
+            while dict_match < dict_num {
+                let match_index = dict_buffer[dict_match] as usize;
+                if read_ne32(self.data, match_index) == read_ne32(self.data, ip) {
+                    let current_ml = count_match(self.data, ip, match_index, i_limit);
+                    if current_ml > ml {
+                        ml = current_ml;
+                        offbase_found =
+                            offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(0));
+                        if ip + current_ml == i_limit {
+                            break;
+                        }
+                    }
+                }
+                dict_match += 1;
+            }
+        }
+
         (ml, offbase_found)
     }
 }
@@ -381,6 +453,11 @@ pub(crate) struct RowSegmentInput<'a> {
     pub hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
     pub hash_salt: &'a mut u64,
     pub hash_salt_entropy: &'a mut u32,
+    /// `CDict` parameters for the separate `dictMatchState` tables
+    /// (attachDict only); `None` for the plain/copy paths.
+    pub dict_params: Option<&'a CParams>,
+    pub dict_hash_table: &'a mut Vec<u32>,
+    pub dict_tag_table: &'a mut Vec<u8>,
 }
 
 // ---- init: shared per-segment setup (prefix seeding + clamp + cache fill) ----
@@ -409,6 +486,10 @@ pub(crate) struct RowInit<'a> {
 /// and the salt/entropy are the caller's job-level state: the salt is
 /// carried unchanged (C advances it only on a `CCtx` reset) and the entropy
 /// accumulated by previous segments is carried forward.
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the single C ZSTD_compressBlock_generic init (prefix seeding, hash-cache fill, dict tables)"
+)]
 pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
     let RowSegmentInput {
         frame,
@@ -423,6 +504,9 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
         hash_cache,
         hash_salt,
         hash_salt_entropy,
+        dict_params,
+        dict_hash_table,
+        dict_tag_table,
     } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
@@ -439,6 +523,45 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
     let was_empty = ensure_table_size(hash_table, layout.hash_log);
     ensure_table_size(tag_table, layout.hash_log);
 
+    // `dictMatchState`: build the separate CDict tables once per job
+    // (salt 0, unsalted hash, `CDict` parameters), mirroring C
+    // `ZSTD_loadDictionaryContent` for a `CDict`. The main tables stay
+    // clean (no prefix seeding) in attach mode.
+    let dict_ctx = match dict_params {
+        Some(dp) if prefix_len > 0 => {
+            let dict_layout = row_layout(dp);
+            let dict_was_empty = ensure_table_size(dict_hash_table, dict_layout.hash_log);
+            ensure_table_size(dict_tag_table, dict_layout.hash_log);
+            if dict_was_empty {
+                let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+                // C `ZSTD_RowFindBestMatch` hashes both the main and the
+                // dict tables with the main `mls`.
+                for idx in 0..fi_end {
+                    let hash = hash_ptr(&frame[idx..], dict_layout.hash_log_plus, mls);
+                    let rel_row =
+                        ((hash >> ROW_HASH_TAG_BITS) as usize) << dict_layout.log as usize;
+                    row_insert(
+                        &mut *dict_hash_table,
+                        &mut *dict_tag_table,
+                        hash,
+                        rel_row,
+                        idx,
+                        dict_layout.mask,
+                    );
+                }
+            }
+            Some(DictRowCtx {
+                hash_table: &mut *dict_hash_table,
+                tag_table: &mut *dict_tag_table,
+                mls,
+                row_log: dict_layout.log,
+                row_hash_log_plus: dict_layout.hash_log_plus,
+                row_mask: dict_layout.mask,
+            })
+        }
+        _ => None,
+    };
+
     let mut state = RowCtx {
         data: frame,
         hash_table: &mut *hash_table,
@@ -453,19 +576,28 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
         next_to_update: 0,
         hash_salt: *hash_salt,
         hash_salt_entropy: *hash_salt_entropy,
+        dict: dict_ctx,
     };
     if was_empty && prefix_len > 0 {
-        let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-        state.row_update_impl(0, fi_end, false);
+        if dict_params.is_none() {
+            // Plain/copy path: seed the main tables with the prefix.
+            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+            state.row_update_impl(0, fi_end, false);
+        }
+        // Attach path (C `window_clear` after attaching): the main finder
+        // starts at the input, so `next_to_update` is the prefix length
+        // and no dict positions enter the main tables.
         *next_to_update = prefix_len;
     }
     state.search_log = params.search_log.get();
     state.window_log = params.window_log.get();
     state.next_to_update = *next_to_update;
 
-    // Initial noDict fixup (before the match loop). Mirrors C
-    // `ip = istart + (dictAndPrefixLength == 0)`.
-    let ip = if start == prefix_len {
+    // Initial fixup (before the match loop). Mirrors C
+    // `ip = istart + (dictAndPrefixLength == 0)`: only a job with no
+    // prefix (no dictionary) starts one past `istart`; with a prefix the
+    // first input position is searched.
+    let ip = if start == prefix_len && prefix_len == 0 {
         start + 1
     } else {
         start
@@ -580,6 +712,8 @@ mod row_unit_tests {
         let mut hash_cache = [0u32; 8];
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
+        let mut dict_hash_table = Vec::new();
+        let mut dict_tag_table = Vec::new();
         let init = init_row_segment(RowSegmentInput {
             frame: &frame,
             start: 0,
@@ -593,6 +727,9 @@ mod row_unit_tests {
             hash_cache: &mut hash_cache,
             hash_salt: &mut hash_salt,
             hash_salt_entropy: &mut hash_salt_entropy,
+            dict_params: None,
+            dict_hash_table: &mut dict_hash_table,
+            dict_tag_table: &mut dict_tag_table,
         });
         assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
         assert_ne!(init.state.hash_salt, 0);
@@ -631,6 +768,8 @@ mod row_unit_tests {
         let mut hash_cache = [0u32; 8];
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
+        let mut dict_hash_table = Vec::new();
+        let mut dict_tag_table = Vec::new();
         let init = init_row_segment(RowSegmentInput {
             frame: &frame,
             start: prefix_len,
@@ -644,6 +783,9 @@ mod row_unit_tests {
             hash_cache: &mut hash_cache,
             hash_salt: &mut hash_salt,
             hash_salt_entropy: &mut hash_salt_entropy,
+            dict_params: None,
+            dict_hash_table: &mut dict_hash_table,
+            dict_tag_table: &mut dict_tag_table,
         });
         assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
         assert_ne!(init.state.hash_salt, 0);
@@ -682,6 +824,8 @@ mod row_unit_tests {
         let mut hash_salt_entropy = 0u32;
         // Write the accumulated state back, as the entry point does.
         let (carried_salt, carried_entropy, expected_entropy) = {
+            let mut dict_hash_table = Vec::new();
+            let mut dict_tag_table = Vec::new();
             let mut first = init_row_segment(RowSegmentInput {
                 frame: &frame,
                 start: 0,
@@ -695,6 +839,9 @@ mod row_unit_tests {
                 hash_cache: &mut hash_cache,
                 hash_salt: &mut hash_salt,
                 hash_salt_entropy: &mut hash_salt_entropy,
+                dict_params: None,
+                dict_hash_table: &mut dict_hash_table,
+                dict_tag_table: &mut dict_tag_table,
             });
             assert_eq!(first.state.hash_salt, FIRST_HASH_SALT);
             assert_eq!(first.state.hash_salt_entropy, 0);
@@ -711,6 +858,8 @@ mod row_unit_tests {
         };
         hash_salt = carried_salt;
         hash_salt_entropy = carried_entropy;
+        let mut dict_hash_table = Vec::new();
+        let mut dict_tag_table = Vec::new();
         let second = init_row_segment(RowSegmentInput {
             frame: &frame,
             start: 0,
@@ -724,6 +873,9 @@ mod row_unit_tests {
             hash_cache: &mut hash_cache,
             hash_salt: &mut hash_salt,
             hash_salt_entropy: &mut hash_salt_entropy,
+            dict_params: None,
+            dict_hash_table: &mut dict_hash_table,
+            dict_tag_table: &mut dict_tag_table,
         });
         // C advances the salt only on a CCtx reset, never per segment.
         assert_eq!(second.state.hash_salt, FIRST_HASH_SALT);
@@ -745,6 +897,8 @@ mod row_unit_tests {
         let mut hash_cache = [0u32; 8];
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
+        let mut dict_hash_table = Vec::new();
+        let mut dict_tag_table = Vec::new();
         let mut init = init_row_segment(RowSegmentInput {
             frame: &frame,
             start: 0,
@@ -758,6 +912,9 @@ mod row_unit_tests {
             hash_cache: &mut hash_cache,
             hash_salt: &mut hash_salt,
             hash_salt_entropy: &mut hash_salt_entropy,
+            dict_params: None,
+            dict_hash_table: &mut dict_hash_table,
+            dict_tag_table: &mut dict_tag_table,
         });
         let ip = init.ip;
         let expected = init.state.compute_hash(ip);

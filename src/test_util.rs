@@ -507,6 +507,8 @@ pub(crate) fn run_column_segment(
     let msg = strategy.message();
     let mut hash_table = Vec::new();
     let mut chain_table = Vec::new();
+    let mut dict_hash_table = Vec::new();
+    let mut dict_chain_table = Vec::new();
     let mut literals = Vec::new();
     let mut sequences = Vec::new();
     run_fn(
@@ -520,6 +522,10 @@ pub(crate) fn run_column_segment(
             params: &params,
             hash_table: &mut hash_table,
             chain_table: &mut chain_table,
+            dict_params: None,
+            dict_hash_table: &mut dict_hash_table,
+            dict_chain_table: &mut dict_chain_table,
+            dict_copy: false,
         },
         &mut literals,
         &mut sequences,

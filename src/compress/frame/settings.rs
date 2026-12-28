@@ -14,7 +14,7 @@ use super::core::{FrameCoreInput, encode_frame_with_settings};
 use crate::compress::block::{DEFAULT_MAX_BLOCK_SIZE, max_block_size};
 use crate::compress::params::{
     adjust_cparams, attach_dict_cutoff, attach_main_params_for_level, cdict_params_for_level,
-    clamp_params, params_for_level_and_size,
+    clamp_params, params_for_level_and_size, resolve_row_match_finder,
 };
 
 /// Additional frame-level options beyond level/checksum/window.
@@ -178,6 +178,16 @@ pub(crate) struct ResolvedFrame {
     pub(crate) attach_dict: bool,
     /// `CDict` parameters used for the separate dict finder, when attaching.
     pub(crate) dict_params: Option<crate::compress::params::CParams>,
+    /// `CDict` copied into the `CCtx` (`ZSTD_resetCCtx_byCopyingCDict`):
+    /// the row matchfinder then seeds the prefix with `hashSalt = 0`
+    /// (the `CDict` salt) instead of the advanced `CCtx` salt.
+    pub(crate) dict_copy: bool,
+    /// Row matchfinder decision taken from the `CDict` parameters (attach/
+    /// copy): C overrides `useRowMatchFinder` with the `CDict`'s, whose
+    /// window log is shrunk for the small-source assumption, so a 4096-byte
+    /// dict always uses the chain matchfinder even at W17. `false` when
+    /// no `CDict` path is taken (dispatch falls back to the main params).
+    pub(crate) dict_row_matchfinder: bool,
 }
 
 /// Dictionary parameters: attachDict for opt/DFast small inputs (C
@@ -195,6 +205,8 @@ fn resolve_dict_params(
         crate::compress::params::CParams,
         bool,
         Option<crate::compress::params::CParams>,
+        bool,
+        bool,
     ),
     Error,
 > {
@@ -209,7 +221,11 @@ fn resolve_dict_params(
         ldm_min_match: settings.ldm_min_match,
         ldm_hash_rate_log: settings.ldm_hash_rate_log,
     };
-    if matches!(settings.dictionary, Some(DictState::Raw(_)))
+    let has_cdict = matches!(
+        settings.dictionary,
+        Some(DictState::Raw(_) | DictState::Prepared(_))
+    );
+    if has_cdict
         && matches!(
             params.strategy,
             Strategy::BtOpt | Strategy::BtUltra | Strategy::BtUltra2 | Strategy::DFast
@@ -226,16 +242,52 @@ fn resolve_dict_params(
             settings.strategy,
             overrides,
         )?;
-        return Ok((main, true, Some(dict_params)));
+        return Ok((main, true, Some(dict_params), false, false));
     }
-    if params.strategy == Strategy::BtOpt
-        && matches!(settings.dictionary, Some(DictState::Raw(_)))
-        && data_len as u64 > 32 * 1024
-    {
+    if params.strategy == Strategy::BtOpt && has_cdict && data_len as u64 > 32 * 1024 {
         let mut cdict =
             cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
         cdict.window_log = params.window_log;
-        return Ok((cdict, false, None));
+        return Ok((cdict, false, None, false, false));
+    }
+    // Greedy/Lazy/Lazy2 with a `CDict` (Raw `loadDictionary` builds one
+    // internally, Prepared `refCDict`): attach at or below the 32 KiB
+    // cutoff (separate `dictMatchState` tables), copy above it
+    // (`ZSTD_resetCCtx_usingCDict`: the `CDict` gate passes for
+    // `compressionLevel == 0` CDicts, so copy is unconditional here).
+    // The row/chain decision follows the `CDict` parameters, not the
+    // main ones: the `CDict` window log is shrunk for the small-source
+    // assumption, so a 4096-byte dict uses the chain matchfinder.
+    // `dict_size > 0` excludes MT overlap prefixes (passed as a Raw
+    // dictionary with `dict_size = 0` in `noAttachDict` mode).
+    if has_cdict
+        && dict_size > 0
+        && matches!(
+            params.strategy,
+            Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2
+        )
+    {
+        let dict_params =
+            cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
+        let dict_row_matchfinder = resolve_row_match_finder(
+            None,
+            params.strategy,
+            u32::from(dict_params.window_log.get()),
+        );
+        if data_len as u64 <= attach_dict_cutoff(params.strategy) {
+            let main = attach_main_params_for_level(
+                level,
+                data_len as u64,
+                dict_size,
+                window_log,
+                settings.strategy,
+                overrides,
+            )?;
+            return Ok((main, true, Some(dict_params), false, dict_row_matchfinder));
+        }
+        let mut cdict = dict_params;
+        cdict.window_log = params.window_log;
+        return Ok((cdict, false, None, true, dict_row_matchfinder));
     }
     // `DFast` above the attach cutoff but inside the CDict range
     // (`ZSTD_compressBegin_internal`: pledged < 128 KiB or < dict*6):
@@ -243,16 +295,16 @@ fn resolve_dict_params(
     // so the matchfinder uses CDict hash/chain/min-match, with the
     // window restored from the pre-copy parameters.
     if params.strategy == Strategy::DFast
-        && matches!(settings.dictionary, Some(DictState::Raw(_)))
+        && has_cdict
         && data_len as u64 > attach_dict_cutoff(params.strategy)
         && ((data_len as u64) < 128 * 1024 || (data_len as u64) < dict_size.saturating_mul(6))
     {
         let mut cdict =
             cdict_params_for_level(level, dict_size, window_log, settings.strategy, overrides)?;
         cdict.window_log = params.window_log;
-        return Ok((cdict, false, None));
+        return Ok((cdict, false, None, false, false));
     }
-    Ok((params, false, None))
+    Ok((params, false, None, false, false))
 }
 
 /// Determination stage: derives params, header and fhSize from the input.
@@ -291,7 +343,7 @@ pub(crate) fn resolve_header<C: CancelCheck>(
         };
         params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
     }
-    let (params, attach_dict, dict_params) = resolve_dict_params(
+    let (params, attach_dict, dict_params, dict_copy, dict_row_matchfinder) = resolve_dict_params(
         params,
         data.len(),
         input.level,
@@ -359,5 +411,7 @@ pub(crate) fn resolve_header<C: CancelCheck>(
         full,
         attach_dict,
         dict_params,
+        dict_copy,
+        dict_row_matchfinder,
     })
 }

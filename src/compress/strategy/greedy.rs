@@ -14,9 +14,10 @@
 //! for plain offsets).
 
 use super::common::{
-    ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE,
-    backtrack_offset_match, drain_repcodes, emit_sequence, gain, lazy_repcode_at,
-    repcode_first_match, repcode_match_at, seed_prefix_tables, write_back,
+    ColumnDictMode, ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE,
+    backtrack_dms, backtrack_offset_match, dms_drain_repcodes, dms_lazy_repcode_at,
+    dms_repcode_first_match, dms_repcode_match_at, drain_repcodes, emit_sequence, gain,
+    lazy_repcode_at, repcode_first_match, repcode_match_at, seed_prefix_tables, write_back,
 };
 use crate::common::RepStartType;
 use crate::compress::params::MinMatch;
@@ -39,6 +40,8 @@ pub(crate) struct SegmentInit<'a> {
     pub offset_saved2: u32,
     pub rep: &'a mut RepStartType,
     pub next_to_update: &'a mut usize,
+    pub dict_mode: ColumnDictMode,
+    pub prefix_len: usize,
     pub state: ColumnState<'a>,
 }
 
@@ -55,46 +58,72 @@ pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<
         params,
         hash_table,
         chain_table,
+        dict_params,
+        dict_hash_table,
+        dict_chain_table,
+        dict_copy,
     } = input;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
     let iend = end;
     let ilimit = iend.saturating_sub(8);
     let anchor = start;
-
-    seed_prefix_tables(
-        frame,
-        params,
-        prefix_len,
-        mls,
-        &mut *hash_table,
-        &mut *chain_table,
-        next_to_update,
-    );
-
-    // Initial noDict fixup (before the match loop). C:
-    // `ip = istart + (dictAndPrefixLength == 0)` — only the first segment of a
-    // job (start == prefix_len) skips one byte.
-    let ip = if start == prefix_len {
-        start + 1
+    // C `ZSTD_matchState_dictMode`: attachDict (separate dict tables),
+    // copied CDict (`extDict`), or plain (prefix seeded into the main
+    // tables, `noDict` semantics).
+    let dict_mode = if dict_params.is_some() {
+        ColumnDictMode::DictMatchState
+    } else if dict_copy {
+        ColumnDictMode::ExtDict
     } else {
+        ColumnDictMode::NoDict
+    };
+
+    if dict_mode == ColumnDictMode::DictMatchState {
+        // Main tables stay input-only (C `window_clear` after attaching);
+        // the first call per job starts the insert cursor at `prefix_len`.
+        if hash_table.is_empty() {
+            *next_to_update = prefix_len;
+        }
+    } else {
+        seed_prefix_tables(
+            frame,
+            params,
+            prefix_len,
+            mls,
+            &mut *hash_table,
+            &mut *chain_table,
+            next_to_update,
+        );
+    }
+
+    // Initial fixup (before the match loop). C:
+    // `ip = istart + (dictAndPrefixLength == 0)`: `dictMatchState` has a
+    // non-empty dict, so no skip; the other modes skip one byte only on
+    // the first segment (start == prefix_len).
+    let ip = if dict_mode == ColumnDictMode::DictMatchState || start != prefix_len {
         start
+    } else {
+        start + 1
     };
     let mut offset = [rep[0], rep[1]];
 
-    // C ZSTD_compressBlock_lazy_generic init clamp (noDict): save the pre-clamp
-    // offsets that fall outside the window, then null them out.
+    // C ZSTD_compressBlock_lazy_generic init clamp (noDict only): save the
+    // pre-clamp offsets that fall outside the window, then null them out.
+    // `dictMatchState`/`extDict` offsets are validated instead.
     let mut offset_saved1 = 0u32;
     let mut offset_saved2 = 0u32;
-    let window_low = ip.saturating_sub(window_size);
-    let max_rep = ip - window_low;
-    if offset[1] as usize > max_rep {
-        offset_saved2 = offset[1];
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset_saved1 = offset[0];
-        offset[0] = 0;
+    if dict_mode == ColumnDictMode::NoDict {
+        let window_low = ip.saturating_sub(window_size);
+        let max_rep = ip - window_low;
+        if offset[1] as usize > max_rep {
+            offset_saved2 = offset[1];
+            offset[1] = 0;
+        }
+        if offset[0] as usize > max_rep {
+            offset_saved1 = offset[0];
+            offset[0] = 0;
+        }
     }
 
     let state = ColumnState::new(
@@ -103,6 +132,12 @@ pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<
         &mut *hash_table,
         &mut *chain_table,
         *next_to_update,
+        mls,
+        dict_params,
+        dict_hash_table,
+        dict_chain_table,
+        prefix_len,
+        dict_mode,
     );
 
     SegmentInit {
@@ -117,6 +152,8 @@ pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<
         offset_saved2,
         rep,
         next_to_update,
+        dict_mode,
+        prefix_len,
         state,
     }
 }
@@ -130,6 +167,8 @@ struct LazySearchCtx<'a> {
     mls: MinMatch,
     offset_1: u32,
     depth: u32,
+    dict_mode: ColumnDictMode,
+    prefix_len: usize,
 }
 
 /// Depth >= 1 lazy loop: probe positions ahead of `ip`, keeping the best gain.
@@ -150,15 +189,30 @@ fn lazy_search(
     let mut start = start;
     while *ip < ctx.ilimit {
         *ip += 1;
-        lazy_repcode_at(
-            ctx.frame,
-            *ip,
-            ctx.offset_1,
-            ctx.iend,
-            &mut match_length,
-            &mut offbase,
-            &mut start,
-        )?;
+        // Repcode checks: `noDict` uses the plain helpers, while
+        // `dictMatchState` and `extDict` (separate generic in C) use the
+        // dict-boundary-guarded helpers.
+        match ctx.dict_mode {
+            ColumnDictMode::NoDict => lazy_repcode_at(
+                ctx.frame,
+                *ip,
+                ctx.offset_1,
+                ctx.iend,
+                &mut match_length,
+                &mut offbase,
+                &mut start,
+            )?,
+            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => dms_lazy_repcode_at(
+                ctx.frame,
+                *ip,
+                ctx.offset_1,
+                ctx.iend,
+                ctx.prefix_len,
+                &mut match_length,
+                &mut offbase,
+                &mut start,
+            )?,
+        }
         let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, ctx.iend, 3, ctx.mls);
         let gain2 = gain(
             ml2,
@@ -180,7 +234,12 @@ fn lazy_search(
         // depth == 2: one extra step inside the same loop.
         if ctx.depth == 2 && *ip < ctx.ilimit {
             *ip += 1;
-            let ml_rep = repcode_match_at(ctx.frame, *ip, ctx.offset_1, ctx.iend);
+            let ml_rep = match ctx.dict_mode {
+                ColumnDictMode::NoDict => repcode_match_at(ctx.frame, *ip, ctx.offset_1, ctx.iend),
+                ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+                    dms_repcode_match_at(ctx.frame, *ip, ctx.offset_1, ctx.iend, ctx.prefix_len)
+                }
+            };
             if ml_rep > 0 {
                 let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 4;
                 let gain1 = gain(match_length, 4, offbase, 1)?;
@@ -232,6 +291,10 @@ fn lazy_search(
 /// The only `depth` differences are: depth 0 stores a repcode match
 /// immediately (no catch-up), depths >= 1 seed it and run the lazy loop,
 /// and depth 2 adds the extra step inside that loop.
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the single C compressBlock_lazy_generic match loop with its depth branches"
+)]
 pub(crate) fn column_lazy_sequences(
     depth: u32,
     input: crate::compress::strategy::ColumnSegmentInput<'_>,
@@ -248,14 +311,21 @@ pub(crate) fn column_lazy_sequences(
     let mut offset = init.offset;
     let offset_saved1 = init.offset_saved1;
     let offset_saved2 = init.offset_saved2;
+    let dict_mode = init.dict_mode;
+    let prefix_len = init.prefix_len;
     let mut state = init.state;
 
     while ip < ilimit {
         let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
         let mut start_ = ip + 1;
 
-        // check repCode (noDict)
-        let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
+        // check repCode (`noDict` plain, `dictMatchState`/`extDict` guarded)
+        let mut match_length = match dict_mode {
+            ColumnDictMode::NoDict => repcode_first_match(frame, ip, offset[0], iend),
+            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+                dms_repcode_first_match(frame, ip, offset[0], iend, prefix_len)
+            }
+        };
         if depth == 0 && match_length > 0 {
             // depth == 0: store immediately (no catch-up)
             anchor = emit_sequence(literals, sequences, frame, anchor, start_, 1, match_length)?;
@@ -263,7 +333,22 @@ pub(crate) fn column_lazy_sequences(
             if state.lazy_skipping {
                 state.lazy_skipping = false;
             }
-            ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
+            match dict_mode {
+                ColumnDictMode::NoDict => {
+                    ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
+                }
+                ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+                    ip = dms_drain_repcodes(
+                        frame,
+                        ilimit,
+                        iend,
+                        ip,
+                        &mut offset,
+                        prefix_len,
+                        sequences,
+                    )?;
+                }
+            }
             anchor = ip;
             continue;
         }
@@ -277,9 +362,18 @@ pub(crate) fn column_lazy_sequences(
         }
 
         if match_length < 4 {
-            let step = ((ip - anchor) >> K_SEARCH_STRENGTH) + 1;
-            ip += step;
-            state.lazy_skipping = step > K_LAZY_SKIPPING_STEP;
+            // `extDict`'s generic computes the raw step and advances by
+            // `step + 1`, comparing the raw step for lazy skipping;
+            // the other modes fold the `+ 1` into `step` itself.
+            if dict_mode == ColumnDictMode::ExtDict {
+                let raw_step = (ip - anchor) >> K_SEARCH_STRENGTH;
+                ip += raw_step + 1;
+                state.lazy_skipping = raw_step > K_LAZY_SKIPPING_STEP;
+            } else {
+                let step = ((ip - anchor) >> K_SEARCH_STRENGTH) + 1;
+                ip += step;
+                state.lazy_skipping = step > K_LAZY_SKIPPING_STEP;
+            }
             continue;
         }
 
@@ -291,6 +385,8 @@ pub(crate) fn column_lazy_sequences(
                 mls,
                 offset_1: offset[0],
                 depth,
+                dict_mode,
+                prefix_len,
             };
             let (match_length_out, offbase_out, start_out) =
                 lazy_search(&ctx, &mut state, &mut ip, match_length, offbase, start_)?;
@@ -299,15 +395,27 @@ pub(crate) fn column_lazy_sequences(
             start_ = start_out;
         }
 
-        // catch up (offset-based only)
-        backtrack_offset_match(
-            frame,
-            anchor,
-            &mut start_,
-            offbase,
-            &mut match_length,
-            &mut offset,
-        );
+        // catch up (offset-based only); `dictMatchState`/`extDict` back-track
+        // with the segment-start guard.
+        match dict_mode {
+            ColumnDictMode::NoDict => backtrack_offset_match(
+                frame,
+                anchor,
+                &mut start_,
+                offbase,
+                &mut match_length,
+                &mut offset,
+            ),
+            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => backtrack_dms(
+                frame,
+                anchor,
+                &mut start_,
+                offbase,
+                &mut match_length,
+                &mut offset,
+                prefix_len,
+            ),
+        }
         anchor = emit_sequence(
             literals,
             sequences,
@@ -322,8 +430,23 @@ pub(crate) fn column_lazy_sequences(
             state.lazy_skipping = false;
         }
 
-        // immediate repcode drain (noDict)
-        ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
+        // immediate repcode drain (`noDict` plain, others guarded)
+        match dict_mode {
+            ColumnDictMode::NoDict => {
+                ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
+            }
+            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+                ip = dms_drain_repcodes(
+                    frame,
+                    ilimit,
+                    iend,
+                    ip,
+                    &mut offset,
+                    prefix_len,
+                    sequences,
+                )?;
+            }
+        }
         anchor = ip;
     }
 
@@ -506,6 +629,9 @@ mod row_greedy_tests {
                 hash_cache: &mut [0u32; 8],
                 hash_salt: &mut hash_salt,
                 hash_salt_entropy: &mut hash_salt_entropy,
+                dict_params: None,
+                dict_hash_table: &mut Vec::new(),
+                dict_tag_table: &mut Vec::new(),
             },
             &mut literals,
             &mut sequences,

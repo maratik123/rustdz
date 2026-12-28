@@ -28,4 +28,12 @@ pub(crate) struct ColumnSegmentInput<'a> {
     pub params: &'a CParams,
     pub hash_table: &'a mut Vec<u32>,
     pub chain_table: &'a mut Vec<u32>,
+    /// `CDict` parameters for the separate `dictMatchState` tables
+    /// (attachDict only); `None` for the plain/copy paths.
+    pub dict_params: Option<&'a CParams>,
+    pub dict_hash_table: &'a mut Vec<u32>,
+    pub dict_chain_table: &'a mut Vec<u32>,
+    /// `CDict` copied into the `CCtx` (`ZSTD_resetCCtx_byCopyingCDict`):
+    /// the column matchfinder then uses `extDict` semantics.
+    pub dict_copy: bool,
 }

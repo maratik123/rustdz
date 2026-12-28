@@ -127,6 +127,9 @@ fn row_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
         hash_cache: &mut ctx.shared.matcher.hash_cache,
         hash_salt: ctx.hash_salt,
         hash_salt_entropy: ctx.hash_salt_entropy,
+        dict_params: ctx.shared.dict_params.as_ref(),
+        dict_hash_table: &mut ctx.shared.matcher.row_dict_hash,
+        dict_tag_table: &mut ctx.shared.matcher.row_dict_tag,
         literals: &mut ctx.shared.matcher.literals_buf,
         seqs: &mut ctx.shared.matcher.seqs,
     })
@@ -144,6 +147,10 @@ fn column_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
         next_to_update: ctx.next_to_update,
         hash_table: &mut ctx.shared.matcher.hash_table,
         chain_table: &mut ctx.shared.matcher.chain_table,
+        dict_params: ctx.shared.dict_params.as_ref(),
+        dict_hash_table: &mut ctx.shared.matcher.dict_hash,
+        dict_chain_table: &mut ctx.shared.matcher.dict_chain,
+        dict_copy: ctx.shared.dict_copy,
         literals: &mut ctx.shared.matcher.literals_buf,
         seqs: &mut ctx.shared.matcher.seqs,
     })

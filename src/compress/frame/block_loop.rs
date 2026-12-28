@@ -44,7 +44,11 @@ pub(crate) fn run<C: CancelCheck>(
         resolved.params.strategy,
         u32::from(resolved.params.window_log.get()),
     );
-    let row_hash_salt = if row_enabled {
+    let row_hash_salt = if resolved.dict_copy {
+        // `ZSTD_resetCCtx_byCopyingCDict` restores the CDict salt (`0`),
+        // discarding the advanced `CCtx` salt for this job.
+        0
+    } else if row_enabled {
         advance_hash_salt(workspace.row_hash_salt, workspace.row_hash_salt_entropy)
     } else {
         workspace.row_hash_salt
@@ -53,6 +57,8 @@ pub(crate) fn run<C: CancelCheck>(
         prefix_len,
         attach_dict: resolved.attach_dict,
         dict_params: resolved.dict_params,
+        dict_row_matchfinder: resolved.dict_row_matchfinder,
+        dict_copy: resolved.dict_copy,
         dict_prefix: job_first && prefix_len > 0,
         enable_ldm: settings.enable_ldm,
         prev_rep: rep,

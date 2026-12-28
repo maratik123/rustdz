@@ -1,5 +1,5 @@
 //! Golden byte-exact audit for 13.6.3: row strategies (Greedy/Lazy/Lazy2)
-//! with a dictionary — `dictMatchState` / CDict `hashSalt = 0`.
+//! with a dictionary — `dictMatchState` / `CDict` `hashSalt = 0`.
 //!
 //! Fixtures under `tests/data/audit/` are produced by the C reference
 //! implementation (see `tests/data/scripts/generate-13-6.3.sh`), never by
@@ -12,7 +12,7 @@
 
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
-use rustdz::bulk::{Compressor, decompress};
+use rustdz::bulk::{Compressor, Decompressor};
 use rustdz::dict::EncoderDictionary;
 use rustdz::parameters::{CParameter, Strategy};
 use std::num::NonZeroU8;
@@ -36,13 +36,7 @@ fn fill_text(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
     out
 }
 
-fn encode_raw(
-    input: &[u8],
-    dict: &[u8],
-    level: i32,
-    strategy: Strategy,
-    ldm: bool,
-) -> Vec<u8> {
+fn encode_raw(input: &[u8], dict: &[u8], level: i32, strategy: Strategy, ldm: bool) -> Vec<u8> {
     let mut compressor = Compressor::with_dictionary(level, dict).unwrap();
     compressor.window_log(NonZeroU8::new(17)).unwrap();
     compressor
@@ -88,7 +82,7 @@ fn check_case(kind: &str, level: i32, strategy: Strategy, n: usize, ldm: bool) {
             Strategy::Lazy2 => 5,
             _ => unreachable!("row strategies only"),
         },
-        if ldm { 1 } else { 0 }
+        i32::from(ldm)
     );
     let golden = std::fs::read(fixture_path(&name)).unwrap();
     let bytes = if kind == "prep" {
@@ -103,14 +97,15 @@ fn check_case(kind: &str, level: i32, strategy: Strategy, n: usize, ldm: bool) {
         bytes.len(),
         golden.len()
     );
-    assert_eq!(decompress(&golden, input.len()).unwrap(), input);
+    let mut d = Decompressor::with_dictionary(&dict).unwrap();
+    assert_eq!(d.decompress(&golden, input.len()).unwrap(), input);
 }
 
 #[test]
 fn row_dict_prepared_6144_and_131072_byte_exact() {
     for level in [1, 3, 5] {
         for strategy in [Strategy::Greedy, Strategy::Lazy, Strategy::Lazy2] {
-            for n in [6144, 131072] {
+            for n in [6144, 131_072] {
                 for ldm in [false, true] {
                     check_case("prep", level, strategy, n, ldm);
                 }
@@ -123,7 +118,7 @@ fn row_dict_prepared_6144_and_131072_byte_exact() {
 fn row_dict_raw_6144_and_131072_byte_exact() {
     for level in [1, 3, 5] {
         for strategy in [Strategy::Greedy, Strategy::Lazy, Strategy::Lazy2] {
-            for n in [6144, 131072] {
+            for n in [6144, 131_072] {
                 for ldm in [false, true] {
                     check_case("raw", level, strategy, n, ldm);
                 }

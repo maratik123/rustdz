@@ -187,7 +187,13 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
     // Row matchfinder resolution (auto mode). Currently unsupported in the
     // Rust port: call_block_compressor falls back to the column path with an
     // explicit TODO (see below). btlazy2 is column-only in C and in Rust.
-    let row_enabled = resolve_row_match_finder(None, strategy, u32::from(params.window_log.get()));
+    // With a CDict path (attach/copy), C overrides `useRowMatchFinder`
+    // with the CDict's decision, as on the plain path.
+    let row_enabled = if shared.dict_params.is_some() || shared.dict_copy {
+        shared.dict_row_matchfinder
+    } else {
+        resolve_row_match_finder(None, strategy, u32::from(params.window_log.get()))
+    };
 
     let mut next_to_update = shared.ldm_next_to_update;
     let mut rep = shared.ldm_rep;

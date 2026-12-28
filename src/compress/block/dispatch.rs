@@ -252,6 +252,11 @@ pub(crate) struct RowSegmentDispatch<'a> {
     pub hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
     pub hash_salt: &'a mut u64,
     pub hash_salt_entropy: &'a mut u32,
+    /// `CDict` parameters for the separate `dictMatchState` tables
+    /// (attachDict only).
+    pub dict_params: Option<&'a CParams>,
+    pub dict_hash_table: &'a mut Vec<u32>,
+    pub dict_tag_table: &'a mut Vec<u8>,
     pub literals: &'a mut Vec<u8>,
     pub seqs: &'a mut Vec<CompressSeq>,
 }
@@ -274,6 +279,9 @@ pub(crate) fn dispatch_row_segment(args: RowSegmentDispatch<'_>) -> Result<(), E
         hash_cache,
         hash_salt,
         hash_salt_entropy,
+        dict_params,
+        dict_hash_table,
+        dict_tag_table,
         literals,
         seqs,
     } = args;
@@ -290,6 +298,9 @@ pub(crate) fn dispatch_row_segment(args: RowSegmentDispatch<'_>) -> Result<(), E
         hash_cache,
         hash_salt,
         hash_salt_entropy,
+        dict_params,
+        dict_hash_table,
+        dict_tag_table,
     };
     match strategy {
         Strategy::Greedy => greedy_row_sequences(input, literals, seqs),
@@ -311,6 +322,10 @@ pub(crate) struct ColumnSegmentDispatch<'a> {
     pub next_to_update: &'a mut usize,
     pub hash_table: &'a mut Vec<u32>,
     pub chain_table: &'a mut Vec<u32>,
+    pub dict_params: Option<&'a CParams>,
+    pub dict_hash_table: &'a mut Vec<u32>,
+    pub dict_chain_table: &'a mut Vec<u32>,
+    pub dict_copy: bool,
     pub literals: &'a mut Vec<u8>,
     pub seqs: &'a mut Vec<CompressSeq>,
 }
@@ -330,6 +345,10 @@ pub(crate) fn dispatch_column_segment(args: ColumnSegmentDispatch<'_>) -> Result
         next_to_update,
         hash_table,
         chain_table,
+        dict_params,
+        dict_hash_table,
+        dict_chain_table,
+        dict_copy,
         literals,
         seqs,
     } = args;
@@ -343,6 +362,10 @@ pub(crate) fn dispatch_column_segment(args: ColumnSegmentDispatch<'_>) -> Result
         params,
         hash_table,
         chain_table,
+        dict_params,
+        dict_hash_table,
+        dict_chain_table,
+        dict_copy,
     };
     match strategy {
         Strategy::Greedy => greedy_sequences(input, literals, seqs),
@@ -379,6 +402,8 @@ struct ColumnDispatchInput<'a> {
     block_end: usize,
     next_to_update: &'a mut usize,
     rep: &'a mut [u32; 3],
+    dict_params: Option<&'a CParams>,
+    dict_copy: bool,
 }
 
 /// Column dispatch for the plain path: the four column strategies go through
@@ -394,6 +419,8 @@ fn column_dispatch(input: ColumnDispatchInput<'_>) -> Result<(), Error> {
         block_end,
         next_to_update: shared_next_to_update,
         rep,
+        dict_params,
+        dict_copy,
     } = input;
     let strategy = params.strategy;
     match strategy {
@@ -411,6 +438,10 @@ fn column_dispatch(input: ColumnDispatchInput<'_>) -> Result<(), Error> {
                 next_to_update: shared_next_to_update,
                 hash_table: &mut matcher.hash_table,
                 chain_table: &mut matcher.chain_table,
+                dict_params,
+                dict_hash_table: &mut matcher.dict_hash,
+                dict_chain_table: &mut matcher.dict_chain,
+                dict_copy,
                 literals: &mut matcher.literals_buf,
                 seqs: &mut matcher.seqs,
             })
@@ -448,9 +479,15 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
     let shared = &mut *ctx.shared;
     // Row-based matchfinder (Greedy/Lazy/Lazy2): absolute frame, absolute
     // seg_start/seg_end, tables persisted per job, rep/next_to_update
-    // persisted across blocks (mirrors C matchState).
-    let row_enabled =
-        resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get()));
+    // persisted across blocks (mirrors C matchState). With a CDict path
+    // (attach/copy), C overrides `useRowMatchFinder` with the CDict's
+    // decision (its shrunk window log), so the main params' decision
+    // must not be used.
+    let row_enabled = if shared.dict_params.is_some() || shared.dict_copy {
+        shared.dict_row_matchfinder
+    } else {
+        resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get()))
+    };
     if row_enabled
         && matches!(
             params.strategy,
@@ -464,6 +501,7 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             row_next_to_update,
             row_hash_salt,
             row_hash_salt_entropy,
+            dict_params,
             ..
         } = shared;
         clamp_next_to_update(
@@ -485,6 +523,9 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             hash_cache: &mut matcher.hash_cache,
             hash_salt: row_hash_salt,
             hash_salt_entropy: row_hash_salt_entropy,
+            dict_params: dict_params.as_ref(),
+            dict_hash_table: &mut matcher.row_dict_hash,
+            dict_tag_table: &mut matcher.row_dict_tag,
             literals: &mut matcher.literals_buf,
             seqs: &mut matcher.seqs,
         });
@@ -498,6 +539,8 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
         fallback_table,
         column_rep,
         column_next_to_update,
+        dict_params,
+        dict_copy,
         ..
     } = shared;
     clamp_next_to_update(
@@ -515,6 +558,8 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
         block_end: ctx.block_end,
         next_to_update: column_next_to_update,
         rep: column_rep,
+        dict_params: dict_params.as_ref(),
+        dict_copy: *dict_copy,
     })
 }
 

@@ -33,7 +33,9 @@ pub(crate) fn seed_prefix_tables(
         while idx < fi_end {
             let h = hash_ptr(&frame[idx..], params.hash_log.get(), mls);
             chain_table[idx & mask] = hash_table[h as usize];
-            hash_table[h as usize] = u32::try_from(idx).unwrap_or(u32::MAX);
+            // Stored as `idx + 1`: 0 is the empty sentinel (C indices
+            // start at `ZSTD_WINDOW_START_INDEX` = 2).
+            hash_table[h as usize] = u32::try_from(idx + 1).unwrap_or(u32::MAX);
             idx += 1;
         }
         *next_to_update = prefix_len;
@@ -138,6 +140,141 @@ pub(crate) fn repcode_match_at(data: &[u8], ip: usize, offset_1: u32, iend: usiz
     }
 }
 
+/// `dictMatchState` repcode check at `ip + 1`: the rep match may lie in the
+/// dictionary, where C rejects it when `repIndex + 4 > prefix_len`
+/// (`ZSTD_index_overlap_check`). The frame is contiguous, so the plain
+/// `count_match` from `ip + 4` is equivalent to C `count_2segments`.
+pub(crate) fn dms_repcode_first_match(
+    data: &[u8],
+    ip: usize,
+    offset_1: u32,
+    iend: usize,
+    prefix_len: usize,
+) -> usize {
+    if offset_1 == 0 || ip + 1 < offset_1 as usize {
+        return 0;
+    }
+    let rep_pos = ip + 1 - offset_1 as usize;
+    if rep_pos < prefix_len && rep_pos + 4 > prefix_len {
+        return 0;
+    }
+    if read_ne32(data, rep_pos) == read_ne32(data, ip + 1) {
+        count_match(data, ip + 1 + 4, rep_pos + 4, iend) + 4
+    } else {
+        0
+    }
+}
+
+/// `dictMatchState` repcode search at `ip` (depth >= 1 lazy loops), with the
+/// same dict-boundary guard as `dms_repcode_first_match`.
+pub(crate) fn dms_repcode_match_at(
+    data: &[u8],
+    ip: usize,
+    offset_1: u32,
+    iend: usize,
+    prefix_len: usize,
+) -> usize {
+    if offset_1 == 0 || ip < offset_1 as usize {
+        return 0;
+    }
+    let rep_pos = ip - offset_1 as usize;
+    if rep_pos < prefix_len && rep_pos + 4 > prefix_len {
+        return 0;
+    }
+    if read_ne32(data, rep_pos) == read_ne32(data, ip) {
+        count_match(data, ip + 4, rep_pos + 4, iend) + 4
+    } else {
+        0
+    }
+}
+
+/// `dictMatchState` version of `lazy_repcode_at` (depth-1 loop).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the lazy_repcode_at signature plus the dict prefix_len guard"
+)]
+pub(crate) fn dms_lazy_repcode_at(
+    data: &[u8],
+    ip: usize,
+    offset_1: u32,
+    iend: usize,
+    prefix_len: usize,
+    match_length: &mut usize,
+    offbase: &mut u32,
+    start: &mut usize,
+) -> Result<(), Error> {
+    let ml_rep = dms_repcode_match_at(data, ip, offset_1, iend, prefix_len);
+    if ml_rep > 0 {
+        let gain2 = i32::try_from(ml_rep).map_err(|_| Error::InvalidBlock)? * 3;
+        let gain1 = gain(*match_length, 3, *offbase, 1)?;
+        if ml_rep >= 4 && gain2 > gain1 {
+            *match_length = ml_rep;
+            *offbase = 1;
+            *start = ip;
+        }
+    }
+    Ok(())
+}
+
+/// `dictMatchState` immediate repcode drain: like `drain_repcodes`, but the
+/// rep match may lie in the dictionary (guarded as above).
+pub(crate) fn dms_drain_repcodes(
+    data: &[u8],
+    ilimit: usize,
+    iend: usize,
+    ip: usize,
+    offset: &mut [u32; 2],
+    prefix_len: usize,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<usize, Error> {
+    let mut ip = ip;
+    while ip <= ilimit && offset[1] > 0 {
+        let Some(rep_pos) = ip.checked_sub(offset[1] as usize) else {
+            break;
+        };
+        if rep_pos < prefix_len && rep_pos + 4 > prefix_len {
+            break;
+        }
+        if read_ne32(data, rep_pos) != read_ne32(data, ip) {
+            break;
+        }
+        let drain_length = count_match(data, ip + 4, rep_pos + 4, iend) + 4;
+        offset.swap(1, 0);
+        sequences.push(CompressSeq {
+            literals_length: 0,
+            off_base: 1,
+            match_length: u32::try_from(drain_length).map_err(|_| Error::InvalidBlock)?,
+        });
+        ip += drain_length;
+    }
+    Ok(ip)
+}
+
+/// `dictMatchState` catch-up: back-track only while the match stays strictly
+/// above its segment start (dict start `0` or input start `prefix_len`).
+pub(crate) const fn backtrack_dms(
+    data: &[u8],
+    anchor: usize,
+    start: &mut usize,
+    offbase: u32,
+    match_length: &mut usize,
+    offsets: &mut [u32; 2],
+    prefix_len: usize,
+) {
+    if let Some(offset) = try_offbase_to_offset(offbase) {
+        while *start > anchor && *start > offset as usize {
+            let match_pos = *start - offset as usize;
+            if match_pos == prefix_len || data[*start - 1] != data[match_pos - 1] {
+                break;
+            }
+            *start -= 1;
+            *match_length += 1;
+        }
+        offsets[1] = offsets[0];
+        offsets[0] = offset;
+    }
+}
+
 pub(crate) const K_SEARCH_STRENGTH: usize = 8;
 pub(crate) const K_LAZY_SKIPPING_STEP: usize = 8;
 
@@ -195,6 +332,27 @@ pub(crate) const fn backtrack_offset_match(
     }
 }
 
+/// Dictionary mode for the column matchfinder (C `ZSTD_dictMode_e`):
+/// `NoDict` (prefix seeded into the main tables), `ExtDict` (`CDict` copied,
+/// dict positions in the main tables below `prefix_len`), or
+/// `DictMatchState` (attachDict, separate dict tables, main tables input-only).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ColumnDictMode {
+    NoDict,
+    ExtDict,
+    DictMatchState,
+}
+
+/// Separate `dictMatchState` tables built once per job from the `CDict`
+/// parameters (C `dms`): entries stored as `index + 1`, 0 = empty.
+pub(crate) struct DictColumnCtx<'a> {
+    pub hash_table: &'a mut Vec<u32>,
+    pub chain_table: &'a mut Vec<u32>,
+    pub hash_log: u8,
+    pub chain_log: u8,
+    pub prefix_len: usize,
+}
+
 /// Column-based chain table matchfinder state, mirroring C `ZSTD_MatchState_t`
 /// fields used by `search_hashChain`.
 pub(crate) struct ColumnState<'a> {
@@ -208,6 +366,9 @@ pub(crate) struct ColumnState<'a> {
     pub lazy_skipping: bool,
     pub window_log: u8,
     pub search_log: u8,
+    pub dict_mode: ColumnDictMode,
+    pub prefix_len: usize,
+    pub dict: Option<DictColumnCtx<'a>>,
 }
 
 impl<'a> ColumnState<'a> {
@@ -215,15 +376,53 @@ impl<'a> ColumnState<'a> {
     /// per job for the LDM wrapper): they are resized only when empty, which
     /// is the plain path / first-call case. The caller clears the tables when
     /// a fresh per-segment state is wanted (see `build_sequences`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the per-segment ColumnSegmentInput plus the dictMatchState tables"
+    )]
     pub(crate) fn new(
         data: &'a [u8],
         params: &CParams,
         hash_table: &'a mut Vec<u32>,
         chain_table: &'a mut Vec<u32>,
         next_to_update: usize,
+        mls: MinMatch,
+        dict_params: Option<&CParams>,
+        dict_hash_table: &'a mut Vec<u32>,
+        dict_chain_table: &'a mut Vec<u32>,
+        prefix_len: usize,
+        dict_mode: ColumnDictMode,
     ) -> Self {
         ensure_table_size(hash_table, params.hash_log.get());
         ensure_table_size(chain_table, params.chain_log.get());
+        // `dictMatchState`: build the separate dict tables once per job
+        // (C `ZSTD_loadDictionaryContent` for the `CDict`), main tables
+        // stay input-only.
+        let dict = match (dict_mode, dict_params) {
+            (ColumnDictMode::DictMatchState, Some(dp)) if prefix_len > 0 => {
+                let was_empty = ensure_table_size(dict_hash_table, dp.hash_log.get());
+                ensure_table_size(dict_chain_table, dp.chain_log.get());
+                if was_empty {
+                    let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+                    let mask = (1usize << dp.chain_log.get()) - 1;
+                    let mut idx = 0usize;
+                    while idx < fi_end {
+                        let h = hash_ptr(&data[idx..], dp.hash_log.get(), mls);
+                        dict_chain_table[idx & mask] = dict_hash_table[h as usize];
+                        dict_hash_table[h as usize] = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+                        idx += 1;
+                    }
+                }
+                Some(DictColumnCtx {
+                    hash_table: &mut *dict_hash_table,
+                    chain_table: &mut *dict_chain_table,
+                    hash_log: dp.hash_log.get(),
+                    chain_log: dp.chain_log.get(),
+                    prefix_len,
+                })
+            }
+            _ => None,
+        };
         Self {
             data,
             hash_log: params.hash_log.get(),
@@ -234,6 +433,9 @@ impl<'a> ColumnState<'a> {
             chain_table,
             next_to_update,
             lazy_skipping: false,
+            dict_mode,
+            prefix_len,
+            dict,
         }
     }
 
@@ -256,7 +458,7 @@ impl<'a> ColumnState<'a> {
         while idx < target {
             let h = hash_ptr(&self.data[idx..], self.hash_log, mls);
             self.chain_table[idx & mask] = self.hash_table[h as usize];
-            self.hash_table[h as usize] = u32::try_from(idx).unwrap_or(u32::MAX);
+            self.hash_table[h as usize] = u32::try_from(idx + 1).unwrap_or(u32::MAX);
             idx += 1;
             if self.lazy_skipping {
                 break;
@@ -284,40 +486,89 @@ impl<'a> ColumnState<'a> {
         } else {
             lowest_valid
         };
-        let low_limit = within_max_distance;
+        // C `lowLimit`: extDict keeps the whole dict valid (0); DMS main
+        // tables hold input only, so the bound is `prefix_len`; noDict
+        // uses the window bound.
+        let low_limit = match self.dict_mode {
+            ColumnDictMode::DictMatchState => self.prefix_len,
+            ColumnDictMode::ExtDict => 0,
+            ColumnDictMode::NoDict => within_max_distance,
+        };
         let min_chain = curr.saturating_sub(self.chain_size());
         let mut nb_attempts = 1usize << self.search_log;
         let mut ml = ml_init;
         let mut offbase_found = u32::MAX;
 
-        let mut match_index = self.insert_and_find_first_index(curr, mls);
+        // Entries are stored as `index + 1`; 0 is the empty sentinel.
+        let mut match_raw = self.insert_and_find_first_index(curr, mls);
 
         // Hoist loop invariants: data/chain_table slices, masks and limits.
         let data = self.data;
         let chain_table = self.chain_table.as_slice();
         let chain_mask = self.chain_mask();
 
-        while match_index >= low_limit && nb_attempts > 0 {
-            // Column path: match = match_index, no dict.
-            let mut current_ml = 0usize;
-            let match_pos = match_index;
-            if read_ne32(data, match_pos + ml - 3) == read_ne32(data, ip + ml - 3) {
-                current_ml = count_match(data, ip, match_pos, i_limit);
+        while match_raw >= 1 && nb_attempts > 0 {
+            let match_index = match_raw - 1;
+            if match_index < low_limit {
+                break;
             }
-            // save best solution
+            let mut current_ml = 0usize;
+            if self.dict_mode == ColumnDictMode::ExtDict && match_index < self.prefix_len {
+                // Dict segment: C checks the first 4 bytes, then
+                // `count_2segments` from `+4` — on the contiguous frame
+                // this is exactly `count_match` from `+4`.
+                if read_ne32(data, match_index) == read_ne32(data, ip) {
+                    current_ml = count_match(data, ip + 4, match_index + 4, i_limit) + 4;
+                }
+            } else if read_ne32(data, match_index + ml - 3) == read_ne32(data, ip + ml - 3) {
+                current_ml = count_match(data, ip, match_index, i_limit);
+            }
             if current_ml > ml {
                 ml = current_ml;
                 offbase_found =
                     offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(u32::MAX));
                 if ip + current_ml == i_limit {
-                    break; // best possible, avoids read overflow
+                    break;
                 }
             }
             if match_index <= min_chain {
                 break;
             }
-            match_index = chain_table[match_index & chain_mask] as usize;
+            match_raw = chain_table[match_index & chain_mask] as usize;
             nb_attempts -= 1;
+        }
+
+        // `dictMatchState`: search the separate dict tables with the
+        // `nb_attempts` left after the main search.
+        if let Some(dict) = &self.dict {
+            let dict_hash = dict.hash_table.as_slice();
+            let dict_chain = dict.chain_table.as_slice();
+            let dict_chain_mask = (1usize << dict.chain_log) - 1;
+            let dict_chain_size = 1usize << dict.chain_log;
+            let dict_min_chain = dict.prefix_len.saturating_sub(dict_chain_size);
+            let mut dict_raw =
+                dict_hash[hash_ptr(&data[ip..], dict.hash_log, mls) as usize] as usize;
+            while dict_raw >= 1 && nb_attempts > 0 {
+                let match_index = dict_raw - 1;
+                let current_ml = if read_ne32(data, match_index) == read_ne32(data, ip) {
+                    count_match(data, ip + 4, match_index + 4, i_limit) + 4
+                } else {
+                    0usize
+                };
+                if current_ml > ml {
+                    ml = current_ml;
+                    offbase_found =
+                        offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(u32::MAX));
+                    if ip + current_ml == i_limit {
+                        break;
+                    }
+                }
+                if match_index <= dict_min_chain {
+                    break;
+                }
+                dict_raw = dict_chain[match_index & dict_chain_mask] as usize;
+                nb_attempts -= 1;
+            }
         }
         (ml, offbase_found)
     }

@@ -43,6 +43,12 @@ pub(crate) struct MatchFinderScratch {
     pub(crate) tag_table: Vec<u8>,
     /// Row matchfinder 8-entry hash cache (persisted per job).
     pub(crate) hash_cache: [u32; 8],
+    /// Row `dictMatchState` hash/tag tables (attachDict only; salt 0).
+    pub(crate) row_dict_hash: Vec<u32>,
+    pub(crate) row_dict_tag: Vec<u8>,
+    /// Chain `dictMatchState` hash/chain tables (attachDict only).
+    pub(crate) dict_hash: Vec<u32>,
+    pub(crate) dict_chain: Vec<u32>,
     /// Fast-matchfinder history table.
     pub(crate) hash_fast: Vec<u32>,
     /// `DoubleFast` history tables.

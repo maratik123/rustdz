@@ -14,24 +14,36 @@ use crate::compress::sequences::{RepeatMode, demote_offcode_repeat_mode};
 use crate::error::Error;
 use crate::workspace::CompressWorkspace;
 
-fn restore_row_state(
+fn restore_state(
     shared: &mut FrameShared,
     saved_row_rep: [u32; 3],
-    saved_next_to_update: usize,
+    saved_row_next_to_update: usize,
+    saved_column_rep: [u32; 3],
+    saved_column_next_to_update: usize,
 ) {
     shared.row_rep = saved_row_rep;
-    shared.row_next_to_update = saved_next_to_update;
+    shared.row_next_to_update = saved_row_next_to_update;
+    shared.column_rep = saved_column_rep;
+    shared.column_next_to_update = saved_column_next_to_update;
     demote_offcode_repeat_mode(&mut shared.fse);
 }
 
 fn raw_fallback(
     shared: &mut FrameShared,
     saved_row_rep: [u32; 3],
-    saved_next_to_update: usize,
+    saved_row_next_to_update: usize,
+    saved_column_rep: [u32; 3],
+    saved_column_next_to_update: usize,
     data: &[u8],
     last_block: bool,
 ) -> Vec<u8> {
-    restore_row_state(shared, saved_row_rep, saved_next_to_update);
+    restore_state(
+        shared,
+        saved_row_rep,
+        saved_row_next_to_update,
+        saved_column_rep,
+        saved_column_next_to_update,
+    );
     encode_raw_block(data, last_block)
 }
 
@@ -95,6 +107,8 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
     workspace.block.block_body.clear();
     let saved_row_rep = shared.row_rep;
     let saved_next_to_update = shared.row_next_to_update;
+    let saved_column_rep = shared.column_rep;
+    let saved_column_next_to_update = shared.column_next_to_update;
     build_sequences(BlockPipelineCtx {
         frame,
         block_start: range.start,
@@ -118,7 +132,13 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         };
         let result = split_path(&input, shared, workspace, max_block_size);
         if result.is_err() {
-            restore_row_state(shared, saved_row_rep, saved_next_to_update);
+            restore_state(
+                shared,
+                saved_row_rep,
+                saved_next_to_update,
+                saved_column_rep,
+                saved_column_next_to_update,
+            );
         }
         return result;
     }
@@ -147,6 +167,8 @@ pub(crate) fn encode_block(ctx: EncodeBlockCtx<'_>) -> Result<Vec<u8>, Error> {
         last_block,
         saved_row_rep,
         saved_next_to_update,
+        saved_column_rep,
+        saved_column_next_to_update,
     })
 }
 
@@ -161,6 +183,8 @@ struct FinishCtx<'a> {
     last_block: bool,
     saved_row_rep: [u32; 3],
     saved_next_to_update: usize,
+    saved_column_rep: [u32; 3],
+    saved_column_next_to_update: usize,
 }
 
 /// RLE suppression + raw fallback + final compressed emission after the body
@@ -176,13 +200,21 @@ fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
         last_block,
         saved_row_rep,
         saved_next_to_update,
+        saved_column_rep,
+        saved_column_next_to_update,
     } = ctx;
     let c_size = section.size;
     let all_identical = data.iter().all(|&b| b == data[0]);
     // RLE suppression (C reference: `cSize < rleMaxLength && ZSTD_isRLE(ip, srcSize)`
     // and not the first block).
     if !first_block && c_size < RLE_MAX_LENGTH && all_identical {
-        restore_row_state(shared, saved_row_rep, saved_next_to_update);
+        restore_state(
+            shared,
+            saved_row_rep,
+            saved_next_to_update,
+            saved_column_rep,
+            saved_column_next_to_update,
+        );
         return Ok(encode_rle_block(
             data[0],
             u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?,
@@ -197,6 +229,8 @@ fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
             shared,
             saved_row_rep,
             saved_next_to_update,
+            saved_column_rep,
+            saved_column_next_to_update,
             data,
             last_block,
         ));
@@ -208,6 +242,8 @@ fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
             shared,
             saved_row_rep,
             saved_next_to_update,
+            saved_column_rep,
+            saved_column_next_to_update,
             data,
             last_block,
         ));
@@ -230,6 +266,8 @@ fn finish_compressed(ctx: FinishCtx<'_>) -> Result<Vec<u8>, Error> {
             shared,
             saved_row_rep,
             saved_next_to_update,
+            saved_column_rep,
+            saved_column_next_to_update,
             data,
             last_block,
         ))

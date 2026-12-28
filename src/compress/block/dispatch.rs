@@ -353,18 +353,48 @@ pub(crate) fn dispatch_column_segment(args: ColumnSegmentDispatch<'_>) -> Result
     }
 }
 
-/// Column dispatch for the plain path: the four column strategies go through
-/// `dispatch_column_segment`; other strategies fall back to the scaffold scan.
-fn column_dispatch(
+/// Clamp the table-update position to the window low limit, then limit
+/// table updates to the last 384 positions before the block start
+/// (C `ZSTD_compressBlock_internal` / `ZSTD_compressSeqStore_singleBlock`).
+fn clamp_next_to_update(next_to_update: &mut usize, curr: usize, max_dist: usize) {
+    if curr > max_dist {
+        let new_low = curr - max_dist;
+        if *next_to_update < new_low {
+            *next_to_update = new_low;
+        }
+    }
+    if curr > *next_to_update + 384 {
+        *next_to_update = curr - (192usize).min(curr - *next_to_update - 384);
+    }
+}
+
+/// Inputs for the plain-path column dispatch.
+struct ColumnDispatchInput<'a> {
     params: CParams,
-    shared: &mut FrameShared,
-    frame: &[u8],
+    matcher: &'a mut crate::workspace::MatchFinderScratch,
+    fallback_table: &'a mut Option<HashTable>,
+    prefix_len: usize,
+    frame: &'a [u8],
     block_start: usize,
     block_end: usize,
-    shared_next_to_update: &mut usize,
-    rep: &mut [u32; 3],
-) -> Result<(), Error> {
-    let prefix_len = shared.prefix_len;
+    next_to_update: &'a mut usize,
+    rep: &'a mut [u32; 3],
+}
+
+/// Column dispatch for the plain path: the four column strategies go through
+/// `dispatch_column_segment`; other strategies fall back to the scaffold scan.
+fn column_dispatch(input: ColumnDispatchInput<'_>) -> Result<(), Error> {
+    let ColumnDispatchInput {
+        params,
+        matcher,
+        fallback_table,
+        prefix_len,
+        frame,
+        block_start,
+        block_end,
+        next_to_update: shared_next_to_update,
+        rep,
+    } = input;
     let strategy = params.strategy;
     match strategy {
         Strategy::Greedy | Strategy::Lazy | Strategy::Lazy2 | Strategy::BtLazy2 => {
@@ -379,24 +409,22 @@ fn column_dispatch(
                 params: &params,
                 rep,
                 next_to_update: shared_next_to_update,
-                hash_table: &mut shared.matcher.hash_table,
-                chain_table: &mut shared.matcher.chain_table,
-                literals: &mut shared.matcher.literals_buf,
-                seqs: &mut shared.matcher.seqs,
+                hash_table: &mut matcher.hash_table,
+                chain_table: &mut matcher.chain_table,
+                literals: &mut matcher.literals_buf,
+                seqs: &mut matcher.seqs,
             })
         }
         _ => {
-            let table = shared
-                .fallback_table
-                .get_or_insert_with(|| HashTable::new(params.hash_log.get()));
+            let table = fallback_table.get_or_insert_with(|| HashTable::new(params.hash_log.get()));
             scan_block_sequences(
                 frame,
                 block_start,
                 block_end,
                 table,
                 &params,
-                &mut shared.matcher.literals_buf,
-                &mut shared.matcher.seqs,
+                &mut matcher.literals_buf,
+                &mut matcher.seqs,
             )
         }
     }
@@ -438,21 +466,11 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             row_hash_salt_entropy,
             ..
         } = shared;
-        // C block loop (zstd_compress.c:4604): clamp the table-update position
-        // to the window low limit.
-        let curr = ctx.block_start;
-        let max_dist = 1usize << params.window_log.get();
-        if curr > max_dist {
-            let new_low = curr - max_dist;
-            if *row_next_to_update < new_low {
-                *row_next_to_update = new_low;
-            }
-        }
-        // C (zstd_compress.c:3262-3266): limit table updates to the last
-        // 384 positions before the block start.
-        if curr > *row_next_to_update + 384 {
-            *row_next_to_update = curr - (192usize).min(curr - *row_next_to_update - 384);
-        }
+        clamp_next_to_update(
+            row_next_to_update,
+            ctx.block_start,
+            1usize << params.window_log.get(),
+        );
         return dispatch_row_segment(RowSegmentDispatch {
             strategy: params.strategy,
             frame: ctx.frame,
@@ -471,21 +489,33 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             seqs: &mut matcher.seqs,
         });
     }
-    // Column path keeps per-call semantics (tables cleared, rep/next_to_update
-    // restart from the block start).
-    let mut shared_next_to_update = 0usize;
-    let mut rep = [1u32, 4, 8];
-    shared.matcher.hash_table.clear();
-    shared.matcher.chain_table.clear();
-    column_dispatch(
-        params,
-        shared,
-        ctx.frame,
+    // Column matchfinder (Greedy/Lazy/Lazy2/BtLazy2): tables, rep and
+    // next_to_update persist across blocks (mirrors C matchState), like the
+    // row branch above.
+    let FrameShared {
+        prefix_len,
+        matcher,
+        fallback_table,
+        column_rep,
+        column_next_to_update,
+        ..
+    } = shared;
+    clamp_next_to_update(
+        column_next_to_update,
         ctx.block_start,
-        ctx.block_end,
-        &mut shared_next_to_update,
-        &mut rep,
-    )
+        1usize << params.window_log.get(),
+    );
+    column_dispatch(ColumnDispatchInput {
+        params,
+        matcher,
+        fallback_table,
+        prefix_len: *prefix_len,
+        frame: ctx.frame,
+        block_start: ctx.block_start,
+        block_end: ctx.block_end,
+        next_to_update: column_next_to_update,
+        rep: column_rep,
+    })
 }
 
 /// Builds the matching-finding sequences and literals for the block

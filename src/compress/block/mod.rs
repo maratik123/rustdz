@@ -130,6 +130,12 @@ pub(crate) struct FrameShared {
     /// Row matchfinder accumulated hash-salt entropy (persisted across
     /// blocks; mirrors C `matchState.hashSaltEntropy`).
     pub(crate) row_hash_salt_entropy: u32,
+    /// Wrapper-owned rep history for the plain column matchfinder
+    /// (persisted across blocks; mirrors C `nextCBlock->rep`).
+    pub(crate) column_rep: RepStartType,
+    /// Wrapper-owned next-table-update position for the plain column
+    /// matchfinder (persisted across blocks; mirrors C `matchState.nextToUpdate`).
+    pub(crate) column_next_to_update: usize,
     /// Flags-only fast/dfast state (tables live in `matcher`).
     pub(crate) fast: FastState,
     pub(crate) dfast: DoubleFastShared,
@@ -161,6 +167,8 @@ impl Default for FrameShared {
             row_next_to_update: 0,
             row_hash_salt: FIRST_HASH_SALT,
             row_hash_salt_entropy: 0,
+            column_rep: [0, 0, 0],
+            column_next_to_update: 0,
             fast: FastState::default(),
             dfast: DoubleFastShared::default(),
             ldm_overrides: crate::compress::ldm::LdmOverrides::default(),

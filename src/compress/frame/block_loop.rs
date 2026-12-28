@@ -60,6 +60,8 @@ pub(crate) fn run<C: CancelCheck>(
         ldm_next_to_update: prefix_len,
         row_rep: rep,
         row_next_to_update: prefix_len,
+        column_rep: rep,
+        column_next_to_update: prefix_len,
         row_hash_salt,
         row_hash_salt_entropy: workspace.row_hash_salt_entropy,
         ldm_overrides: crate::compress::ldm::LdmOverrides {

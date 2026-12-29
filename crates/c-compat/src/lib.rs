@@ -812,6 +812,8 @@ pub fn estimate_dstream_size_from_frame(src: &[u8]) -> Result<usize, Error> {
 
 /// Compresses external sequences (`ZSTD_compressSequences`).
 ///
+/// The Vec shape is kept here: a `compress_bound`-sized destination is
+/// allocated and the core dst-capacity API is called with that capacity.
 /// # Errors
 ///
 /// Returns `Error` when sequences are invalid or encoding fails.
@@ -820,11 +822,17 @@ pub fn compress_sequences(
     src: &[u8],
     options: ExternalCompressParams,
 ) -> Result<Vec<u8>, Error> {
-    external::compress_sequences(seqs, src, options)
+    let cap = rustdz::compress_bound(src.len())?;
+    let mut dst = vec![0u8; cap];
+    let written = external::compress_sequences(&mut dst, cap, seqs, src, options)?;
+    dst.truncate(written);
+    Ok(dst)
 }
 
 /// Compresses external sequences with literals (`ZSTD_compressSequencesAndLiterals`).
 ///
+/// The Vec shape is kept here: a `compress_bound`-sized destination is
+/// allocated and the core dst-capacity API is called with that capacity.
 /// # Errors
 ///
 /// Returns `Error` when sequences are invalid or encoding fails.
@@ -834,7 +842,18 @@ pub fn compress_sequences_and_literals(
     decompressed_size: usize,
     options: ExternalCompressParams,
 ) -> Result<Vec<u8>, Error> {
-    external::compress_sequences_and_literals(seqs, literals, decompressed_size, options)
+    let cap = rustdz::compress_bound(decompressed_size)?;
+    let mut dst = vec![0u8; cap];
+    let written = external::compress_sequences_and_literals(
+        &mut dst,
+        cap,
+        seqs,
+        literals,
+        decompressed_size,
+        options,
+    )?;
+    dst.truncate(written);
+    Ok(dst)
 }
 
 /// Summarizes the first block (`ZSTD_get1BlockSummary`).

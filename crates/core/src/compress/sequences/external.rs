@@ -11,13 +11,12 @@ use super::{
 };
 use crate::common::{REP_START_LEN, RepStartType};
 use crate::compress::block::{
-    EncodeBodyCtx, PrevHufTable, block_header_bytes, encode_literals_body, encode_raw_block,
-    encode_rle_block, max_block_size, min_gain,
+    EncodeBodyCtx, PrevHufTable, block_header_bytes, encode_literals_body, max_block_size, min_gain,
 };
 use crate::compress::consts::BLOCKSIZE_MAX;
 use crate::compress::params::CParams;
 use crate::error::Error;
-use crate::format::checksum::{checksum, write_checksum};
+use crate::format::checksum::checksum;
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
@@ -619,9 +618,94 @@ const fn frame_header(params: &CParams, content_size: usize, checksum: bool) -> 
     }
 }
 
-fn write_frame_header(out: &mut Vec<u8>, header: &FrameHeader) -> Result<(), Error> {
-    out.extend_from_slice(&MAGIC);
-    write_header(header, out)
+const FRAME_HEADER_MAX: usize = 18;
+const BLOCK_HEADER_SIZE: usize = 3;
+
+fn effective_cap(dst: &[u8], cap: usize) -> usize {
+    cap.min(dst.len())
+}
+
+fn write_bytes_at(dst: &mut [u8], pos: usize, cap: usize, bytes: &[u8]) -> Result<usize, Error> {
+    let remaining = effective_cap(dst, cap).saturating_sub(pos);
+    if bytes.len() > remaining {
+        return Err(Error::DestinationTooSmall);
+    }
+    dst[pos..pos + bytes.len()].copy_from_slice(bytes);
+    Ok(bytes.len())
+}
+
+/// C `ZSTD_writeFrameHeader` checks `dstCapacity < ZSTD_FRAMEHEADERSIZE_MAX`
+/// (18) before writing the actual, usually smaller, header.
+fn write_frame_header_into(
+    dst: &mut [u8],
+    cap: usize,
+    header: &FrameHeader,
+) -> Result<usize, Error> {
+    if effective_cap(dst, cap) < FRAME_HEADER_MAX {
+        return Err(Error::DestinationTooSmall);
+    }
+    let mut scratch = Vec::new();
+    scratch.extend_from_slice(&MAGIC);
+    write_header(header, &mut scratch)?;
+    write_bytes_at(dst, 0, cap, &scratch)
+}
+
+/// C `ZSTD_noCompressBlock`: `srcSize + blockHeaderSize > dstCapacity`.
+fn write_raw_block_into(
+    dst: &mut [u8],
+    pos: usize,
+    cap: usize,
+    data: &[u8],
+    last_block: bool,
+) -> Result<usize, Error> {
+    let size = u32::try_from(data.len()).map_err(|_| Error::InvalidBlock)?;
+    if data.len()
+        > effective_cap(dst, cap)
+            .saturating_sub(pos)
+            .saturating_sub(BLOCK_HEADER_SIZE)
+    {
+        return Err(Error::DestinationTooSmall);
+    }
+    let header = block_header_bytes(last_block, 0, size);
+    let mut written = write_bytes_at(dst, pos, cap, &header)?;
+    written += write_bytes_at(dst, pos + written, cap, data)?;
+    Ok(written)
+}
+
+/// C `ZSTD_rleCompressBlock`: `dstCapacity < 4` is too small.
+fn write_rle_block_into(
+    dst: &mut [u8],
+    pos: usize,
+    cap: usize,
+    byte: u8,
+    count: u32,
+    last_block: bool,
+) -> Result<usize, Error> {
+    if effective_cap(dst, cap).saturating_sub(pos) < 4 {
+        return Err(Error::DestinationTooSmall);
+    }
+    let header = block_header_bytes(last_block, 1, count);
+    let mut written = write_bytes_at(dst, pos, cap, &header)?;
+    written += write_bytes_at(dst, pos + written, cap, &[byte])?;
+    Ok(written)
+}
+
+fn write_block_header_into(
+    dst: &mut [u8],
+    pos: usize,
+    cap: usize,
+    last_block: bool,
+    kind: u8,
+    size: u32,
+) -> Result<usize, Error> {
+    write_bytes_at(dst, pos, cap, &block_header_bytes(last_block, kind, size))
+}
+
+fn write_checksum_into(dst: &mut [u8], pos: usize, cap: usize, value: u32) -> Result<usize, Error> {
+    if effective_cap(dst, cap).saturating_sub(pos) < 4 {
+        return Err(Error::DestinationTooSmall);
+    }
+    write_bytes_at(dst, pos, cap, &value.to_le_bytes())
 }
 
 fn is_rle(data: &[u8]) -> bool {
@@ -633,7 +717,7 @@ const fn maybe_rle(nb_seqs: usize, nb_lits: usize) -> bool {
 }
 
 struct EntropyOutcome {
-    body: Vec<u8>,
+    written: usize,
     section: crate::compress::block::EncodedLiteralSection,
 }
 
@@ -642,6 +726,9 @@ struct EntropyOutcome {
     reason = "mirrors C ZSTD_entropyCompressSeqStore_internal inputs (store, literals, params, prev state, scratch, cap)"
 )]
 fn entropy_compress_block(
+    dst: &mut [u8],
+    pos: usize,
+    cap: usize,
     store: &SeqStore,
     literals: &[u8],
     params: &ExternalCompressParams,
@@ -651,6 +738,9 @@ fn entropy_compress_block(
     seq_scratch: &mut SequenceScratch,
     max_block_size: usize,
 ) -> Result<EntropyOutcome, Error> {
+    // `encode_literals_body` is a shared Vec-based path; its result is
+    // checked against the body capacity before copying into `dst`, so
+    // `dst` is never written past `cap`.
     let mut body = Vec::new();
     let ctx = EncodeBodyCtx {
         params: params.params,
@@ -661,7 +751,11 @@ fn entropy_compress_block(
         sequences: seq_scratch,
     };
     let section = encode_literals_body(literals, &store.sequences, &mut body, ctx)?;
-    Ok(EntropyOutcome { body, section })
+    if body.len() > cap {
+        return Err(Error::DestinationTooSmall);
+    }
+    let written = write_bytes_at(dst, pos, cap.saturating_add(pos), &body)?;
+    Ok(EntropyOutcome { written, section })
 }
 
 fn confirm_entropy(
@@ -689,15 +783,19 @@ fn confirm_entropy(
 ///
 /// non-delimited external sequences over `src`. Small blocks go raw,
 /// a non-first block with `maybeRLE` and uniform data goes RLE, and a
-/// declined / incompressible entropy block goes raw.
+/// declined / incompressible entropy block goes raw. Writes into `dst`
+/// up to `cap` bytes (C `dstCapacity`) and returns the bytes written.
 /// # Errors
 ///
-/// Returns `Error` when sequences are invalid, a block is too large, or entropy encoding fails.
+/// Returns `Error::DestinationTooSmall` when `cap` cannot hold the frame,
+/// or `Error` when sequences are invalid, a block is too large, or entropy encoding fails.
 pub fn compress_sequences(
+    dst: &mut [u8],
+    cap: usize,
     seqs: &[ExternalSequence],
     src: &[u8],
     options: ExternalCompressParams,
-) -> Result<Vec<u8>, Error> {
+) -> Result<usize, Error> {
     let params = options.params;
     let config_max = if options.block_size_max == 0 {
         BLOCKSIZE_MAX as usize
@@ -705,17 +803,21 @@ pub fn compress_sequences(
         options.block_size_max
     };
     let block_size_max = max_block_size(&params, config_max);
-    let mut out = Vec::new();
-    write_frame_header(
-        &mut out,
+    let mut pos = write_frame_header_into(
+        dst,
+        cap,
         &frame_header(&params, src.len(), options.checksum),
     )?;
     if src.is_empty() {
-        out.extend_from_slice(&encode_raw_block(&[], true));
-        if options.checksum {
-            write_checksum(checksum(src), &mut out);
+        // C empty-frame check: `dstCapacity < 4` after the header.
+        if effective_cap(dst, cap).saturating_sub(pos) < 4 {
+            return Err(Error::DestinationTooSmall);
         }
-        return Ok(out);
+        pos += write_raw_block_into(dst, pos, cap, &[], true)?;
+        if options.checksum {
+            pos += write_checksum_into(dst, pos, cap, checksum(src))?;
+        }
+        return Ok(pos);
     }
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
@@ -771,7 +873,7 @@ pub fn compress_sequences(
         position = transfer.position;
         let block = &src[ip..ip + block_size];
         if block_size < SMALL_BLOCK_THRESHOLD {
-            out.extend_from_slice(&encode_raw_block(block, last_block));
+            pos += write_raw_block_into(dst, pos, cap, block, last_block)?;
             ip += block_size;
             remaining -= block_size;
             if last_block {
@@ -779,51 +881,74 @@ pub fn compress_sequences(
             }
             continue;
         }
-        {
-            let outcome = entropy_compress_block(
-                &transfer.store,
-                &transfer.literals,
-                &options,
-                prev_huf.as_ref(),
-                &prev_fse,
-                &mut entropy,
-                &mut seq_scratch,
-                block_size_max,
-            )?;
-            let compressed_size = if !first_block
-                && maybe_rle(transfer.store.nb_seq(), transfer.literals.len())
-                && is_rle(block)
-            {
-                1
-            } else if outcome.section.declined
-                || outcome.section.size
-                    >= block_size.saturating_sub(min_gain(block_size, params.strategy))
-            {
-                0
-            } else {
-                outcome.section.size
-            };
-            if compressed_size == 0 {
-                out.extend_from_slice(&encode_raw_block(block, last_block));
-            } else if compressed_size == 1 {
-                let byte = block[0];
-                out.extend_from_slice(&encode_rle_block(
-                    byte,
-                    u32::try_from(block.len()).map_err(|_| Error::InvalidBlock)?,
-                    last_block,
-                ));
-            } else {
-                confirm_entropy(&mut prev_huf, &mut prev_fse, &outcome.section);
-                prev_rep = transfer.next_rep;
-                let mut header = block_header_bytes(
-                    last_block,
-                    2,
-                    u32::try_from(compressed_size).map_err(|_| Error::InvalidBlock)?,
-                );
-                header.extend_from_slice(&outcome.body);
-                out.extend_from_slice(&header);
-            }
+        // C: `dstCapacity < blockHeaderSize` before entropy.
+        if effective_cap(dst, cap).saturating_sub(pos) < BLOCK_HEADER_SIZE {
+            return Err(Error::DestinationTooSmall);
         }
+        let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
+        let entropy_result = entropy_compress_block(
+            dst,
+            pos + BLOCK_HEADER_SIZE,
+            body_cap,
+            &transfer.store,
+            &transfer.literals,
+            &options,
+            prev_huf.as_ref(),
+            &prev_fse,
+            &mut entropy,
+            &mut seq_scratch,
+            block_size_max,
+        );
+        // C `ZSTD_entropyCompressSeqStore_wExtLitBuffer`: a too-small
+        // entropy body falls back to a raw block when the raw block fits.
+        let entropy_outcome = match entropy_result {
+            Ok(outcome) => Some(outcome),
+            Err(Error::DestinationTooSmall) if block_size <= body_cap => None,
+            Err(e) => return Err(e),
+        };
+        let compressed_size = match &entropy_outcome {
+            Some(outcome) => {
+                if !first_block
+                    && maybe_rle(transfer.store.nb_seq(), transfer.literals.len())
+                    && is_rle(block)
+                {
+                    1
+                } else if outcome.section.declined
+                    || outcome.section.size
+                        >= block_size.saturating_sub(min_gain(block_size, params.strategy))
+                {
+                    0
+                } else {
+                    outcome.section.size
+                }
+            }
+            None => 0,
+        };
+        let written = if compressed_size == 0 {
+            write_raw_block_into(dst, pos, cap, block, last_block)?
+        } else if compressed_size == 1 {
+            let byte = block[0];
+            write_rle_block_into(
+                dst,
+                pos,
+                cap,
+                byte,
+                u32::try_from(block.len()).map_err(|_| Error::InvalidBlock)?,
+                last_block,
+            )?
+        } else {
+            // Entropy already wrote the body at `pos + 3`.
+            let size = u32::try_from(compressed_size).map_err(|_| Error::InvalidBlock)?;
+            write_block_header_into(dst, pos, cap, last_block, 2, size)?;
+            // Confirm only after the size decision, as in C.
+            let Some(outcome) = entropy_outcome else {
+                unreachable!("compressed_size is non-zero only for a successful entropy result")
+            };
+            confirm_entropy(&mut prev_huf, &mut prev_fse, &outcome.section);
+            prev_rep = transfer.next_rep;
+            BLOCK_HEADER_SIZE + compressed_size
+        };
+        pos += written;
         ip += block_size;
         remaining -= block_size;
         first_block = false;
@@ -832,9 +957,9 @@ pub fn compress_sequences(
         }
     }
     if options.checksum {
-        write_checksum(checksum(src), &mut out);
+        pos += write_checksum_into(dst, pos, cap, checksum(src))?;
     }
-    Ok(out)
+    Ok(pos)
 }
 
 #[expect(
@@ -844,18 +969,21 @@ pub fn compress_sequences(
 /// Internal `ZSTD_compressSequencesAndLiterals`: explicit delimiters,
 /// no checksum / validation, and no raw fallback (a declined or
 /// oversized block is `InvalidArgument`).
+///
+/// Writes into `dst` up to `cap` bytes (C `dstCapacity`) and returns
+/// the bytes written.
 /// # Errors
 ///
-/// Returns `Error` when sequences are invalid, a block is too large, or entropy encoding fails.
+/// Returns `Error::DestinationTooSmall` when `cap` cannot hold the frame,
+/// or `Error` when sequences are invalid, a block is too large, or entropy encoding fails.
 pub fn compress_sequences_and_literals(
+    dst: &mut [u8],
+    cap: usize,
     seqs: &[ExternalSequence],
     literals: &[u8],
     decompressed_size: usize,
     options: ExternalCompressParams,
-) -> Result<Vec<u8>, Error> {
-    if seqs.is_empty() {
-        return Err(invalid("external sequences invalid: empty block"));
-    }
+) -> Result<usize, Error> {
     if options.checksum {
         return Err(invalid(
             "external sequences invalid: checksum not supported",
@@ -878,11 +1006,19 @@ pub fn compress_sequences_and_literals(
         options.block_size_max
     };
     let block_size_max = max_block_size(&params, config_max);
-    let mut out = Vec::new();
-    write_frame_header(&mut out, &frame_header(&params, decompressed_size, false))?;
+    let mut pos =
+        write_frame_header_into(dst, cap, &frame_header(&params, decompressed_size, false))?;
+    // C checks `nbSequences == 0` after the header, before the empty-block case.
+    if seqs.is_empty() {
+        return Err(invalid("external sequences invalid: empty block"));
+    }
     if seqs.len() == 1 && seqs[0].lit_length == 0 {
-        out.extend_from_slice(&encode_raw_block(&[], true));
-        return Ok(out);
+        // C empty-frame check: `dstCapacity < 3` after the header.
+        if effective_cap(dst, cap).saturating_sub(pos) < BLOCK_HEADER_SIZE {
+            return Err(Error::DestinationTooSmall);
+        }
+        pos += write_raw_block_into(dst, pos, cap, &[], true)?;
+        return Ok(pos);
     }
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
@@ -915,7 +1051,16 @@ pub fn compress_sequences_and_literals(
             .ok_or_else(|| invalid("external sequences invalid: block too large"))?;
         let block_literals = &literals[lit_offset..lit_offset + block.lit_size];
         lit_offset += block.lit_size;
+        // C: `dstCapacity < blockHeaderSize` before entropy; entropy
+        // errors (including `dstSize_tooSmall`) propagate directly.
+        if effective_cap(dst, cap).saturating_sub(pos) < BLOCK_HEADER_SIZE {
+            return Err(Error::DestinationTooSmall);
+        }
+        let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
         let outcome = entropy_compress_block(
+            dst,
+            pos + BLOCK_HEADER_SIZE,
+            body_cap,
             &store,
             block_literals,
             &options,
@@ -935,13 +1080,15 @@ pub fn compress_sequences_and_literals(
         }
         confirm_entropy(&mut prev_huf, &mut prev_fse, &outcome.section);
         prev_rep = next_rep;
-        let mut header = block_header_bytes(
+        pos += write_block_header_into(
+            dst,
+            pos,
+            cap,
             last_block,
             2,
             u32::try_from(outcome.section.size).map_err(|_| Error::InvalidBlock)?,
-        );
-        header.extend_from_slice(&outcome.body);
-        out.extend_from_slice(&header);
+        )?;
+        pos += outcome.written;
         if last_block {
             break;
         }
@@ -956,7 +1103,7 @@ pub fn compress_sequences_and_literals(
             "external sequences invalid: sequences do not represent src size",
         ));
     }
-    Ok(out)
+    Ok(pos)
 }
 
 #[cfg(test)]
@@ -990,6 +1137,38 @@ mod tests {
             dict_size: 0,
             checksum: false,
         }
+    }
+
+    fn compress_sequences_vec(
+        seqs: &[ExternalSequence],
+        src: &[u8],
+        options: ExternalCompressParams,
+    ) -> Result<Vec<u8>, Error> {
+        let cap = crate::compress_bound(src.len())?;
+        let mut dst = vec![0u8; cap];
+        let written = compress_sequences(&mut dst, cap, seqs, src, options)?;
+        dst.truncate(written);
+        Ok(dst)
+    }
+
+    fn compress_sequences_and_literals_vec(
+        seqs: &[ExternalSequence],
+        literals: &[u8],
+        decompressed_size: usize,
+        options: ExternalCompressParams,
+    ) -> Result<Vec<u8>, Error> {
+        let cap = crate::compress_bound(decompressed_size)?;
+        let mut dst = vec![0u8; cap];
+        let written = compress_sequences_and_literals(
+            &mut dst,
+            cap,
+            seqs,
+            literals,
+            decompressed_size,
+            options,
+        )?;
+        dst.truncate(written);
+        Ok(dst)
     }
 
     #[test]
@@ -1224,7 +1403,7 @@ mod tests {
             ext(0, 0, 0),
         ];
         let frame =
-            compress_sequences(&seqs, &src, external_params(params_for(src.len()))).unwrap();
+            compress_sequences_vec(&seqs, &src, external_params(params_for(src.len()))).unwrap();
         assert_eq!(block_kinds(&frame), vec![2]);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
     }
@@ -1236,7 +1415,7 @@ mod tests {
         let mut seqs: Vec<ExternalSequence> = (0..12).map(|_| ext(8, 8, 8)).collect();
         seqs.push(ext(0, 0, 0));
         let frame =
-            compress_sequences(&seqs, &src, external_params(params_for(src.len()))).unwrap();
+            compress_sequences_vec(&seqs, &src, external_params(params_for(src.len()))).unwrap();
         assert_eq!(block_kinds(&frame), vec![2]);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
     }
@@ -1246,7 +1425,7 @@ mod tests {
         let src = b"ababa".to_vec();
         let seqs = vec![ext(2, 2, 3), ext(0, 0, 0)];
         let frame =
-            compress_sequences(&seqs, &src, external_params(params_for(src.len()))).unwrap();
+            compress_sequences_vec(&seqs, &src, external_params(params_for(src.len()))).unwrap();
         assert_eq!(block_kinds(&frame), vec![0]);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
     }
@@ -1258,7 +1437,7 @@ mod tests {
         src.extend([b'A'; 10]);
         let seqs = vec![ext(8, 8, 12), ext(0, 0, 0), ext(1, 1, 9), ext(0, 0, 0)];
         let frame =
-            compress_sequences(&seqs, &src, external_params(params_for(src.len()))).unwrap();
+            compress_sequences_vec(&seqs, &src, external_params(params_for(src.len()))).unwrap();
         assert_eq!(block_kinds(&frame).len(), 2);
         assert_eq!(block_kinds(&frame)[1], 1);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
@@ -1270,7 +1449,7 @@ mod tests {
         let src: Vec<u8> = pattern.iter().copied().cycle().take(160).collect();
         let literals: Vec<u8> = src[..8].to_vec();
         let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
-        let frame = compress_sequences_and_literals(
+        let frame = compress_sequences_and_literals_vec(
             &seqs,
             &literals,
             src.len(),
@@ -1289,7 +1468,7 @@ mod tests {
         let mut options = external_params(params_for(src.len()));
         options.explicit_delimiters = false;
         options.validate_sequences = true;
-        let frame = compress_sequences(&seqs, &src, options).unwrap();
+        let frame = compress_sequences_vec(&seqs, &src, options).unwrap();
         assert_eq!(block_kinds(&frame), vec![2]);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
     }
@@ -1302,7 +1481,8 @@ mod tests {
         let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
         let mut options = external_params(params_for(src.len()));
         options.repcode_resolution = true;
-        let frame = compress_sequences_and_literals(&seqs, &literals, src.len(), options).unwrap();
+        let frame =
+            compress_sequences_and_literals_vec(&seqs, &literals, src.len(), options).unwrap();
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
     }
 
@@ -1311,11 +1491,190 @@ mod tests {
         let seqs = vec![ext(0, 0, 0)];
         let mut params = external_params(params_for(0));
         params.checksum = true;
+        let mut dst = vec![0u8; 64];
         assert_matches!(
-            compress_sequences_and_literals(&seqs, &[], 0, params),
+            compress_sequences_and_literals(&mut dst, 64, &seqs, &[], 0, params),
             Err(e) if matches!(e, Error::InvalidArgument(_))
                 && e.to_string()
                     == "invalid argument: external sequences invalid: checksum not supported"
+        );
+    }
+
+    #[test]
+    fn compress_sequences_cap_0_to_4_is_destination_too_small() {
+        let pattern = b"abcdefgh";
+        let src: Vec<u8> = pattern.iter().copied().cycle().take(160).collect();
+        let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
+        for cap in [0usize, 1, 2, 3, 4] {
+            let mut dst = vec![0u8; cap];
+            assert_matches!(
+                compress_sequences(&mut dst, cap, &seqs, &src, external_params(params_for(src.len()))),
+                Err(e) if matches!(e, Error::DestinationTooSmall)
+                    && e.to_string() == "destination buffer is too small"
+            );
+        }
+    }
+
+    #[test]
+    fn compress_sequences_empty_cap_header_worst_case() {
+        // C `ZSTD_writeFrameHeader` requires `dstCapacity >= 18` before
+        // writing the actual (smaller) header; the empty-block check then
+        // requires 4 bytes remaining.
+        let seqs = vec![ext(0, 0, 0)];
+        let mut dst = vec![0u8; 17];
+        assert_matches!(
+            compress_sequences(&mut dst, 17, &seqs, &[], external_params(params_for(0))),
+            Err(e) if matches!(e, Error::DestinationTooSmall)
+                && e.to_string() == "destination buffer is too small"
+        );
+        let mut dst = vec![0u8; 18];
+        let written =
+            compress_sequences(&mut dst, 18, &seqs, &[], external_params(params_for(0))).unwrap();
+        assert_eq!(written, 9);
+        assert_eq!(
+            crate::bulk::decompress(&dst[..written], 0).unwrap(),
+            Vec::<u8>::new()
+        );
+    }
+
+    #[test]
+    fn compress_sequences_exact_cap_ok_and_one_less_is_error() {
+        let pattern = b"abcdefgh";
+        let src: Vec<u8> = pattern.iter().copied().cycle().take(160).collect();
+        let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
+        let options = external_params(params_for(src.len()));
+        let frame = compress_sequences_vec(&seqs, &src, options).unwrap();
+        assert!(frame.len() >= 18);
+        let mut dst = vec![0u8; frame.len()];
+        let written = compress_sequences(&mut dst, frame.len(), &seqs, &src, options).unwrap();
+        assert_eq!(written, frame.len());
+        assert_eq!(&dst[..written], &frame[..]);
+        let mut dst = vec![0u8; frame.len() - 1];
+        assert_matches!(
+            compress_sequences(&mut dst, frame.len() - 1, &seqs, &src, options),
+            Err(e) if matches!(e, Error::DestinationTooSmall)
+                && e.to_string() == "destination buffer is too small"
+        );
+    }
+
+    #[test]
+    fn compress_sequences_and_literals_cap_0_to_4_is_destination_too_small() {
+        let pattern = b"abcdefgh";
+        let src: Vec<u8> = pattern.iter().copied().cycle().take(160).collect();
+        let literals: Vec<u8> = src[..8].to_vec();
+        let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
+        for cap in [0usize, 1, 2, 3, 4] {
+            let mut dst = vec![0u8; cap];
+            assert_matches!(
+                compress_sequences_and_literals(
+                    &mut dst,
+                    cap,
+                    &seqs,
+                    &literals,
+                    src.len(),
+                    external_params(params_for(src.len()))
+                ),
+                Err(e) if matches!(e, Error::DestinationTooSmall)
+                    && e.to_string() == "destination buffer is too small"
+            );
+        }
+    }
+
+    #[test]
+    fn compress_sequences_and_literals_exact_cap_ok_and_one_less_is_error() {
+        let pattern = b"abcdefgh";
+        let src: Vec<u8> = pattern.iter().copied().cycle().take(160).collect();
+        let literals: Vec<u8> = src[..8].to_vec();
+        let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
+        let options = external_params(params_for(src.len()));
+        let frame =
+            compress_sequences_and_literals_vec(&seqs, &literals, src.len(), options).unwrap();
+        assert!(frame.len() >= 18);
+        let mut dst = vec![0u8; frame.len()];
+        let written = compress_sequences_and_literals(
+            &mut dst,
+            frame.len(),
+            &seqs,
+            &literals,
+            src.len(),
+            options,
+        )
+        .unwrap();
+        assert_eq!(written, frame.len());
+        assert_eq!(&dst[..written], &frame[..]);
+        let mut dst = vec![0u8; frame.len() - 1];
+        assert_matches!(
+            compress_sequences_and_literals(
+                &mut dst,
+                frame.len() - 1,
+                &seqs,
+                &literals,
+                src.len(),
+                options,
+            ),
+            Err(e) if matches!(e, Error::DestinationTooSmall)
+                && e.to_string() == "destination buffer is too small"
+        );
+    }
+
+    #[test]
+    fn compress_sequences_and_literals_empty_sequences_is_invalid_argument() {
+        let mut dst = vec![0u8; 64];
+        assert_matches!(
+            compress_sequences_and_literals(
+                &mut dst,
+                64,
+                &[],
+                &[],
+                0,
+                external_params(params_for(0))
+            ),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: external sequences invalid: empty block"
+        );
+    }
+
+    #[test]
+    fn compress_sequences_and_literals_empty_frame_cap_header_worst_case() {
+        let seqs = vec![ext(0, 0, 0)];
+        let mut dst = vec![0u8; 17];
+        assert_matches!(
+            compress_sequences_and_literals(&mut dst, 17, &seqs, &[], 0, external_params(params_for(0))),
+            Err(e) if matches!(e, Error::DestinationTooSmall)
+                && e.to_string() == "destination buffer is too small"
+        );
+        let mut dst = vec![0u8; 18];
+        let written = compress_sequences_and_literals(
+            &mut dst,
+            18,
+            &seqs,
+            &[],
+            0,
+            external_params(params_for(0)),
+        )
+        .unwrap();
+        assert_eq!(written, 9);
+        assert_eq!(
+            crate::bulk::decompress(&dst[..written], 0).unwrap(),
+            Vec::<u8>::new()
+        );
+    }
+
+    #[test]
+    fn compress_sequences_and_literals_compressed_size_over_block_size_max_is_error() {
+        let literals: Vec<u8> = (0..512)
+            .map(|i| u8::try_from((i * 37 + 11) % 256).unwrap())
+            .collect();
+        let seqs = vec![ext(0, 512, 0)];
+        let mut options = external_params(params_for(512));
+        options.block_size_max = 512;
+        let cap = crate::compress_bound(512).unwrap();
+        let mut dst = vec![0u8; cap];
+        assert_matches!(
+            compress_sequences_and_literals(&mut dst, cap, &seqs, &literals, 512, options),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string()
+                    == "invalid argument: external sequences invalid: cannot produce uncompressed block"
         );
     }
 }

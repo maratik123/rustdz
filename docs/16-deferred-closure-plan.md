@@ -155,7 +155,9 @@ Status: planned
 
 ---
 
-## [ ] 16.5 — `SeqStore` / `blockSplitter`: dst-capacity API
+## [x] 16.5 — `SeqStore` / `blockSplitter`: dst-capacity API
+
+**Probe (done, HEAD `d48fcd6`).** C order is header (`dstCapacity < 18`, `ZSTD_FRAMEHEADERSIZE_MAX`) → empty (`< 4` for `compressSequences`, `< 3` for `AndLiterals`) → block header `< 3` → entropy with `dstCapacity - 3` → raw/RLE → checksum `< 4`. All `dstSize_tooSmall` maps to the only Rust variant `Error::DestinationTooSmall`. `workSpace_tooSmall` (`litCapacity < litSize || litCapacity - litSize < 8`) has no Rust analogue: the `AndLiterals` signature has no `litCapacity` (the slice length is `litSize`), so that check is omitted, not remapped. Entropy too-small falls back to a raw block in `compressSequences` (`ZSTD_entropyCompressSeqStore_wExtLitBuffer`, when `blockSize <= dstCapacity`), but propagates in `AndLiterals`. Argument order is fixed as `dst, cap, seqs, src/literals, ...` (C `dst, dstCapacity, ...`). `encode_literals_body` is shared Vec-based; `entropy_compress_block` now takes `dst`/`pos`/`cap`, checks the generated body against `cap`, and copies into `dst` only on success. c-compat keeps its Vec shape, allocating `compress_bound(src.len())` / `compress_bound(decompressed_size)` and calling the dst API.
 
 **Цель.** `compress_sequences`/`compress_sequences_and_literals` — dst-capacity API как C `ZSTD_compressSequences`: `dst, cap) -> Result<usize>` с `dstSize_tooSmall`.
 

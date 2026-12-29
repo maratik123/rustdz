@@ -777,6 +777,7 @@ fn incremental_compress<R: Read, W: Write>(
         0,
         options.content_size,
         options.checksum,
+        0,
         NeverCancelled,
     );
     let mut dst = vec![0u8; 256 * 1024];

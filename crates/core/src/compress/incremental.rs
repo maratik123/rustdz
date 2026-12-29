@@ -14,6 +14,8 @@ use super::frame::{
     write_epilogue, write_frame_header_once,
 };
 use crate::compress::block::FrameShared;
+#[cfg(feature = "parallel")]
+use crate::compress::mt::IncrementalMtState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Directive controlling how much input a `compress` call encodes.
@@ -57,6 +59,13 @@ pub struct IncrementalCompressor<'a, C: CancelCheck> {
     src_size_hint: u32,
     include_contentsize: bool,
     with_checksum: bool,
+    /// `nbWorkers` (C `ZSTD_c_nbWorkers`): `0`/`1` take the serial path;
+    /// `> 1` delegates to the streaming MT state machine (`parallel`
+    /// feature; without it, the serial path is used).
+    #[cfg(feature = "parallel")]
+    nb_workers: u32,
+    #[cfg(feature = "parallel")]
+    mt: Option<IncrementalMtState<'a>>,
     cancel: C,
     stage: Stage,
     resolved: Option<ResolvedFrame>,
@@ -96,8 +105,11 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         src_size_hint: u32,
         include_contentsize: bool,
         with_checksum: bool,
+        nb_workers: u32,
         cancel: C,
     ) -> Self {
+        #[cfg(not(feature = "parallel"))]
+        let _ = nb_workers;
         Self {
             settings,
             level,
@@ -106,6 +118,10 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             src_size_hint,
             include_contentsize,
             with_checksum,
+            #[cfg(feature = "parallel")]
+            nb_workers,
+            #[cfg(feature = "parallel")]
+            mt: None,
             cancel,
             stage: Stage::Uninitialized,
             resolved: None,
@@ -136,6 +152,10 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
 
     /// Resets session state, keeping the initial settings.
     pub fn reset_session(&mut self) {
+        #[cfg(feature = "parallel")]
+        if let Some(mt) = &mut self.mt {
+            mt.reset_session();
+        }
         self.stage = Stage::Uninitialized;
         self.resolved = None;
         self.shared = None;
@@ -295,6 +315,21 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         dst: &mut [u8],
         directive: EndDirective,
     ) -> Result<IncrementalResult, Error> {
+        #[cfg(feature = "parallel")]
+        if self.nb_workers > 1 {
+            let mt = self.mt.get_or_insert_with(|| {
+                IncrementalMtState::new(
+                    self.settings,
+                    self.level,
+                    self.window_log,
+                    self.pledged,
+                    self.src_size_hint,
+                    self.include_contentsize,
+                    self.with_checksum,
+                )
+            });
+            return mt.compress_stream2(src, dst, directive, &self.cancel);
+        }
         if self.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -448,6 +483,18 @@ mod tests {
         steps: &[(usize, EndDirective)],
         data: &[u8],
     ) -> Vec<u8> {
+        run_stream_nb(settings, pledged, hint, with_checksum, steps, data, 0)
+    }
+
+    fn run_stream_nb(
+        settings: &FrameSettings<'_>,
+        pledged: Option<u64>,
+        hint: u32,
+        with_checksum: bool,
+        steps: &[(usize, EndDirective)],
+        data: &[u8],
+        nb_workers: u32,
+    ) -> Vec<u8> {
         let mut comp = IncrementalCompressor::new(
             3,
             None,
@@ -456,6 +503,7 @@ mod tests {
             hint,
             settings.content_size.is_some(),
             with_checksum,
+            nb_workers,
             NeverCancelled,
         );
         let mut out = Vec::new();
@@ -513,6 +561,7 @@ mod tests {
             0,
             true,
             false,
+            0,
             NeverCancelled,
         );
         let mut dst = vec![0u8; 1 << 20];
@@ -669,6 +718,7 @@ mod tests {
             0,
             true,
             true,
+            0,
             NeverCancelled,
         );
         let mut dst = vec![0u8; 1 << 20];
@@ -746,7 +796,7 @@ mod tests {
         let data = kind0(1000);
         let settings = settings_for(None, true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp =
-            IncrementalCompressor::new(3, None, &settings, None, 0, true, false, NeverCancelled);
+            IncrementalCompressor::new(3, None, &settings, None, 0, true, false, 0, NeverCancelled);
         let mut dst = vec![0u8; 64];
         let r = comp.compress(&[], &mut dst, EndDirective::End).unwrap();
         assert_eq!(r.produced, 9);
@@ -773,6 +823,7 @@ mod tests {
             0,
             true,
             false,
+            0,
             NeverCancelled,
         );
         let mut dst = vec![0u8; 10];
@@ -804,7 +855,7 @@ mod tests {
         let data = kind0(1000);
         let settings = settings_for(None, true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp =
-            IncrementalCompressor::new(3, None, &settings, None, 0, true, false, NeverCancelled);
+            IncrementalCompressor::new(3, None, &settings, None, 0, true, false, 0, NeverCancelled);
         let mut dst = vec![0u8; 64];
         let r = comp.compress(&[], &mut dst, EndDirective::Flush).unwrap();
         assert_eq!(r.produced, 0);
@@ -826,6 +877,7 @@ mod tests {
             0,
             true,
             false,
+            0,
             NeverCancelled,
         );
         let mut dst = vec![0u8; 64];
@@ -850,6 +902,7 @@ mod tests {
             0,
             true,
             false,
+            0,
             NeverCancelled,
         );
         let mut dst = vec![0u8; 64];
@@ -858,5 +911,111 @@ mod tests {
             Err(e) if matches!(e, Error::InvalidArgument(_))
                 && e.to_string() == "invalid argument: pledged size does not match actual input size"
         );
+    }
+
+    #[test]
+    fn nb_workers_1_byte_exact_vs_serial() {
+        let data = kind0(5000);
+        let settings = settings_for(Some(5000), true, DEFAULT_MAX_BLOCK_SIZE, None);
+        let steps = [
+            (1000, EndDirective::Continue),
+            (1000, EndDirective::Continue),
+            (1000, EndDirective::Continue),
+            (1000, EndDirective::Continue),
+            (1000, EndDirective::End),
+        ];
+        let serial = run_stream_nb(&settings, Some(5000), 0, false, &steps, &data, 0);
+        let one = run_stream_nb(&settings, Some(5000), 0, false, &steps, &data, 1);
+        assert_eq!(one, serial);
+        assert_eq!(decompress_golden(&serial, None), data);
+    }
+
+    #[cfg(feature = "parallel")]
+    fn run_stream_nb_window(
+        settings: &FrameSettings<'_>,
+        pledged: Option<u64>,
+        steps: &[(usize, EndDirective)],
+        data: &[u8],
+        nb_workers: u32,
+        window_log: Option<NonZeroU8>,
+    ) -> Vec<u8> {
+        let mut comp = IncrementalCompressor::new(
+            3,
+            window_log,
+            settings,
+            pledged,
+            0,
+            settings.content_size.is_some(),
+            false,
+            nb_workers,
+            NeverCancelled,
+        );
+        let mut out = Vec::new();
+        let mut dst = vec![0u8; 1 << 20];
+        let mut off = 0usize;
+        for &(len, dir) in steps {
+            let r = comp.compress(&data[off..off + len], &mut dst, dir).unwrap();
+            assert_eq!(r.consumed, len);
+            assert_eq!(r.remaining, 0);
+            out.extend_from_slice(&dst[..r.produced]);
+            off += len;
+        }
+        out
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn nb_workers_gt_1_roundtrip_not_byte_exact_vs_serial() {
+        let data = kind2(2 * 1024 * 1024);
+        let settings = settings_for(Some(data.len() as u64), true, DEFAULT_MAX_BLOCK_SIZE, None);
+        let steps = [
+            (512 * 1024, EndDirective::Continue),
+            (512 * 1024, EndDirective::Continue),
+            (512 * 1024, EndDirective::Continue),
+            (512 * 1024, EndDirective::End),
+        ];
+        // Window 17 forces 1 MiB jobs (target_job_log floor 20), so MT
+        // splits the frame while serial encodes it in one pass.
+        let window = NonZeroU8::new(17);
+        let serial =
+            run_stream_nb_window(&settings, Some(data.len() as u64), &steps, &data, 0, window);
+        let mt = run_stream_nb_window(&settings, Some(data.len() as u64), &steps, &data, 2, window);
+        assert_ne!(mt, serial);
+        assert_eq!(decompress_golden(&mt, None), data);
+        assert_eq!(decompress_golden(&serial, None), data);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn nb_workers_gt_1_cancel_abandon_then_reset_reusable() {
+        use crate::cancel::CancelFlag;
+        let first = kind2(512 * 1024);
+        let second = kind0(4096);
+        let settings = settings_for(None, true, DEFAULT_MAX_BLOCK_SIZE, None);
+        let flag = std::sync::Arc::new(CancelFlag::default());
+        let mut comp = IncrementalCompressor::new(
+            3,
+            None,
+            &settings,
+            None,
+            0,
+            true,
+            false,
+            2,
+            std::sync::Arc::clone(&flag),
+        );
+        let mut dst = vec![0u8; 1 << 20];
+        comp.compress(&first, &mut dst, EndDirective::Continue)
+            .unwrap();
+        flag.cancel();
+        assert_matches!(
+            comp.compress(&[], &mut dst, EndDirective::Continue),
+            Err(e) if matches!(e, Error::Cancelled) && e.to_string() == "operation cancelled"
+        );
+        flag.reset();
+        assert!(!flag.is_cancelled());
+        let r = comp.compress(&second, &mut dst, EndDirective::End).unwrap();
+        assert_eq!(r.remaining, 0);
+        assert_eq!(decompress_golden(&dst[..r.produced], None), second);
     }
 }

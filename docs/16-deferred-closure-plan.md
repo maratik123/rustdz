@@ -213,7 +213,7 @@ Status: planned
 
 ---
 
-## [ ] 16.7 — Streaming-MT abandon + public cancel
+## [x] 16.7 — Streaming-MT abandon + public cancel
 
 **Цель.** Incremental MT state machine (`doneJobID`/`nextJobID`/`jobReady`, persistent ring, runtime serial LDM gate) + reusable `CancelFlag::reset()`.
 

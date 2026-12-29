@@ -219,6 +219,14 @@ impl RingBuffer {
         None
     }
 
+    /// Claim a free slot without waiting. Returns `None` exactly when every
+    /// slot is in use (ring full); unlike [`Self::wait_free_slot_sync`], it
+    /// does not consult the cancellation flag, so `None` here means "full",
+    /// not "cancelled" (C `POOL_tryAdd` semantics).
+    pub(crate) fn try_claim_free_slot(&self) -> Option<usize> {
+        self.claim_free_slot()
+    }
+
     /// Wait (synchronously) for a free slot and claim it. Returns `None` when
     /// the cancellation flag is set.
     ///
@@ -273,16 +281,14 @@ impl RingBuffer {
     /// Submit a scoped pooled job directly to slot `idx`, running it inline
     /// on the calling thread (no executor boxing). The job may capture stack
     /// borrows (`'a`) — sound because the job completes before this returns.
+    /// No `Send`/`Sync` bound: the closure is never sent to another thread.
     /// Only for synchronous dispatch paths (MT default executor, where
     /// jobs run sequentially inside a blocking scope); do NOT use with custom
     /// executors.
     pub(crate) fn dispatch_pooled_scoped<'a>(
         &self,
         idx: usize,
-        job: impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error>
-        + Send
-        + Sync
-        + 'a,
+        job: impl FnOnce(&mut CompressWorkspace, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), Error> + 'a,
     ) {
         let slot = &self.slots[idx];
         let inner_result = if self.cancel_flag.is_cancelled() {
@@ -513,6 +519,19 @@ mod tests {
         let ring = RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::clone(&flag));
         flag.cancel();
         assert_eq!(ring.wait_free_slot_sync(), None);
+    }
+
+    #[test]
+    fn try_claim_free_slot_returns_none_when_full_but_not_cancelled() {
+        let ring = seq_ring();
+        let cap = ring.capacity();
+        let claimed: Vec<usize> = (0..cap)
+            .map(|_| ring.wait_free_slot_sync().expect("free slot"))
+            .collect();
+        assert_eq!(ring.try_claim_free_slot(), None);
+        assert!(!ring.cancel_flag().is_cancelled());
+        ring.release_slot(claimed[0]);
+        assert!(ring.try_claim_free_slot().is_some());
     }
 
     #[test]

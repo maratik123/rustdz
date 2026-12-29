@@ -357,6 +357,7 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
             self.src_size_hint,
             self.toggles.include_contentsize,
             self.toggles.checksum,
+            0,
             self.cancel.clone(),
         ));
         self.dirty = false;

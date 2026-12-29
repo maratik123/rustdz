@@ -37,6 +37,14 @@ impl CancelFlag {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
+
+    /// Clears a previous cancellation so the flag can be reused for a new
+    /// operation. The caller is responsible for calling this: the next
+    /// operation does NOT auto-reset the flag, so a cancelled flag stays
+    /// cancelled until `reset()` is called.
+    pub fn reset(&self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl CancelCheck for CancelFlag {
@@ -78,5 +86,16 @@ mod tests {
     #[test]
     fn never_is_always_not_cancelled() {
         assert!(!NeverCancelled.is_cancelled());
+    }
+
+    #[test]
+    fn reset_clears_cancellation_and_flag_is_reusable() {
+        let flag = CancelFlag::default();
+        flag.cancel();
+        assert!(flag.is_cancelled());
+        flag.reset();
+        assert!(!flag.is_cancelled());
+        flag.cancel();
+        assert!(flag.is_cancelled());
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::cancel::CancelFlag;
+use crate::dict::DecoderDictionary;
 use crate::test_util::{
     block_header, direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings,
     raw_frame_no_fcs, synthetic_slack_frame,
@@ -569,4 +570,201 @@ mod magicless_tests {
         let data = [0x00];
         super::assert_decompress_err(&data, &mut out);
     }
+}
+
+// FUZ-style dict (id 1, reps 4/4/4, content A*16): Huffman 80 10,
+// three FSE stubs f0 03, then reps and content.
+fn fuz_dict_bytes() -> Vec<u8> {
+    let mut d = vec![
+        0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4, 0,
+        0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
+    ];
+    d.extend_from_slice(&[0x41; 16]);
+    d
+}
+
+fn frame_with_dict_id1(body: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
+    f.extend_from_slice(body);
+    f
+}
+
+fn decode_with_prepared_dict_bulk(frame: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    use crate::dict::DecoderDictionary;
+    let dict = DecoderDictionary::try_new(dict_bytes).unwrap();
+    decompress_all_with_dict(
+        frame,
+        false,
+        Some(&DictState::DecoderPrepared(&dict)),
+        None,
+        None,
+        NeverCancelled,
+    )
+}
+
+#[test]
+fn dict_reps_discriminate_first_block_bulk() {
+    // One literal X + RLE sequence LL=1, OF=0 (uses dict rep[0]=4),
+    // ML=5 (8 bytes). Dict reps give XAAAXAAAX; REP_START[0]=1 would
+    // give XXXXXXXXX.
+    let frame = frame_with_dict_id1(&[
+        0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+    ]);
+    let out = decode_with_prepared_dict_bulk(&frame, &fuz_dict_bytes()).unwrap();
+    assert_eq!(out, b"XAAAXAAAX");
+}
+
+#[test]
+fn first_block_mode3_uses_dict_tables_bulk() {
+    use crate::compress::fse::write_ncount_body;
+    // Single-symbol FSE tables (log 5): OF=0, ML=5, LL=0. Content is
+    // distinct so rep[1]=7 (not REP_START[1]=4) is observable.
+    let mut entropy = vec![0x80, 0x10];
+    let mut off = Vec::new();
+    let mut n = vec![0i16; 32];
+    n[0] = 32;
+    write_ncount_body(&mut off, &n, 31, 5).unwrap();
+    entropy.extend_from_slice(&off);
+    let mut ml = Vec::new();
+    let mut n = vec![0i16; 53];
+    n[5] = 32;
+    write_ncount_body(&mut ml, &n, 52, 5).unwrap();
+    entropy.extend_from_slice(&ml);
+    let mut ll = Vec::new();
+    let mut n = vec![0i16; 36];
+    n[0] = 32;
+    write_ncount_body(&mut ll, &n, 35, 5).unwrap();
+    entropy.extend_from_slice(&ll);
+    for r in [4u32, 7, 3] {
+        entropy.extend_from_slice(&r.to_le_bytes());
+    }
+    let mut dict = vec![0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0];
+    dict.extend_from_slice(&entropy);
+    dict.extend_from_slice(b"0123456789ABCDEF");
+    // Raw literals 0, one mode-0xFC sequence, zero initial states,
+    // end mark: LL=0, OF=0 -> offset rep[1]=7, ML=8.
+    let frame = frame_with_dict_id1(&[0x2d, 0x00, 0x00, 0x00, 0x01, 0xfc, 0x00, 0x80]);
+    let out = decode_with_prepared_dict_bulk(&frame, &dict).unwrap();
+    assert_eq!(out, b"9ABCDEF9");
+}
+
+#[test]
+fn first_block_treeless_uses_dict_huffman_bulk() {
+    // Dict Huffman weights [1,1]: treeless stream 03 decodes byte 1.
+    let frame = frame_with_dict_id1(&[0x2d, 0x00, 0x00, 0x13, 0x40, 0x00, 0x03, 0x00]);
+    let out = decode_with_prepared_dict_bulk(&frame, &fuz_dict_bytes()).unwrap();
+    assert_eq!(out, vec![1]);
+}
+
+#[test]
+fn second_block_uses_its_own_tables_and_reps_bulk() {
+    // Block 1 (non-last): literal X + RLE LL=1, OF=2 (explicit offset 3),
+    // ML=5. Block 2 (last): literal Y + LL/ML mode 3 (reuse block 1),
+    // OF RLE 0 -> offset = block 1 rep[0]=3, not dict rep[0]=4.
+    let mut dict = fuz_dict_bytes();
+    dict[28..].copy_from_slice(b"ABCDEFGHIJKLMNOP");
+    let frame = frame_with_dict_id1(&[
+        0x44, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x02, 0x05, 0x06, 0x35, 0x00, 0x00, 0x08,
+        0x59, 0x01, 0xdc, 0x00, 0x01,
+    ]);
+    let out = decode_with_prepared_dict_bulk(&frame, &dict).unwrap();
+    assert_eq!(out, b"XOPXOPXOPYOPYOPYOP");
+}
+
+#[test]
+fn raw_dict_preserves_rep_start_bulk() {
+    // Same body as the discriminating frame, but header dict ID 0 and a
+    // raw dict: no entropy seeding, so REP_START[0]=1 -> all X.
+    let mut frame = frame_with_dict_id1(&[
+        0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+    ]);
+    frame[6..10].fill(0);
+    let dict = [0x41u8; 16];
+    let out = decompress_all_with_dict(
+        &frame,
+        false,
+        Some(&DictState::Raw(Cow::Borrowed(&dict))),
+        None,
+        None,
+        NeverCancelled,
+    )
+    .unwrap();
+    assert_eq!(out, b"XXXXXXXXX");
+}
+
+#[test]
+fn seed_dict_entropy_raw_and_none_are_noop() {
+    let mut workspace = DecompressWorkspace::new();
+    let mut last: Option<RepeatTables> = None;
+    seed_dict_entropy(None, &mut workspace, &mut last).unwrap();
+    assert_eq!(workspace.huf_weights, Vec::<u8>::new());
+    assert!(last.is_none());
+    let raw = DictState::Raw(Cow::Borrowed(b"raw"));
+    seed_dict_entropy(Some(&raw), &mut workspace, &mut last).unwrap();
+    assert_eq!(workspace.huf_weights, Vec::<u8>::new());
+    assert!(last.is_none());
+}
+
+#[test]
+fn seed_dict_entropy_prepared_seeds_weights_and_tables() {
+    use crate::dict::DecoderDictionary;
+    let bytes = fuz_dict_bytes();
+    let dict = DecoderDictionary::try_new(&bytes).unwrap();
+    let state = DictState::DecoderPrepared(&dict);
+    let mut workspace = DecompressWorkspace::new();
+    let mut last: Option<RepeatTables> = None;
+    seed_dict_entropy(Some(&state), &mut workspace, &mut last).unwrap();
+    assert_eq!(workspace.huf_weights, vec![1, 1]);
+    assert!(last.is_some());
+    let tables = last.unwrap();
+    assert_eq!(tables.rep, [4, 4, 4]);
+}
+
+fn corrupt_prepared_dict() -> DecoderDictionary<'static> {
+    use crate::dict::DecoderDictionary;
+    use crate::dict::prepared::{DDict, DictBytes, DictInner};
+    // Full-magic flag set manually: construction via try_new would reject
+    // this truncated entropy header, so build the inner directly.
+    DecoderDictionary {
+        ddict: DDict {
+            inner: DictInner {
+                bytes: DictBytes::Owned(vec![0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80]),
+                full_magic: true,
+                dict_id: 1,
+                content_offset: 9,
+            },
+        },
+    }
+}
+
+#[test]
+fn seed_dict_entropy_corrupt_header_errors_invalid_dictionary() {
+    let dict = corrupt_prepared_dict();
+    let mut workspace = DecompressWorkspace::new();
+    let mut last: Option<RepeatTables> = None;
+    assert_matches!(
+        seed_dict_entropy(Some(&DictState::DecoderPrepared(&dict)), &mut workspace, &mut last),
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
+    );
+}
+
+#[test]
+fn corrupt_prepared_dict_header_errors_bulk() {
+    let dict = corrupt_prepared_dict();
+    let frame = frame_with_dict_id1(&[
+        0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+    ]);
+    assert_matches!(
+        decompress_all_with_dict(
+            &frame,
+            false,
+            Some(&DictState::DecoderPrepared(&dict)),
+            None,
+            None,
+            NeverCancelled,
+        ),
+        Err(e) if matches!(e, Error::InvalidDictionary)
+            && e.to_string() == "zstd could not load the dictionary"
+    );
 }

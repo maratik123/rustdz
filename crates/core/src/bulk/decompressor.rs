@@ -963,4 +963,41 @@ mod tests {
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
     }
+
+    // FUZ-style dict (id 1, reps 4/4/4, content A*16).
+    fn fuz_dict_bytes() -> Vec<u8> {
+        let mut d = vec![
+            0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4,
+            0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
+        ];
+        d.extend_from_slice(&[0x41; 16]);
+        d
+    }
+
+    #[test]
+    fn prepared_dict_first_block_rep_uses_dict_reps() {
+        use crate::dict::DecoderDictionary;
+        // Dict reps give XAAAXAAAX; REP_START[0]=1 would give XXXXXXXXX.
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
+        frame.extend_from_slice(&[
+            0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+        ]);
+        let bytes = fuz_dict_bytes();
+        let dict = DecoderDictionary::try_new(&bytes).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&dict);
+        let out = d.decompress(&frame, 9).unwrap();
+        assert_eq!(out, b"XAAAXAAAX");
+    }
+
+    #[test]
+    fn prepared_dict_first_block_treeless_uses_dict_huffman() {
+        use crate::dict::DecoderDictionary;
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
+        frame.extend_from_slice(&[0x2d, 0x00, 0x00, 0x13, 0x40, 0x00, 0x03, 0x00]);
+        let bytes = fuz_dict_bytes();
+        let dict = DecoderDictionary::try_new(&bytes).unwrap();
+        let mut d = Decompressor::with_prepared_dictionary(&dict);
+        let out = d.decompress(&frame, 1).unwrap();
+        assert_eq!(out, vec![1]);
+    }
 }

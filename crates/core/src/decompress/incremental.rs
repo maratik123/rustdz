@@ -8,8 +8,8 @@
 //!
 //! B.2.2b: full-magic dictionaries seed the first block via
 //! `build_dict_entropy` at `decode_frame_header` (after selection and the
-//! strict ID check). The bulk `decompress_frame_with_dict` path remains
-//! unseeded (known gap, see docs/14 §B.2).
+//! strict ID check); the bulk `decompress_frame_with_dict` path seeds via
+//! `seed_dict_entropy` in `decompress::frame`.
 
 use crate::cancel::CancelCheck;
 use crate::decompress::block::{Block, BlockKind, parse_block_header};

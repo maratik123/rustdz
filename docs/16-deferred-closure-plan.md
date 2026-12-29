@@ -38,7 +38,7 @@ Status: planned
 
 ---
 
-## [ ] 16.1 — Bulk dict-entropy seed
+## [x] 16.1 — Bulk dict-entropy seed
 
 **Цель.** `decompress_frame_with_dict` (bulk path) должен сеять entropy из full-magic prepared dict, как `IncrementalDecoder::decode_frame_header`. Сейчас first-block rep/treeless frames через `Decoder`/`decompress` с prepared dict ломаются (B.2.2b gap, `docs/14` §B.2).
 

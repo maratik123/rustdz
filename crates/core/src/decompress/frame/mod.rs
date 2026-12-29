@@ -8,7 +8,7 @@ use crate::decompress::compressed::{
 };
 use crate::decompress::literals::execute_with_prev;
 use crate::decompress::sequences::{RepeatTables, decode_sequences};
-use crate::dict::state::{DictState, dict_prefix};
+use crate::dict::state::{DictState, build_dict_entropy, dict_prefix, full_dict_bytes};
 use crate::error::Error;
 use crate::format::checksum::{parse_checksum, verify_checksum};
 use crate::format::header::parse::parse_header;
@@ -285,6 +285,35 @@ pub(crate) fn decode_compressed_block<'a>(
     .map_err(|_| Error::InvalidBlock)?;
     Ok(&rest[consumed..])
 }
+/// Seeds first-block entropy from a full-magic prepared dictionary
+/// (C `ZSTD_loadDEntropy`), mirroring `IncrementalDecoder::decode_frame_header`:
+/// `workspace.huf_weights` and `*last` are set from `build_dict_entropy`
+/// over the bytes after the 8-byte magic + dictID header. Raw and
+/// non-magic dictionaries are a no-op.
+/// # Errors
+///
+/// Returns `Error::InvalidDictionary` when the prepared dict's entropy
+/// header is corrupt or truncated.
+pub(crate) fn seed_dict_entropy(
+    dict: Option<&DictState<'_>>,
+    workspace: &mut DecompressWorkspace,
+    last: &mut Option<RepeatTables>,
+) -> Result<(), Error> {
+    let Some(dict) = dict else {
+        return Ok(());
+    };
+    let Some(bytes) = full_dict_bytes(dict) else {
+        return Ok(());
+    };
+    let Some(rest) = bytes.get(8..) else {
+        return Ok(());
+    };
+    let entropy = build_dict_entropy(rest)?;
+    workspace.huf_weights = entropy.huf_weights;
+    *last = Some(entropy.tables);
+    Ok(())
+}
+
 /// Inputs for a single-frame decompression pass: the frame bytes, the
 /// caller-owned output buffer, the expected dictId/window bound/magic expectation.
 pub(crate) struct DecompressInput<'a, C> {
@@ -300,7 +329,8 @@ pub(crate) struct DecompressInput<'a, C> {
 /// Decompresses `data`, verifying the frame header's dictId (if present)
 /// against `expected_dict_id`. A raw dictionary carries no dictId check.
 /// `dict` supplies the reference window prefix (raw bytes or prepared-dict
-/// content) used for match expansion; entropy tables are not consulted.
+/// content) used for match expansion, and — for full-magic prepared
+/// dictionaries — seeds first-block entropy via [`seed_dict_entropy`].
 /// `window_log_max` (when set) rejects frames whose window size exceeds the bound.
 pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
     input: DecompressInput<'_, C>,
@@ -325,6 +355,8 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
     {
         return Err(Error::InvalidHeader);
     }
+    let mut last: Option<RepeatTables> = None;
+    seed_dict_entropy(dict, workspace, &mut last)?;
     let start = out.len();
     if let Some(size) = header.content_size {
         // Cheap fail-fast: the declared content size can never be smaller than the
@@ -344,7 +376,6 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
     // the reuse safe for direct callers that did not clear first.
     workspace.window.clear();
     workspace.window.extend_from_slice(prefix);
-    let mut last: Option<RepeatTables> = None;
     let rest_after = walk_frame_body(&header, rest, |block, consumed, r| {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);

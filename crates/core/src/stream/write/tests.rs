@@ -1856,3 +1856,25 @@ fn encoder_set_parameter_stable_buffers_accepted_and_stored_only() {
     assert_matches!(enc.set_parameter(CParameter::StableOutBuffer(true)), Ok(()));
     assert_matches!(enc.set_parameter(CParameter::StableInBuffer(false)), Ok(()));
 }
+
+#[test]
+fn decoder_prepared_dict_first_block_rep_uses_dict_reps() {
+    use crate::dict::DecoderDictionary;
+    // FUZ-style dict (id 1, reps 4/4/4, content A*16).
+    let mut dict_bytes = vec![
+        0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4, 0,
+        0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
+    ];
+    dict_bytes.extend_from_slice(&[0x41; 16]);
+    let dict = DecoderDictionary::try_new(&dict_bytes).unwrap();
+    // Dict reps give XAAAXAAAX; REP_START[0]=1 would give XXXXXXXXX.
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
+    frame.extend_from_slice(&[
+        0x45, 0x00, 0x00, 0x08, 0x58, 0x01, 0x54, 0x01, 0x00, 0x05, 0x01,
+    ]);
+    let mut out = Vec::new();
+    let mut dec = Decoder::with_prepared_dictionary(&mut out, &dict);
+    dec.write_all(&frame).unwrap();
+    dec.finish().unwrap();
+    assert_eq!(out, b"XAAAXAAAX");
+}

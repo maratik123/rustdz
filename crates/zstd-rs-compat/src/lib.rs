@@ -11,6 +11,7 @@
 //!
 //! * `bulk` — one-shot compression and decompression.
 //! * `dict` — dictionary API.
+//! * `decompress` — bufferless decompression.
 //! * `format` — Zstandard format parsing/writing.
 //! * `parameters` — parameter types for the stream `Encoder`/`Decoder`.
 //! * `parallel` — block executor abstraction (feature-gated behind `parallel`).
@@ -21,6 +22,16 @@
 
 pub use rustdz::bulk;
 pub use rustdz::dict;
+
+/// Bufferless decompression.
+#[expect(
+    clippy::inline_modules,
+    reason = "16.4 forwarding module stays inline in lib.rs; no wrapper file"
+)]
+pub mod decompress {
+    pub use rustdz::decompress::buffered;
+    pub use rustdz::decompress::incremental;
+}
 pub use rustdz::format;
 #[cfg(feature = "parallel")]
 pub use rustdz::parallel;

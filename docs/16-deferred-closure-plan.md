@@ -127,7 +127,7 @@ Status: planned
 
 ---
 
-## [ ] 16.4 — B.1.3 bufferless re-export (без wrapper)
+## [x] 16.4 — B.1.3 bufferless re-export (без wrapper)
 
 **Цель.** `zstd-rs-compat` re-export'ит `IncrementalDecoder`/`BufferedDecompressor` as-is; byte-by-byte — через `BufferedDecompressor`.
 
@@ -137,16 +137,19 @@ Status: planned
 - `crates/zstd-rs-compat/src/lib.rs` — только `bulk`/`dict`/`format`/`parameters`/`stream`/`write_buf` + top-level; `decompress` не re-export'ится. `crates/core/src/decompress/mod.rs` — `pub mod buffered`, `pub mod incremental`.
 
 **Точные файлы/сигнатуры.**
-- `crates/zstd-rs-compat/src/lib.rs`: только
+- `crates/zstd-rs-compat/src/lib.rs`: forwarding `pub mod decompress` (исправление после двух STOP: `pub use rustdz::decompress::{...}` не компилируется — типы лежат в подмодулях; `pub use rustdz::decompress::buffered;` даёт только `zstd::buffered`; `pub use rustdz::decompress;` протекает все подмодули). Только:
   ```rust
-  pub use rustdz::decompress::{BufferedDecompressor, IncrementalDecoder};
+  pub mod decompress {
+      pub use rustdz::decompress::buffered;
+      pub use rustdz::decompress::incremental;
+  }
   ```
-  + doc-list `decompress` в `# Public modules`. Никакого wrapper-логики, никаких новых типов.
+  + doc-list `decompress` в `# Public modules`. Никакого wrapper-логики, никаких новых типов, никаких других подмодулей `decompress`.
 - `crates/zstd-rs-compat/Cargo.toml`: без изменений (features `std` уже forwarded; `IncrementalDecoder`/`BufferedDecompressor` — std-only, feature-gate не нужен — probe: `decompress` mod не gated).
 
 **TDD-тесты.** `crates/zstd-rs-compat/tests/bufferless.rs`: byte-by-byte через `BufferedDecompressor::feed` (1-byte feeds, hint semantics); exact-feed через `IncrementalDecoder` (partial header split, `next_src_size`); dict via `ref_dict`/`begin`; multi-frame. Тесты используют только `zstd::` (compat) импорты — доказательство drop-in.
 
-**Acceptance.** `zstd::decompress::{IncrementalDecoder, BufferedDecompressor}` доступны; существующие core unit tests (19 + 13) не дублируются.
+**Acceptance.** `zstd::decompress::buffered::BufferedDecompressor` и `zstd::decompress::incremental::IncrementalDecoder` доступны; существующие core unit tests (19 + 13) не дублируются.
 
 **Зависимости.** 16.1 желательно (dict-тесты через bulk не нужны — BufferedDecompressor уже seeds, но единый dict-поведение лучше после 16.1).
 

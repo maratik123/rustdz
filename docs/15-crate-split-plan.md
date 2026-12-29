@@ -1,6 +1,6 @@
 # 15 — Разделение на crate: core / zstd-rs-compat / c-compat / cli
 
-Status: planned (Option B — core самодостаточен; имплементация — последовательными субагентами по `docs/15.1`–`docs/15.6`; этот файл — только план)
+Status: done (Option B — core самодостаточен; имплементация — последовательными субагентами по `docs/15.1`–`docs/15.6`; закрытие — финальный аудит `docs/15.6-final-audit.md`)
 
 ## Принцип (Option B)
 
@@ -40,12 +40,12 @@ tests/data/         # stays at repo root (shared fixtures; generator scripts in 
 
 ## Этапы (последовательные субагенты, каждый коммитит)
 
-1. **Workspace scaffolding** — `docs/15.1`
-2. **core visibility** — `docs/15.2`
-3. **zstd-rs-compat (тонкий re-export)** — `docs/15.3`
-4. **c-compat (тонкие DCtx/CCtx)** — `docs/15.4`
-5. **cli на core** — `docs/15.5`
-6. **Final audit** — `docs/15.6`
+- [x] **Workspace scaffolding** — `docs/15.1`
+- [x] **core visibility** — `docs/15.2`
+- [x] **zstd-rs-compat (тонкий re-export)** — `docs/15.3`
+- [x] **c-compat (тонкие DCtx/CCtx)** — `docs/15.4`
+- [x] **cli на core** — `docs/15.5`
+- [x] **Final audit** — `docs/15.6`
 
 ## Не входит
 

@@ -7,11 +7,11 @@ cargo +nightly llvm-cov --branch --workspace --all-targets --all-features --no-r
 
 for crate in rustdz zstd-rs-compat; do
     for features in "std" "async" "parallel" "parallel rayon" "async parallel" "async parallel rayon"; do
-        cargo +nightly llvm-cov --branch --workspace --no-report -p "$crate" --features "$features"
+        cargo +nightly llvm-cov --branch --no-report -p "$crate" --features "$features"
     done
 done
-cargo +nightly llvm-cov --branch --workspace --no-report -p c-compat
-cargo +nightly llvm-cov --branch --workspace --no-report -p zstd-cli
+cargo +nightly llvm-cov --branch --no-report -p c-compat
+cargo +nightly llvm-cov --branch --no-report -p zstd-cli
 
 cargo +nightly llvm-cov report --workspace --html
 cargo +nightly llvm-cov report --workspace

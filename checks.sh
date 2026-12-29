@@ -15,15 +15,17 @@ cargo test --quiet --workspace --doc
 cargo test --quiet --workspace --all-targets --all-features
 
 AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --target i686-unknown-linux-gnu --quiet --workspace --doc
-AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --target i686-unknown-linux-gnu --quiet --workspace --all-targets --all-features
+AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --target i686-unknown-linux-gnu --quiet --workspace --lib --bins --tests --all-features -- --skip partition_rle_bounded_sweep
+AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --target i686-unknown-linux-gnu --quiet --workspace --bench histogram --bench workspace_reuse --all-features
+AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --release --target i686-unknown-linux-gnu --quiet -p rustdz --features std partition_rle_bounded_sweep
 
 # Feature matrix: each combination must compile and pass tests.
-cargo test --quiet -p rustdz --features std
-cargo test --quiet -p rustdz --features async
-cargo test --quiet -p rustdz --features parallel
-cargo test --quiet -p rustdz --features "parallel rayon"
-cargo test --quiet -p rustdz --features "async parallel"
-cargo test --quiet -p rustdz --features "async parallel rayon"
+cargo test --quiet -p rustdz --features std -- --skip partition_rle_bounded_sweep
+cargo test --quiet -p rustdz --features async -- --skip partition_rle_bounded_sweep
+cargo test --quiet -p rustdz --features parallel -- --skip partition_rle_bounded_sweep
+cargo test --quiet -p rustdz --features "parallel rayon" -- --skip partition_rle_bounded_sweep
+cargo test --quiet -p rustdz --features "async parallel" -- --skip partition_rle_bounded_sweep
+cargo test --quiet -p rustdz --features "async parallel rayon" -- --skip partition_rle_bounded_sweep
 cargo test --quiet -p zstd-rs-compat --features std
 cargo test --quiet -p zstd-rs-compat --features async
 cargo test --quiet -p zstd-rs-compat --features parallel

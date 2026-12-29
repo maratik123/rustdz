@@ -13,8 +13,9 @@ for spec in --all-features --no-default-features; do
 done
 
 cargo test --quiet --workspace --doc
-# nextest runs lib+bins+tests (no benches/doc tests; doc tests run above,
-# benches run on i686 below). --fail-fast preserves cargo test's
+# nextest runs lib+bins+tests (benches run via nextest --bench on i686
+# below; doc tests stay on cargo test above -- nextest does not support
+# doctests). --fail-fast preserves cargo test's
 # abort-on-first-failing-binary behavior.
 # Heavy tests (>5s in debug on native or i686, measured from nextest
 # per-test durations) run in release instead of debug. Owner decision:
@@ -50,7 +51,7 @@ export AR_i686_unknown_linux_gnu=ar CC_i686_unknown_linux_gnu="gcc -m32"
 cargo test --target i686-unknown-linux-gnu --quiet --workspace --doc
 run_debug --target i686-unknown-linux-gnu
 run_heavy_release --target i686-unknown-linux-gnu
-cargo test --target i686-unknown-linux-gnu --quiet --workspace --bench histogram --bench workspace_reuse --all-features
+cargo nextest run --target i686-unknown-linux-gnu -p rustdz --all-features --fail-fast --bench histogram --bench workspace_reuse
 run_sweep_release --target i686-unknown-linux-gnu
 unset AR_i686_unknown_linux_gnu CC_i686_unknown_linux_gnu
 
@@ -188,7 +189,7 @@ run_gated "async parallel rayon" "${ASYNC_ONLY[@]}" "${PARALLEL_ONLY[@]}" "${ASY
 cargo check --quiet -p zstd-rs-compat --features std --all-targets
 COMPAT_TESTS=(--test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2)
 for features in async parallel "parallel rayon" "async parallel" "async parallel rayon"; do
-  cargo test --quiet -p zstd-rs-compat --features "$features" "${COMPAT_TESTS[@]}"
+  cargo nextest run -p zstd-rs-compat --features "$features" --fail-fast "${COMPAT_TESTS[@]}"
 done
 
 cargo audit

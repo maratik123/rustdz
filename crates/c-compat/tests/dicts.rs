@@ -19,7 +19,7 @@ use zstd_c_compat::{CCtx, DCtx, EndDirective, finalize_dictionary};
 fn make_prepared(content: &[u8], dict_id: u32) -> (Vec<u8>, EncoderDictionary<'static>) {
     let samples: Vec<Vec<u8>> = vec![vec![b'x'; 10], vec![b'y'; 20]];
     let refs: Vec<&[u8]> = samples.iter().map(|v| &v[..]).collect();
-    let dict_bytes = finalize_dictionary(content, &refs, 2000, dict_id).unwrap();
+    let dict_bytes = finalize_dictionary(content, &refs, 2000, dict_id, 3).unwrap();
     let prepared = EncoderDictionary::try_copy(&dict_bytes, 3).unwrap();
     (dict_bytes, prepared)
 }

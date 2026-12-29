@@ -885,14 +885,16 @@ pub fn convert_block_sequences(
 ///
 /// # Errors
 ///
-/// Returns `Error` when `max_size` is too small or the header does not validate.
+/// Returns `Error` when `max_size` is too small, `compression_level` is
+/// out of range, or the header does not validate.
 pub fn finalize_dictionary(
     content: &[u8],
     samples: &[&[u8]],
     max_size: usize,
     dict_id: u32,
+    compression_level: i32,
 ) -> Result<Vec<u8>, Error> {
-    core_finalize_dictionary(content, samples, max_size, dict_id)
+    core_finalize_dictionary(content, samples, max_size, dict_id, compression_level)
 }
 
 // --- Estimate helpers (C zstd_compress.c:1744 / 1832 / 1898) ---

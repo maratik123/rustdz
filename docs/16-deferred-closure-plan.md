@@ -188,7 +188,7 @@ Status: planned
 
 ---
 
-## [ ] 16.6 — `genRandomDict` / finalize byte-parity
+## [x] 16.6 — `genRandomDict` / finalize byte-parity
 
 **Цель.** Dict-aware/level-aware stats (`ZDICT_countEStats`), параметр `compression_level`, порт `genRandomDict` fixture.
 

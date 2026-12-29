@@ -81,12 +81,12 @@ fn finalize_dictionary_explicit_id() {
         .collect::<Vec<_>>();
     let samples: Vec<Vec<u8>> = vec![vec![b'x'; 10], vec![b'y'; 20]];
     let refs: Vec<&[u8]> = samples.iter().map(|v| &v[..]).collect();
-    let dict = finalize_dictionary(&content, &refs, 2000, 12345).unwrap();
+    let dict = finalize_dictionary(&content, &refs, 2000, 12345, 3).unwrap();
     let info = rustdz::dict::validate(&dict).unwrap();
     assert!(info.full_magic);
     assert_eq!(info.dict_id, 12345);
     assert_matches!(
-        finalize_dictionary(&content, &refs, 500, 42),
+        finalize_dictionary(&content, &refs, 500, 42, 3),
         Err(e) if matches!(e, Error::DestinationTooSmall)
             && e.to_string() == "destination buffer is too small"
     );

@@ -22,9 +22,8 @@ pub(crate) use core::{
     encode_frame_with_settings_with_workspace, encode_job_blocks_into_out, encode_load_chunk,
     write_epilogue, write_frame_header_once,
 };
-pub(crate) use settings::{
-    FrameSettings, dict_content_size, encode_frame_with_window, resolve_header_init,
-};
+pub use settings::FrameSettings;
+pub(crate) use settings::{dict_content_size, encode_frame_with_window, resolve_header_init};
 
 /// Encodes `data` as a zstd frame.
 ///

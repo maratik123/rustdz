@@ -6,15 +6,15 @@
 //!
 
 pub(crate) mod entropy;
-pub(crate) mod finalize;
+pub mod finalize;
 pub(crate) mod prepared;
-pub(crate) mod state;
+pub mod state;
 pub(crate) mod stats;
 mod train;
 pub(crate) mod training;
 
 pub use prepared::{CDict, DDict, DecoderDictionary, EncoderDictionary};
-pub(crate) use state::{DictState, validate};
+pub use state::{DictSet, DictState, validate};
 pub(crate) use stats::TrainingStats;
 pub use train::{from_continuous, from_files, from_sample_iterator, from_samples};
 pub(crate) use training::assemble_dict;

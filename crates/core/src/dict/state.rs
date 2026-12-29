@@ -15,19 +15,25 @@ pub(crate) const fn invalid_dictionary() -> Error {
 }
 
 /// Parsed result of a validated dictionary.
-pub(crate) struct DictInfo {
-    pub(crate) full_magic: bool,
-    pub(crate) dict_id: u32,
+pub struct DictInfo {
+    /// Whether the dictionary has a full magic header.
+    pub full_magic: bool,
+    /// Dictionary ID from the header, or `0` for raw dictionaries.
+    pub dict_id: u32,
     /// Offset of the dictionary content within the dict bytes (after the
     /// entropy header); `0` for raw-content dictionaries.
-    pub(crate) content_offset: usize,
+    pub content_offset: usize,
 }
 
 /// Validates dictionary bytes, mirroring C `ZSTD_DDict`/`ZSTD_CDict` load:
+///
 /// no magic -> rawContent (always accepted); magic -> fullDict (validated by
 /// parsing the header: Huffman literals table, three FSE `NCount` headers
 /// (offcode / matchLength / litLength) and the 12-byte repStartValue).
-pub(crate) fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidDictionary` when a full-magic dictionary header is corrupt or truncated.
+pub fn validate(dict: &[u8]) -> Result<DictInfo, Error> {
     let Some((head, rest)) = dict.split_first_chunk::<8>() else {
         // A magic prefix without the 8-byte header is still rejected.
         if let Some((magic, _)) = dict.split_first_chunk::<4>()
@@ -119,15 +125,19 @@ fn validate_full_header(table: &[u8]) -> Result<usize, Error> {
 /// Crate-internal dictionary state: raw bytes (borrowed or owned) or a
 /// prepared `EncoderDictionary`/`DecoderDictionary` reference.
 #[derive(Debug, Clone)]
-pub(crate) enum DictState<'a> {
+pub enum DictState<'a> {
+    /// Raw dictionary bytes, borrowed or owned.
     Raw(Cow<'a, [u8]>),
+    /// A prepared encoder dictionary.
     Prepared(&'a EncoderDictionary<'a>),
+    /// A prepared decoder dictionary.
     DecoderPrepared(&'a DecoderDictionary<'a>),
 }
 
 /// Dictionary ID of a `DictState`: full-magic prepared dictionaries carry
 /// their header ID; raw (and non-magic prepared) dictionaries are ID 0.
-pub(crate) const fn dict_id_of(dict: &DictState<'_>) -> u32 {
+#[must_use]
+pub const fn dict_id_of(dict: &DictState<'_>) -> u32 {
     match dict {
         DictState::Prepared(d) => d.dict_id(),
         DictState::DecoderPrepared(d) => d.dict_id(),
@@ -136,29 +146,26 @@ pub(crate) const fn dict_id_of(dict: &DictState<'_>) -> u32 {
 }
 
 /// Borrowed dictionary set keyed by dictionary ID. ID 0 is a real key
+///
 /// (raw / ID-0 entries), not absence. Adding an entry with an ID already
 /// present replaces the stored entry (last wins), mirroring C
 /// `ZSTD_DDictHashSet_addDDict` / `emplaceDDict`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal dictionary-set used only by tests and the incremental core until B.3"
-    )
-)]
 #[derive(Debug, Clone)]
-pub(crate) struct DictSet<'a> {
+pub struct DictSet<'a> {
     entries: Vec<&'a DictState<'a>>,
 }
 
 impl<'a> DictSet<'a> {
-    pub(crate) const fn new() -> Self {
+    /// Creates an empty dictionary set.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
         }
     }
 
-    pub(crate) fn add(&mut self, dict: &'a DictState<'a>) {
+    /// Adds a dictionary, replacing any entry with the same ID.
+    pub fn add(&mut self, dict: &'a DictState<'a>) {
         let id = dict_id_of(dict);
         if let Some(pos) = self.entries.iter().position(|e| dict_id_of(e) == id) {
             self.entries[pos] = dict;
@@ -167,19 +174,28 @@ impl<'a> DictSet<'a> {
         }
     }
 
-    pub(crate) fn get(&self, id: u32) -> Option<&'a DictState<'a>> {
+    /// Returns the dictionary registered under `id`, if any.
+    #[must_use]
+    pub fn get(&self, id: u32) -> Option<&'a DictState<'a>> {
         self.entries.iter().find(|e| dict_id_of(e) == id).copied()
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "DictSet::len used only by tests; production code uses get"
-        )
-    )]
-    pub(crate) const fn len(&self) -> usize {
+    /// Number of registered dictionaries.
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Whether no dictionary is registered.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Default for DictSet<'_> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -187,19 +203,23 @@ impl<'a> DictSet<'a> {
 /// `ZSTD_loadDEntropy`: Huffman weights plus LL/OF/ML FSE decoders and the
 /// dict's repStartValue.
 #[derive(Debug)]
-pub(crate) struct DictEntropy {
+pub struct DictEntropy {
     pub(crate) huf_weights: Vec<u8>,
     pub(crate) tables: crate::decompress::sequences::RepeatTables,
 }
 
 /// Builds the dict entropy from the bytes after the 8-byte magic + dictID
+///
 /// header, mirroring C `ZSTD_loadDEntropy` order: Huffman, then OFF
 /// (MaxOff=31, log<=8), ML (MaxML=52, log<=9), LL (MaxLL=35, log<=9), then
 /// the 12-byte reps (each != 0 and <= content size after the reps). All
 /// failures map to `InvalidDictionary` (C `dictionary_corrupted`). The
 /// `HuffmanDecoder::new` check rejects a `table_log` 12 Huffman tree, which
 /// `parse_huffman_tree` alone accepts but the decoder caps at 11.
-pub(crate) fn build_dict_entropy(table: &[u8]) -> Result<DictEntropy, Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidDictionary` when the entropy header is corrupt or truncated.
+pub fn build_dict_entropy(table: &[u8]) -> Result<DictEntropy, Error> {
     use crate::common::RepStartType;
     use crate::decompress::compressed::fse_decode::parse_huffman_tree;
     use crate::decompress::fse::FseDecoder;
@@ -275,7 +295,8 @@ pub(crate) fn build_dict_entropy(table: &[u8]) -> Result<DictEntropy, Error> {
 
 /// Full dictionary bytes for entropy seeding: only prepared dictionaries
 /// with a magic header. `Raw` and non-magic prepared dicts have no entropy.
-pub(crate) const fn full_dict_bytes<'a>(dict: &'a DictState<'a>) -> Option<&'a [u8]> {
+#[must_use]
+pub const fn full_dict_bytes<'a>(dict: &'a DictState<'a>) -> Option<&'a [u8]> {
     match dict {
         DictState::Prepared(d) if d.full_magic() => Some(d.bytes()),
         DictState::DecoderPrepared(d) if d.full_magic() => Some(d.bytes()),
@@ -286,7 +307,8 @@ pub(crate) const fn full_dict_bytes<'a>(dict: &'a DictState<'a>) -> Option<&'a [
 /// Reference-window prefix from the dictionary: raw bytes verbatim; a prepared
 /// full dictionary exposes only its content (after the entropy header), so
 /// matches cannot reach the header tables.
-pub(crate) fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
+#[must_use]
+pub fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
     match dict {
         DictState::Raw(b) => b,
         DictState::Prepared(d) if d.full_magic() && d.content_offset() <= d.bytes().len() => {

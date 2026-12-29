@@ -15,32 +15,26 @@ use super::frame::{
 };
 use crate::compress::block::FrameShared;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal compressor used only by tests until B.3 wires it"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EndDirective {
+/// Directive controlling how much input a `compress` call encodes.
+pub enum EndDirective {
+    /// Encode input without forcing a block boundary.
     Continue,
+    /// Encode all buffered input as a block.
     Flush,
+    /// Encode input as the last block and finish the frame.
     End,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal compressor used only by tests until B.3 wires it"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IncrementalResult {
-    pub(crate) consumed: usize,
-    pub(crate) produced: usize,
-    pub(crate) remaining: usize,
+/// Result of one `compress` call.
+pub struct IncrementalResult {
+    /// Bytes taken from `src`.
+    pub consumed: usize,
+    /// Bytes written into `dst`.
+    pub produced: usize,
+    /// Bytes still buffered for a later call.
+    pub remaining: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,18 +44,12 @@ enum Stage {
     FrameComplete,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal compressor used only by tests until B.3 wires it"
-    )
-)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the bool flags mirror distinct C stream stages (header_emitted, ended, frame_ended, first_block, in_buff_wrap_next)"
 )]
-pub(crate) struct IncrementalCompressor<'a, C: CancelCheck> {
+/// Incremental (streaming) compressor over `FrameSettings`.
+pub struct IncrementalCompressor<'a, C: CancelCheck> {
     settings: &'a FrameSettings<'a>,
     level: i32,
     window_log: Option<NonZeroU8>,
@@ -94,19 +82,13 @@ pub(crate) struct IncrementalCompressor<'a, C: CancelCheck> {
     in_buff_wrap_next: bool,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal compressor used only by tests until B.3 wires it"
-    )
-)]
 impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the C `init_compressStream2` parameter set (level, window_log, settings, pledged, hint, content flag, checksum, cancel)"
     )]
-    pub(crate) const fn new(
+    /// Creates a compressor for the given level, window log, settings, pledged size, hint and flags.
+    pub const fn new(
         level: i32,
         window_log: Option<NonZeroU8>,
         settings: &'a FrameSettings<'a>,
@@ -147,7 +129,13 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         }
     }
 
-    fn reset_session(&mut self) {
+    /// Total `Vec::capacity()` held by this compressor's workspace.
+    pub const fn workspace_capacity(&self) -> usize {
+        self.workspace.capacity()
+    }
+
+    /// Resets session state, keeping the initial settings.
+    pub fn reset_session(&mut self) {
         self.stage = Stage::Uninitialized;
         self.resolved = None;
         self.shared = None;
@@ -297,7 +285,11 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn compress(
+    /// Compresses `src` into `dst` under `directive`.
+    /// # Errors
+    ///
+    /// Returns `Error` when cancelled, the pledged size mismatches the input, or encoding fails.
+    pub fn compress(
         &mut self,
         src: &[u8],
         dst: &mut [u8],

@@ -15,9 +15,12 @@ const STREAM_ACCUMULATOR_MIN: u32 = 57;
 /// A sequence ready for encoding: the raw match length equals
 /// `mlBase + MINMATCH`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CompressSeq {
+pub struct CompressSeq {
+    /// Number of literal bytes before the match.
     pub literals_length: u32,
+    /// Offset encoded as `offset + 3`, or a repcode.
     pub off_base: u32,
+    /// Match length, including the minimum-match base.
     pub match_length: u32,
 }
 
@@ -57,7 +60,8 @@ const ML_CODE: [u8; 128] = [
 ];
 
 /// Mirrors C `ZSTD_LLcode` (litLength > 63 → highbit32 + 19).
-pub(crate) const fn llcode(lit_length: u32) -> u8 {
+#[must_use]
+pub const fn llcode(lit_length: u32) -> u8 {
     if lit_length > 63 {
         #[expect(
             clippy::cast_possible_truncation,
@@ -72,7 +76,8 @@ pub(crate) const fn llcode(lit_length: u32) -> u8 {
 }
 
 /// Mirrors C `ZSTD_MLcode` (mlBase > 127 → highbit32 + 36).
-pub(crate) const fn mlcode(ml_base: u32) -> u8 {
+#[must_use]
+pub const fn mlcode(ml_base: u32) -> u8 {
     if ml_base > 127 {
         #[expect(
             clippy::cast_possible_truncation,
@@ -88,7 +93,8 @@ pub(crate) const fn mlcode(ml_base: u32) -> u8 {
 
 /// Compressed offset code (`MEM_64bits`, no longOffsets): the FSE code IS the
 /// bit count. Mirrors C `ZSTD_highbit32(offBase)`.
-pub(crate) const fn ofcode(off_base: u32) -> u8 {
+#[must_use]
+pub const fn ofcode(off_base: u32) -> u8 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "highbit32 output is at most 31"
@@ -119,26 +125,37 @@ pub(crate) enum RepeatMode {
 
 /// Long-length type (mirror C `ZSTD_llt_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum LongLengthType {
+pub enum LongLengthType {
     #[default]
+    /// No long length in this store.
     None,
+    /// The long length is a literal length.
     LiteralLength,
+    /// The long length is a match length.
     MatchLength,
 }
 
 /// A sequences store mirroring C `SeqStore_t`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SeqStore {
+pub struct SeqStore {
+    /// Stored sequences in order.
     pub sequences: Vec<CompressSeq>,
+    /// Literal-length codes, one per sequence.
     pub ll_code: Vec<u8>,
+    /// Offset codes, one per sequence.
     pub of_code: Vec<u8>,
+    /// Match-length codes, one per sequence.
     pub ml_code: Vec<u8>,
+    /// Kind of the single long length, if any.
     pub long_length_type: LongLengthType,
+    /// Index of the sequence holding the long length.
     pub long_length_pos: usize,
 }
 
 impl SeqStore {
-    pub(crate) const fn new() -> Self {
+    /// Creates an empty store.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             sequences: Vec::new(),
             ll_code: Vec::new(),
@@ -149,11 +166,14 @@ impl SeqStore {
         }
     }
 
-    pub(crate) const fn nb_seq(&self) -> usize {
+    /// Number of stored sequences.
+    #[must_use]
+    pub const fn nb_seq(&self) -> usize {
         self.sequences.len()
     }
 
-    pub(crate) fn clear_keep_capacity(&mut self) {
+    /// Clears all buffers while retaining their capacity.
+    pub fn clear_keep_capacity(&mut self) {
         self.sequences.clear();
         self.ll_code.clear();
         self.of_code.clear();
@@ -202,7 +222,7 @@ pub(crate) fn seq_to_codes(store: &mut SeqStore) -> Result<(), Error> {
 // ---------------------------------------------------------------------------
 
 /// Mirrors C `ZSTD_updateRep`.
-pub(crate) const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) {
+pub const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) {
     if off_base > REP_START_LEN {
         // plain offset (OFFBASE_IS_OFFSET)
         rep[2] = rep[1];
@@ -223,24 +243,19 @@ pub(crate) const fn update_rep(rep: &mut RepStartType, off_base: u32, ll0: u32) 
 }
 
 /// Mirrors C `ZSTD_resolveRepcodeToRawOffset`.
-pub(crate) const fn resolve_repcode_to_raw_offset(
-    rep: &RepStartType,
-    off_base: u32,
-    ll0: u32,
-) -> u32 {
+#[must_use]
+pub const fn resolve_repcode_to_raw_offset(rep: &RepStartType, off_base: u32, ll0: u32) -> u32 {
     repcode_value(rep, adjusted_repcode(off_base, ll0))
 }
 
 /// Mirrors C `ZSTD_seqStore_resolveOffCodes`. Mutates `sequences` in place:
+///
 /// for each repcode whose decode-simulated raw offset diverges from the
 /// compression-simulated raw offset, replaces `off_base` with
 /// `OFFSET_TO_OFFBASE(cRawOffset)`. Updates the two simulated histories as in C
 /// (decode history uses the replacement value, compression history the original).
 /// Returns the decode-simulated history (dRep) after the block.
-pub(crate) fn resolve_off_codes(
-    sequences: &mut [CompressSeq],
-    initial: RepStartType,
-) -> RepStartType {
+pub fn resolve_off_codes(sequences: &mut [CompressSeq], initial: RepStartType) -> RepStartType {
     let mut d_rep = initial;
     let mut c_rep = initial;
     for seq in sequences.iter_mut() {

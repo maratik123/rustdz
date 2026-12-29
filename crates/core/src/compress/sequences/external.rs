@@ -33,19 +33,26 @@ const fn invalid(msg: &'static str) -> Error {
 /// A sequence supplied by an external producer (C `ZSTD_Sequence` field
 /// order). `rep` is ignored, as in the C conversion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExternalSequence {
-    pub(crate) offset: u32,
-    pub(crate) lit_length: u32,
-    pub(crate) match_length: u32,
-    pub(crate) rep: u32,
+pub struct ExternalSequence {
+    /// Back-reference offset.
+    pub offset: u32,
+    /// Number of literal bytes before the match.
+    pub lit_length: u32,
+    /// Match length; `0` marks a block delimiter.
+    pub match_length: u32,
+    /// Repcode hint, ignored during conversion.
+    pub rep: u32,
 }
 
 /// One block delimited by an external sequence terminator (C `BlockSummary`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BlockSummary {
-    pub(crate) nb_sequences: usize,
-    pub(crate) block_size: usize,
-    pub(crate) lit_size: usize,
+pub struct BlockSummary {
+    /// Number of sequences in the block, including the delimiter.
+    pub nb_sequences: usize,
+    /// Total decompressed bytes in the block.
+    pub block_size: usize,
+    /// Total literal bytes in the block.
+    pub lit_size: usize,
 }
 
 /// Options for the internal external-sequence entry points.
@@ -54,23 +61,32 @@ pub(crate) struct BlockSummary {
     reason = "the bool flags mirror distinct C CCtxParams decisions (delimiters, validation, repcode search, checksum)"
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExternalCompressParams {
-    pub(crate) params: CParams,
+pub struct ExternalCompressParams {
+    /// Resolved compression parameters.
+    pub params: CParams,
     /// Raw `maxBlockSize` config value; 0 selects the default.
-    pub(crate) block_size_max: usize,
-    pub(crate) explicit_delimiters: bool,
-    pub(crate) validate_sequences: bool,
+    pub block_size_max: usize,
+    /// Whether sequences are delimited by explicit terminators.
+    pub explicit_delimiters: bool,
+    /// Whether sequences are validated before conversion.
+    pub validate_sequences: bool,
     /// `searchForExternalRepcodes` resolved (true = enable).
-    pub(crate) repcode_resolution: bool,
-    pub(crate) dict_size: usize,
-    pub(crate) checksum: bool,
+    pub repcode_resolution: bool,
+    /// Dictionary size used for offset validation.
+    pub dict_size: usize,
+    /// Whether the frame carries a content checksum.
+    pub checksum: bool,
 }
 
 /// Mirrors C `ZSTD_validateSequence`: `externalSequences_invalid` maps to
+///
 /// `InvalidArgument`, the offset bound is `windowSize` once `posInSrc`
 /// exceeds it, and the minimum match is 3 when `minMatch == 3` or a
 /// sequence producer is registered, otherwise 4.
-pub(crate) fn validate_sequence(
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` when the offset is too large or the match is too small.
+pub fn validate_sequence(
     off_base: u32,
     match_length: u32,
     min_match: u32,
@@ -119,11 +135,16 @@ pub(crate) const fn finalize_off_base(raw_offset: u32, rep: &RepStartType, ll0: 
 
 /// Mirrors the scalar C `convertSequences_noRepcodes`: `offBase =
 /// offset + REP_START_LEN`, at most one long length (`litLength > 65535`
-/// or `matchLength > 65535 + MINMATCH`). Returns the C encoding of the
+/// or `matchLength > 65535 + MINMATCH`).
+///
+/// Returns the C encoding of the
 /// long length: `n + 1` for a match, `n + nbSequences + 1` for a
 /// literal, `0` when there is none; the store's `long_length_*` fields
 /// are set for the single long length.
-pub(crate) fn convert_sequences_no_repcodes(
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` when a match is too small, an offset is too large, or more than one long length occurs.
+pub fn convert_sequences_no_repcodes(
     dst: &mut SeqStore,
     in_seqs: &[ExternalSequence],
 ) -> Result<usize, Error> {
@@ -167,7 +188,10 @@ pub(crate) fn convert_sequences_no_repcodes(
 /// Mirrors C `ZSTD_get1BlockSummary`: scans to the first
 /// `match_length == 0` sequence (its `offset` must be 0); no terminator
 /// is `externalSequences_invalid`.
-pub(crate) fn get1_block_summary(seqs: &[ExternalSequence]) -> Result<BlockSummary, Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` when the block has no delimiter, the delimiter offset is non-zero, or the block is too large.
+pub fn get1_block_summary(seqs: &[ExternalSequence]) -> Result<BlockSummary, Error> {
     let mut lit_size = 0usize;
     let mut match_size = 0usize;
     for (i, seq) in seqs.iter().enumerate() {
@@ -194,11 +218,15 @@ pub(crate) fn get1_block_summary(seqs: &[ExternalSequence]) -> Result<BlockSumma
 }
 
 /// Mirrors C `ZSTD_convertBlockSequences`: the last sequence must be a
+///
 /// delimiter, `nbSequences < max_nb_seq` is required, and the repcode
 /// path finalizes offsets with `update_rep` while the no-repcode path
 /// rebuilds the rep history from the last three raw offsets.
 /// Returns the next rep history.
-pub(crate) fn convert_block_sequences(
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` when the block is empty, has too many sequences, or does not end with a delimiter.
+pub fn convert_block_sequences(
     store: &mut SeqStore,
     in_seqs: &[ExternalSequence],
     prev_rep: RepStartType,
@@ -658,10 +686,14 @@ fn confirm_entropy(
     reason = "mirrors C ZSTD_compressSequences_internal block loop (determine, transfer, entropy, RLE/raw/compressed)"
 )]
 /// Internal `ZSTD_compressSequences` (no dictionary): explicit or
+///
 /// non-delimited external sequences over `src`. Small blocks go raw,
 /// a non-first block with `maybeRLE` and uniform data goes RLE, and a
 /// declined / incompressible entropy block goes raw.
-pub(crate) fn compress_sequences(
+/// # Errors
+///
+/// Returns `Error` when sequences are invalid, a block is too large, or entropy encoding fails.
+pub fn compress_sequences(
     seqs: &[ExternalSequence],
     src: &[u8],
     options: ExternalCompressParams,
@@ -812,7 +844,10 @@ pub(crate) fn compress_sequences(
 /// Internal `ZSTD_compressSequencesAndLiterals`: explicit delimiters,
 /// no checksum / validation, and no raw fallback (a declined or
 /// oversized block is `InvalidArgument`).
-pub(crate) fn compress_sequences_and_literals(
+/// # Errors
+///
+/// Returns `Error` when sequences are invalid, a block is too large, or entropy encoding fails.
+pub fn compress_sequences_and_literals(
     seqs: &[ExternalSequence],
     literals: &[u8],
     decompressed_size: usize,

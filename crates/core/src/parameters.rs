@@ -140,12 +140,16 @@ pub(crate) const SEARCHLOG_MAX: u32 = WINDOWLOG_MAX - 1;
 pub(crate) const LDM_HASHRATELOG_MAX: u32 = WINDOWLOG_MAX - 6;
 
 /// Bounds for the [`HashLog`]/[`ChainLog`]/[`SearchLog`]/[`MinMatch`]/[`TargetLength`]/
+///
 /// [`LdmHashLog`]/[`LdmMinMatch`]/[`LdmBucketSizeLog`]/[`LdmHashRateLog`] parameters,
 /// mirroring C [`ZSTD_cParam_getBounds`](https://github.com/facebook/zstd)
 /// (`zstd.h`; maxima follow the platform-dependent `WINDOWLOG_MAX`).
 /// `0` is the default value for all of them in C (not rejected);
 /// `TargetLength` bounds include 0.
-pub(crate) fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Result<(), Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` for an unknown parameter or a value out of bounds.
+pub fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Result<(), Error> {
     if value == 0 {
         // 0 = default for all of the above parameters in C.
         return Ok(());
@@ -174,7 +178,10 @@ pub(crate) fn validate_cparam_bounds(parameter: CParameter, value: u32) -> Resul
 }
 
 /// Validates that `level` is within the accepted compression level range.
-pub(crate) fn validate_level(level: i32) -> Result<(), Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidLevel` when `level` is outside the accepted range.
+pub fn validate_level(level: i32) -> Result<(), Error> {
     if !crate::compression_level_range().contains(&level) {
         return Err(Error::InvalidLevel(level));
     }
@@ -186,7 +193,10 @@ pub(crate) const MAX_BLOCK_SIZE_MIN: u32 = 1024;
 
 /// Validates `maxBlockSize`: 0 selects the default (`ZSTD_BLOCKSIZE_MAX`),
 /// otherwise the value must be in `1024..=131072`.
-pub(crate) fn validate_max_block_size(value: u32) -> Result<(), Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` when the value is neither `0` nor in `1024..=131072`.
+pub fn validate_max_block_size(value: u32) -> Result<(), Error> {
     if value == 0 || (MAX_BLOCK_SIZE_MIN..=crate::compress::consts::BLOCKSIZE_MAX).contains(&value)
     {
         Ok(())
@@ -196,7 +206,10 @@ pub(crate) fn validate_max_block_size(value: u32) -> Result<(), Error> {
 }
 
 /// Validates `srcSizeHint`: `0..=INT_MAX` (C bounds).
-pub(crate) const fn validate_src_size_hint(value: u32) -> Result<(), Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` when the value exceeds `i32::MAX`.
+pub const fn validate_src_size_hint(value: u32) -> Result<(), Error> {
     if value <= i32::MAX as u32 {
         Ok(())
     } else {

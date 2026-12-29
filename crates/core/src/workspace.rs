@@ -13,7 +13,7 @@ use crate::decompress::literals::Sequence;
 
 /// Entropy-coding scratch: FSE tables, Huffman buffers, bitstream.
 #[derive(Debug, Default)]
-pub(crate) struct EntropyScratch {
+pub struct EntropyScratch {
     pub(crate) fse_normalized: Vec<i16>,
     pub(crate) fse_cumul: Vec<u16>,
     pub(crate) fse_cumul_copy: Vec<u16>,
@@ -29,13 +29,13 @@ pub(crate) struct EntropyScratch {
 
 /// Sequence store and header scratch.
 #[derive(Debug, Default)]
-pub(crate) struct SequenceScratch {
+pub struct SequenceScratch {
     pub(crate) seq_store: SeqStore,
 }
 
 /// Match-finder scratch: hash tables, matches, raw sequences, splits.
 #[derive(Debug, Default)]
-pub(crate) struct MatchFinderScratch {
+pub struct MatchFinderScratch {
     /// Greedy/Lazy/Lazy2/BtLazy2 table pair (one strategy runs per frame).
     pub(crate) hash_table: Vec<u32>,
     pub(crate) chain_table: Vec<u32>,
@@ -86,7 +86,7 @@ impl MatchFinderScratch {
 
 /// Block assembly scratch.
 #[derive(Debug, Default)]
-pub(crate) struct BlockScratch {
+pub struct BlockScratch {
     pub(crate) block_body: Vec<u8>,
     pub(crate) probe_body: Vec<u8>,
     /// Repaired sequence list for a split partition (repcodes resolved twice).
@@ -95,7 +95,7 @@ pub(crate) struct BlockScratch {
 
 /// Create-and-reuse compress workspace.
 #[derive(Debug, Default)]
-pub(crate) struct CompressWorkspace {
+pub struct CompressWorkspace {
     pub(crate) entropy: EntropyScratch,
     pub(crate) sequences: SequenceScratch,
     pub(crate) block: BlockScratch,
@@ -141,6 +141,28 @@ impl CompressWorkspace {
         }
     }
 
+    /// Sum of `Vec::capacity()` over all buffers in this workspace.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.entropy.fse_normalized.capacity()
+            + self.entropy.fse_cumul.capacity()
+            + self.entropy.fse_cumul_copy.capacity()
+            + self.entropy.fse_table_symbol.capacity()
+            + self.entropy.fse_ct.state_table.capacity()
+            + self.entropy.fse_ct.symbols.capacity()
+            + self.entropy.huf_header_buf.capacity()
+            + self.entropy.huf_stream_buf.capacity()
+            + self.entropy.huf_stream_temp.capacity()
+            + self.entropy.bitstream_buf.capacity()
+            + self.sequences.seq_store.sequences.capacity()
+            + self.sequences.seq_store.ll_code.capacity()
+            + self.sequences.seq_store.of_code.capacity()
+            + self.sequences.seq_store.ml_code.capacity()
+            + self.block.block_body.capacity()
+            + self.block.probe_body.capacity()
+            + self.block.repaired_seqs.capacity()
+    }
+
     /// Clears all per-job output buffers while retaining capacity. Safe to call
     /// before each frame/job dispatch. The persistent matcher tables live in
     /// `FrameShared` (not in the workspace), so reusing this workspace across
@@ -167,7 +189,7 @@ impl CompressWorkspace {
 
 /// Decompress-side workspace: reusable scratch buffers for one frame decode.
 #[derive(Debug, Default)]
-pub(crate) struct DecompressWorkspace {
+pub struct DecompressWorkspace {
     /// FSE normalized-counter table (`parse_ncount_body` out-param).
     pub(crate) fse_normalized: Vec<i16>,
     /// Huffman tree weights from the last compressed block (reused by treeless blocks).
@@ -192,6 +214,17 @@ impl DecompressWorkspace {
             scratch_u8: Vec::new(),
             window: Vec::new(),
         }
+    }
+
+    /// Sum of `Vec::capacity()` over all buffers in this workspace.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.fse_normalized.capacity()
+            + self.huf_weights.capacity()
+            + self.literals_buf.capacity()
+            + self.sequences.capacity()
+            + self.scratch_u8.capacity()
+            + self.window.capacity()
     }
 
     pub(crate) fn clear(&mut self) {

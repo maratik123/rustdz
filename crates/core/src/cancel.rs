@@ -8,13 +8,14 @@ use std::sync::Arc;
 /// Single-threaded calls use the ZST [`NeverCancelled`] marker: the compiler
 /// folds away every `is_cancelled()` check in the hot loop. Multi-threaded or
 /// caller-requested paths use [`CancelFlag`].
-pub(crate) trait CancelCheck {
+pub trait CancelCheck {
+    /// Returns true when cancellation has been signalled.
     fn is_cancelled(&self) -> bool;
 }
 
 /// ZST marker for the single-threaded mode or for calls without cancellation support.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct NeverCancelled;
+pub struct NeverCancelled;
 
 impl CancelCheck for NeverCancelled {
     fn is_cancelled(&self) -> bool {

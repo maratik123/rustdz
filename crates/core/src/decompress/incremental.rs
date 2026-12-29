@@ -29,13 +29,6 @@ use xxhash_rust::xxh64::Xxh64;
 
 /// C `ZSTD_frameHeaderSize_internal`: header length from the descriptor byte.
 /// `min_input` is the starting prefix length (5 for magic frames, 1 for magicless).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal core used only by tests until B.3 wires it into Decoder"
-    )
-)]
 fn header_size_from_descriptor(descriptor: u8, min_input: usize) -> usize {
     let single_segment = (descriptor >> 5) & 1 == 1;
     let dict_field = match descriptor & 0x03 {
@@ -58,78 +51,71 @@ fn header_size_from_descriptor(descriptor: u8, min_input: usize) -> usize {
 }
 
 /// Decode stages, mirroring C `ZSTD_DStage`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal core used only by tests until B.3 wires it into Decoder"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stage {
+pub enum Stage {
+    /// No frame has been begun.
     Uninitialized,
+    /// Waiting for the first header chunk.
     GetFrameHeaderSize,
+    /// Waiting for the rest of the frame header.
     DecodeFrameHeader,
+    /// Waiting for a block header.
     DecodeBlockHeader,
+    /// Waiting for a non-last block body.
     DecompressBlock,
+    /// Waiting for the last block body.
     DecompressLastBlock,
+    /// Waiting for the frame checksum.
     CheckChecksum,
+    /// Waiting for a skippable frame header.
     DecodeSkippableHeader,
+    /// Skipping a skippable frame.
     SkipFrame,
+    /// The current frame is complete.
     FrameComplete,
 }
 
 /// What the next input chunk is, mirroring C `ZSTD_nextInputType`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal core used only by tests until B.3 wires it into Decoder"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NextInput {
+pub enum NextInput {
+    /// The next input is a frame header.
     FrameHeader,
+    /// The next input is a block header.
     BlockHeader,
+    /// The next input is a non-last block body.
     Block,
+    /// The next input is the last block body.
     LastBlock,
+    /// The next input is a checksum.
     Checksum,
+    /// The next input is a skippable frame.
     Skippable,
 }
 
 /// Dictionary registration for the next frame, mirroring C `refDDict` /
+///
 /// `refMultipleDDicts` / `refPrefix`. Selection is deferred to
 /// `DecodeFrameHeader`; `begin` with an explicit dict overrides the
 /// registration for that frame only.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal core used only by tests until B.3 wires it into Decoder"
-    )
-)]
 #[derive(Debug, Clone)]
-pub(crate) enum Registration<'a> {
+pub enum Registration<'a> {
+    /// No dictionary is registered.
     None,
+    /// One registered dictionary.
     Single(&'a DictState<'a>),
+    /// A set of registered dictionaries keyed by ID.
     Set(DictSet<'a>),
+    /// A registered dictionary prefix.
     Prefix(&'a DictState<'a>),
 }
 
 /// Internal incremental decoder. Caller feeds exactly `next_src_size()`
 /// bytes per call; `dst` must hold the regenerated block output.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal core used only by tests until B.3 wires it into Decoder"
-    )
-)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "four distinct decoder flags: magicless, explicit-begin, prefix-started, poisoned"
 )]
-pub(crate) struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
+pub struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
     stage: Stage,
     expected: usize,
     header_buf: [u8; 18],
@@ -161,15 +147,9 @@ pub(crate) struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
     cancel: C,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal core used only by tests until B.3 wires it into Decoder"
-    )
-)]
 impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
-    pub(crate) const fn new(magicless: bool, window_log_max: Option<NonZeroU8>, cancel: C) -> Self {
+    /// Creates an uninitialized decoder.
+    pub const fn new(magicless: bool, window_log_max: Option<NonZeroU8>, cancel: C) -> Self {
         Self {
             stage: Stage::Uninitialized,
             expected: 0,
@@ -218,11 +198,11 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         self.expected = if self.magicless { 1 } else { 5 };
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "design API shape: begin returns Result for future dict validation (B.2)"
-    )]
-    pub(crate) fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+    /// Begins a frame with an explicit dictionary.
+    /// # Errors
+    ///
+    /// Currently always succeeds; the `Result` shape is retained for future dictionary validation.
+    pub fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
         // Explicit-dict entry (C `decompressBegin_usingDict`/`usingDDict`):
         // overrides the registration for this frame only and does not consume
         // a `Prefix`. The prefix is loaded at `DecodeFrameHeader` selection,
@@ -233,20 +213,28 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         Ok(())
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "design API shape: begin returns Result for future dict validation (B.2)"
-    )]
-    pub(crate) fn begin_with_registration(&mut self) -> Result<(), Error> {
+    /// Begins a frame using the registered dictionary.
+    /// # Errors
+    ///
+    /// Currently always succeeds; the `Result` shape is retained for future dictionary validation.
+    pub fn begin_with_registration(&mut self) -> Result<(), Error> {
         self.start_frame();
         Ok(())
     }
 
-    pub(crate) fn begin_set(&mut self) -> Result<(), Error> {
+    /// Begins a frame using the registered dictionary set.
+    /// # Errors
+    ///
+    /// Currently always succeeds; the `Result` shape is retained for future dictionary validation.
+    pub fn begin_set(&mut self) -> Result<(), Error> {
         self.begin_with_registration()
     }
 
-    pub(crate) fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+    /// Registers a dictionary for the next frame.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    pub fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
         // No `refMultipleDDicts` flag exists internally: the first
         // registration is `Single`; a second one promotes it to a `Set`
         // (duplicate ID replaces, via `DictSet::add`).
@@ -273,7 +261,11 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
+    /// Registers a dictionary prefix for the next frame.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    pub fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
         if !matches!(self.stage, Stage::Uninitialized | Stage::FrameComplete) {
             return Err(Error::InvalidState);
         }
@@ -282,7 +274,8 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn reset_session_only(&mut self) {
+    /// Resets session state, preserving the registration.
+    pub fn reset_session_only(&mut self) {
         // Preserves `Single`/`Set` and an unused `Prefix`; discards a
         // `Prefix` only once a frame has started (first header chunk fed).
         if self.prefix_started && matches!(self.registration, Registration::Prefix(_)) {
@@ -293,7 +286,11 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         self.expected = 0;
     }
 
-    pub(crate) fn reset_parameters(&mut self) -> Result<(), Error> {
+    /// Resets session and stored parameters.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    pub fn reset_parameters(&mut self) -> Result<(), Error> {
         if !matches!(self.stage, Stage::Uninitialized | Stage::FrameComplete) {
             return Err(Error::InvalidState);
         }
@@ -304,7 +301,8 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Resets session, registration and stored parameters.
+    pub fn reset(&mut self) {
         // `session_and_parameters`: clears registrations (including a
         // `Prefix`), with no stage guard. Diverges from the old B.1.2
         // `reset` only by clearing registrations instead of dropping a
@@ -318,7 +316,10 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     /// Sets a B.3.2b decompression parameter, returning the stored value.
     /// Mirrors C `ZSTD_DCtx_setParameter`: only `zdss_init` /
     /// `Uninitialized` (and `FrameComplete`) stages accept the change.
-    pub(crate) fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame, and `Error::InvalidArgument` for unsupported or out-of-bounds parameters.
+    pub fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
         if !matches!(self.stage, Stage::Uninitialized | Stage::FrameComplete) {
             return Err(Error::InvalidState);
         }
@@ -337,7 +338,10 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     }
 
     /// Reads a B.3.2b stored decompression parameter; defaults are 0.
-    pub(crate) fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidArgument` for an unsupported parameter.
+    pub fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
         match parameter {
             DParameter::StableOutBuffer(_) => Ok(i32::from(self.stable_out_buffer)),
             DParameter::MaxBlockSize(_) => {
@@ -347,15 +351,23 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         }
     }
 
-    pub(crate) const fn next_src_size(&self) -> usize {
+    /// Number of bytes the next `decompress_continue` call expects.
+    pub const fn next_src_size(&self) -> usize {
         self.expected
     }
 
-    pub(crate) const fn stage(&self) -> Stage {
+    /// Total `Vec::capacity()` held by this decoder's workspace.
+    pub const fn workspace_capacity(&self) -> usize {
+        self.workspace.capacity()
+    }
+
+    /// Current decode stage.
+    pub const fn stage(&self) -> Stage {
         self.stage
     }
 
-    pub(crate) fn window_size(&self) -> Option<u64> {
+    /// Window size from the parsed frame header, if any.
+    pub fn window_size(&self) -> Option<u64> {
         self.header.as_ref().map(|header| header.window_size)
     }
 
@@ -363,7 +375,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     /// once the header is parsed, else `BLOCKSIZE_MAX`, further shrunk by
     /// the stored `MaxBlockSize` (C `MIN(blockSizeMax, maxBlockSizeParam)`
     /// at header time).
-    pub(crate) fn effective_block_cap(&self) -> usize {
+    pub fn effective_block_cap(&self) -> usize {
         let cap = match self.header.as_ref() {
             Some(header) => usize::try_from(header.window_size)
                 .unwrap_or(usize::MAX)
@@ -384,7 +396,8 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         Ok(())
     }
 
-    pub(crate) const fn next_input(&self) -> NextInput {
+    /// Kind of the next input chunk.
+    pub const fn next_input(&self) -> NextInput {
         match self.stage {
             Stage::DecodeBlockHeader => NextInput::BlockHeader,
             Stage::DecompressBlock => NextInput::Block,
@@ -395,11 +408,11 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         }
     }
 
-    pub(crate) fn decompress_continue(
-        &mut self,
-        src: &[u8],
-        dst: &mut [u8],
-    ) -> Result<usize, Error> {
+    /// Decodes the next `next_src_size()` bytes of `src` into `dst`.
+    /// # Errors
+    ///
+    /// Returns `Error` when cancelled, poisoned, given the wrong input size, or encountering a corrupt block.
+    pub fn decompress_continue(&mut self, src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
         if self.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }

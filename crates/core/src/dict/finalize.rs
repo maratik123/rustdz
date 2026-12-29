@@ -14,39 +14,22 @@ use crate::error::Error;
 use xxhash_rust::xxh64::xxh64;
 
 // C `zdict.h`: ZDICT_DICTSIZE_MIN.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "finalize used only by tests until a B.5 public-API decision"
-    )
-)]
 const ZDICT_DICTSIZE_MIN: usize = 256;
 // Mirrors C `ZDICT_maxRep` over `repStartValue = {1, 4, 8}`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "finalize used only by tests until a B.5 public-API decision"
-    )
-)]
 const MIN_CONTENT_SIZE: usize = 8;
 
 /// Finalizes a caller-supplied dictionary `content` against `samples`,
+///
 /// mirroring C `ZDICT_finalizeDictionary`: magic + dictID + entropy tables
 /// (Huffman log 11 with flatLit fallback, FSE normalize x3, reps [1, 4, 8]),
 /// then the (head-kept, possibly shrunk) content zero-padded before it to at
 /// least 8 bytes.
 ///
 /// `dict_id == 0` computes the auto ID `XXH64(content, 0) % ((1<<31) - 32768) + 32768` over the original, pre-shrink content; any non-zero value, including reserved ranges, is used verbatim. `offcode_max` is derived from the pre-shrink content size, not `max_size`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "finalize used only by tests until a B.5 public-API decision"
-    )
-)]
-pub(crate) fn finalize_dictionary(
+/// # Errors
+///
+/// Returns `Error::DestinationTooSmall` when `max_size` is too small, and `Error::InvalidDictionary` when the finalized header does not validate.
+pub fn finalize_dictionary(
     content: &[u8],
     samples: &[&[u8]],
     max_size: usize,

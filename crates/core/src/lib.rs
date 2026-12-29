@@ -48,9 +48,9 @@
 
 #![deny(missing_docs)]
 
-mod cancel;
+pub mod cancel;
 mod common;
-mod frame_toggles;
+pub mod frame_toggles;
 
 pub mod error;
 pub mod write_buf;
@@ -65,7 +65,7 @@ pub mod format;
 pub mod parallel;
 pub mod parameters;
 pub mod stream;
-pub(crate) mod workspace;
+pub mod workspace;
 
 pub use self::cancel::CancelFlag;
 pub use self::error::Error;

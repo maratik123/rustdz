@@ -14,35 +14,22 @@ use crate::parameters::DParameter;
 use std::num::NonZeroU8;
 
 /// Result of one `feed` call.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal wrapper used only by tests until B.3 wires it"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BufferedFeed {
+pub struct BufferedFeed {
     /// Bytes taken from `src` (all of it; buffered until the core chunk
     /// is complete).
-    pub(crate) consumed: usize,
+    pub consumed: usize,
     /// Bytes written into `dst` by this call.
-    pub(crate) produced: usize,
+    pub produced: usize,
     /// C-style hint: 0 when the frame is complete and flushed, 1 when
     /// decoded but unflushed, otherwise an advisory next-input size.
-    pub(crate) hint: usize,
+    pub hint: usize,
     /// True only when the frame is complete and staged output is drained.
-    pub(crate) frame_complete: bool,
+    pub frame_complete: bool,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal wrapper used only by tests until B.3 wires it"
-    )
-)]
-pub(crate) struct BufferedDecompressor<'a, C: CancelCheck + Copy> {
+/// Buffered decompressor wrapping `IncrementalDecoder`.
+pub struct BufferedDecompressor<'a, C: CancelCheck + Copy> {
     core: IncrementalDecoder<'a, C>,
     in_buf: Vec<u8>,
     scratch: Vec<u8>,
@@ -52,15 +39,9 @@ pub(crate) struct BufferedDecompressor<'a, C: CancelCheck + Copy> {
     failed: bool,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal wrapper used only by tests until B.3 wires it"
-    )
-)]
 impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
-    pub(crate) fn new(
+    /// Creates a buffered decompressor.
+    pub fn new(
         magicless: bool,
         window_log_max: Option<NonZeroU8>,
         stable_out: bool,
@@ -77,7 +58,11 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         }
     }
 
-    pub(crate) fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+    /// Begins a frame with an explicit dictionary.
+    /// # Errors
+    ///
+    /// Currently always succeeds; the `Result` shape is retained for future dictionary validation.
+    pub fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
         self.core.begin(dict)?;
         self.in_buf.clear();
         self.staged.clear();
@@ -86,7 +71,11 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn begin_with_registration(&mut self) -> Result<(), Error> {
+    /// Begins a frame using the registered dictionary.
+    /// # Errors
+    ///
+    /// Currently always succeeds; the `Result` shape is retained for future dictionary validation.
+    pub fn begin_with_registration(&mut self) -> Result<(), Error> {
         self.core.begin_with_registration()?;
         self.in_buf.clear();
         self.staged.clear();
@@ -95,15 +84,24 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+    /// Registers a dictionary for the next frame.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    pub fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
         self.core.ref_dict(dict)
     }
 
-    pub(crate) fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
+    /// Registers a dictionary prefix for the next frame.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    pub fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
         self.core.ref_prefix(dict)
     }
 
-    pub(crate) fn reset_session_only(&mut self) {
+    /// Resets session state, preserving the registration.
+    pub fn reset_session_only(&mut self) {
         self.core.reset_session_only();
         self.in_buf.clear();
         self.staged.clear();
@@ -111,7 +109,11 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         self.failed = false;
     }
 
-    pub(crate) fn reset_parameters(&mut self) -> Result<(), Error> {
+    /// Resets session and stored parameters.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    pub fn reset_parameters(&mut self) -> Result<(), Error> {
         self.core.reset_parameters()?;
         self.in_buf.clear();
         self.staged.clear();
@@ -120,7 +122,8 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         Ok(())
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Resets session, registration and stored parameters.
+    pub fn reset(&mut self) {
         self.core.reset();
         self.in_buf.clear();
         self.staged.clear();
@@ -132,7 +135,10 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
     /// Delegates to the core's stage guard (`Uninitialized` /
     /// `FrameComplete` only); a `StableOutBuffer` change also updates
     /// this wrapper's stability flag.
-    pub(crate) fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame, and `Error::InvalidArgument` for unsupported or out-of-bounds parameters.
+    pub fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
         let stored = self.core.set_d_parameter(parameter)?;
         if let DParameter::StableOutBuffer(enabled) = parameter {
             self.stable_out = enabled;
@@ -140,7 +146,11 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         Ok(stored)
     }
 
-    pub(crate) fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
+    /// Reads a stored decompression parameter.
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidArgument` for an unsupported parameter.
+    pub fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
         self.core.get_d_parameter(parameter)
     }
 
@@ -151,7 +161,11 @@ impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
         }
     }
 
-    pub(crate) fn feed(&mut self, src: &[u8], dst: &mut [u8]) -> Result<BufferedFeed, Error> {
+    /// Feeds `src` and writes decoded bytes into `dst`.
+    /// # Errors
+    ///
+    /// Returns `Error` when the decoder has failed, `dst` violates stable-output, or decoding fails.
+    pub fn feed(&mut self, src: &[u8], dst: &mut [u8]) -> Result<BufferedFeed, Error> {
         if self.failed {
             return Err(Error::InvalidState);
         }

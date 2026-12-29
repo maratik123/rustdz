@@ -6,11 +6,15 @@
     reason = "is the canonical holder of the frame's four independent header flags; grouping them here is the point of the type"
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FrameToggles {
-    pub(crate) checksum: bool,
-    pub(crate) magicbytes: bool,
-    pub(crate) include_contentsize: bool,
-    pub(crate) include_dictid: bool,
+pub struct FrameToggles {
+    /// Whether frames emit a content checksum.
+    pub checksum: bool,
+    /// Whether frames emit the 4-byte magic prefix.
+    pub magicbytes: bool,
+    /// Whether frames store the content size in the header.
+    pub include_contentsize: bool,
+    /// Whether frames store the dictionary ID in the header.
+    pub include_dictid: bool,
 }
 
 impl Default for FrameToggles {

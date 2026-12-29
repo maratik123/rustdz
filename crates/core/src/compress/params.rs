@@ -32,12 +32,19 @@ fn nz_u32(v: u32) -> NonZeroU8 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
-pub(crate) enum MinMatch {
+/// Minimum-match values (3..=8).
+pub enum MinMatch {
+    /// Minimum match length 3.
     MinMatch3 = 3,
+    /// Minimum match length 4.
     MinMatch4,
+    /// Minimum match length 5.
     MinMatch5,
+    /// Minimum match length 6.
     MinMatch6,
+    /// Minimum match length 7.
     MinMatch7,
+    /// Minimum match length 8.
     MinMatch8,
 }
 
@@ -58,27 +65,43 @@ impl MinMatch {
 /// Overrides applied on top of the level/size table row (C's
 /// `ZSTD_cParams` overrides for the effective parameters).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ParamOverrides {
+pub struct ParamOverrides {
+    /// Hash log override.
     pub hash_log: Option<NonZeroU8>,
+    /// Chain log override.
     pub chain_log: Option<NonZeroU8>,
+    /// Search log override.
     pub search_log: Option<NonZeroU8>,
+    /// Minimum-match override.
     pub min_match: Option<MinMatch>,
+    /// Target length override.
     pub target_length: Option<u32>,
+    /// LDM hash log override.
     pub ldm_hash_log: Option<NonZeroU8>,
+    /// LDM bucket-size log override.
     pub ldm_bucket_size_log: Option<NonZeroU8>,
+    /// LDM minimum-match override.
     pub ldm_min_match: Option<u32>,
+    /// LDM hash-rate log override.
     pub ldm_hash_rate_log: Option<NonZeroU8>,
 }
 
 /// Mirrors the C reference `ZSTD_compressionParameters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CParams {
+pub struct CParams {
+    /// Window log.
     pub window_log: NonZeroU8,
+    /// Chain log.
     pub chain_log: NonZeroU8,
+    /// Hash log.
     pub hash_log: NonZeroU8,
+    /// Search log.
     pub search_log: NonZeroU8,
+    /// Minimum match.
     pub min_match: MinMatch,
+    /// Target length.
     pub target_length: u32,
+    /// Compression strategy.
     pub strategy: Strategy,
 }
 
@@ -366,7 +389,7 @@ pub(crate) fn resolve_row_match_finder(
 /// # Errors
 ///
 /// Returns `Error::InvalidLevel` when `level` is outside the accepted range.
-pub(crate) fn params_for_level_and_size(
+pub fn params_for_level_and_size(
     level: i32,
     src_size: u64,
     window_log_override: Option<NonZeroU8>,

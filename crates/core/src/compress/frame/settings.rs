@@ -19,7 +19,7 @@ use crate::compress::params::{
 
 /// Additional frame-level options beyond level/checksum/window.
 #[derive(Debug, Clone)]
-pub(crate) struct FrameSettings<'a> {
+pub struct FrameSettings<'a> {
     /// Emit the 4-byte magic bytes at the start of the frame. `None` (default)
     /// means magic bytes are present.
     pub(crate) magicbytes: bool,

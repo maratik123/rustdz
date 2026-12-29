@@ -39,34 +39,56 @@ pub mod write;
 
 /// Mutable view over the parameter-bearing fields of a stream encoder.
 /// Lets `apply_cparam` be shared between the read-side and write-side encoders.
-pub(crate) struct EncoderParams<'a> {
+pub struct EncoderParams<'a> {
+    /// Compression level.
     pub level: &'a mut i32,
+    /// Frame header toggles.
     pub toggles: &'a mut FrameToggles,
+    /// Window log override.
     pub window_log: &'a mut Option<NonZeroU8>,
+    /// Long-distance matching override.
     pub enable_ldm: &'a mut Option<bool>,
+    /// Target compressed block size.
     pub target_cblock_size: &'a mut Option<NonZeroU32>,
+    /// Strategy override.
     pub strategy: &'a mut Option<Strategy>,
+    /// Hash log override.
     pub hash_log: &'a mut Option<NonZeroU8>,
+    /// Chain log override.
     pub chain_log: &'a mut Option<NonZeroU8>,
+    /// Search log override.
     pub search_log: &'a mut Option<NonZeroU8>,
+    /// Minimum-match override.
     pub min_match: &'a mut Option<MinMatch>,
+    /// Target length override.
     pub target_length: &'a mut Option<u32>,
+    /// LDM hash log override.
     pub ldm_hash_log: &'a mut Option<NonZeroU8>,
+    /// LDM bucket-size log override.
     pub ldm_bucket_size_log: &'a mut Option<NonZeroU8>,
+    /// LDM minimum-match override.
     pub ldm_min_match: &'a mut Option<u32>,
+    /// LDM hash-rate log override.
     pub ldm_hash_rate_log: &'a mut Option<NonZeroU8>,
+    /// Job size in bytes.
     pub job_size: &'a mut Option<usize>,
+    /// Overlap size log.
     pub overlap_log: &'a mut Option<i32>,
+    /// Whether the caller input buffer is stable.
     pub stable_in_buffer: &'a mut bool,
+    /// Whether the caller output buffer is stable.
     pub stable_out_buffer: &'a mut bool,
+    /// User's best guess of the source size.
     pub src_size_hint: &'a mut u32,
+    /// Maximum regenerated block size.
     pub max_block_size: &'a mut u32,
 }
 
-pub(crate) fn apply_cparam(
-    params: &mut EncoderParams<'_>,
-    parameter: CParameter,
-) -> Result<(), Error> {
+/// Applies one compression parameter to the encoder view.
+/// # Errors
+///
+/// Returns `Error` when a parameter fails validation.
+pub fn apply_cparam(params: &mut EncoderParams<'_>, parameter: CParameter) -> Result<(), Error> {
     match parameter {
         CParameter::CompressionLevel(level) => {
             parameters::validate_level(level)?;
@@ -167,18 +189,15 @@ pub(crate) fn apply_cparam(
 }
 
 /// Sets one of the B.3.2b stored-only parameters, returning the stored
+///
 /// value (C `setParameter` returns the stored value). The whole-frame
 /// paths read `MaxBlockSize` via `make_frame_settings`; the stable
 /// buffers and `SrcSizeHint` have no effect without the buffered
 /// compressor (B.3.3) and are recorded explicitly, not faked.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal stored-value helper used only by tests until B.3 wires a public getParameter"
-    )
-)]
-pub(crate) fn set_c_parameter_stored(
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` for an unsupported or out-of-bounds parameter.
+pub fn set_c_parameter_stored(
     params: &mut EncoderParams<'_>,
     parameter: CParameter,
 ) -> Result<i32, Error> {
@@ -207,17 +226,10 @@ pub(crate) fn set_c_parameter_stored(
 
 /// Reads a B.3.2b stored parameter (C `getParameter` reads
 /// `requestedParams`); defaults are 0.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "internal stored-value helper used only by tests until B.3 wires a public getParameter"
-    )
-)]
-pub(crate) fn get_c_parameter(
-    params: &EncoderParams<'_>,
-    parameter: CParameter,
-) -> Result<i32, Error> {
+/// # Errors
+///
+/// Returns `Error::InvalidArgument` for an unsupported parameter.
+pub fn get_c_parameter(params: &EncoderParams<'_>, parameter: CParameter) -> Result<i32, Error> {
     match parameter {
         CParameter::StableInBuffer(_) => Ok(i32::from(*params.stable_in_buffer)),
         CParameter::StableOutBuffer(_) => Ok(i32::from(*params.stable_out_buffer)),
@@ -405,23 +417,33 @@ pub(crate) const fn content_size_for(
 }
 
 /// Everything needed to build the `FrameSettings` for one chunk.
-pub(crate) struct FrameSettingsInput<'a> {
+pub struct FrameSettingsInput<'a> {
+    /// Frame header toggles.
     pub toggles: FrameToggles,
+    /// Pledged content size, if known.
     pub pledged: Option<u64>,
+    /// Length of the current chunk.
     pub len: usize,
+    /// Dictionary for this frame.
     pub dictionary: Option<DictState<'a>>,
+    /// Long-distance matching override.
     pub enable_ldm: Option<bool>,
+    /// Target compressed block size.
     pub target_cblock_size: Option<NonZeroU32>,
+    /// Strategy override.
     pub strategy: Option<Strategy>,
+    /// Parameter overrides on top of the level table.
     pub overrides: ParamOverrides,
     /// Stored `MaxBlockSize` (0 = default). `resolve_header` applies
     /// `MIN(config, window)` as in C `ZSTD_resolveMaxBlockSize`.
+    /// Maximum block size; `0` selects the default.
     pub max_block_size: u32,
 }
 
 /// Shared frame-settings constructor: computes the content size from the
 /// content-size toggle and assembles the `FrameSettings`.
-pub(crate) fn make_frame_settings(input: FrameSettingsInput<'_>) -> FrameSettings<'_> {
+#[must_use]
+pub fn make_frame_settings(input: FrameSettingsInput<'_>) -> FrameSettings<'_> {
     FrameSettings {
         block_size_max: if input.max_block_size == 0 {
             DEFAULT_MAX_BLOCK_SIZE

@@ -157,7 +157,9 @@ int main(int argc, char **argv) {
     /* Matrix per docs/3.1.7-parity-fixtures.md — only when an explicit parity
        outdir is given, so row-only regeneration cannot overwrite committed fixtures. */
     if (*outdir) {
+    s_rng = 0x5EED; /* w13 standalone fresh (matches l1_saved_offset test) */
     if (gen_one(outdir, "multi-block-l3-w13.zst", 3, 3, 13, -1)) return 1;
+    s_rng = 0x5EED; /* parity sequence starts fresh at w14, as originally generated */
     if (gen_one(outdir, "multi-block-l3-w14.zst", 3, 3, 14, -1)) return 1;
     if (gen_one(outdir, "multi-block-l3-w17.zst", 3, 3, 17, -1)) return 1;
     if (gen_one(outdir, "multi-block-l3-w23.zst", 3, 3, 23, -1)) return 1;

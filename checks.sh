@@ -17,10 +17,20 @@ cargo test --quiet --workspace --doc
 # nextest runs lib+bins+tests (no benches/doc tests; doc tests run above,
 # benches run on i686 below). --fail-fast preserves cargo test's
 # abort-on-first-failing-binary behavior.
-cargo nextest run --workspace --all-features --fail-fast
+# Heavy tests (>5s in debug on native or i686, measured from nextest
+# per-test durations; `partition_rle_bounded_sweep` is excluded -- it is
+# already release-only on i686 via the release line below) run in release
+# instead of debug. Owner decision: debug overflow-check coverage for these
+# paths is knowingly dropped. The release runs below cover exactly the
+# same 10 tests; `--exact` matches full test names, so no over-run.
+cargo nextest run --workspace --all-features --fail-fast -- --skip ldm_enabled_frame_byte_exact --skip compress::strategy::btopt_sequences::tests::ldm_block256_final_stretch_matches_golden_split --skip ultra_dict_prepared_byte_exact --skip ultra_dict_raw_byte_exact --skip long_single_thread_levels --skip target_cblock_size_dst_capacity_never_writes_past_capacity --skip mt_split_job_size_roundtrip --skip mt_roundtrips --skip large_dictionary_repcodes_non_fast_levels --skip compress::strategy::btopt_sequences::tests::ldm_override_controls_store
+cargo nextest run --release --workspace --all-features --fail-fast -- --exact ldm_enabled_frame_byte_exact compress::strategy::btopt_sequences::tests::ldm_block256_final_stretch_matches_golden_split ultra_dict_prepared_byte_exact ultra_dict_raw_byte_exact long_single_thread_levels target_cblock_size_dst_capacity_never_writes_past_capacity mt_split_job_size_roundtrip mt_roundtrips large_dictionary_repcodes_non_fast_levels compress::strategy::btopt_sequences::tests::ldm_override_controls_store
 
 AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --target i686-unknown-linux-gnu --quiet --workspace --doc
-AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo nextest run --target i686-unknown-linux-gnu --workspace --all-features --fail-fast -- --skip partition_rle_bounded_sweep
+AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo nextest run --target i686-unknown-linux-gnu --workspace --all-features --fail-fast -- --skip partition_rle_bounded_sweep --skip ldm_enabled_frame_byte_exact --skip compress::strategy::btopt_sequences::tests::ldm_block256_final_stretch_matches_golden_split --skip ultra_dict_prepared_byte_exact --skip ultra_dict_raw_byte_exact --skip long_single_thread_levels --skip target_cblock_size_dst_capacity_never_writes_past_capacity --skip mt_split_job_size_roundtrip --skip mt_roundtrips --skip large_dictionary_repcodes_non_fast_levels --skip compress::strategy::btopt_sequences::tests::ldm_override_controls_store
+# Same 10 heavy tests in release on i686; `partition_rle_bounded_sweep`
+# is not duplicated here -- the existing release line below covers it.
+AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo nextest run --release --target i686-unknown-linux-gnu --workspace --all-features --fail-fast -- --exact ldm_enabled_frame_byte_exact compress::strategy::btopt_sequences::tests::ldm_block256_final_stretch_matches_golden_split ultra_dict_prepared_byte_exact ultra_dict_raw_byte_exact long_single_thread_levels target_cblock_size_dst_capacity_never_writes_past_capacity mt_split_job_size_roundtrip mt_roundtrips large_dictionary_repcodes_non_fast_levels compress::strategy::btopt_sequences::tests::ldm_override_controls_store
 AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --target i686-unknown-linux-gnu --quiet --workspace --bench histogram --bench workspace_reuse --all-features
 AR_i686_unknown_linux_gnu="ar" CC_i686_unknown_linux_gnu="gcc -m32" cargo test --release --target i686-unknown-linux-gnu --quiet -p rustdz --features std partition_rle_bounded_sweep
 
@@ -49,7 +59,10 @@ cargo nextest run -p rustdz --features "async parallel rayon" --fail-fast -- --e
 # `std` run; each other combination runs only the five feature-gated test
 # binaries (async_wrappers, parallel_sync, async_parallel_stress, golden_mt,
 # golden_13_2_2) — the only tests whose content changes with features.
-cargo nextest run -p zstd-rs-compat --features std --fail-fast
+# Heavy tests are skipped here too (same 10 as above; the two rustdz
+# names match nothing in this package, so the count drops by the 8
+# compat heavy tests). They are covered by the native release run above.
+cargo nextest run -p zstd-rs-compat --features std --fail-fast -- --skip ldm_enabled_frame_byte_exact --skip compress::strategy::btopt_sequences::tests::ldm_block256_final_stretch_matches_golden_split --skip ultra_dict_prepared_byte_exact --skip ultra_dict_raw_byte_exact --skip long_single_thread_levels --skip target_cblock_size_dst_capacity_never_writes_past_capacity --skip mt_split_job_size_roundtrip --skip mt_roundtrips --skip large_dictionary_repcodes_non_fast_levels --skip compress::strategy::btopt_sequences::tests::ldm_override_controls_store
 cargo test --quiet -p zstd-rs-compat --features async --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
 cargo test --quiet -p zstd-rs-compat --features parallel --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
 cargo test --quiet -p zstd-rs-compat --features "parallel rayon" --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2

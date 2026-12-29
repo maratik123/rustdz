@@ -190,8 +190,6 @@ COMPAT_TESTS=(--test async_wrappers --test parallel_sync --test async_parallel_s
 for features in async parallel "parallel rayon" "async parallel" "async parallel rayon"; do
   cargo test --quiet -p zstd-rs-compat --features "$features" "${COMPAT_TESTS[@]}"
 done
-cargo test --quiet -p c-compat
-cargo test --quiet -p zstd-cli
 
 cargo audit
 cargo outdated

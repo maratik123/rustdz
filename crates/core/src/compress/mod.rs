@@ -27,4 +27,5 @@ pub use frame::FrameSettings;
 #[cfg(test)]
 pub(crate) use frame::encode_frame_with_settings;
 pub(crate) use frame::{FrameCoreInput, dict_content_size, encode_frame_into_out};
+pub use mt::WorkerCountMode;
 pub use params::{CParams, MinMatch, ParamOverrides, params_for_level_and_size};

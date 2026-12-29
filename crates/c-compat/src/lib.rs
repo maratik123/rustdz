@@ -71,8 +71,12 @@ pub struct DCtx<'a, C: CancelCheck + Copy> {
 impl<'a, C: CancelCheck + Copy> DCtx<'a, C> {
     /// Creates an uninitialized decoder.
     pub const fn new(magicless: bool, window_log_max: Option<NonZeroU8>, cancel: C) -> Self {
+        let max_window_size = match window_log_max {
+            Some(log) => Some(1u64 << log.get()),
+            None => None,
+        };
         Self {
-            inner: IncrementalDecoder::new(magicless, window_log_max, cancel),
+            inner: IncrementalDecoder::new(magicless, max_window_size, cancel),
             stable_out_enabled: false,
             expected_dst: None,
         }
@@ -560,7 +564,12 @@ impl<'a, C: CancelCheck + Copy> DStream<'a, C> {
         cancel: C,
     ) -> Self {
         Self {
-            inner: BufferedDecompressor::new(magicless, window_log_max, stable_out, cancel),
+            inner: BufferedDecompressor::new(
+                magicless,
+                window_log_max.map(|log| 1u64 << log.get()),
+                stable_out,
+                cancel,
+            ),
             stable_out_enabled: stable_out,
             expected_dst: None,
         }

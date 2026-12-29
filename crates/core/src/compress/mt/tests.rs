@@ -1288,3 +1288,44 @@ fn sequential_boundary_stop_pre_cancelled_stops_before_first_job_no_salt() {
     assert_eq!(crate::bulk::decompress(&out, chunk.len()).unwrap(), chunk);
     assert_eq!(salt_pool.states().len(), 2);
 }
+
+#[test]
+fn physical_core_parse_siblings_ratio() {
+    use super::options::{
+        WorkerCountMode, parse_physical_cores, physical_core_count, resolve_worker_count,
+    };
+    let cpuinfo = "processor\t: 0\nsiblings\t: 16\ncpu cores\t: 8\nprocessor\t: 1\nsiblings\t: 16\ncpu cores\t: 8\n";
+    assert_eq!(
+        parse_physical_cores(cpuinfo, NonZeroU32::new(16).unwrap()),
+        Some(NonZeroU32::new(8).unwrap())
+    );
+    assert_eq!(
+        parse_physical_cores(
+            "siblings\t: 8\ncpu cores\t: 8\n",
+            NonZeroU32::new(8).unwrap()
+        ),
+        Some(NonZeroU32::new(8).unwrap())
+    );
+    assert_eq!(
+        parse_physical_cores("processor\t: 0\n", NonZeroU32::new(16).unwrap()),
+        None
+    );
+    assert_eq!(
+        parse_physical_cores(
+            "siblings\t: bogus\ncpu cores\t: 8\n",
+            NonZeroU32::new(16).unwrap()
+        ),
+        None
+    );
+    assert!(resolve_worker_count(WorkerCountMode::Logical).get() > 0);
+    assert!(resolve_worker_count(WorkerCountMode::Physical).get() > 0);
+    #[cfg(target_os = "linux")]
+    {
+        // physical <= logical on this host, and > 0.
+        assert!(
+            resolve_worker_count(WorkerCountMode::Physical).get()
+                <= resolve_worker_count(WorkerCountMode::Logical).get()
+        );
+        let _ = physical_core_count();
+    }
+}

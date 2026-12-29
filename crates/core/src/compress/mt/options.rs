@@ -1,4 +1,4 @@
-use std::num::{NonZeroU8, NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 
 use crate::cancel::CancelCheck;
@@ -87,12 +87,75 @@ pub(crate) fn mt_overlap_size(
     1usize << ov_log.cast_unsigned()
 }
 
-/// Encodes `chunk` as a single-frame MT job.
-///
-/// Resolves the `-T0` default (`available_parallelism`) to a non-zero worker count.
-pub(crate) fn resolve_worker_count() -> NonZeroU32 {
-    let n = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    NonZeroU32::new(u32::try_from(n).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN)
+/// How `-T0` auto-threading counts cores: `physical` (C
+/// `UTIL_countPhysicalCores`, default) or `logical`
+/// (`UTIL_countLogicalCores`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerCountMode {
+    /// Physical cores (`/proc/cpuinfo` siblings / cpu cores ratio on Linux).
+    Physical,
+    /// Logical cores (`available_parallelism`).
+    Logical,
+}
+
+fn logical_core_count() -> NonZeroU32 {
+    std::thread::available_parallelism().map_or(NonZeroU32::MIN, |n| {
+        NonZeroU32::new(u32::try_from(n.get()).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN)
+    })
+}
+
+/// Parses `siblings` / `cpu cores` from `/proc/cpuinfo` text (C
+/// `UTIL_countCores` Linux path): physical = logical / (siblings / cpu cores)
+/// when the ratio exceeds 1. Returns `None` when either field is missing or
+/// unparsable.
+pub(crate) fn parse_physical_cores(text: &str, logical: NonZeroU32) -> Option<NonZeroU32> {
+    let mut siblings: Option<u32> = None;
+    let mut cpu_cores: Option<u32> = None;
+    for line in text.lines() {
+        let value = if line.starts_with("siblings") {
+            &mut siblings
+        } else if line.starts_with("cpu cores") {
+            &mut cpu_cores
+        } else {
+            continue;
+        };
+        let sep = line.find(':')?;
+        let parsed = line[sep + 1..].trim().parse::<u32>().ok()?;
+        *value = Some(parsed);
+    }
+    let (siblings, cpu_cores) = (siblings?, cpu_cores?);
+    if siblings > cpu_cores && siblings > 0 && cpu_cores > 0 {
+        let ratio = siblings / cpu_cores;
+        if ratio > 1 && logical.get() > ratio {
+            return Some(NonZeroU32::new(logical.get() / ratio).unwrap_or(NonZeroU32::MIN));
+        }
+    }
+    Some(logical)
+}
+
+/// Physical core count on Linux from `/proc/cpuinfo` (C `UTIL_countCores`
+/// physical path). `None` on non-Linux or when the file is unavailable /
+/// unparsable; callers fall back to `available_parallelism()`.
+#[cfg(target_os = "linux")]
+pub(crate) fn physical_core_count() -> Option<NonZeroU32> {
+    let text = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    parse_physical_cores(&text, logical_core_count())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn physical_core_count() -> Option<NonZeroU32> {
+    None
+}
+
+/// Resolves the `-T0` default to a non-zero worker count: physical cores for
+/// [`WorkerCountMode::Physical`] (falling back to `available_parallelism()`
+/// when physical detection fails), logical cores for
+/// [`WorkerCountMode::Logical`].
+pub(crate) fn resolve_worker_count(mode: WorkerCountMode) -> NonZeroU32 {
+    match mode {
+        WorkerCountMode::Physical => physical_core_count().unwrap_or_else(logical_core_count),
+        WorkerCountMode::Logical => logical_core_count(),
+    }
 }
 
 /// `window_log <= 0` selects the C default. For inputs at or below the 512 KiB

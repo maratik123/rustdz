@@ -1,4 +1,4 @@
-use crate::compress::mt::{MtSaltPool, resolve_worker_count};
+use crate::compress::mt::{MtSaltPool, WorkerCountMode, resolve_worker_count};
 use crate::compress::params::{WINDOWLOG_MAX, WINDOWLOG_MIN};
 use crate::dict::{DictState, EncoderDictionary, validate};
 use crate::error::Error;
@@ -306,9 +306,17 @@ impl<'a> Compressor<'a> {
     /// implemented) and is used for the plain `compress` / `compress_to_buffer`
     /// paths only; prefix variants keep the plain path.
     pub fn multithread(&mut self, n_workers: Option<u32>) {
+        self.multithread_with_mode(n_workers, WorkerCountMode::Logical);
+    }
+
+    /// Enables multithreaded compression with an explicit `-T0` counting mode
+    /// ([`WorkerCountMode::Physical`] is the CLI `--auto-threads` default).
+    /// `Some(0)` resolves via `resolve_worker_count(mode)`; other values
+    /// are used verbatim.
+    pub fn multithread_with_mode(&mut self, n_workers: Option<u32>, mode: WorkerCountMode) {
         self.nb_workers = match n_workers {
             None => None,
-            Some(0) => Some(resolve_worker_count()),
+            Some(0) => Some(resolve_worker_count(mode)),
             Some(n) => NonZeroU32::new(n),
         };
     }

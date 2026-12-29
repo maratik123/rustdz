@@ -98,7 +98,7 @@ Status: planned
 
 ---
 
-## [ ] 16.3 — CLI `--memory=` / `--auto-threads=physical|logical`
+## [x] 16.3 — CLI `--memory=` / `--auto-threads=physical|logical`
 
 **Цель.** Реализовать в CLI (не core-only): `--memory` (byte window cap) и `--auto-threads=physical|logical` (только для `-T0`).
 

@@ -13,7 +13,7 @@
 
 use crate::cancel::CancelCheck;
 use crate::decompress::block::{Block, BlockKind, parse_block_header};
-use crate::decompress::frame::{decode_compressed_block, skippable_magic};
+use crate::decompress::frame::{check_max_window_size, decode_compressed_block, skippable_magic};
 use crate::decompress::sequences::RepeatTables;
 use crate::dict::state::{
     DictSet, DictState, build_dict_entropy, dict_id_of, dict_prefix, full_dict_bytes,
@@ -24,7 +24,6 @@ use crate::format::header::parse::parse_header;
 use crate::format::magic::MAGIC;
 use crate::parameters::{DParameter, validate_max_block_size};
 use crate::workspace::DecompressWorkspace;
-use std::num::NonZeroU8;
 use xxhash_rust::xxh64::Xxh64;
 
 /// C `ZSTD_frameHeaderSize_internal`: header length from the descriptor byte.
@@ -132,7 +131,7 @@ pub struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
     last_repeat: Option<RepeatTables>,
     xxh: Xxh64,
     magicless: bool,
-    window_log_max: Option<NonZeroU8>,
+    max_window_size: Option<u64>,
     /// Stored `DParameter::MaxBlockSize` (0 = default, C `maxBlockSizeParam`).
     /// Shrinks `effective_block_cap` at header time and rejects decoded
     /// blocks whose regenerated size exceeds the cap.
@@ -149,7 +148,7 @@ pub struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
 
 impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     /// Creates an uninitialized decoder.
-    pub const fn new(magicless: bool, window_log_max: Option<NonZeroU8>, cancel: C) -> Self {
+    pub const fn new(magicless: bool, max_window_size: Option<u64>, cancel: C) -> Self {
         Self {
             stage: Stage::Uninitialized,
             expected: 0,
@@ -167,7 +166,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             last_repeat: None,
             xxh: Xxh64::new(0),
             magicless,
-            window_log_max,
+            max_window_size,
             max_block_size: 0,
             stable_out_buffer: false,
             block_decoded: 0,
@@ -487,11 +486,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             parse_header(header_bytes)
         }?;
         let header = parsed.0;
-        if let Some(log) = self.window_log_max
-            && header.window_size > (1u64 << log.get())
-        {
-            return Err(Error::InvalidHeader);
-        }
+        check_max_window_size(&header, self.max_window_size)?;
         // Deferred selection: only after a complete valid header. Load the
         // prefix here, not at `begin`. Full-magic dicts also seed entropy
         // (B.2.2b) before the window extension.
@@ -742,9 +737,51 @@ mod tests {
     };
     use std::assert_matches;
     use std::borrow::Cow;
+    use std::num::NonZeroU8;
 
     fn new_decoder<'a>() -> IncrementalDecoder<'a, NeverCancelled> {
         IncrementalDecoder::new(false, None, NeverCancelled)
+    }
+
+    #[test]
+    fn max_window_size_byte_cap_rejects_large_window() {
+        use crate::format::header::write::write_header;
+        use crate::format::magic::write_magic;
+        let header = FrameHeader {
+            window_size: 1 << 27,
+            single_segment: false,
+            checksum: false,
+            content_size: None,
+            dict_id: None,
+        };
+        let mut frame = Vec::new();
+        write_magic(&mut frame);
+        write_header(&header, &mut frame).unwrap();
+        frame.extend_from_slice(&crate::test_util::block_header(true, 0, 11));
+        frame.extend_from_slice(b"hello world");
+        let total = header_total_len(&frame, false);
+        let mut dec = IncrementalDecoder::new(false, Some((1 << 27) - 1), NeverCancelled);
+        dec.begin(None).unwrap();
+        let mut dst = [0u8; 16];
+        assert_eq!(feed(&mut dec, &frame[..5], &mut dst), 0);
+        assert_matches!(
+            dec.decompress_continue(&frame[5..total], &mut dst),
+            Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+        );
+        let mut ok = IncrementalDecoder::new(false, Some(1 << 27), NeverCancelled);
+        ok.begin(None).unwrap();
+        let mut pos = 0usize;
+        let mut scratch = vec![0u8; 200_000];
+        let mut out = Vec::new();
+        while ok.next_src_size() > 0 {
+            let n = ok.next_src_size();
+            let written = ok
+                .decompress_continue(&frame[pos..pos + n], &mut scratch)
+                .unwrap();
+            pos += n;
+            out.extend_from_slice(&scratch[..written]);
+        }
+        assert_eq!(out, b"hello world".to_vec());
     }
 
     fn feed(dec: &mut IncrementalDecoder<'_, NeverCancelled>, src: &[u8], dst: &mut [u8]) -> usize {

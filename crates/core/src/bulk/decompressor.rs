@@ -3,6 +3,7 @@
 use crate::cancel::NeverCancelled;
 use crate::decompress::frame::{
     DecoderPipeline, decompress_all_with_dict_into_workspace, total_decompressed_size, upper_bound,
+    window_log_max_bytes,
 };
 use crate::dict::{DecoderDictionary, DictState, validate};
 use crate::error::Error;
@@ -79,7 +80,7 @@ impl<'a> Decompressor<'a> {
                 data: source,
                 single_frame: false,
                 dict: self.dictionary.as_ref(),
-                window_log_max: self.window_log_max,
+                max_window_size: window_log_max_bytes(self.window_log_max),
                 magicbytes: self.magicbytes,
                 max_block_size: self.max_block_size,
                 cancel: NeverCancelled,
@@ -146,7 +147,7 @@ impl<'a> Decompressor<'a> {
                 data: source,
                 single_frame: false,
                 dict: self.dictionary.as_ref(),
-                window_log_max: self.window_log_max,
+                max_window_size: window_log_max_bytes(self.window_log_max),
                 magicbytes: self.magicbytes,
                 max_block_size: self.max_block_size,
                 cancel: NeverCancelled,

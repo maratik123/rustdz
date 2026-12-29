@@ -211,15 +211,84 @@ fn threads_roundtrip() {
 
 #[test]
 fn unknown_and_deferred_flags_fail() {
+    for args in [&["--bogus"], &["--rsyncable"], &["--train-cover"]] {
+        let result = run(args, Some(b"data"));
+        assert!(!result.status.success(), "{args:?} must fail");
+    }
+}
+
+#[test]
+fn memory_out_of_bounds_fails() {
     for args in [
-        &["--bogus"],
-        &["--memory=10"],
-        &["--rsyncable"],
-        &["--train-cover"],
+        &["--memory=10", "-c"],
+        &["--memory=1023", "-c"],
+        &["--memory=4294967296", "-c"],
+        &["--memory=abc", "-c"],
     ] {
         let result = run(args, Some(b"data"));
         assert!(!result.status.success(), "{args:?} must fail");
     }
+}
+
+#[test]
+fn memory_1_27_decompress_roundtrip() {
+    let data = b"memory roundtrip data memory roundtrip data\n";
+    let compressed = run(&["-c"], Some(data));
+    assert!(compressed.status.success(), "compress failed");
+    let decompressed = run(
+        &["-d", "-c", "--memory=134217728"],
+        Some(&compressed.stdout),
+    );
+    assert!(
+        decompressed.status.success(),
+        "decompress with --memory=1<<27 failed"
+    );
+    assert_eq!(decompressed.stdout, data.to_vec());
+}
+
+#[test]
+fn memory_cap_rejects_large_window_frame() {
+    let data = vec![b'x'; 5000];
+    let compressed = run(&["-c"], Some(&data));
+    assert!(compressed.status.success(), "compress failed");
+    let rejected = run(&["-d", "-c", "--memory=1024"], Some(&compressed.stdout));
+    assert!(
+        !rejected.status.success(),
+        "--memory=1024 must reject window > 1024"
+    );
+    let accepted = run(
+        &["-d", "-c", "--memory=134217728"],
+        Some(&compressed.stdout),
+    );
+    assert!(accepted.status.success(), "--memory=1<<27 must accept");
+    assert_eq!(accepted.stdout, data);
+}
+
+#[test]
+fn auto_threads_logical_t0_roundtrip() {
+    let data = b"logical auto threads data logical auto threads data\n";
+    assert_eq!(
+        roundtrip(&["--auto-threads=logical", "-T0", "-c"], data),
+        data.to_vec()
+    );
+}
+
+#[test]
+fn auto_threads_physical_t0_roundtrip() {
+    let data = b"physical auto threads data physical auto threads data\n";
+    assert_eq!(
+        roundtrip(&["--auto-threads=physical", "-T0", "-c"], data),
+        data.to_vec()
+    );
+}
+
+#[test]
+fn auto_threads_unknown_value_is_ignored() {
+    let data = b"unknown auto threads data unknown auto threads data\n";
+    assert_eq!(
+        roundtrip(&["--auto-threads=bogus", "-T0", "-c"], data),
+        data.to_vec()
+    );
 }
 
 #[test]

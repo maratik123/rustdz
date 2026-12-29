@@ -7,7 +7,9 @@ use futures_io::AsyncRead;
 use pin_project_lite::pin_project;
 
 use crate::cancel::NeverCancelled;
-use crate::decompress::frame::{DecoderPipeline, decompress_all_with_dict_into_workspace};
+use crate::decompress::frame::{
+    DecoderPipeline, decompress_all_with_dict_into_workspace, window_log_max_bytes,
+};
 use crate::dict::DictState;
 use crate::error::Error;
 use crate::workspace::DecompressWorkspace;
@@ -182,7 +184,7 @@ impl<R: AsyncRead> AsyncRead for AsyncDecoder<R> {
                     data: &state.input,
                     single_frame: state.single_frame,
                     dict: state.dictionary.as_ref(),
-                    window_log_max: state.window_log_max,
+                    max_window_size: window_log_max_bytes(state.window_log_max),
                     magicbytes: state.magicbytes,
                     max_block_size: state.max_block_size,
                     cancel: NeverCancelled,

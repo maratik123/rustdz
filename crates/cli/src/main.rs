@@ -4,8 +4,8 @@
 //! frames, and tests integrity. No compression algorithm lives here.
 
 use rustdz::cancel::NeverCancelled;
-use rustdz::compress::FrameSettings;
 use rustdz::compress::incremental::{EndDirective, IncrementalCompressor};
+use rustdz::compress::{FrameSettings, WorkerCountMode};
 use rustdz::decompress::buffered::BufferedDecompressor;
 use rustdz::format::header::parse::parse_header;
 use rustdz::format::magic::MAGIC;
@@ -20,6 +20,12 @@ const MAX_FAST: i32 = 131_072;
 const DEFAULT_MAX_DICT_SIZE: usize = 110 * 1024;
 const CHUNK_SIZE: usize = 128 * 1024;
 const SMALL_FILE_LIMIT: u64 = 128 * 1024;
+#[cfg(target_pointer_width = "64")]
+const MEMORY_MAX: u64 = 1 << 31;
+#[cfg(not(target_pointer_width = "64"))]
+const MEMORY_MAX: u64 = 1 << 30;
+const MEMORY_MIN: u64 = 1 << 10;
+const MEMORY_DEFAULT: u64 = 1 << 27;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Operation {
@@ -28,6 +34,12 @@ enum Operation {
     Test,
     List,
     Train,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AutoThreads {
+    Physical,
+    Logical,
 }
 
 #[expect(
@@ -41,6 +53,8 @@ struct Options {
     checksum: bool,
     content_size: bool,
     threads: Option<u32>,
+    memory: Option<u64>,
+    auto_threads: AutoThreads,
     stdout: bool,
     force: bool,
     keep: bool,
@@ -182,6 +196,8 @@ fn print_usage(program: &str, advanced: bool) {
         println!(
             "  --threads=#, -T#             Spawn # compression threads. [Default: 1; pass 0 for core count.]"
         );
+        println!("  --auto-threads=physical|logical   Count cores for -T0. [Default: physical]");
+        println!("  --memory=#                   Maximum window size in bytes for decompression.");
         println!("  --level=#                    Set the compression level.");
         println!();
         println!("Advanced decompression options:");
@@ -228,6 +244,23 @@ fn parse_u32_value(value: &str) -> Option<u32> {
 }
 
 #[must_use]
+fn parse_u64_value(value: &str) -> Option<u64> {
+    if value.is_empty() {
+        return None;
+    }
+    let mut result: u64 = 0;
+    for byte in value.bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        result = result
+            .checked_mul(10)?
+            .checked_add(u64::from(byte - b'0'))?;
+    }
+    Some(result)
+}
+
+#[must_use]
 fn parse_i32_value(value: &str) -> Option<i32> {
     let (negative, digits) = match value.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -239,6 +272,31 @@ fn parse_i32_value(value: &str) -> Option<i32> {
     }
     let value = i32::try_from(magnitude).ok()?;
     Some(if negative { -value } else { value })
+}
+
+/// `--memory` byte bound: `0` is the C sentinel (defaults to `1 << 27`,
+/// `zstdcli.c` `memLimit == 0`); otherwise the C `ZSTD_DCtx_setMaxWindowSize`
+/// bounds `1 << 10 ..= 1 << 31` (64-bit).
+#[must_use]
+fn parse_memory_value(value: &str) -> Option<u64> {
+    let parsed = parse_u64_value(value)?;
+    if parsed == 0 {
+        return Some(MEMORY_DEFAULT);
+    }
+    if !(MEMORY_MIN..=MEMORY_MAX).contains(&parsed) {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn parse_auto_threads(value: &str) -> AutoThreads {
+    // C `zstdcli.c` `--auto-threads`: only `logical` switches the default;
+    // any other value (including `physical`) is ignored, not an error.
+    if value == "logical" {
+        AutoThreads::Logical
+    } else {
+        AutoThreads::Physical
+    }
 }
 
 #[expect(
@@ -253,6 +311,8 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
         checksum: true,
         content_size: true,
         threads: None,
+        memory: None,
+        auto_threads: AutoThreads::Physical,
         stdout: false,
         force: false,
         keep: true,
@@ -371,6 +431,44 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                                         ));
                                     }
                                 }
+                            }
+                            None => {
+                                return Err(bad_usage(program, argument, options.display_level));
+                            }
+                        }
+                    } else if let Some(value) = argument.strip_prefix("--memory=") {
+                        match parse_memory_value(value) {
+                            Some(n) => options.memory = Some(n),
+                            None => {
+                                return Err(bad_usage(program, argument, options.display_level));
+                            }
+                        }
+                    } else if argument == "--memory" {
+                        match args.get(index) {
+                            Some(value) => {
+                                index += 1;
+                                match parse_memory_value(value) {
+                                    Some(n) => options.memory = Some(n),
+                                    None => {
+                                        return Err(bad_usage(
+                                            program,
+                                            argument,
+                                            options.display_level,
+                                        ));
+                                    }
+                                }
+                            }
+                            None => {
+                                return Err(bad_usage(program, argument, options.display_level));
+                            }
+                        }
+                    } else if let Some(value) = argument.strip_prefix("--auto-threads=") {
+                        options.auto_threads = parse_auto_threads(value);
+                    } else if argument == "--auto-threads" {
+                        match args.get(index) {
+                            Some(value) => {
+                                index += 1;
+                                options.auto_threads = parse_auto_threads(value);
                             }
                             None => {
                                 return Err(bad_usage(program, argument, options.display_level));
@@ -619,6 +717,13 @@ fn compress_into_writer(
     stream_compress(&mut reader, writer.as_mut(), options)
 }
 
+const fn worker_count_mode(options: &Options) -> WorkerCountMode {
+    match options.auto_threads {
+        AutoThreads::Physical => WorkerCountMode::Physical,
+        AutoThreads::Logical => WorkerCountMode::Logical,
+    }
+}
+
 fn stream_compress<R: Read, W: Write>(
     mut reader: R,
     writer: W,
@@ -628,7 +733,7 @@ fn stream_compress<R: Read, W: Write>(
     encoder.include_checksum(options.checksum);
     encoder.include_contentsize(options.content_size);
     if let Some(threads) = options.threads {
-        encoder.multithread(Some(threads));
+        encoder.multithread_with_mode(Some(threads), worker_count_mode(options));
     }
     let mut buffer = vec![0u8; CHUNK_SIZE];
     loop {
@@ -648,7 +753,7 @@ fn bulk_compress<W: Write>(data: &[u8], mut writer: W, options: &Options) -> Res
     compressor.include_checksum(options.checksum);
     compressor.include_contentsize(options.content_size);
     if let Some(threads) = options.threads {
-        compressor.multithread(Some(threads));
+        compressor.multithread_with_mode(Some(threads), worker_count_mode(options));
     }
     let mut dst = Vec::new();
     compressor.compress_into_vec(data, &mut dst)?;
@@ -738,18 +843,22 @@ fn run_decompress(options: &Options) -> Result<(), CliError> {
 fn decompress_into_writer(
     input: &str,
     writer: &mut Box<dyn Write>,
-    _options: &Options,
+    options: &Options,
 ) -> Result<(), CliError> {
     if input == "-" {
-        return decompress_buffered(io::stdin(), writer.as_mut());
+        return decompress_buffered(io::stdin(), writer.as_mut(), options);
     }
     let mut reader = std::fs::File::open(input).map_err(CliError::Io)?;
-    decompress_buffered(&mut reader, writer.as_mut())
+    decompress_buffered(&mut reader, writer.as_mut(), options)
 }
 
-fn decompress_buffered<R: Read, W: Write>(mut reader: R, mut writer: W) -> Result<(), CliError> {
+fn decompress_buffered<R: Read, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    options: &Options,
+) -> Result<(), CliError> {
     let mut decoder: BufferedDecompressor<'_, NeverCancelled> =
-        BufferedDecompressor::new(false, None, false, NeverCancelled);
+        BufferedDecompressor::new(false, options.memory, false, NeverCancelled);
     decoder.begin(None)?;
     let mut input_buf = vec![0u8; CHUNK_SIZE];
     let mut output_buf = vec![0u8; CHUNK_SIZE];

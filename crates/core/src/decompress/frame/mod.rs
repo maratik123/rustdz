@@ -183,17 +183,28 @@ fn effective_block_cap(header: &crate::format::header::FrameHeader, max_block_si
     }
 }
 
-/// Rejects the frame when its window size exceeds the expected bound.
-const fn check_window_log_max(
+/// Rejects the frame when its window size exceeds the expected byte bound
+/// (C `ZSTD_DCtx_setMaxWindowSize`: exact `header.window_size > maxWindowSize`
+/// compare in the stream header check).
+pub(crate) const fn check_max_window_size(
     header: &crate::format::header::FrameHeader,
-    max_log: Option<NonZeroU8>,
+    max_window_size: Option<u64>,
 ) -> Result<(), Error> {
-    if let Some(log) = max_log
-        && header.window_size > (1u64 << log.get())
+    if let Some(cap) = max_window_size
+        && header.window_size > cap
     {
         return Err(Error::InvalidHeader);
     }
     Ok(())
+}
+
+/// Converts a log-based window bound (compat `set_window_log_max` API) to
+/// the byte cap used by the internal decoders: `1 << log`.
+pub(crate) const fn window_log_max_bytes(log: Option<NonZeroU8>) -> Option<u64> {
+    match log {
+        Some(l) => Some(1u64 << l.get()),
+        None => None,
+    }
 }
 
 /// Literal decode stage: writes the decoded literals into the workspace,
@@ -336,7 +347,7 @@ pub(crate) struct DecompressInput<'a, C> {
     pub out: &'a mut Vec<u8>,
     pub expected_dict_id: Option<NonZeroU32>,
     pub dict: Option<&'a DictState<'a>>,
-    pub window_log_max: Option<NonZeroU8>,
+    pub max_window_size: Option<u64>,
     pub magicbytes: Option<bool>,
     pub max_block_size: u32,
     pub cancel: C,
@@ -347,7 +358,7 @@ pub(crate) struct DecompressInput<'a, C> {
 /// `dict` supplies the reference window prefix (raw bytes or prepared-dict
 /// content) used for match expansion, and — for full-magic prepared
 /// dictionaries — seeds first-block entropy via [`seed_dict_entropy`].
-/// `window_log_max` (when set) rejects frames whose window size exceeds the bound.
+/// `max_window_size` (when set) rejects frames whose window size exceeds the byte cap.
 pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
     input: DecompressInput<'_, C>,
     workspace: &mut DecompressWorkspace,
@@ -357,7 +368,7 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
         out,
         expected_dict_id,
         dict,
-        window_log_max,
+        max_window_size,
         magicbytes,
         max_block_size,
         cancel,
@@ -366,7 +377,7 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
         return Err(Error::Cancelled);
     }
     let (header, rest) = parse_frame_start(data, magicbytes)?;
-    check_window_log_max(&header, window_log_max)?;
+    check_max_window_size(&header, max_window_size)?;
     if let Some(id) = header.dict_id
         && expected_dict_id.is_some_and(|e| e != id)
     {
@@ -445,7 +456,7 @@ pub(crate) fn decompress_all_with_dict(
     data: &[u8],
     single_frame: bool,
     dict: Option<&DictState<'_>>,
-    window_log_max: Option<NonZeroU8>,
+    max_window_size: Option<u64>,
     magicbytes: Option<bool>,
     cancel: impl CancelCheck + Copy,
 ) -> Result<Vec<u8>, Error> {
@@ -456,7 +467,7 @@ pub(crate) fn decompress_all_with_dict(
             data,
             single_frame,
             dict,
-            window_log_max,
+            max_window_size,
             magicbytes,
             max_block_size: 0,
             cancel,
@@ -474,7 +485,7 @@ pub(crate) struct DecoderPipeline<'a, C> {
     pub data: &'a [u8],
     pub single_frame: bool,
     pub dict: Option<&'a DictState<'a>>,
-    pub window_log_max: Option<NonZeroU8>,
+    pub max_window_size: Option<u64>,
     pub magicbytes: Option<bool>,
     pub max_block_size: u32,
     pub cancel: C,
@@ -491,7 +502,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
         data,
         single_frame,
         dict,
-        window_log_max,
+        max_window_size,
         magicbytes,
         max_block_size,
         cancel,
@@ -518,7 +529,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
                     out,
                     expected_dict_id: None,
                     dict: None,
-                    window_log_max,
+                    max_window_size,
                     magicbytes,
                     max_block_size,
                     cancel,
@@ -537,7 +548,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
                         out,
                         expected_dict_id,
                         dict: Some(d),
-                        window_log_max,
+                        max_window_size,
                         magicbytes,
                         max_block_size,
                         cancel,

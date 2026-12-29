@@ -222,9 +222,21 @@ impl<W: Write> Encoder<'_, W> {
     /// implemented).
     ///
     pub fn multithread(&mut self, n_workers: Option<u32>) {
+        self.multithread_with_mode(n_workers, crate::compress::WorkerCountMode::Logical);
+    }
+
+    /// Enables multithreaded compression with an explicit `-T0` counting mode
+    /// ([`crate::compress::WorkerCountMode::Physical`] is the CLI
+    /// `--auto-threads` default). `Some(0)` resolves via
+    /// `resolve_worker_count(mode)`; other values are used verbatim.
+    pub fn multithread_with_mode(
+        &mut self,
+        n_workers: Option<u32>,
+        mode: crate::compress::WorkerCountMode,
+    ) {
         self.nb_workers = match n_workers {
             None => None,
-            Some(0) => Some(crate::compress::mt::resolve_worker_count()),
+            Some(0) => Some(crate::compress::mt::resolve_worker_count(mode)),
             Some(n) => NonZeroU32::new(n),
         };
     }

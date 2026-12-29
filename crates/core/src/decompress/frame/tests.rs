@@ -16,7 +16,7 @@ fn decompress_full(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
             out,
             expected_dict_id: None,
             dict: None,
-            window_log_max: None,
+            max_window_size: None,
             magicbytes: None,
             max_block_size: 0,
             cancel: NeverCancelled,
@@ -29,6 +29,61 @@ fn assert_decompress_err(data: &[u8], out: &mut Vec<u8>) {
     assert_matches!(
         decompress_full(data, out),
         Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
+}
+
+fn decompress_with_max_window_size(
+    data: &[u8],
+    max_window_size: Option<u64>,
+) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    decompress_frame_with_dict(
+        DecompressInput {
+            data,
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            max_window_size,
+            magicbytes: None,
+            max_block_size: 0,
+            cancel: NeverCancelled,
+        },
+        &mut DecompressWorkspace::new(),
+    )?;
+    Ok(out)
+}
+
+#[test]
+fn max_window_size_exact_byte_cap() {
+    use crate::format::header::write::write_header;
+    use crate::format::magic::write_magic;
+    fn window_frame(window_size: u64) -> Vec<u8> {
+        let header = crate::format::header::FrameHeader {
+            window_size,
+            single_segment: false,
+            checksum: false,
+            content_size: None,
+            dict_id: None,
+        };
+        let mut frame = Vec::new();
+        write_magic(&mut frame);
+        write_header(&header, &mut frame).unwrap();
+        frame.extend_from_slice(&block_header(true, 0, 11));
+        frame.extend_from_slice(b"hello world");
+        frame
+    }
+    let frame = window_frame(1 << 27);
+    assert_eq!(
+        decompress_with_max_window_size(&frame, Some(1 << 27)).unwrap(),
+        b"hello world".to_vec()
+    );
+    assert_matches!(
+        decompress_with_max_window_size(&frame, Some((1 << 27) - 1)),
+        Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+    );
+    assert_eq!(
+        decompress_with_max_window_size(&frame, None).unwrap(),
+        b"hello world".to_vec()
     );
 }
 
@@ -141,7 +196,7 @@ fn frame_with_dict_id_matches_and_mismatches() {
             out: &mut out,
             expected_dict_id: NonZeroU32::new(0xCAFE_BABE),
             dict: None,
-            window_log_max: None,
+            max_window_size: None,
             magicbytes: None,
             max_block_size: 0,
             cancel: NeverCancelled,
@@ -159,7 +214,7 @@ fn frame_with_dict_id_matches_and_mismatches() {
                 out: &mut out2,
                 expected_dict_id: NonZeroU32::new(0x1234_5678),
                 dict: None,
-                window_log_max: None,
+                max_window_size: None,
                 magicbytes: None,
                 max_block_size: 0,
                 cancel: NeverCancelled,
@@ -340,7 +395,7 @@ fn cancelled_flag_aborts_multi_block_decode() {
             out: &mut out,
             expected_dict_id: None,
             dict: None,
-            window_log_max: None,
+            max_window_size: None,
             magicbytes: None,
             max_block_size: 0,
             cancel: &flag,
@@ -364,7 +419,7 @@ fn reused_workspace_window_does_not_leak_previous_frame() {
             out: &mut first_out,
             expected_dict_id: None,
             dict: None,
-            window_log_max: None,
+            max_window_size: None,
             magicbytes: None,
             max_block_size: 0,
             cancel: NeverCancelled,
@@ -380,7 +435,7 @@ fn reused_workspace_window_does_not_leak_previous_frame() {
             out: &mut second_out,
             expected_dict_id: None,
             dict: None,
-            window_log_max: None,
+            max_window_size: None,
             magicbytes: None,
             max_block_size: 0,
             cancel: NeverCancelled,

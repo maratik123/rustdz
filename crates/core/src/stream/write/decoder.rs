@@ -159,7 +159,9 @@ impl<W: Write> Write for Decoder<'_, W> {
                 data: &self.input,
                 single_frame: false,
                 dict: self.dictionary.as_ref(),
-                window_log_max: self.window_log_max,
+                max_window_size: crate::decompress::frame::window_log_max_bytes(
+                    self.window_log_max,
+                ),
                 magicbytes: self.magicbytes,
                 max_block_size: self.max_block_size,
                 cancel: NeverCancelled,

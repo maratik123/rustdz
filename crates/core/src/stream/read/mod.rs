@@ -5,7 +5,9 @@ use std::io::{self, BufRead, BufReader, Read};
 
 use crate::cancel::NeverCancelled;
 use crate::compress::{FrameCoreInput, dict_content_size, encode_frame_into_out};
-use crate::decompress::frame::{DecoderPipeline, decompress_all_with_dict_into_workspace};
+use crate::decompress::frame::{
+    DecoderPipeline, decompress_all_with_dict_into_workspace, window_log_max_bytes,
+};
 use crate::dict::{DecoderDictionary, DictState, EncoderDictionary, validate};
 use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
@@ -267,7 +269,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
                     data: &input,
                     single_frame: self.single_frame,
                     dict: self.dictionary.as_ref(),
-                    window_log_max: self.window_log_max,
+                    max_window_size: window_log_max_bytes(self.window_log_max),
                     magicbytes: self.magicbytes,
                     max_block_size: self.max_block_size,
                     cancel: NeverCancelled,

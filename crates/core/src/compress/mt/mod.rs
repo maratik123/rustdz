@@ -35,6 +35,7 @@ mod tests;
 #[cfg(not(feature = "parallel"))]
 pub(crate) use encode::mt_encode;
 pub(crate) use encode::{MtSaltPool, mt_encode_with_pool};
+pub use options::WorkerCountMode;
 pub(crate) use options::{MTEncoderState, mt_opts_from_encoder, resolve_worker_count};
 
 /// C reference worker frame chunk size (4 * `ZSTD_BLOCKSIZE_MAX`): sub-chunk

@@ -11,7 +11,6 @@ use crate::decompress::incremental::{IncrementalDecoder, NextInput, Stage};
 use crate::dict::state::DictState;
 use crate::error::Error;
 use crate::parameters::DParameter;
-use std::num::NonZeroU8;
 
 /// Result of one `feed` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,14 +40,9 @@ pub struct BufferedDecompressor<'a, C: CancelCheck + Copy> {
 
 impl<'a, C: CancelCheck + Copy> BufferedDecompressor<'a, C> {
     /// Creates a buffered decompressor.
-    pub fn new(
-        magicless: bool,
-        window_log_max: Option<NonZeroU8>,
-        stable_out: bool,
-        cancel: C,
-    ) -> Self {
+    pub fn new(magicless: bool, max_window_size: Option<u64>, stable_out: bool, cancel: C) -> Self {
         Self {
-            core: IncrementalDecoder::new(magicless, window_log_max, cancel),
+            core: IncrementalDecoder::new(magicless, max_window_size, cancel),
             in_buf: Vec::new(),
             scratch: vec![0u8; crate::compress::consts::BLOCKSIZE_MAX as usize],
             staged: Vec::new(),
@@ -255,6 +249,20 @@ mod tests {
 
     fn new_buffered<'a>(stable_out: bool) -> BufferedDecompressor<'a, NeverCancelled> {
         BufferedDecompressor::new(false, None, stable_out, NeverCancelled)
+    }
+
+    #[test]
+    fn max_window_size_byte_cap_enforced_through_feed() {
+        let data = repeating_text_data(5_000);
+        let frame = crate::compress::encode_frame(&data, false, 3).unwrap();
+        let mut bd = BufferedDecompressor::new(false, Some(1024), false, NeverCancelled);
+        let mut dst = vec![0u8; 32];
+        assert_matches!(
+            bd.feed(&frame, &mut dst),
+            Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
+        );
+        let mut ok = BufferedDecompressor::new(false, Some(1 << 27), false, NeverCancelled);
+        assert_eq!(feed_all(&mut ok, &frame, 7, 32), data);
     }
 
     fn feed_all(

@@ -881,41 +881,49 @@ fn sweep_config(
     }
 }
 
-fn sweep_stage_a(cases: &mut usize, max_seen: &mut usize) {
-    // Full run lengths for two dangerous configs, reusing the exact
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stage A range helper mirrors the config plus lo/hi and counters"
+)]
+fn sweep_stage_a_range(
+    kind: SweepHistory,
+    opt_level: i32,
+    min_match: MinMatch,
+    target_length: u32,
+    prefix_len: usize,
+    suffix_len: usize,
+    lo: usize,
+    hi: usize,
+    cases: &mut usize,
+    max_seen: &mut usize,
+) {
+    // Full run lengths for a dangerous config, reusing the exact
     // pinning history definitions and block shapes. Reduced for the 60 s
     // debug gate: runs_r1 full sweep dropped (sampled in Stage B) and
     // the skewed sweep capped at 2048 (4095 is sampled in Stage B).
-    let stage_a: [(SweepHistory, i32, MinMatch, u32, usize, usize, usize); 2] = [
-        (SweepHistory::RunsR4, 0, MinMatch5, 8, 0, 0, 4095),
-        (SweepHistory::Skewed, 2, MinMatch3, 4095, 0, 16, 2048),
-    ];
-    for (kind, opt_level, min_match, target_length, prefix_len, suffix_len, max_run_len) in stage_a
-    {
-        let params = sweep_params(17, min_match, target_length);
-        let history = sweep_history_bytes(kind);
-        for run_len in 1..=max_run_len {
-            let run_seqs = sweep_run_seqs_history(
-                &params,
-                opt_level,
-                &history,
-                run_len,
-                prefix_len,
-                suffix_len,
-                Some(false),
-            );
-            *cases += 1;
-            if run_seqs > *max_seen {
-                *max_seen = run_seqs;
-                eprintln!(
-                    "Stage A new max {max_seen}: {kind:?} opt {opt_level} min_match {min_match:?} target {target_length} run_len {run_len}"
-                );
-            }
-            assert!(
-                run_seqs < 150,
-                "Stage A {kind:?} opt {opt_level} min_match {min_match:?} target {target_length} run_len {run_len}: run_seqs {run_seqs} >= 150"
+    let params = sweep_params(17, min_match, target_length);
+    let history = sweep_history_bytes(kind);
+    for run_len in lo..=hi {
+        let run_seqs = sweep_run_seqs_history(
+            &params,
+            opt_level,
+            &history,
+            run_len,
+            prefix_len,
+            suffix_len,
+            Some(false),
+        );
+        *cases += 1;
+        if run_seqs > *max_seen {
+            *max_seen = run_seqs;
+            eprintln!(
+                "Stage A new max {max_seen}: {kind:?} opt {opt_level} min_match {min_match:?} target {target_length} run_len {run_len}"
             );
         }
+        assert!(
+            run_seqs < 150,
+            "Stage A {kind:?} opt {opt_level} min_match {min_match:?} target {target_length} run_len {run_len}: run_seqs {run_seqs} >= 150"
+        );
     }
 }
 
@@ -948,65 +956,42 @@ fn sweep_configs() -> Vec<SweepConfig> {
     v
 }
 
-fn sweep_stage_b(cases: &mut usize, max_seen: &mut usize) {
-    // Sampled run lengths for every history (including dict prefixes).
+fn sweep_stage_b_history(kind: SweepHistory, cases: &mut usize, max_seen: &mut usize) {
+    // Sampled run lengths for one history (including dict prefixes).
     // Placements: first (prefix 0 + suffix 16), interior (prefix 16 +
     // suffix 16), trailing (prefix 512, run at block end).
     // Reduced from 16 sampled lengths to 8 for the 60 s debug gate.
     let run_lengths = [1usize, 2, 5, 16, 128, 512, 2048, 4095];
-    let histories = [
-        SweepHistory::RunsR4,
-        SweepHistory::RunsR1,
-        SweepHistory::MlCycle,
-        SweepHistory::Skewed,
-        SweepHistory::DictAllA,
-        SweepHistory::DictNonA,
-    ];
-    for kind in histories {
-        let bytes = sweep_history_bytes(kind);
-        for cfg in &sweep_configs() {
-            let params = sweep_params(cfg.window_log, cfg.min_match, cfg.target_length);
-            let enable_ldm = if cfg.ldm_default { None } else { Some(false) };
-            for run_len in run_lengths {
-                let run_seqs = match kind {
-                    SweepHistory::DictAllA | SweepHistory::DictNonA => sweep_run_seqs_dict(
-                        &params,
-                        cfg.opt_level,
-                        &bytes,
-                        run_len,
-                        cfg.prefix_len,
-                        cfg.suffix_len,
-                        enable_ldm,
-                    ),
-                    _ => sweep_run_seqs_history(
-                        &params,
-                        cfg.opt_level,
-                        &bytes,
-                        run_len,
-                        cfg.prefix_len,
-                        cfg.suffix_len,
-                        enable_ldm,
-                    ),
-                };
-                *cases += 1;
-                if run_seqs > *max_seen {
-                    *max_seen = run_seqs;
-                    eprintln!(
-                        "Stage B new max {max_seen}: {0:?} opt {1} window {2} min_match {3:?} target {4} ldm_default {5} prefix {6} suffix {7} run_len {8}",
-                        kind,
-                        cfg.opt_level,
-                        cfg.window_log,
-                        cfg.min_match,
-                        cfg.target_length,
-                        cfg.ldm_default,
-                        cfg.prefix_len,
-                        cfg.suffix_len,
-                        run_len
-                    );
-                }
-                assert!(
-                    run_seqs < 150,
-                    "Stage B {0:?} opt {1} window {2} min_match {3:?} target {4} ldm_default {5} prefix {6} suffix {7} run_len {8}: run_seqs {9} >= 150",
+    let bytes = sweep_history_bytes(kind);
+    for cfg in &sweep_configs() {
+        let params = sweep_params(cfg.window_log, cfg.min_match, cfg.target_length);
+        let enable_ldm = if cfg.ldm_default { None } else { Some(false) };
+        for run_len in run_lengths {
+            let run_seqs = match kind {
+                SweepHistory::DictAllA | SweepHistory::DictNonA => sweep_run_seqs_dict(
+                    &params,
+                    cfg.opt_level,
+                    &bytes,
+                    run_len,
+                    cfg.prefix_len,
+                    cfg.suffix_len,
+                    enable_ldm,
+                ),
+                _ => sweep_run_seqs_history(
+                    &params,
+                    cfg.opt_level,
+                    &bytes,
+                    run_len,
+                    cfg.prefix_len,
+                    cfg.suffix_len,
+                    enable_ldm,
+                ),
+            };
+            *cases += 1;
+            if run_seqs > *max_seen {
+                *max_seen = run_seqs;
+                eprintln!(
+                    "Stage B new max {max_seen}: {0:?} opt {1} window {2} min_match {3:?} target {4} ldm_default {5} prefix {6} suffix {7} run_len {8}",
                     kind,
                     cfg.opt_level,
                     cfg.window_log,
@@ -1015,25 +1000,657 @@ fn sweep_stage_b(cases: &mut usize, max_seen: &mut usize) {
                     cfg.ldm_default,
                     cfg.prefix_len,
                     cfg.suffix_len,
-                    run_len,
-                    run_seqs
+                    run_len
                 );
             }
+            assert!(
+                run_seqs < 150,
+                "Stage B {0:?} opt {1} window {2} min_match {3:?} target {4} ldm_default {5} prefix {6} suffix {7} run_len {8}: run_seqs {9} >= 150",
+                kind,
+                cfg.opt_level,
+                cfg.window_log,
+                cfg.min_match,
+                cfg.target_length,
+                cfg.ldm_default,
+                cfg.prefix_len,
+                cfg.suffix_len,
+                run_len,
+                run_seqs
+            );
         }
     }
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
 #[test]
-fn partition_rle_bounded_sweep_run_seqs_below_150() {
+fn partition_rle_bounded_sweep_stage_a_runs_r4_1_256() {
     // Bounded, deterministic (seeded histories, no rand) empirical sweep:
     // strict counting (sequence start in [run_start, run_end)). Every case
     // asserts run_seqs < 150; only max_seen is tracked, never asserted as
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a(&mut cases, &mut max_seen);
-    sweep_stage_b(&mut cases, &mut max_seen);
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        1,
+        256,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_257_512() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        257,
+        512,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_513_1024() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        513,
+        1024,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_1025_1280() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        1025,
+        1280,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_1281_1536() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        1281,
+        1536,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_1537_1792() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        1537,
+        1792,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_1793_2048() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        1793,
+        2048,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_2049_2304() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        2049,
+        2304,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_2305_2560() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        2305,
+        2560,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_2561_2816() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        2561,
+        2816,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_2817_3072() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        2817,
+        3072,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_3073_3328() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        3073,
+        3328,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_3329_3584() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        3329,
+        3584,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_3585_3840() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        3585,
+        3840,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_runs_r4_3841_4095() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::RunsR4,
+        0,
+        MinMatch5,
+        8,
+        0,
+        0,
+        3841,
+        4095,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_1_256() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        1,
+        256,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_257_512() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        257,
+        512,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_513_1024() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        513,
+        1024,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_1025_1280() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        1025,
+        1280,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_1281_1536() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        1281,
+        1536,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_1537_1792() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        1537,
+        1792,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_a_skewed_1793_2048() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_a_range(
+        SweepHistory::Skewed,
+        2,
+        MinMatch3,
+        4095,
+        0,
+        16,
+        1793,
+        2048,
+        &mut cases,
+        &mut max_seen,
+    );
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_b_runs_r4() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_b_history(SweepHistory::RunsR4, &mut cases, &mut max_seen);
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_b_runs_r1() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_b_history(SweepHistory::RunsR1, &mut cases, &mut max_seen);
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_b_ml_cycle() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_b_history(SweepHistory::MlCycle, &mut cases, &mut max_seen);
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_b_skewed() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_b_history(SweepHistory::Skewed, &mut cases, &mut max_seen);
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_b_dict_all_a() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_b_history(SweepHistory::DictAllA, &mut cases, &mut max_seen);
+    eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
+    assert!(max_seen < 150, "max_seen {max_seen} >= 150");
+}
+
+#[cfg_attr(miri, ignore = "slow under miri")]
+#[test]
+fn partition_rle_bounded_sweep_stage_b_dict_non_a() {
+    // Bounded, deterministic (seeded histories, no rand) empirical sweep:
+    // strict counting (sequence start in [run_start, run_end)). Every case
+    // asserts run_seqs < 150; only max_seen is tracked, never asserted as
+    // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
+    let mut cases = 0usize;
+    let mut max_seen = 0usize;
+    sweep_stage_b_history(SweepHistory::DictNonA, &mut cases, &mut max_seen);
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }

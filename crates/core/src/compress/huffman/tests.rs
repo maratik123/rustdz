@@ -186,7 +186,7 @@ fn encode_stream_rejects_missing_symbol() {
 fn parse_fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let text = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/huffman/huffman-probe-w17-lit.txt"
+        "/../../tests/data/huffman/huffman-probe-w17-lit.txt"
     ));
     let mut litbytes = None;
     let mut header = None;

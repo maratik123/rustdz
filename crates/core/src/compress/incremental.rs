@@ -443,7 +443,7 @@ mod tests {
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("tests/data/compressStream2/{name}")),
+                .join(format!("../../tests/data/compressStream2/{name}")),
         )
         .unwrap()
     }

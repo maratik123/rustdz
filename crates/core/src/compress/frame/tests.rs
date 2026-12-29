@@ -529,7 +529,7 @@ fn strategy_override_leaves_default_params_untouched() {
 
 fn targetcblock_fixture_path(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/mt")
+        .join("../../tests/data/mt")
         .join(name)
 }
 

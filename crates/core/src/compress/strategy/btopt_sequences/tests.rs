@@ -18,7 +18,7 @@ const fn w17_params() -> CParams {
 
 const SEQ_FIXTURE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/btopt/btopt-seq-w17.txt"
+    "/../../tests/data/btopt/btopt-seq-w17.txt"
 ));
 
 #[cfg_attr(miri, ignore = "slow under miri")]
@@ -86,7 +86,7 @@ fn btultra_sequences_match_c_reference_fixture() {
 
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/btultra/btultra-seq-w17.txt"
+        "/../../tests/data/btultra/btultra-seq-w17.txt"
     ));
 
     let parsed = parse_fixture(fixture);
@@ -114,7 +114,7 @@ fn btultra2_sequences_match_c_reference_fixture() {
 
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/btultra2/btultra2-seq-w17.txt"
+        "/../../tests/data/btultra2/btultra2-seq-w17.txt"
     ));
 
     let parsed = parse_fixture(fixture);

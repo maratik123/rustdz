@@ -158,7 +158,7 @@ const FIXTURES: &[Fixture] = &[
 ];
 
 fn fixture_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/parity")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/parity")
 }
 
 #[expect(

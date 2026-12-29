@@ -9,7 +9,7 @@ const BLOCK_BYTES: usize = 131_072;
 
 const FIXTURE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/btopt/btopt-w17.txt"
+    "/../../tests/data/btopt/btopt-w17.txt"
 ));
 
 struct ExpectedBlock {

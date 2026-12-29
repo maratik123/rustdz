@@ -486,7 +486,7 @@ mod tests {
     /// block repeated 32 times with a trailing u32 counter per block),
     /// params: W17 / chainLog=15 / hashLog=16 / searchLog=2 / minMatch=5 /
     /// strategy=greedy, repStartValue {1, 4, 8}.
-    const FIXTURE: &str = include_str!("../../../tests/data/greedy/greedy-w17.txt");
+    const FIXTURE: &str = include_str!("../../../../../tests/data/greedy/greedy-w17.txt");
 
     #[cfg_attr(miri, ignore = "slow under miri")]
     #[test]

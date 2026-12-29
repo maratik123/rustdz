@@ -6,7 +6,7 @@ use crate::test_util::{
 
 const FIXTURE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/btlazy2/btlazy2-w17.txt"
+    "/../../tests/data/btlazy2/btlazy2-w17.txt"
 ));
 
 #[cfg_attr(miri, ignore = "slow under miri")]

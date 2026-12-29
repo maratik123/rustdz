@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 fn mt_fixture_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/mt")
+        .join("../../tests/data/mt")
         .join(name)
 }
 

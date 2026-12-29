@@ -1,0 +1,17 @@
+[package]
+name = "c-compat"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+
+[lib]
+name = "zstd_c_compat"
+
+[lints]
+workspace = true
+
+[dependencies]
+rustdz = { path = "../core" }
+
+[package.metadata.cargo-machete]
+ignored = ["rustdz"]

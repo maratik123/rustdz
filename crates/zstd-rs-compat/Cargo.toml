@@ -1,0 +1,21 @@
+[package]
+name = "zstd-rs-compat"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+
+[lib]
+name = "zstd"
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+async = ["std", "rustdz/async"]
+parallel = ["std", "rustdz/parallel"]
+rayon = ["parallel", "rustdz/rayon"]
+
+[dependencies]
+rustdz = { path = "../core", features = ["std"] }

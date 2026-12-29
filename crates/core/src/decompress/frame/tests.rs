@@ -280,7 +280,7 @@ fn compressed_block_without_slack_decodes() {
 /// lhlCode=2) must decode via 4-stream `decode_stream_4`.
 const GOLDEN: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/data/parity/text-l3-2mb.zst"
+    "/../../tests/data/parity/text-l3-2mb.zst"
 ));
 
 fn build_four_stream_section(weights: &[u8], symbols: &[u8]) -> Vec<u8> {

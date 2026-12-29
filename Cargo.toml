@@ -1,16 +1,5 @@
-[package]
-name = "rustdz"
-version = "0.1.0"
-edition = "2024"
-authors = ["Marat Bukharov <marat.buharov@gmail.com>"]
-description = "Pure rust zstd compression library implementation"
-rust-version = "1.101"
-license = "BSD-3-Clause"
-
-[lints]
-workspace = true
-
 [workspace]
+members = ["crates/core", "crates/zstd-rs-compat", "crates/c-compat", "crates/cli"]
 resolver = "3"
 
 [workspace.lints.cargo]
@@ -60,53 +49,3 @@ missing_const_for_fn = "deny"
 option_if_let_else = "allow"
 significant_drop_tightening = "allow"
 redundant_pub_crate = "allow"
-
-[features]
-default = ["std"]
-std = []
-async = ["std", "dep:futures-io", "dep:pin-project-lite"]
-parallel = ["std", "dep:atomic-waker"]
-rayon = ["parallel", "dep:rayon"]
-
-[dependencies]
-thiserror = "2"
-tinyvec = { version = "1", default-features = false }
-xxhash-rust = { version = "0.8", features = ["xxh64"] }
-futures-io = { version = "0.3", optional = true }
-pin-project-lite = { version = "0.2", optional = true }
-atomic-waker = { version = "1.1", optional = true }
-rayon = { version = "1.10", optional = true }
-
-[dev-dependencies]
-futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
-partial-io = "0.5"
-tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["compat"] }
-rand_core = "0.10"
-rand_xoshiro = "0.8"
-sha2 = "0.11"
-tempfile = "3"
-criterion = "0.8"
-
-[profile.dev.package."*"]
-# Optimize all dependencies even in debug builds (does not affect workspace packages):
-opt-level = 2
-
-[profile.dev]
-split-debuginfo = "unpacked" # faster debug builds on Mac
-opt-level = 1                # Make debug builds run faster
-
-[profile.bench]
-debug = "line-tables-only"
-
-[package.metadata.cargo-machete]
-# Optional deps for Phase 6 subtasks; not yet referenced in code.
-ignored = ["atomic-waker", "futures-io", "pin-project-lite", "rayon"]
-
-[[bench]]
-name = "histogram"
-harness = false
-
-[[bench]]
-name = "workspace_reuse"
-harness = false

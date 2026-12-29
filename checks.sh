@@ -26,12 +26,17 @@ cargo test --quiet -p rustdz --features parallel -- --skip partition_rle_bounded
 cargo test --quiet -p rustdz --features "parallel rayon" -- --skip partition_rle_bounded_sweep
 cargo test --quiet -p rustdz --features "async parallel" -- --skip partition_rle_bounded_sweep
 cargo test --quiet -p rustdz --features "async parallel rayon" -- --skip partition_rle_bounded_sweep
+# zstd-rs-compat: only `std` runs the full suite. Feature-independent tests are
+# already covered by `--workspace --all-targets --all-features` above and by the
+# `std` run; each other combination runs only the five feature-gated test
+# binaries (async_wrappers, parallel_sync, async_parallel_stress, golden_mt,
+# golden_13_2_2) — the only tests whose content changes with features.
 cargo test --quiet -p zstd-rs-compat --features std
-cargo test --quiet -p zstd-rs-compat --features async
-cargo test --quiet -p zstd-rs-compat --features parallel
-cargo test --quiet -p zstd-rs-compat --features "parallel rayon"
-cargo test --quiet -p zstd-rs-compat --features "async parallel"
-cargo test --quiet -p zstd-rs-compat --features "async parallel rayon"
+cargo test --quiet -p zstd-rs-compat --features async --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
+cargo test --quiet -p zstd-rs-compat --features parallel --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
+cargo test --quiet -p zstd-rs-compat --features "parallel rayon" --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
+cargo test --quiet -p zstd-rs-compat --features "async parallel" --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
+cargo test --quiet -p zstd-rs-compat --features "async parallel rayon" --test async_wrappers --test parallel_sync --test async_parallel_stress --test golden_mt --test golden_13_2_2
 cargo test --quiet -p c-compat
 cargo test --quiet -p zstd-cli
 

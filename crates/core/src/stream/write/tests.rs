@@ -10,6 +10,7 @@ use crate::error::Error;
 #[cfg(feature = "parallel")]
 use crate::parallel::SequentialExecutor;
 use crate::parameters::{CParameter, DParameter, FrameFormat};
+use crate::test_util::window_frame;
 use std::borrow::Cow;
 #[cfg(feature = "parallel")]
 use std::sync::Arc;
@@ -57,25 +58,6 @@ fn encode_frame(data: &[u8]) -> Vec<u8> {
         enc.flush().unwrap();
     }
     buf
-}
-
-fn window_frame(window_size: u64) -> Vec<u8> {
-    use crate::format::header::{FrameHeader, write::write_header};
-    use crate::format::magic::write_magic;
-    use crate::test_util::block_header;
-    let header = FrameHeader {
-        window_size,
-        single_segment: false,
-        checksum: false,
-        content_size: None,
-        dict_id: None,
-    };
-    let mut frame = Vec::new();
-    write_magic(&mut frame);
-    write_header(&header, &mut frame).unwrap();
-    frame.extend_from_slice(&block_header(true, 0, 11));
-    frame.extend_from_slice(b"hello world");
-    frame
 }
 
 fn encode_frame_with_parameter(data: &[u8], parameter: CParameter) -> Vec<u8> {
@@ -1294,7 +1276,6 @@ fn encoder_multithread_flush_emits_frame_per_flush() {
 #[cfg(feature = "parallel")]
 #[test]
 fn encoder_multithread_second_frame_advances_mt_salt_pool() {
-    use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
     let mut data = Vec::new();
     while data.len() < 600_000 {
         data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
@@ -1311,21 +1292,11 @@ fn encoder_multithread_second_frame_advances_mt_salt_pool() {
     let first_frame = (**enc.get_ref()).clone();
     let pool_after_first = mt_salt_pool_states(&enc);
     assert_ne!(pool_after_first, []);
-    for (salt, entropy) in &pool_after_first {
-        assert_eq!(*salt, FIRST_HASH_SALT);
-        assert_ne!(*entropy, 0);
-    }
+    crate::test_util::assert_first_salt_pool(&pool_after_first);
     enc.write_all(&data).unwrap();
     enc.do_finish().unwrap();
     let pool_after_second = mt_salt_pool_states(&enc);
-    assert_eq!(pool_after_second.len(), pool_after_first.len());
-    for ((salt, entropy), (first_salt, first_entropy)) in
-        pool_after_second.iter().zip(&pool_after_first)
-    {
-        assert_eq!(*first_salt, FIRST_HASH_SALT);
-        assert_eq!(*salt, advance_hash_salt(FIRST_HASH_SALT, *first_entropy));
-        assert_ne!(*entropy, *first_entropy);
-    }
+    crate::test_util::assert_salt_pool_advances(&pool_after_first, &pool_after_second);
     drop(enc);
     let mut fresh = Encoder::new(Vec::new(), 5).unwrap();
     fresh.set_parameter(CParameter::WindowLog(17)).unwrap();
@@ -1829,25 +1800,7 @@ fn encoder_set_parameter_cparams_roundtrip() {
 }
 
 fn block_sizes(frame: &[u8]) -> Vec<u32> {
-    use crate::decompress::block::parse_block_header;
-    use crate::format::header::parse::parse_header;
-    let (_, rest) = parse_header(&frame[4..]).unwrap();
-    let mut sizes = Vec::new();
-    let mut r = rest;
-    loop {
-        let (block, rest2) = parse_block_header(r, 1 << 20).unwrap();
-        sizes.push(block.size);
-        let consumed = match block.kind {
-            crate::decompress::block::BlockKind::Raw
-            | crate::decompress::block::BlockKind::Compressed => block.size as usize,
-            crate::decompress::block::BlockKind::Rle => 1,
-        };
-        r = &rest2[consumed..];
-        if block.last_block {
-            break;
-        }
-    }
-    sizes
+    crate::test_util::block_sizes(frame)
 }
 
 #[test]

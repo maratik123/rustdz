@@ -456,7 +456,6 @@ fn second_compress_on_same_compressor_advances_row_hash_salt() {
 
 #[test]
 fn second_mt_compress_on_same_compressor_advances_pool_hash_salt() {
-    use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
     let mut data = Vec::new();
     while data.len() < 600_000 {
         data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
@@ -472,22 +471,12 @@ fn second_mt_compress_on_same_compressor_advances_pool_hash_salt() {
     let first = c.compress(&data).unwrap();
     let pool_after_first = c.mt_salt_pool.states();
     assert_ne!(pool_after_first, []);
-    for (salt, entropy) in &pool_after_first {
-        assert_eq!(*salt, FIRST_HASH_SALT);
-        assert_ne!(*entropy, 0);
-    }
+    crate::test_util::assert_first_salt_pool(&pool_after_first);
     let second = c.compress(&data).unwrap();
     assert_eq!(crate::test_util::decompress_golden(&first, None), data);
     assert_eq!(crate::test_util::decompress_golden(&second, None), data);
     let pool_after_second = c.mt_salt_pool.states();
-    assert_eq!(pool_after_second.len(), pool_after_first.len());
-    for ((salt, entropy), (first_salt, first_entropy)) in
-        pool_after_second.iter().zip(&pool_after_first)
-    {
-        assert_eq!(*first_salt, FIRST_HASH_SALT);
-        assert_eq!(*salt, advance_hash_salt(FIRST_HASH_SALT, *first_entropy));
-        assert_ne!(*entropy, *first_entropy);
-    }
+    crate::test_util::assert_salt_pool_advances(&pool_after_first, &pool_after_second);
 }
 
 #[test]
@@ -533,7 +522,6 @@ fn second_mt_compress_small_on_same_compressor_advances_workspace_row_hash_salt(
 #[cfg(feature = "parallel")]
 #[test]
 fn second_mt_compress_parallel_advances_pool_hash_salt() {
-    use crate::compress::strategy::row::{FIRST_HASH_SALT, advance_hash_salt};
     let mut data = Vec::new();
     while data.len() < 600_000 {
         data.extend_from_slice(b"the quick brown fox jumps over the lazy dog\n");
@@ -549,22 +537,12 @@ fn second_mt_compress_parallel_advances_pool_hash_salt() {
     let first = c.compress(&data).unwrap();
     let pool_after_first = c.mt_salt_pool.states();
     assert_ne!(pool_after_first, []);
-    for (salt, entropy) in &pool_after_first {
-        assert_eq!(*salt, FIRST_HASH_SALT);
-        assert_ne!(*entropy, 0);
-    }
+    crate::test_util::assert_first_salt_pool(&pool_after_first);
     let second = c.compress(&data).unwrap();
     assert_eq!(crate::test_util::decompress_golden(&first, None), data);
     assert_eq!(crate::test_util::decompress_golden(&second, None), data);
     let pool_after_second = c.mt_salt_pool.states();
-    assert_eq!(pool_after_second.len(), pool_after_first.len());
-    for ((salt, entropy), (first_salt, first_entropy)) in
-        pool_after_second.iter().zip(&pool_after_first)
-    {
-        assert_eq!(*first_salt, FIRST_HASH_SALT);
-        assert_eq!(*salt, advance_hash_salt(FIRST_HASH_SALT, *first_entropy));
-        assert_ne!(*entropy, *first_entropy);
-    }
+    crate::test_util::assert_salt_pool_advances(&pool_after_first, &pool_after_second);
 }
 
 #[test]
@@ -965,8 +943,6 @@ fn compress_to_slice_with_checksum() {
 
 #[test]
 fn set_parameter_max_block_size_caps_blocks() {
-    use crate::decompress::block::parse_block_header;
-    use crate::format::header::parse::parse_header;
     let data = repeating_text_data(5_000);
     let mut c = Compressor::new(3).unwrap();
     assert_matches!(
@@ -976,22 +952,7 @@ fn set_parameter_max_block_size_caps_blocks() {
     c.set_parameter(crate::parameters::CParameter::MaxBlockSize(1024))
         .unwrap();
     let frame = c.compress(&data).unwrap();
-    let (_, rest) = parse_header(&frame[4..]).unwrap();
-    let mut sizes = Vec::new();
-    let mut r = rest;
-    loop {
-        let (block, rest2) = parse_block_header(r, 1 << 20).unwrap();
-        sizes.push(block.size);
-        let consumed = match block.kind {
-            crate::decompress::block::BlockKind::Raw
-            | crate::decompress::block::BlockKind::Compressed => block.size as usize,
-            crate::decompress::block::BlockKind::Rle => 1,
-        };
-        r = &rest2[consumed..];
-        if block.last_block {
-            break;
-        }
-    }
+    let sizes = crate::test_util::block_sizes(&frame);
     assert!(sizes.len() > 1);
     assert!(sizes.iter().all(|&size| size <= 1024));
     let mut d = Decompressor::default();

@@ -328,16 +328,8 @@ pub fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
 mod tests {
     use super::*;
     use crate::dict::{DecoderDictionary, EncoderDictionary};
+    use crate::test_util::fuz_dict_bytes;
     use std::assert_matches;
-
-    fn fuz_dict_bytes() -> Vec<u8> {
-        let mut d = vec![
-            0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4,
-            0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
-        ];
-        d.extend_from_slice(&[0x41; 16]);
-        d
-    }
 
     #[test]
     fn build_dict_entropy_fuz_dict() {

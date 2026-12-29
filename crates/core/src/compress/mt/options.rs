@@ -426,3 +426,44 @@ pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOpt
         max_block_size: state.max_block_size(),
     }))
 }
+
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test builder mirrors MTOptions fields"
+)]
+pub(crate) const fn mt_options(
+    window_log: Option<NonZeroU8>,
+    level: i32,
+    target_cblock_size: Option<NonZeroU32>,
+    strategy: Option<Strategy>,
+    pledged_src_size: Option<u64>,
+    dictionary: Option<Vec<u8>>,
+    enable_ldm: Option<bool>,
+    job_size: Option<usize>,
+    max_block_size: u32,
+) -> MTOptions {
+    MTOptions {
+        window_log,
+        level,
+        checksum: false,
+        magicbytes: true,
+        target_cblock_size,
+        strategy,
+        pledged_src_size,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
+        job_size,
+        overlap_log: None,
+        dictionary,
+        enable_ldm,
+        max_block_size,
+    }
+}

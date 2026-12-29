@@ -2,7 +2,7 @@ use super::*;
 use crate::error::Error;
 use crate::parameters::CParameter;
 use crate::parameters::DParameter;
-use crate::test_util::{compressed_frame, raw_frame, skippable_frame};
+use crate::test_util::{compressed_frame, raw_frame, skippable_frame, window_frame};
 use std::assert_matches;
 
 fn prepared_dict_frame(bytes: &[u8], data: &[u8]) -> Vec<u8> {
@@ -28,25 +28,6 @@ fn ref_prefix_frame(prefix: &[u8], data: &[u8]) -> Vec<u8> {
         enc.finish().unwrap();
     }
     buf
-}
-
-fn window_frame(window_size: u64) -> Vec<u8> {
-    use crate::format::header::{FrameHeader, write::write_header};
-    use crate::format::magic::write_magic;
-    use crate::test_util::block_header;
-    let header = FrameHeader {
-        window_size,
-        single_segment: false,
-        checksum: false,
-        content_size: None,
-        dict_id: None,
-    };
-    let mut frame = Vec::new();
-    write_magic(&mut frame);
-    write_header(&header, &mut frame).unwrap();
-    frame.extend_from_slice(&block_header(true, 0, 11));
-    frame.extend_from_slice(b"hello world");
-    frame
 }
 
 fn flush_all<R: BufRead>(enc: &mut Encoder<'_, R>) -> Vec<u8> {

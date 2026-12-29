@@ -297,6 +297,27 @@ mod tests {
         out
     }
 
+    fn feed_chunks_until_error(
+        bd: &mut BufferedDecompressor<'_, NeverCancelled>,
+        frame: &[u8],
+        chunk: usize,
+        dst: &mut [u8],
+    ) -> Option<Error> {
+        let mut pos = 0usize;
+        let mut err = None;
+        while pos < frame.len() {
+            let end = (pos + chunk).min(frame.len());
+            match bd.feed(&frame[pos..end], dst) {
+                Ok(_) => pos = end,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        err
+    }
+
     fn drain_staged(
         bd: &mut BufferedDecompressor<'_, NeverCancelled>,
         dst: &mut [u8],
@@ -515,18 +536,7 @@ mod tests {
         bd.ref_dict(Some(&state)).unwrap();
         bd.reset_parameters().unwrap();
         let mut dst = vec![0u8; 16];
-        let mut pos = 0usize;
-        let mut err = None;
-        while pos < frame.len() {
-            let end = (pos + 7).min(frame.len());
-            match bd.feed(&frame[pos..end], &mut dst) {
-                Ok(_) => pos = end,
-                Err(e) => {
-                    err = Some(e);
-                    break;
-                }
-            }
-        }
+        let err = feed_chunks_until_error(&mut bd, &frame, 7, &mut dst);
         assert_matches!(
             err,
             Some(e) if matches!(e, Error::InvalidHeader)
@@ -608,18 +618,7 @@ mod tests {
         let mut bd2 = new_buffered(false);
         bd2.set_d_parameter(DParameter::MaxBlockSize(1024)).unwrap();
         let mut dst = vec![0u8; 32];
-        let mut err = None;
-        let mut pos = 0usize;
-        while pos < default_frame.len() {
-            let end = (pos + 7).min(default_frame.len());
-            match bd2.feed(&default_frame[pos..end], &mut dst) {
-                Ok(_) => pos = end,
-                Err(e) => {
-                    err = Some(e);
-                    break;
-                }
-            }
-        }
+        let err = feed_chunks_until_error(&mut bd2, &default_frame, 7, &mut dst);
         assert_matches!(err, Some(Error::InvalidBlock));
     }
 

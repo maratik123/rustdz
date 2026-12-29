@@ -15,6 +15,18 @@ use crate::test_util::text_data;
 use crate::workspace::{CompressWorkspace, EntropyScratch, SequenceScratch};
 use std::num::NonZeroU8;
 
+fn params_for_data(data: &[u8], strategy: Strategy) -> CParams {
+    crate::compress::params::params_for_level_and_size(
+        3,
+        data.len() as u64,
+        Some(NonZeroU8::new(17).unwrap()),
+        Some(strategy),
+        0,
+        crate::compress::params::ParamOverrides::default(),
+    )
+    .unwrap()
+}
+
 #[test]
 fn raw_block_roundtrip() {
     let data = b"abcdef";
@@ -880,15 +892,7 @@ fn row_path_carries_rep_across_blocks() {
     }
     data.truncate(2 * block_size);
 
-    let params = crate::compress::params::params_for_level_and_size(
-        3,
-        data.len() as u64,
-        Some(NonZeroU8::new(17).unwrap()),
-        Some(Strategy::Greedy),
-        0,
-        crate::compress::params::ParamOverrides::default(),
-    )
-    .unwrap();
+    let params = params_for_data(&data, Strategy::Greedy);
     assert!(
         resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get())),
         "W17 greedy level 3 must use the row matchfinder"
@@ -940,15 +944,7 @@ fn split_path_triggers_on_btopt_w17_deterministic_input() {
     // take the split path, otherwise the fixture would be a vacuous
     // single-block fallback.
     let data = text_data(131_072);
-    let params = crate::compress::params::params_for_level_and_size(
-        3,
-        data.len() as u64,
-        Some(NonZeroU8::new(17).unwrap()),
-        Some(Strategy::BtOpt),
-        0,
-        crate::compress::params::ParamOverrides::default(),
-    )
-    .unwrap();
+    let params = params_for_data(&data, Strategy::BtOpt);
     assert!(
         crate::compress::split::splitter_enabled(&params),
         "BtOpt/W17 must enable the splitter"

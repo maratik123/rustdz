@@ -170,31 +170,22 @@ mod row_lazy2_tests {
         let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
         let prefix_len = 128usize;
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy2);
-        let mut hash_table = Vec::new();
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
         let mut rep = [1u32, 4u32, 8u32];
         let mut next_to_update = prefix_len;
         let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
-        crate::compress::strategy::lazy_row::lazy2_row_sequences(
-            crate::compress::strategy::row::RowSegmentInput {
-                frame: &frame,
-                start: prefix_len,
-                end: frame.len(),
-                prefix_len,
-                rep: &mut rep,
-                next_to_update: &mut next_to_update,
-                params: &params,
-                hash_table: &mut hash_table,
-                tag_table: &mut Vec::new(),
-                hash_cache: &mut [0u32; 8],
-                hash_salt: &mut hash_salt,
-                hash_salt_entropy: &mut hash_salt_entropy,
-                dict_params: None,
-                dict_hash_table: &mut Vec::new(),
-                dict_tag_table: &mut Vec::new(),
-            },
+        crate::test_util::run_row_segment(
+            crate::compress::strategy::lazy_row::lazy2_row_sequences,
+            &frame,
+            prefix_len,
+            prefix_len,
+            &params,
+            &mut rep,
+            &mut next_to_update,
+            &mut hash_salt,
+            &mut hash_salt_entropy,
             &mut literals,
             &mut sequences,
         )

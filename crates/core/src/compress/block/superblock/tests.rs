@@ -6,8 +6,38 @@ use crate::compress::sequences::{
     CompressSeq, FseEntropy, LongLengthType, RepeatMode, SeqStore, SymbolEncodingType,
     encode_sequences_section, seq_to_codes,
 };
+use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::workspace::EntropyScratch;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors SubBlockSequencesInput"
+)]
+fn run_sub_block_sequences<'a>(
+    sequences: &'a [CompressSeq],
+    ll_codes: &'a [u8],
+    ml_codes: &'a [u8],
+    of_codes: &'a [u8],
+    fse: &'a FseEntropy,
+    meta: &'a FseMetadata,
+    write_entropy: bool,
+    dst: &'a mut Vec<u8>,
+    dst_cap: usize,
+) -> Result<(usize, bool), Error> {
+    compress_sub_block_sequences(SubBlockSequencesInput {
+        sequences,
+        ll_codes,
+        ml_codes,
+        of_codes,
+        fse,
+        meta,
+        write_entropy,
+        dst,
+        dst_cap,
+        entropy: Box::leak(Box::new(EntropyScratch::default())),
+    })
+}
 
 fn literals_stats(
     literals: &[u8],
@@ -383,19 +413,9 @@ fn compress_sub_block_sequences_accepts_seq_head_plus_3_byte_bitstream() {
             .unwrap();
     let (ll, ml, of) = derive_codes(&seqs);
     let mut dst = Vec::new();
-    let result = compress_sub_block_sequences(SubBlockSequencesInput {
-        sequences: &seqs,
-        ll_codes: &ll,
-        ml_codes: &ml,
-        of_codes: &of,
-        fse: &fse,
-        meta: &meta,
-        write_entropy: false,
-        dst: &mut dst,
-        dst_cap: 131_072,
-        entropy: &mut scratch,
-    })
-    .unwrap();
+    let result =
+        run_sub_block_sequences(&seqs, &ll, &ml, &of, &fse, &meta, false, &mut dst, 131_072)
+            .unwrap();
     assert_eq!(dst, [1, 252, 4, 14, 8]);
     assert_eq!(result, (5, true));
 }
@@ -425,18 +445,17 @@ fn compress_sub_block_sequences_write_entropy_counts_tables_at_seq_head_plus_4()
     meta_with_tables.fse_tables_size = 2;
     meta_with_tables.last_count_size = 0;
     let mut dst = Vec::new();
-    let result = compress_sub_block_sequences(SubBlockSequencesInput {
-        sequences: &seqs,
-        ll_codes: &ll,
-        ml_codes: &ml,
-        of_codes: &of,
-        fse: &fse,
-        meta: &meta_with_tables,
-        write_entropy: true,
-        dst: &mut dst,
-        dst_cap: 131_072,
-        entropy: &mut scratch,
-    })
+    let result = run_sub_block_sequences(
+        &seqs,
+        &ll,
+        &ml,
+        &of,
+        &fse,
+        &meta_with_tables,
+        true,
+        &mut dst,
+        131_072,
+    )
     .unwrap();
     assert_eq!(dst.len(), 5);
     assert_eq!(result, (5, true));
@@ -446,18 +465,17 @@ fn compress_sub_block_sequences_write_entropy_counts_tables_at_seq_head_plus_4()
     meta_no_tables.fse_tables_size = 1;
     meta_no_tables.last_count_size = 0;
     let mut dst = Vec::new();
-    let result = compress_sub_block_sequences(SubBlockSequencesInput {
-        sequences: &seqs,
-        ll_codes: &ll,
-        ml_codes: &ml,
-        of_codes: &of,
-        fse: &fse,
-        meta: &meta_no_tables,
-        write_entropy: true,
-        dst: &mut dst,
-        dst_cap: 131_072,
-        entropy: &mut scratch,
-    })
+    let result = run_sub_block_sequences(
+        &seqs,
+        &ll,
+        &ml,
+        &of,
+        &fse,
+        &meta_no_tables,
+        true,
+        &mut dst,
+        131_072,
+    )
     .unwrap();
     assert_eq!(dst.len(), 4);
     assert_eq!(result, (0, false));
@@ -476,19 +494,9 @@ fn compress_sub_block_sequences_rejects_seq_head_plus_2_byte_bitstream() {
             .unwrap();
     let (ll, ml, of) = derive_codes(&seqs);
     let mut dst = Vec::new();
-    let result = compress_sub_block_sequences(SubBlockSequencesInput {
-        sequences: &seqs,
-        ll_codes: &ll,
-        ml_codes: &ml,
-        of_codes: &of,
-        fse: &fse,
-        meta: &meta,
-        write_entropy: false,
-        dst: &mut dst,
-        dst_cap: 131_072,
-        entropy: &mut scratch,
-    })
-    .unwrap();
+    let result =
+        run_sub_block_sequences(&seqs, &ll, &ml, &of, &fse, &meta, false, &mut dst, 131_072)
+            .unwrap();
     assert_eq!(dst.len(), 4);
     assert_eq!(result, (0, false));
 }

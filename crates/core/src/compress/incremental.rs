@@ -486,6 +486,25 @@ mod tests {
         run_stream_nb(settings, pledged, hint, with_checksum, steps, data, 0)
     }
 
+    fn compress_steps(
+        comp: &mut IncrementalCompressor<'_, NeverCancelled>,
+        data: &[u8],
+        steps: &[(usize, EndDirective)],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut dst = vec![0u8; 1 << 20];
+        let mut off = 0usize;
+        for &(len, dir) in steps {
+            let r = comp.compress(&data[off..off + len], &mut dst, dir).unwrap();
+            assert_eq!(r.consumed, len);
+            assert_eq!(r.remaining, 0);
+            out.extend_from_slice(&dst[..r.produced]);
+            off += len;
+        }
+        assert_eq!(off, data.len());
+        out
+    }
+
     fn run_stream_nb(
         settings: &FrameSettings<'_>,
         pledged: Option<u64>,
@@ -506,18 +525,7 @@ mod tests {
             nb_workers,
             NeverCancelled,
         );
-        let mut out = Vec::new();
-        let mut dst = vec![0u8; 1 << 20];
-        let mut off = 0usize;
-        for &(len, dir) in steps {
-            let r = comp.compress(&data[off..off + len], &mut dst, dir).unwrap();
-            assert_eq!(r.consumed, len);
-            assert_eq!(r.remaining, 0);
-            out.extend_from_slice(&dst[..r.produced]);
-            off += len;
-        }
-        assert_eq!(off, data.len());
-        out
+        compress_steps(&mut comp, data, steps)
     }
 
     fn one_shot(data: &[u8], settings: &FrameSettings<'_>, with_checksum: bool) -> Vec<u8> {
@@ -950,17 +958,7 @@ mod tests {
             nb_workers,
             NeverCancelled,
         );
-        let mut out = Vec::new();
-        let mut dst = vec![0u8; 1 << 20];
-        let mut off = 0usize;
-        for &(len, dir) in steps {
-            let r = comp.compress(&data[off..off + len], &mut dst, dir).unwrap();
-            assert_eq!(r.consumed, len);
-            assert_eq!(r.remaining, 0);
-            out.extend_from_slice(&dst[..r.produced]);
-            off += len;
-        }
-        out
+        compress_steps(&mut comp, data, steps)
     }
 
     #[cfg(feature = "parallel")]

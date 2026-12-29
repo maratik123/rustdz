@@ -18,6 +18,25 @@ use crate::test_util::{no_dict_settings, prepared_dict_settings, raw_dict_settin
 use crate::workspace::DecompressWorkspace;
 use std::assert_matches;
 
+fn decompress_frame_bytes(frame: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    decompress_frame_with_dict(
+        DecompressInput {
+            data: frame,
+            out: &mut out,
+            expected_dict_id: None,
+            dict: None,
+            max_window_size: None,
+            magicbytes: None,
+            max_block_size: 0,
+            cancel: NeverCancelled,
+        },
+        &mut DecompressWorkspace::new(),
+    )
+    .unwrap();
+    out
+}
+
 #[test]
 fn magicless_frame_omits_magic_bytes_and_parses_as_header() {
     let data = b"hello world";
@@ -168,22 +187,7 @@ fn prepared_full_dict_frame_emits_dict_id_and_roundtrips() {
         Err(e) if matches!(e, Error::InvalidHeader) && e.to_string() == "invalid frame header"
     );
 
-    let mut out3 = Vec::new();
-    decompress_frame_with_dict(
-        DecompressInput {
-            data: &frame,
-            out: &mut out3,
-            expected_dict_id: None,
-            dict: None,
-            max_window_size: None,
-            magicbytes: None,
-            max_block_size: 0,
-            cancel: NeverCancelled,
-        },
-        &mut DecompressWorkspace::new(),
-    )
-    .unwrap();
-    assert_eq!(out3, data);
+    assert_eq!(decompress_frame_bytes(&frame), data);
 
     settings.dictionary = Some(DictState::Raw(Cow::Borrowed(b"raw")));
     let frame =
@@ -502,22 +506,7 @@ fn strategy_override_re_runs_adjust_and_changes_output() {
         default_frame, override_frame,
         "strategy override must change the emitted frame"
     );
-    let mut decompressed = Vec::new();
-    decompress_frame_with_dict(
-        DecompressInput {
-            data: &override_frame,
-            out: &mut decompressed,
-            expected_dict_id: None,
-            dict: None,
-            max_window_size: None,
-            magicbytes: None,
-            max_block_size: 0,
-            cancel: NeverCancelled,
-        },
-        &mut DecompressWorkspace::new(),
-    )
-    .unwrap();
-    assert_eq!(decompressed, data);
+    assert_eq!(decompress_frame_bytes(&override_frame), data);
 }
 
 #[test]

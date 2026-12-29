@@ -299,7 +299,8 @@ mod tests {
     use crate::format::header::write::write_header;
     use crate::format::magic::write_magic;
     use crate::test_util::{
-        block_header, compressed_frame, raw_frame, repeating_text_data, rle_frame, skippable_frame,
+        block_header, compressed_frame, fuz_dict_bytes, raw_frame, repeating_text_data, rle_frame,
+        skippable_frame, window_frame,
     };
     use std::assert_matches;
 
@@ -620,22 +621,6 @@ mod tests {
             .set_parameter(crate::parameters::DParameter::WindowLogMax(32))
             .unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log max");
-    }
-
-    fn window_frame(window_size: u64) -> Vec<u8> {
-        let header = FrameHeader {
-            window_size,
-            single_segment: false,
-            checksum: false,
-            content_size: None,
-            dict_id: None,
-        };
-        let mut frame = Vec::new();
-        write_magic(&mut frame);
-        write_header(&header, &mut frame).unwrap();
-        frame.extend_from_slice(&block_header(true, 0, 11));
-        frame.extend_from_slice(b"hello world");
-        frame
     }
 
     #[test]
@@ -966,16 +951,6 @@ mod tests {
         d.set_prepared_dictionary(&dec);
         let out = d.decompress(&frame, data.len()).unwrap();
         assert_eq!(out, data);
-    }
-
-    // FUZ-style dict (id 1, reps 4/4/4, content A*16).
-    fn fuz_dict_bytes() -> Vec<u8> {
-        let mut d = vec![
-            0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4,
-            0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
-        ];
-        d.extend_from_slice(&[0x41; 16]);
-        d
     }
 
     #[test]

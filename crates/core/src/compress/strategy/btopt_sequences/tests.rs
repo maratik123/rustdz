@@ -12,6 +12,50 @@ use crate::test_util::{
 };
 use crate::workspace::MatchFinderScratch;
 
+fn btopt_frame<'a>(
+    data: &'a [u8],
+    block_start: usize,
+    block_end: usize,
+    params: &'a CParams,
+    opt_level: i32,
+    shared: &'a mut BtOptShared,
+    scratch: &'a mut MatchFinderScratch,
+) -> Result<(), crate::error::Error> {
+    btopt_sequences_frame(BtoptFrameInput {
+        data,
+        block_start,
+        block_end,
+        params,
+        opt_level,
+        shared,
+        scratch,
+        enable_ldm: None,
+        external_seqs: None,
+        ldm_overrides: LdmOverrides::default(),
+    })
+}
+
+fn ldm_store<'a>(
+    data: &'a [u8],
+    block_start: usize,
+    block_end: usize,
+    params: &'a CParams,
+    shared: &'a mut BtOptShared,
+    scratch: &'a mut MatchFinderScratch,
+    enable_ldm: Option<bool>,
+) -> Result<bool, crate::error::Error> {
+    ldm_store_for(LdmStoreInput {
+        data,
+        block_start,
+        block_end,
+        params,
+        ldm_state: &mut shared.ldm_state,
+        store: &mut scratch.raw_seq_store,
+        enable_ldm,
+        overrides: &LdmOverrides::default(),
+    })
+}
+
 const fn w17_params() -> CParams {
     CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::BtOpt)
 }
@@ -159,32 +203,10 @@ fn btopt_block1_first_sequence_has_zero_litlen() {
     let data = w27_two_block_data();
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
-    btopt_sequences_frame(BtoptFrameInput {
-        data: &data,
-        block_start: 0,
-        block_end: 1024,
-        params: &params,
-        opt_level: 0,
-        shared: &mut shared,
-        scratch: &mut scratch,
-        enable_ldm: None,
-        external_seqs: None,
-        ldm_overrides: LdmOverrides::default(),
-    })
-    .expect("block 0 should succeed");
-    btopt_sequences_frame(BtoptFrameInput {
-        data: &data,
-        block_start: 1024,
-        block_end: 2048,
-        params: &params,
-        opt_level: 0,
-        shared: &mut shared,
-        scratch: &mut scratch,
-        enable_ldm: None,
-        external_seqs: None,
-        ldm_overrides: LdmOverrides::default(),
-    })
-    .expect("block 1 should succeed");
+    btopt_frame(&data, 0, 1024, &params, 0, &mut shared, &mut scratch)
+        .expect("block 0 should succeed");
+    btopt_frame(&data, 1024, 2048, &params, 0, &mut shared, &mut scratch)
+        .expect("block 1 should succeed");
     let sequences = scratch.seqs.as_slice();
     assert_ne!(sequences, [], "block 1 should emit at least one sequence");
     assert_eq!(
@@ -393,33 +415,9 @@ fn ldm_block256_final_stretch_matches_golden_split() {
     for b in 0..256 {
         let s = b * block_size;
         let e = (s + block_size).min(data.len());
-        btopt_sequences_frame(BtoptFrameInput {
-            data: &data,
-            block_start: s,
-            block_end: e,
-            params: &params,
-            opt_level: 0,
-            shared: &mut shared,
-            scratch: &mut scratch,
-            enable_ldm: None,
-            external_seqs: None,
-            ldm_overrides: LdmOverrides::default(),
-        })
-        .expect("replay block");
+        btopt_frame(&data, s, e, &params, 0, &mut shared, &mut scratch).expect("replay block");
     }
-    btopt_sequences_frame(BtoptFrameInput {
-        data: &data,
-        block_start: start,
-        block_end: end,
-        params: &params,
-        opt_level: 0,
-        shared: &mut shared,
-        scratch: &mut scratch,
-        enable_ldm: None,
-        external_seqs: None,
-        ldm_overrides: LdmOverrides::default(),
-    })
-    .expect("block 256");
+    btopt_frame(&data, start, end, &params, 0, &mut shared, &mut scratch).expect("block 256");
     let sequences = scratch.seqs.as_slice();
     let stored: u32 = sequences.iter().map(|s| s.literals_length).sum();
     let trailing = scratch.literals_buf.len() - stored as usize;
@@ -447,28 +445,26 @@ fn ldm_override_controls_store() {
         .collect();
     let mut shared = BtOptShared::new(&params, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
-    let store = ldm_store_for(LdmStoreInput {
-        data: &data,
-        block_start: 0,
-        block_end: data.len(),
-        params: &params,
-        ldm_state: &mut shared.ldm_state,
-        store: &mut scratch.raw_seq_store,
-        enable_ldm: Some(true),
-        overrides: &LdmOverrides::default(),
-    })
+    let store = ldm_store(
+        &data,
+        0,
+        data.len(),
+        &params,
+        &mut shared,
+        &mut scratch,
+        Some(true),
+    )
     .expect("ldm_store_for");
     assert!(store, "explicit enable must build an LDM store");
-    let store = ldm_store_for(LdmStoreInput {
-        data: &data,
-        block_start: 0,
-        block_end: data.len(),
-        params: &params,
-        ldm_state: &mut shared.ldm_state,
-        store: &mut scratch.raw_seq_store,
-        enable_ldm: Some(false),
-        overrides: &LdmOverrides::default(),
-    })
+    let store = ldm_store(
+        &data,
+        0,
+        data.len(),
+        &params,
+        &mut shared,
+        &mut scratch,
+        Some(false),
+    )
     .expect("ldm_store_for");
     assert!(!store, "explicit disable must skip the LDM store");
 
@@ -480,28 +476,26 @@ fn ldm_override_controls_store() {
     };
     let mut shared = BtOptShared::new(&params_on, &LdmOverrides::default(), false, None);
     let mut scratch = MatchFinderScratch::default();
-    let store = ldm_store_for(LdmStoreInput {
-        data: &data,
-        block_start: 0,
-        block_end: data.len(),
-        params: &params_on,
-        ldm_state: &mut shared.ldm_state,
-        store: &mut scratch.raw_seq_store,
-        enable_ldm: Some(false),
-        overrides: &LdmOverrides::default(),
-    })
+    let store = ldm_store(
+        &data,
+        0,
+        data.len(),
+        &params_on,
+        &mut shared,
+        &mut scratch,
+        Some(false),
+    )
     .expect("ldm_store_for");
     assert!(!store, "explicit disable must skip a default-enabled LDM");
-    let store = ldm_store_for(LdmStoreInput {
-        data: &data,
-        block_start: 0,
-        block_end: data.len(),
-        params: &params_on,
-        ldm_state: &mut shared.ldm_state,
-        store: &mut scratch.raw_seq_store,
-        enable_ldm: None,
-        overrides: &LdmOverrides::default(),
-    })
+    let store = ldm_store(
+        &data,
+        0,
+        data.len(),
+        &params_on,
+        &mut shared,
+        &mut scratch,
+        None,
+    )
     .expect("ldm_store_for");
     assert!(store, "internal default must build an LDM store");
 }
@@ -525,16 +519,15 @@ fn btopt_ldm_store_uses_dictionary_entries() {
     shared
         .seed_prefix(&frame, dict_len, &params, true, true)
         .expect("seed_prefix");
-    let enabled = ldm_store_for(LdmStoreInput {
-        data: &frame,
-        block_start: dict_len,
-        block_end: frame.len(),
-        params: &params,
-        ldm_state: &mut shared.ldm_state,
-        store: &mut scratch.raw_seq_store,
-        enable_ldm: None,
-        overrides: &LdmOverrides::default(),
-    })
+    let enabled = ldm_store(
+        &frame,
+        dict_len,
+        frame.len(),
+        &params,
+        &mut shared,
+        &mut scratch,
+        None,
+    )
     .expect("ldm_store_for");
     assert!(enabled, "BtOpt window 27 must enable LDM");
     assert_ne!(

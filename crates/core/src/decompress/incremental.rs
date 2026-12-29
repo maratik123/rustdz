@@ -732,8 +732,9 @@ mod tests {
     use crate::cancel::NeverCancelled;
     use crate::format::header::parse::parse_header;
     use crate::test_util::{
-        prepared_dict_settings, raw_dict_settings, raw_frame, raw_frame_no_fcs,
-        repeating_text_data, rle_frame, skippable_frame,
+        frame_with_dict_id1, fuz_dict_bytes, magicless_frame, prepared_dict_settings,
+        raw_dict_settings, raw_frame, raw_frame_no_fcs, repeating_text_data, rle_frame,
+        skippable_frame,
     };
     use std::assert_matches;
     use std::borrow::Cow;
@@ -770,18 +771,10 @@ mod tests {
         );
         let mut ok = IncrementalDecoder::new(false, Some(1 << 27), NeverCancelled);
         ok.begin(None).unwrap();
-        let mut pos = 0usize;
-        let mut scratch = vec![0u8; 200_000];
-        let mut out = Vec::new();
-        while ok.next_src_size() > 0 {
-            let n = ok.next_src_size();
-            let written = ok
-                .decompress_continue(&frame[pos..pos + n], &mut scratch)
-                .unwrap();
-            pos += n;
-            out.extend_from_slice(&scratch[..written]);
-        }
-        assert_eq!(out, b"hello world".to_vec());
+        assert_eq!(
+            decode_from(&mut ok, &frame, 0).unwrap(),
+            b"hello world".to_vec()
+        );
     }
 
     fn feed(dec: &mut IncrementalDecoder<'_, NeverCancelled>, src: &[u8], dst: &mut [u8]) -> usize {
@@ -795,8 +788,16 @@ mod tests {
     ) -> Result<Vec<u8>, Error> {
         let mut dec = IncrementalDecoder::new(magicless, None, NeverCancelled);
         dec.begin(dict)?;
+        decode_from(&mut dec, frame, 0)
+    }
+
+    fn decode_from(
+        dec: &mut IncrementalDecoder<'_, NeverCancelled>,
+        frame: &[u8],
+        start: usize,
+    ) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
-        let mut pos = 0usize;
+        let mut pos = start;
         let mut scratch = vec![0u8; 200_000];
         while dec.next_src_size() > 0 {
             let n = dec.next_src_size();
@@ -805,6 +806,17 @@ mod tests {
             out.extend_from_slice(&scratch[..written]);
         }
         Ok(out)
+    }
+
+    fn drain_all(dec: &mut IncrementalDecoder<'_, NeverCancelled>, frame: &[u8], start: usize) {
+        let mut pos = start;
+        let mut scratch = vec![0u8; 200_000];
+        while dec.next_src_size() > 0 {
+            let n = dec.next_src_size();
+            dec.decompress_continue(&frame[pos..pos + n], &mut scratch)
+                .unwrap();
+            pos += n;
+        }
     }
 
     fn header_total_len(frame: &[u8], magicless: bool) -> usize {
@@ -839,25 +851,6 @@ mod tests {
             }
         }
         kinds
-    }
-
-    fn magicless_frame(data: &[u8]) -> Vec<u8> {
-        use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: false,
-            content_size: Some(data.len() as u64),
-            dictionary: None,
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            ..Default::default()
-        };
-        let frame =
-            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
-        assert!(!frame.starts_with(&MAGIC));
-        frame
     }
 
     #[test]
@@ -1243,14 +1236,7 @@ mod tests {
         assert_eq!(out, b"hello");
         let mut dec2 = new_decoder();
         dec2.begin(None).unwrap();
-        let mut pos = 0usize;
-        let mut scratch = vec![0u8; 64];
-        while dec2.next_src_size() > 0 {
-            let n = dec2.next_src_size();
-            dec2.decompress_continue(&frame[pos..pos + n], &mut scratch)
-                .unwrap();
-            pos += n;
-        }
+        drain_all(&mut dec2, &frame, 0);
         assert_eq!(dec2.next_src_size(), 0);
     }
 
@@ -1279,14 +1265,7 @@ mod tests {
         .unwrap();
         let mut dec = new_decoder();
         dec.begin(None).unwrap();
-        let mut pos = 0usize;
-        let mut scratch = vec![0u8; 200_000];
-        while dec.next_src_size() > 0 {
-            let n = dec.next_src_size();
-            dec.decompress_continue(&frame[pos..pos + n], &mut scratch)
-                .unwrap();
-            pos += n;
-        }
+        drain_all(&mut dec, &frame, 0);
         assert_eq!(dec.workspace.window.len(), 1024);
         assert_eq!(dec.next_src_size(), 0);
     }
@@ -1296,16 +1275,7 @@ mod tests {
         frame: &[u8],
     ) -> Result<Vec<u8>, Error> {
         dec.begin_with_registration()?;
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        let mut scratch = vec![0u8; 200_000];
-        while dec.next_src_size() > 0 {
-            let n = dec.next_src_size();
-            let written = dec.decompress_continue(&frame[pos..pos + n], &mut scratch)?;
-            pos += n;
-            out.extend_from_slice(&scratch[..written]);
-        }
-        Ok(out)
+        decode_from(dec, frame, 0)
     }
 
     fn decode_one_explicit<'a>(
@@ -1314,16 +1284,7 @@ mod tests {
         dict: Option<&'a DictState<'a>>,
     ) -> Result<Vec<u8>, Error> {
         dec.begin(dict)?;
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        let mut scratch = vec![0u8; 200_000];
-        while dec.next_src_size() > 0 {
-            let n = dec.next_src_size();
-            let written = dec.decompress_continue(&frame[pos..pos + n], &mut scratch)?;
-            pos += n;
-            out.extend_from_slice(&scratch[..written]);
-        }
-        Ok(out)
+        decode_from(dec, frame, 0)
     }
 
     fn decode_remaining(
@@ -1331,18 +1292,7 @@ mod tests {
         frame: &[u8],
         start: usize,
     ) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut pos = start;
-        let mut scratch = vec![0u8; 200_000];
-        while dec.next_src_size() > 0 {
-            let n = dec.next_src_size();
-            let written = dec
-                .decompress_continue(&frame[pos..pos + n], &mut scratch)
-                .unwrap();
-            pos += n;
-            out.extend_from_slice(&scratch[..written]);
-        }
-        out
+        decode_from(dec, frame, start).unwrap()
     }
 
     fn full_dict_frame(dict: &crate::dict::EncoderDictionary<'_>, data: &[u8]) -> Vec<u8> {
@@ -1841,28 +1791,11 @@ mod tests {
         );
     }
 
-    // FUZ-style dict (id 1, reps 4/4/4, content A*16): Huffman 80 10,
-    // three FSE stubs f0 03, then reps and content.
-    fn fuz_dict_bytes() -> Vec<u8> {
-        let mut d = vec![
-            0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4,
-            0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
-        ];
-        d.extend_from_slice(&[0x41; 16]);
-        d
-    }
-
     fn decode_with_dict_frame(frame: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>, Error> {
         use crate::dict::{DecoderDictionary, DictState};
         let dict = DecoderDictionary::try_new(dict_bytes)?;
         let state = DictState::DecoderPrepared(&dict);
         decode_all_incremental(frame, false, Some(&state))
-    }
-
-    fn frame_with_dict_id1(body: &[u8]) -> Vec<u8> {
-        let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
-        f.extend_from_slice(body);
-        f
     }
 
     #[test]
@@ -1961,16 +1894,7 @@ mod tests {
         let mut dec = new_decoder();
         dec.set_d_parameter(DParameter::MaxBlockSize(max_block_size))?;
         dec.begin(None)?;
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        let mut scratch = vec![0u8; 200_000];
-        while dec.next_src_size() > 0 {
-            let n = dec.next_src_size();
-            let written = dec.decompress_continue(&frame[pos..pos + n], &mut scratch)?;
-            pos += n;
-            out.extend_from_slice(&scratch[..written]);
-        }
-        Ok(out)
+        decode_from(&mut dec, frame, 0)
     }
 
     fn capped_frame(data: &[u8], cap: usize) -> Vec<u8> {

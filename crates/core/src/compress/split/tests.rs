@@ -21,6 +21,62 @@ use crate::parameters::Strategy;
 use crate::workspace::{BlockScratch, EntropyScratch, SequenceScratch};
 use std::num::NonZeroU8;
 
+fn split_block_input_params(
+    data: &[u8],
+    last_block: bool,
+    first_block: bool,
+    params: crate::compress::params::CParams,
+) -> SplitBlockInput<'_> {
+    SplitBlockInput {
+        data,
+        last_block,
+        first_block,
+        params,
+    }
+}
+
+fn split_block_input_level(
+    data: &[u8],
+    last_block: bool,
+    first_block: bool,
+) -> SplitBlockInput<'_> {
+    split_block_input_params(
+        data,
+        last_block,
+        first_block,
+        params_for_level_and_size(
+            22,
+            1_048_576,
+            Some(NonZeroU8::new(17).unwrap()),
+            None,
+            0,
+            crate::compress::params::ParamOverrides::default(),
+        )
+        .unwrap(),
+    )
+}
+
+fn partition_ctx<'a>(
+    input: &'a SplitBlockInput<'a>,
+    state: &'a mut PartitionState<'a>,
+    boundary: usize,
+    last_partition: bool,
+    shared: &'a mut FrameShared,
+    block: &'a mut BlockScratch,
+) -> PartitionCtx<'a> {
+    PartitionCtx {
+        input,
+        state,
+        boundary,
+        last_partition,
+        shared,
+        block,
+        max_block_size: 128 * 1024,
+        entropy: Box::leak(Box::new(EntropyScratch::default())),
+        seq_scratch: Box::leak(Box::new(SequenceScratch::default())),
+    }
+}
+
 #[test]
 fn splitter_enabled_for_btopt_window_17() {
     let p = params_for_level_and_size(
@@ -354,12 +410,7 @@ fn encode_split_block_produces_block_with_splits() {
         );
         pos += length;
     }
-    let input = SplitBlockInput {
-        data: &data,
-        last_block: true,
-        first_block: true,
-        params,
-    };
+    let input = split_block_input_params(&data, true, true, params);
     let mut shared = FrameShared::default();
     shared.matcher.literals_buf = literals;
     shared.matcher.seqs = sequences;
@@ -384,20 +435,7 @@ fn encode_partition_resolves_repcode_when_d_and_c_diverge() {
     // (dRep was reset on a raw/RLE partition, cRep kept advancing). The
     // repcode must be rewritten to the compression-history raw offset.
     let data: Vec<u8> = vec![1, 2, 3, 4, 5];
-    let input = SplitBlockInput {
-        data: &data,
-        last_block: true,
-        first_block: false,
-        params: params_for_level_and_size(
-            22,
-            1_048_576,
-            Some(NonZeroU8::new(17).unwrap()),
-            None,
-            0,
-            crate::compress::params::ParamOverrides::default(),
-        )
-        .unwrap(),
-    };
+    let input = split_block_input_level(&data, true, false);
     let mut shared = FrameShared::default();
     shared.matcher.literals_buf = vec![0u8];
     shared.matcher.seqs = vec![CompressSeq {
@@ -414,17 +452,7 @@ fn encode_partition_resolves_repcode_when_d_and_c_diverge() {
         d_rep: [1, 4, 8],
         c_rep: [2, 3, 4],
     };
-    let mut ctx = PartitionCtx {
-        input: &input,
-        state: &mut state,
-        boundary: 1,
-        last_partition: true,
-        shared: &mut shared,
-        block: &mut block,
-        max_block_size: 128 * 1024,
-        entropy: &mut EntropyScratch::default(),
-        seq_scratch: &mut SequenceScratch::default(),
-    };
+    let mut ctx = partition_ctx(&input, &mut state, 1, true, &mut shared, &mut block);
     encode_partition(&mut ctx).unwrap();
     // ll0 = 0; adjusted = 2; d_raw = repcode_value([1,4,8], 2) = 8;
     // c_raw = repcode_value([2,3,4], 2) = 4; rewrite to 4 + REP_START_LEN.
@@ -470,12 +498,7 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     let mut block = BlockScratch::default();
     let mut entropy = EntropyScratch::default();
     let mut seq_scratch = SequenceScratch::default();
-    let first_input = SplitBlockInput {
-        data: &data,
-        last_block: false,
-        first_block: true,
-        params,
-    };
+    let first_input = split_block_input_params(&data, false, true, params);
     let out = encode_split_block(
         &first_input,
         &mut shared,
@@ -493,12 +516,7 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     );
     let first_d_rep = shared.row_rep;
     assert_ne!(first_d_rep, [1, 4, 8], "final dRep must be written back");
-    let second_input = SplitBlockInput {
-        data: &data,
-        last_block: true,
-        first_block: false,
-        params,
-    };
+    let second_input = split_block_input_params(&data, true, false, params);
     let out = encode_split_block(
         &second_input,
         &mut shared,
@@ -630,20 +648,7 @@ fn encode_partition_test(
     literals: Vec<u8>,
     first_block: bool,
 ) -> Vec<u8> {
-    let input = SplitBlockInput {
-        data,
-        last_block: true,
-        first_block,
-        params: params_for_level_and_size(
-            22,
-            1_048_576,
-            Some(NonZeroU8::new(17).unwrap()),
-            None,
-            0,
-            crate::compress::params::ParamOverrides::default(),
-        )
-        .unwrap(),
-    };
+    let input = split_block_input_level(data, true, first_block);
     let mut shared = FrameShared::default();
     shared.matcher.literals_buf = literals;
     shared.matcher.seqs = seqs;
@@ -656,17 +661,7 @@ fn encode_partition_test(
         d_rep: [0, 0, 0],
         c_rep: [0, 0, 0],
     };
-    let mut ctx = PartitionCtx {
-        input: &input,
-        state: &mut state,
-        boundary: 1,
-        last_partition: true,
-        shared: &mut shared,
-        block: &mut block,
-        max_block_size: 128 * 1024,
-        entropy: &mut EntropyScratch::default(),
-        seq_scratch: &mut SequenceScratch::default(),
-    };
+    let mut ctx = partition_ctx(&input, &mut state, 1, true, &mut shared, &mut block);
     encode_partition(&mut ctx).unwrap();
     out
 }
@@ -677,20 +672,7 @@ fn encode_single_block_test(
     literals: Vec<u8>,
     first_block: bool,
 ) -> Vec<u8> {
-    let input = SplitBlockInput {
-        data,
-        last_block: true,
-        first_block,
-        params: params_for_level_and_size(
-            22,
-            1_048_576,
-            Some(NonZeroU8::new(17).unwrap()),
-            None,
-            0,
-            crate::compress::params::ParamOverrides::default(),
-        )
-        .unwrap(),
-    };
+    let input = split_block_input_level(data, true, first_block);
     let mut shared = FrameShared::default();
     shared.matcher.literals_buf = literals;
     shared.matcher.seqs = seqs;
@@ -773,20 +755,7 @@ fn encode_partition_many_identical_sequences_stay_compressed_not_rle() {
     let seqs: Vec<CompressSeq> = (0..n)
         .map(|_| CompressSeq::plain(0, 1, 4).unwrap())
         .collect();
-    let input = SplitBlockInput {
-        data: &data,
-        last_block: true,
-        first_block: false,
-        params: params_for_level_and_size(
-            22,
-            1_048_576,
-            Some(NonZeroU8::new(17).unwrap()),
-            None,
-            0,
-            crate::compress::params::ParamOverrides::default(),
-        )
-        .unwrap(),
-    };
+    let input = split_block_input_level(&data, true, false);
     let mut shared = FrameShared::default();
     shared.matcher.literals_buf = Vec::new();
     shared.matcher.seqs = seqs;
@@ -799,17 +768,7 @@ fn encode_partition_many_identical_sequences_stay_compressed_not_rle() {
         d_rep: [0, 0, 0],
         c_rep: [0, 0, 0],
     };
-    let mut ctx = PartitionCtx {
-        input: &input,
-        state: &mut state,
-        boundary: n,
-        last_partition: true,
-        shared: &mut shared,
-        block: &mut block,
-        max_block_size: 128 * 1024,
-        entropy: &mut EntropyScratch::default(),
-        seq_scratch: &mut SequenceScratch::default(),
-    };
+    let mut ctx = partition_ctx(&input, &mut state, n, true, &mut shared, &mut block);
     encode_partition(&mut ctx).unwrap();
     // Compressed kind (2), not RLE (1): the 150-sequence section exceeds
     // RLE_MAX_LENGTH, so the RLE promotion cannot fire.

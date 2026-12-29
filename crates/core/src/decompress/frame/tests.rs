@@ -2,8 +2,9 @@ use super::*;
 use crate::cancel::CancelFlag;
 use crate::dict::DecoderDictionary;
 use crate::test_util::{
-    block_header, direct_tree, encode_stream, prepared_dict_settings, raw_dict_settings,
-    raw_frame_no_fcs, synthetic_slack_frame,
+    block_header, direct_tree, encode_stream, frame_with_dict_id1, fuz_dict_bytes,
+    prepared_dict_settings, raw_dict_settings, raw_frame_no_fcs, synthetic_slack_frame,
+    window_frame,
 };
 use crate::workspace::DecompressWorkspace;
 use std::assert_matches;
@@ -55,23 +56,6 @@ fn decompress_with_max_window_size(
 
 #[test]
 fn max_window_size_exact_byte_cap() {
-    use crate::format::header::write::write_header;
-    use crate::format::magic::write_magic;
-    fn window_frame(window_size: u64) -> Vec<u8> {
-        let header = crate::format::header::FrameHeader {
-            window_size,
-            single_segment: false,
-            checksum: false,
-            content_size: None,
-            dict_id: None,
-        };
-        let mut frame = Vec::new();
-        write_magic(&mut frame);
-        write_header(&header, &mut frame).unwrap();
-        frame.extend_from_slice(&block_header(true, 0, 11));
-        frame.extend_from_slice(b"hello world");
-        frame
-    }
     let frame = window_frame(1 << 27);
     assert_eq!(
         decompress_with_max_window_size(&frame, Some(1 << 27)).unwrap(),
@@ -585,25 +569,7 @@ fn upper_bound_rle_block_sums_size() {
 #[cfg(test)]
 mod magicless_tests {
     use super::super::*;
-    use crate::compress::{DEFAULT_MAX_BLOCK_SIZE, FrameSettings, encode_frame_with_settings};
-
-    fn magicless_frame(data: &[u8]) -> Vec<u8> {
-        let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
-            magicbytes: false,
-            content_size: Some(data.len() as u64),
-            dictionary: None,
-            include_dictid: true,
-            enable_ldm: None,
-            target_cblock_size: None,
-            strategy: None,
-            ..Default::default()
-        };
-        let frame =
-            encode_frame_with_settings(data, false, 3, None, &settings, NeverCancelled).unwrap();
-        assert!(!frame.starts_with(&crate::format::magic::MAGIC));
-        frame
-    }
+    use crate::test_util::magicless_frame;
 
     #[test]
     fn magicless_frame_roundtrips() {
@@ -631,23 +597,6 @@ mod magicless_tests {
         let data = [0x00];
         super::assert_decompress_err(&data, &mut out);
     }
-}
-
-// FUZ-style dict (id 1, reps 4/4/4, content A*16): Huffman 80 10,
-// three FSE stubs f0 03, then reps and content.
-fn fuz_dict_bytes() -> Vec<u8> {
-    let mut d = vec![
-        0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4, 0,
-        0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
-    ];
-    d.extend_from_slice(&[0x41; 16]);
-    d
-}
-
-fn frame_with_dict_id1(body: &[u8]) -> Vec<u8> {
-    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
-    f.extend_from_slice(body);
-    f
 }
 
 fn decode_with_prepared_dict_bulk(frame: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>, Error> {

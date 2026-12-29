@@ -7,10 +7,204 @@ use crate::dict::{DictState, EncoderDictionary};
 use crate::format::checksum::{checksum, write_checksum};
 use std::num::NonZeroU32;
 
+use crate::cancel::NeverCancelled;
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::write_magic;
 use std::borrow::Cow;
+
+pub(crate) fn window_frame(window_size: u64) -> Vec<u8> {
+    let header = FrameHeader {
+        window_size,
+        single_segment: false,
+        checksum: false,
+        content_size: None,
+        dict_id: None,
+    };
+    let mut frame = Vec::new();
+    write_magic(&mut frame);
+    write_header(&header, &mut frame).unwrap();
+    frame.extend_from_slice(&block_header(true, 0, 11));
+    frame.extend_from_slice(b"hello world");
+    frame
+}
+
+pub(crate) fn fuz_dict_bytes() -> Vec<u8> {
+    let mut d = vec![
+        0x37, 0xa4, 0x30, 0xec, 1, 0, 0, 0, 0x80, 0x10, 0xf0, 0x03, 0xf0, 0x03, 0xf0, 0x03, 4, 0,
+        0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
+    ];
+    d.extend_from_slice(&[0x41; 16]);
+    d
+}
+
+pub(crate) fn frame_with_dict_id1(body: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 1, 0, 0, 0];
+    f.extend_from_slice(body);
+    f
+}
+
+pub(crate) fn magicless_frame(data: &[u8]) -> Vec<u8> {
+    let settings = FrameSettings {
+        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        magicbytes: false,
+        content_size: Some(data.len() as u64),
+        dictionary: None,
+        include_dictid: true,
+        enable_ldm: None,
+        target_cblock_size: None,
+        strategy: None,
+        ..Default::default()
+    };
+    let frame = crate::compress::encode_frame_with_settings(
+        data,
+        false,
+        3,
+        None,
+        &settings,
+        NeverCancelled,
+    )
+    .unwrap();
+    assert!(!frame.starts_with(&crate::format::magic::MAGIC));
+    frame
+}
+
+pub(crate) type RowSequenceFn = for<'a> fn(
+    crate::compress::strategy::row::RowSegmentInput<'a>,
+    &mut Vec<u8>,
+    &mut Vec<CompressSeq>,
+) -> Result<(), crate::error::Error>;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors RowSegmentInput plus literals/sequences outputs"
+)]
+pub(crate) fn run_row_segment(
+    run_fn: RowSequenceFn,
+    frame: &[u8],
+    start: usize,
+    prefix_len: usize,
+    params: &crate::compress::params::CParams,
+    rep: &mut crate::common::RepStartType,
+    next_to_update: &mut usize,
+    hash_salt: &mut u64,
+    hash_salt_entropy: &mut u32,
+    literals: &mut Vec<u8>,
+    sequences: &mut Vec<CompressSeq>,
+) -> Result<(), crate::error::Error> {
+    let hash_table = Box::leak(Box::new(Vec::new()));
+    let tag_table = Box::leak(Box::new(Vec::new()));
+    let hash_cache = Box::leak(Box::new(
+        [0u32; crate::compress::strategy::row::ROW_HASH_CACHE_SIZE],
+    ));
+    let dict_hash_table = Box::leak(Box::new(Vec::new()));
+    let dict_tag_table = Box::leak(Box::new(Vec::new()));
+    run_fn(
+        crate::compress::strategy::row::RowSegmentInput {
+            frame,
+            start,
+            end: frame.len(),
+            prefix_len,
+            rep,
+            next_to_update,
+            params,
+            hash_table,
+            tag_table,
+            hash_cache,
+            hash_salt,
+            hash_salt_entropy,
+            dict_params: None,
+            dict_hash_table,
+            dict_tag_table,
+        },
+        literals,
+        sequences,
+    )
+}
+
+pub(crate) fn block_sizes(frame: &[u8]) -> Vec<u32> {
+    let (_, rest) = crate::format::header::parse::parse_header(&frame[4..]).unwrap();
+    let mut sizes = Vec::new();
+    let mut r = rest;
+    loop {
+        let (block, rest2) = crate::decompress::block::parse_block_header(r, 1 << 20).unwrap();
+        sizes.push(block.size);
+        let consumed = match block.kind {
+            crate::decompress::block::BlockKind::Raw
+            | crate::decompress::block::BlockKind::Compressed => block.size as usize,
+            crate::decompress::block::BlockKind::Rle => 1,
+        };
+        r = &rest2[consumed..];
+        if block.last_block {
+            break;
+        }
+    }
+    sizes
+}
+
+pub(crate) fn assert_first_salt_pool(states: &[(u64, u32)]) {
+    for (salt, entropy) in states {
+        assert_eq!(*salt, crate::compress::strategy::row::FIRST_HASH_SALT);
+        assert_ne!(*entropy, 0);
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper mirrors init_row_segment inputs"
+)]
+pub(crate) fn init_row_segment_fresh<'a>(
+    frame: &'a [u8],
+    start: usize,
+    prefix_len: usize,
+    params: &'a crate::compress::params::CParams,
+    rep: &'a mut crate::common::RepStartType,
+    next_to_update: &'a mut usize,
+    hash_salt: &'a mut u64,
+    hash_salt_entropy: &'a mut u32,
+) -> crate::compress::strategy::row::RowInit<'a> {
+    let hash_table = Box::leak(Box::new(Vec::new()));
+    let tag_table = Box::leak(Box::new(Vec::new()));
+    let hash_cache = Box::leak(Box::new(
+        [0u32; crate::compress::strategy::row::ROW_HASH_CACHE_SIZE],
+    ));
+    let dict_hash_table = Box::leak(Box::new(Vec::new()));
+    let dict_tag_table = Box::leak(Box::new(Vec::new()));
+    crate::compress::strategy::row::init_row_segment(
+        crate::compress::strategy::row::RowSegmentInput {
+            frame,
+            start,
+            end: frame.len(),
+            prefix_len,
+            rep,
+            next_to_update,
+            params,
+            hash_table,
+            tag_table,
+            hash_cache,
+            hash_salt,
+            hash_salt_entropy,
+            dict_params: None,
+            dict_hash_table,
+            dict_tag_table,
+        },
+    )
+}
+
+pub(crate) fn assert_salt_pool_advances(after_first: &[(u64, u32)], after_second: &[(u64, u32)]) {
+    assert_eq!(after_second.len(), after_first.len());
+    for ((salt, entropy), (first_salt, first_entropy)) in after_second.iter().zip(after_first) {
+        assert_eq!(*first_salt, crate::compress::strategy::row::FIRST_HASH_SALT);
+        assert_eq!(
+            *salt,
+            crate::compress::strategy::row::advance_hash_salt(
+                crate::compress::strategy::row::FIRST_HASH_SALT,
+                *first_entropy,
+            )
+        );
+        assert_ne!(*entropy, *first_entropy);
+    }
+}
 
 pub(crate) fn single_segment_header(content: &[u8], with_checksum: bool) -> Vec<u8> {
     let header = FrameHeader {

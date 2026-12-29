@@ -336,7 +336,6 @@ const fn job_blocks_input<'a>(
 #[cfg(all(feature = "parallel", test))]
 mod tests {
     use super::super::jobs::build_mt_jobs;
-    use super::super::options::MTOptions;
     use super::*;
     use crate::compress::parity_fixtures::fill_deterministic;
     use crate::parallel::SequentialExecutor;
@@ -441,29 +440,17 @@ mod tests {
     #[test]
     fn compress_mt_parallel_pre_cancelled_dispatches_nothing_then_fresh_call_succeeds() {
         let chunk = fill_deterministic(1024 * 1024);
-        let opts = MTOptions {
-            window_log: Some(NonZeroU8::new(17).unwrap()),
-            level: 3,
-            checksum: false,
-            magicbytes: true,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            hash_log: None,
-            chain_log: None,
-            search_log: None,
-            min_match: None,
-            target_length: None,
-            ldm_hash_log: None,
-            ldm_bucket_size_log: None,
-            ldm_min_match: None,
-            ldm_hash_rate_log: None,
-            job_size: Some(512 * 1024),
-            overlap_log: None,
-            dictionary: None,
-            enable_ldm: Some(false),
-            max_block_size: 0,
-        };
+        let opts = super::super::options::mt_options(
+            Some(NonZeroU8::new(17).unwrap()),
+            3,
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+            Some(512 * 1024),
+            0,
+        );
         let salt_pool = Arc::new(MtSaltPool::new());
         let cancelled = Arc::new(CancelFlag::default());
         cancelled.cancel();
@@ -496,29 +483,17 @@ mod tests {
     #[test]
     fn compress_mt_parallel_max_block_size_4096_caps_blocks() {
         let chunk = fill_deterministic(1024 * 1024);
-        let opts = MTOptions {
-            window_log: Some(NonZeroU8::new(17).unwrap()),
-            level: 3,
-            checksum: false,
-            magicbytes: true,
-            target_cblock_size: None,
-            strategy: None,
-            pledged_src_size: None,
-            hash_log: None,
-            chain_log: None,
-            search_log: None,
-            min_match: None,
-            target_length: None,
-            ldm_hash_log: None,
-            ldm_bucket_size_log: None,
-            ldm_min_match: None,
-            ldm_hash_rate_log: None,
-            job_size: Some(512 * 1024),
-            overlap_log: None,
-            dictionary: None,
-            enable_ldm: Some(false),
-            max_block_size: 4096,
-        };
+        let opts = super::super::options::mt_options(
+            Some(NonZeroU8::new(17).unwrap()),
+            3,
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+            Some(512 * 1024),
+            4096,
+        );
         let salt_pool = Arc::new(MtSaltPool::new());
         let fresh = Arc::new(CancelFlag::default());
         let mut built = build_mt_jobs(&chunk, &opts).unwrap();

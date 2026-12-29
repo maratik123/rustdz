@@ -52,11 +52,11 @@ impl MinMatch {
     /// Maps a validated min-match value (3..=7) to the enum variant.
     pub(crate) const fn from_u8(v: u8) -> Option<Self> {
         match v {
-            3 => Some(Self::MinMatch3),
-            4 => Some(Self::MinMatch4),
-            5 => Some(Self::MinMatch5),
-            6 => Some(Self::MinMatch6),
-            7 => Some(Self::MinMatch7),
+            3 => Some(MinMatch3),
+            4 => Some(MinMatch4),
+            5 => Some(MinMatch5),
+            6 => Some(MinMatch6),
+            7 => Some(MinMatch7),
             _ => None,
         }
     }
@@ -441,7 +441,7 @@ pub fn params_for_level_and_size(
     let mut c_params = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
 
     if level < 0 {
-        let clamped = level.max(-(i32::try_from(BLOCKSIZE_MAX).unwrap_or(0)));
+        let clamped = level.max(-i32::try_from(BLOCKSIZE_MAX).unwrap_or(0));
         c_params.target_length = (-clamped).cast_unsigned();
     }
 
@@ -511,7 +511,7 @@ pub(crate) fn cdict_params_for_level(
     };
     let mut c_params = CLEVEL_TABLE[table_id][usize::try_from(row).unwrap_or(0)];
     if level < 0 {
-        let clamped = level.max(-(i32::try_from(BLOCKSIZE_MAX).unwrap_or(0)));
+        let clamped = level.max(-i32::try_from(BLOCKSIZE_MAX).unwrap_or(0));
         c_params.target_length = (-clamped).cast_unsigned();
     }
     let apply_overrides = |mut p: CParams| -> CParams {

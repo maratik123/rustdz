@@ -124,16 +124,16 @@ impl<W: Write> Encoder<'_, W> {
                 // Retry of an earlier failed write: resume from the kept offset.
                 if let Some((ref frame, mut offset)) = state.pending_frame {
                     let frame = frame.clone();
-                    match crate::stream::write_frame(&mut self.writer, &frame, &mut offset) {
+                    return match crate::stream::write_frame(&mut self.writer, &frame, &mut offset) {
                         Ok(()) => {
                             state.pending_frame = None;
-                            return Ok(());
+                            Ok(())
                         }
                         Err(e) => {
                             state.pending_frame = Some((frame, offset));
-                            return Err(Error::from(e));
+                            Err(Error::from(e))
                         }
-                    }
+                    };
                 }
                 check_pledged_size(self.pledged_src_size, state.buffered.len())?;
                 match workers {

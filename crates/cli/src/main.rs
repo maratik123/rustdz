@@ -380,8 +380,7 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                                 return Err(bad_usage(program, argument, options.display_level));
                             }
                             Some(n) => {
-                                options.level =
-                                    -(i32::try_from(n.min(MAX_FAST as u32)).unwrap_or(0));
+                                options.level = -i32::try_from(n.min(MAX_FAST as u32)).unwrap_or(0);
                             }
                         }
                     } else if let Some(value) = argument.strip_prefix("--threads=") {

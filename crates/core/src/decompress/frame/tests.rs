@@ -652,7 +652,7 @@ fn frame_with_dict_id1(body: &[u8]) -> Vec<u8> {
 
 fn decode_with_prepared_dict_bulk(frame: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>, Error> {
     use crate::dict::DecoderDictionary;
-    let dict = DecoderDictionary::try_new(dict_bytes).unwrap();
+    let dict = DecoderDictionary::try_new(dict_bytes)?;
     decompress_all_with_dict(
         frame,
         false,

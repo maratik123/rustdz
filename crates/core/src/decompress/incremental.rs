@@ -1854,7 +1854,7 @@ mod tests {
 
     fn decode_with_dict_frame(frame: &[u8], dict_bytes: &[u8]) -> Result<Vec<u8>, Error> {
         use crate::dict::{DecoderDictionary, DictState};
-        let dict = DecoderDictionary::try_new(dict_bytes).unwrap();
+        let dict = DecoderDictionary::try_new(dict_bytes)?;
         let state = DictState::DecoderPrepared(&dict);
         decode_all_incremental(frame, false, Some(&state))
     }

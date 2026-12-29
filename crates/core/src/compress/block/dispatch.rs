@@ -395,7 +395,7 @@ fn clamp_next_to_update(next_to_update: &mut usize, curr: usize, max_dist: usize
         }
     }
     if curr > *next_to_update + 384 {
-        *next_to_update = curr - (192usize).min(curr - *next_to_update - 384);
+        *next_to_update = curr - 192usize.min(curr - *next_to_update - 384);
     }
 }
 

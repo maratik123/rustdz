@@ -69,3 +69,20 @@ Scope: два направления, подтверждённые владел�
 - `highbit32` — deferred до стабильного `const TryFrom` (E0658 на rustc 1.101).
 - MT LIFO при `nbWorkers > 1` — race-dependent в C по определению; документированная дивергенция.
 - playTests multi-GB (`-g270000000` … `-g5000000000`), `--memory=`, `--auto-threads=physical/logical` — deferred, не входят в критерии закрытия DoD upstream.
+
+## Решения владельца (2026-12-29, после аудита 15.6)
+
+- `highbit32`: **закрыть навсегда** — 3 каста `highbit32(..) as u8` в `seq_store.rs` (`llcode`/`mlcode`/`ofcode`) приемлемая дивергенция, не переоткрывать.
+- MT LIFO `nbWorkers > 1`: **принять навсегда** — документированная дивергенция; byte-exact только `nbWorkers = 1`.
+- playTests multi-GB: **N-A навсегда**; `--memory=` / `--auto-threads=physical/logical`: **реализовать в CLI** (нужен core API для memory limits / thread-count detection).
+- B.1.3 bufferless: **re-export из core без wrapper** — `zstd-rs-compat` re-export'ит `IncrementalDecoder`/`BufferedDecompressor` as-is; byte-by-byte — через `BufferedDecompressor`.
+- `SeqStore` / `blockSplitter`: **dst-capacity API** — `compress_sequences(dst, cap) -> Result<usize>` с `dstSize_tooSmall`, как в C `ZSTD_compressSequences`.
+- `genRandomDict` / finalize: **byte-parity** — dict-aware/level-aware stats (`ZDICT_countEStats`), параметр `compression_level`, порт `genRandomDict` fixture.
+- Streaming-MT abandon + public cancel: **делать** — incremental MT state machine (`doneJobID`/`nextJobID`/`jobReady`, persistent ring, runtime serial LDM gate) + reusable `CancelFlag::reset()`.
+- Bulk dict-entropy: **фиксировать** — seed `build_dict_entropy` в bulk path, как в `IncrementalDecoder`.
+- MT job `maxBlockSize`: **wire в MT jobs** (как serial); eager decoders enforce.
+- Public `compressStream2`/`getParameter`/`estimate*`/`sizeof_*`: **re-export из c-compat/core** в `zstd-rs-compat` — drop-in parity с C API.
+- Partition RLE short-run proof: **закрыть как empirical-only** — batch 11.3 остаётся open; `< 150` эмпирика (bounded sweep max 54), proof не требуется для DoD.
+- Generator scripts `tests/data/scripts/*.sh`: **разовый прогон + фикс** — запустить все 12, проверить детерминизм и diff fixtures; не в CI (требуют checkout `zstd-rs/`).
+
+Имплементация решений — отдельный план (следующий top-level этап после 15); `docs/14` §B остаётся INTERNAL ONLY до закрытия публичных частей.

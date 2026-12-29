@@ -64,6 +64,10 @@ struct DecoderState {
     pos: usize,
     window_log_max: Option<std::num::NonZeroU8>,
     magicbytes: Option<bool>,
+    /// `maxBlockSize` (`0` = default). No setter exists on `AsyncDecoder`
+    /// yet, so this stays default; the field keeps the async path on the
+    /// same `DecoderPipeline` enforcement as the other eager decoders.
+    max_block_size: u32,
 }
 
 impl<R: AsyncRead> AsyncDecoder<R> {
@@ -147,6 +151,7 @@ impl DecoderState {
             pos: 0,
             window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
             magicbytes: None,
+            max_block_size: 0,
         }
     }
 }
@@ -179,6 +184,7 @@ impl<R: AsyncRead> AsyncRead for AsyncDecoder<R> {
                     dict: state.dictionary.as_ref(),
                     window_log_max: state.window_log_max,
                     magicbytes: state.magicbytes,
+                    max_block_size: state.max_block_size,
                     cancel: NeverCancelled,
                 },
                 workspace,

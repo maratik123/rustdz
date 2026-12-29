@@ -17,9 +17,9 @@ use std::num::NonZeroUsize;
 use super::block_loop::run;
 use super::settings::{FrameSettings, dict_content_size, header_magicbytes, resolve_header};
 use crate::compress::block::{
-    BlockPipelineCtx, DEFAULT_MAX_BLOCK_SIZE, EncodeBlockCtx, FrameShared, MIN_PRESKIP_SIZE,
-    TargetCblockCtx, TargetCblockFlags, build_sequences, confirm_entropy_state, encode_block,
-    encode_raw_block, target_cblock_encode_block,
+    BlockPipelineCtx, EncodeBlockCtx, FrameShared, MIN_PRESKIP_SIZE, TargetCblockCtx,
+    TargetCblockFlags, build_sequences, confirm_entropy_state, encode_block, encode_raw_block,
+    target_cblock_encode_block,
 };
 use crate::compress::huffman::HuffmanTable;
 use crate::compress::ldm::RawSeqStore;
@@ -490,6 +490,10 @@ pub(crate) struct JobBlocksInput<'a, C: CancelCheck> {
     pub(crate) ldm_bucket_size_log: Option<NonZeroU8>,
     pub(crate) ldm_min_match: Option<u32>,
     pub(crate) ldm_hash_rate_log: Option<NonZeroU8>,
+    /// Resolved `maxBlockSize` for this job (`0` already resolved to
+    /// `DEFAULT_MAX_BLOCK_SIZE` by `BuiltJobs`); `resolve_header_init`
+    /// still applies `MIN(cap, window)`.
+    pub(crate) max_block_size: u32,
     /// Pre-computed per-job LDM sequence store (MT path): when set, the worker
     /// consumes this store instead of generating sequences internally.
     pub(crate) external_seqs: Option<&'a mut RawSeqStore>,
@@ -547,12 +551,13 @@ pub(crate) fn encode_job_blocks_into_out<C: CancelCheck>(
         ldm_bucket_size_log,
         ldm_min_match,
         ldm_hash_rate_log,
+        max_block_size,
         external_seqs,
         row_hash_salt,
         row_hash_salt_entropy,
     } = input;
     let settings = FrameSettings {
-        block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+        block_size_max: max_block_size as usize,
         magicbytes: true,
         content_size: None,
         dictionary: Some(DictState::Raw(Cow::Borrowed(prefix))),

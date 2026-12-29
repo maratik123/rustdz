@@ -168,6 +168,21 @@ fn regenerated_size_sum(
     Ok(total)
 }
 
+/// Effective decoded-block cap: `min(window_size, BLOCKSIZE_MAX)`,
+/// further shrunk by `max_block_size` when set (`0` = default), mirroring
+/// `IncrementalDecoder::effective_block_cap` / C `MIN(blockSizeMax,
+/// maxBlockSizeParam)` at header time.
+fn effective_block_cap(header: &crate::format::header::FrameHeader, max_block_size: u32) -> u64 {
+    let cap = header
+        .window_size
+        .min(u64::from(crate::compress::consts::BLOCKSIZE_MAX));
+    if max_block_size != 0 {
+        cap.min(u64::from(max_block_size))
+    } else {
+        cap
+    }
+}
+
 /// Rejects the frame when its window size exceeds the expected bound.
 const fn check_window_log_max(
     header: &crate::format::header::FrameHeader,
@@ -323,6 +338,7 @@ pub(crate) struct DecompressInput<'a, C> {
     pub dict: Option<&'a DictState<'a>>,
     pub window_log_max: Option<NonZeroU8>,
     pub magicbytes: Option<bool>,
+    pub max_block_size: u32,
     pub cancel: C,
 }
 
@@ -343,6 +359,7 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
         dict,
         window_log_max,
         magicbytes,
+        max_block_size,
         cancel,
     } = input;
     if cancel.is_cancelled() {
@@ -376,10 +393,12 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
     // the reuse safe for direct callers that did not clear first.
     workspace.window.clear();
     workspace.window.extend_from_slice(prefix);
+    let block_cap = effective_block_cap(&header, max_block_size);
     let rest_after = walk_frame_body(&header, rest, |block, consumed, r| {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let base = workspace.window.len();
         match block.kind {
             BlockKind::Raw => workspace.window.extend_from_slice(&r[..consumed]),
             BlockKind::Rle => {
@@ -393,6 +412,11 @@ pub(crate) fn decompress_frame_with_dict<C: CancelCheck + Copy>(
             BlockKind::Compressed => {
                 decode_compressed_block(r, consumed, &header, workspace, &mut last)?;
             }
+        }
+        // Decoded-size cap (like `IncrementalDecoder::check_block_decoded`):
+        // the block's regenerated size must not exceed the effective cap.
+        if (workspace.window.len() - base) as u64 > block_cap {
+            return Err(Error::InvalidBlock);
         }
         Ok(())
     })?;
@@ -434,6 +458,7 @@ pub(crate) fn decompress_all_with_dict(
             dict,
             window_log_max,
             magicbytes,
+            max_block_size: 0,
             cancel,
         },
         &mut workspace,
@@ -451,6 +476,7 @@ pub(crate) struct DecoderPipeline<'a, C> {
     pub dict: Option<&'a DictState<'a>>,
     pub window_log_max: Option<NonZeroU8>,
     pub magicbytes: Option<bool>,
+    pub max_block_size: u32,
     pub cancel: C,
 }
 
@@ -467,6 +493,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
         dict,
         window_log_max,
         magicbytes,
+        max_block_size,
         cancel,
     } = pipeline;
     if cancel.is_cancelled() {
@@ -493,6 +520,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
                     dict: None,
                     window_log_max,
                     magicbytes,
+                    max_block_size,
                     cancel,
                 },
                 workspace,
@@ -511,6 +539,7 @@ pub(crate) fn decompress_all_with_dict_into_workspace<C: CancelCheck + Copy>(
                         dict: Some(d),
                         window_log_max,
                         magicbytes,
+                        max_block_size,
                         cancel,
                     },
                     workspace,

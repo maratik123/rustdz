@@ -46,6 +46,7 @@ fn l3_opts(checksum: bool, magicbytes: bool) -> MTOptions {
         overlap_log: None,
         dictionary: None,
         enable_ldm: None,
+        max_block_size: 0,
     }
 }
 
@@ -71,6 +72,7 @@ fn bt_opt_opts() -> MTOptions {
         overlap_log: None,
         dictionary: None,
         enable_ldm: Some(true),
+        max_block_size: 0,
     }
 }
 
@@ -122,6 +124,7 @@ fn empty_frame_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -195,6 +198,7 @@ fn multi_job_l1_frame_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -236,6 +240,7 @@ fn multi_job_l19_frame_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -273,6 +278,7 @@ fn text_2mb_frame_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -307,6 +313,7 @@ fn empty_frame_with_checksum_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -451,6 +458,7 @@ fn multi_job_strategy_override_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -491,6 +499,7 @@ fn multi_job_target_cblock_size_byte_exact() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -526,6 +535,7 @@ fn pledged_src_size_sets_header_content_size() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -568,6 +578,7 @@ fn mt_floor_honors_strategy_target_cblock_and_pledged_src_size() {
         overlap_log: None,
         dictionary: None,
         enable_ldm: None,
+        max_block_size: 0,
     };
     let floor =
         compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
@@ -634,6 +645,7 @@ fn mt_floor_with_dictionary_honors_strategy_target_cblock_and_pledged_src_size()
         overlap_log: None,
         dictionary: Some(dict.clone()),
         enable_ldm: None,
+        max_block_size: 0,
     };
     let floor =
         compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
@@ -673,6 +685,125 @@ fn mt_floor_with_dictionary_honors_strategy_target_cblock_and_pledged_src_size()
 }
 
 #[test]
+fn mt_single_job_max_block_size_4096_matches_serial() {
+    // <= JOBSIZE_MIN delegation must forward maxBlockSize like serial
+    // `compressBegin` (C `ZSTD_resolveMaxBlockSize` on job params).
+    let data = fill_deterministic(100_000);
+    let opts = MTOptions {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        checksum: false,
+        magicbytes: true,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
+        job_size: None,
+        overlap_log: None,
+        dictionary: None,
+        enable_ldm: None,
+        max_block_size: 4096,
+    };
+    let ours =
+        compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
+    let expected = encode_frame_with_settings(
+        &data,
+        false,
+        3,
+        Some(NonZeroU8::new(17).unwrap()),
+        &FrameSettings {
+            block_size_max: 4096,
+            magicbytes: true,
+            content_size: Some(data.len() as u64),
+            dictionary: None,
+            include_dictid: true,
+            enable_ldm: None,
+            target_cblock_size: None,
+            dict_id: None,
+            strategy: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+        },
+        NeverCancelled,
+    )
+    .unwrap();
+    assert_eq!(ours, expected);
+}
+
+#[test]
+fn mt_multi_job_max_block_size_4096_caps_blocks_and_roundtrips() {
+    use super::jobs::multi_job_compress;
+    use crate::decompress::block::{BlockKind, parse_block_header};
+    use crate::format::header::parse::parse_header;
+    let chunk = fill_deterministic(1024 * 1024);
+    let opts = MTOptions {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        checksum: false,
+        magicbytes: true,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        hash_log: None,
+        chain_log: None,
+        search_log: None,
+        min_match: None,
+        target_length: None,
+        ldm_hash_log: None,
+        ldm_bucket_size_log: None,
+        ldm_min_match: None,
+        ldm_hash_rate_log: None,
+        job_size: Some(512 * 1024),
+        overlap_log: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+        max_block_size: 4096,
+    };
+    let out =
+        multi_job_compress(&chunk, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
+    let (_, mut rest) = parse_header(&out[4..]).unwrap();
+    let mut block_count = 0usize;
+    loop {
+        let (block, rest2) = parse_block_header(rest, 1 << 20).unwrap();
+        assert!(
+            block.size <= 4096,
+            "block size {block_size} exceeds cap",
+            block_size = block.size
+        );
+        block_count += 1;
+        let consumed = match block.kind {
+            BlockKind::Raw | BlockKind::Compressed => block.size as usize,
+            BlockKind::Rle => 1,
+        };
+        rest = &rest2[consumed..];
+        if block.last_block {
+            break;
+        }
+    }
+    assert!(block_count > 1);
+    // Regenerated-size cap: a capped eager decoder must accept this frame.
+    let mut d = crate::bulk::Decompressor::new().unwrap();
+    d.set_parameter(crate::parameters::DParameter::MaxBlockSize(4096))
+        .unwrap();
+    assert_eq!(d.decompress(&out, chunk.len()).unwrap(), chunk);
+}
+
+#[test]
 fn empty_with_strategy_and_pledged_no_errors() {
     let ours = compress_mt_single_job(
         &[],
@@ -697,6 +828,7 @@ fn empty_with_strategy_and_pledged_no_errors() {
             overlap_log: None,
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         },
         NeverCancelled,
         &Arc::new(MtSaltPool::new()),
@@ -757,6 +889,7 @@ fn serial_ldm_pre_phase_checksum_and_window_offsets() {
         overlap_log: None,
         dictionary: Some(dict.clone()),
         enable_ldm: Some(true),
+        max_block_size: 0,
     };
     let built = build_mt_jobs(&chunk, &opts).unwrap();
     let jobs = &built.jobs;
@@ -818,6 +951,7 @@ fn serial_ldm_dict_offset_matches_repeated_block() {
         overlap_log: None,
         dictionary: Some(block.clone()),
         enable_ldm: Some(true),
+        max_block_size: 0,
     };
     let built = build_mt_jobs(&chunk, &opts).unwrap();
     assert_ne!(
@@ -858,6 +992,7 @@ fn serial_ldm_pre_phase_disabled_is_empty() {
         overlap_log: None,
         dictionary: None,
         enable_ldm: Some(false),
+        max_block_size: 0,
     };
     let built = build_mt_jobs(&chunk, &opts).unwrap();
     assert_eq!(built.serial_ldm.len(), 0, "LDM disabled -> no stores");
@@ -952,6 +1087,7 @@ mod job_size_overlap_tests {
             overlap_log: Some(overlap_log),
             dictionary: None,
             enable_ldm: None,
+            max_block_size: 0,
         }
     }
 
@@ -1093,6 +1229,7 @@ fn sequential_boundary_stop_after_first_job_stores_only_completed_job_salt() {
         overlap_log: None,
         dictionary: None,
         enable_ldm: Some(false),
+        max_block_size: 0,
     };
     let salt_pool = Arc::new(MtSaltPool::new());
     let counter = AtomicUsize::new(0);
@@ -1137,6 +1274,7 @@ fn sequential_boundary_stop_pre_cancelled_stops_before_first_job_no_salt() {
         overlap_log: None,
         dictionary: None,
         enable_ldm: Some(false),
+        max_block_size: 0,
     };
     let salt_pool = Arc::new(MtSaltPool::new());
     let cancelled = Arc::new(CancelFlag::default());

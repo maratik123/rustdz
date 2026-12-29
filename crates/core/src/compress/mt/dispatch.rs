@@ -90,6 +90,7 @@ pub(super) fn compress_mt_parallel(
                 ldm_bucket_size_log: built.ldm_bucket_size_log,
                 ldm_min_match: built.ldm_min_match,
                 ldm_hash_rate_log: built.ldm_hash_rate_log,
+                max_block_size: built.max_block_size,
                 job_last: i == n_jobs - 1,
                 job_first: i == 0,
                 cancel_arc: Arc::clone(cancel),
@@ -277,6 +278,7 @@ struct JobDispatch {
     ldm_bucket_size_log: Option<NonZeroU8>,
     ldm_min_match: Option<u32>,
     ldm_hash_rate_log: Option<NonZeroU8>,
+    max_block_size: u32,
     job_last: bool,
     job_first: bool,
     cancel_arc: Arc<CancelFlag>,
@@ -324,6 +326,7 @@ const fn job_blocks_input<'a>(
         ldm_bucket_size_log: ctx.ldm_bucket_size_log,
         ldm_min_match: ctx.ldm_min_match,
         ldm_hash_rate_log: ctx.ldm_hash_rate_log,
+        max_block_size: ctx.max_block_size,
         external_seqs,
         row_hash_salt,
         row_hash_salt_entropy,
@@ -459,6 +462,7 @@ mod tests {
             overlap_log: None,
             dictionary: None,
             enable_ldm: Some(false),
+            max_block_size: 0,
         };
         let salt_pool = Arc::new(MtSaltPool::new());
         let cancelled = Arc::new(CancelFlag::default());
@@ -487,5 +491,45 @@ mod tests {
                 .unwrap();
         assert_eq!(crate::bulk::decompress(&out, chunk.len()).unwrap(), chunk);
         assert_eq!(salt_pool.states().len(), 2);
+    }
+
+    #[test]
+    fn compress_mt_parallel_max_block_size_4096_caps_blocks() {
+        let chunk = fill_deterministic(1024 * 1024);
+        let opts = MTOptions {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            checksum: false,
+            magicbytes: true,
+            target_cblock_size: None,
+            strategy: None,
+            pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+            job_size: Some(512 * 1024),
+            overlap_log: None,
+            dictionary: None,
+            enable_ldm: Some(false),
+            max_block_size: 4096,
+        };
+        let salt_pool = Arc::new(MtSaltPool::new());
+        let fresh = Arc::new(CancelFlag::default());
+        let mut built = build_mt_jobs(&chunk, &opts).unwrap();
+        assert_eq!(built.max_block_size, 4096);
+        let executor: Arc<dyn BlockExecutor> = Arc::new(SequentialExecutor);
+        let out = compress_mt_parallel(&chunk, 3, &mut built, &fresh, executor, false, &salt_pool)
+            .unwrap();
+        // Regenerated-size cap: a capped eager decoder must accept this frame.
+        let mut d = crate::bulk::Decompressor::new().unwrap();
+        d.set_parameter(crate::parameters::DParameter::MaxBlockSize(4096))
+            .unwrap();
+        assert_eq!(d.decompress(&out, chunk.len()).unwrap(), chunk);
     }
 }

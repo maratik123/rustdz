@@ -52,6 +52,8 @@ pub(super) struct BuiltJobs<'a> {
     pub(super) ldm_bucket_size_log: Option<NonZeroU8>,
     pub(super) ldm_min_match: Option<u32>,
     pub(super) ldm_hash_rate_log: Option<NonZeroU8>,
+    /// Resolved `maxBlockSize` (`0` -> `DEFAULT_MAX_BLOCK_SIZE`).
+    pub(super) max_block_size: u32,
 }
 
 pub(super) fn build_mt_jobs<'a>(
@@ -125,6 +127,11 @@ pub(super) fn build_mt_jobs<'a>(
     }
     write_header(&header, &mut header_bytes)?;
     let serial_ldm = build_serial_ldm_state(chunk, &jobs, opts, &params, job_size)?;
+    let max_block_size = if opts.max_block_size == 0 {
+        crate::compress::consts::BLOCKSIZE_MAX
+    } else {
+        opts.max_block_size
+    };
     Ok(BuiltJobs {
         header_bytes,
         jobs,
@@ -144,6 +151,7 @@ pub(super) fn build_mt_jobs<'a>(
         ldm_bucket_size_log: opts.ldm_bucket_size_log,
         ldm_min_match: opts.ldm_min_match,
         ldm_hash_rate_log: opts.ldm_hash_rate_log,
+        max_block_size,
     })
 }
 
@@ -202,6 +210,7 @@ fn run_mt_jobs(
                 ldm_bucket_size_log: jobs.ldm_bucket_size_log,
                 ldm_min_match: jobs.ldm_min_match,
                 ldm_hash_rate_log: jobs.ldm_hash_rate_log,
+                max_block_size: jobs.max_block_size,
                 external_seqs,
                 row_hash_salt,
                 row_hash_salt_entropy,

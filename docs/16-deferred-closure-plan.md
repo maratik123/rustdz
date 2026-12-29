@@ -72,7 +72,7 @@ Status: planned
 
 ---
 
-## [ ] 16.2 — MT job `maxBlockSize` + eager decoders enforce
+## [x] 16.2 — MT job `maxBlockSize` + eager decoders enforce
 
 **Цель.** `maxBlockSize` (C `ZSTD_c_maxBlockSize`, PR#3418) должен применяться в MT jobs как в serial path, а eager decoders — enforce, как `IncrementalDecoder`.
 

@@ -428,6 +428,7 @@ pub(crate) fn decompress_golden(frame: &[u8], expected_dict_id: Option<NonZeroU3
             dict: None,
             window_log_max: None,
             magicbytes: None,
+            max_block_size: 0,
             cancel: NeverCancelled,
         },
         &mut DecompressWorkspace::new(),

@@ -1009,6 +1009,47 @@ fn decoder_with_dictionary_round_trip() {
 }
 
 #[test]
+fn decoder_max_block_size_rejects_block_over_cap_and_accepts_capped() {
+    use crate::test_util::repeating_text_data;
+    use std::io::{self, Write};
+    let data = repeating_text_data(5_000);
+    let capped_frame = encode_frame_with_parameter(&data, CParameter::MaxBlockSize(1024));
+    let default_frame = encode_frame(&data);
+
+    let mut out = Vec::new();
+    let mut dec = Decoder::new(&mut out);
+    dec.set_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+    dec.write_all(&capped_frame).unwrap();
+    dec.flush().unwrap();
+    assert_eq!(out, data);
+
+    let mut out2 = Vec::new();
+    let mut dec2 = Decoder::new(&mut out2);
+    dec2.set_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+    dec2.write_all(&default_frame).unwrap();
+    assert_matches!(
+        dec2.flush(),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
+}
+
+#[test]
+fn read_decoder_max_block_size_rejects_block_over_cap() {
+    use crate::stream::read::Decoder as ReadDecoder;
+    use crate::test_util::repeating_text_data;
+    use std::io::Read;
+    let data = repeating_text_data(5_000);
+    let default_frame = encode_frame(&data);
+    let mut dec = ReadDecoder::new(io::Cursor::new(default_frame));
+    dec.set_parameter(DParameter::MaxBlockSize(1024)).unwrap();
+    let mut out = Vec::new();
+    assert_matches!(
+        dec.read_to_end(&mut out),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && e.to_string() == "invalid block"
+    );
+}
+
+#[test]
 fn decoder_recommended_input_size_nonzero() {
     assert!(Decoder::<io::Cursor<Vec<u8>>>::recommended_input_size() > 0);
 }

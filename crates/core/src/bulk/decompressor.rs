@@ -81,6 +81,7 @@ impl<'a> Decompressor<'a> {
                 dict: self.dictionary.as_ref(),
                 window_log_max: self.window_log_max,
                 magicbytes: self.magicbytes,
+                max_block_size: self.max_block_size,
                 cancel: NeverCancelled,
             },
             &mut self.workspace,
@@ -147,6 +148,7 @@ impl<'a> Decompressor<'a> {
                 dict: self.dictionary.as_ref(),
                 window_log_max: self.window_log_max,
                 magicbytes: self.magicbytes,
+                max_block_size: self.max_block_size,
                 cancel: NeverCancelled,
             },
             &mut self.workspace,
@@ -232,7 +234,8 @@ impl<'a> Decompressor<'a> {
     /// Sets a decompression parameter for this decompressor.
     ///
     /// Applied parameters: `WindowLogMax` (stored; decompression is eager and
-    /// enforces the bound at decompress time) and `Format` (magicbytes expectation).
+    /// enforces the bound at decompress time), `MaxBlockSize` (stored;
+    /// enforced at decompress time) and `Format` (magicbytes expectation).
     /// All variants are applied.
     ///
     /// # Errors
@@ -999,5 +1002,62 @@ mod tests {
         let mut d = Decompressor::with_prepared_dictionary(&dict);
         let out = d.decompress(&frame, 1).unwrap();
         assert_eq!(out, vec![1]);
+    }
+
+    #[test]
+    fn set_parameter_max_block_size_bounds() {
+        let mut d = Decompressor::default();
+        assert_matches!(
+            d.set_parameter(crate::parameters::DParameter::MaxBlockSize(0)),
+            Ok(())
+        );
+        assert_matches!(
+            d.set_parameter(crate::parameters::DParameter::MaxBlockSize(1024)),
+            Ok(())
+        );
+        assert_matches!(
+            d.set_parameter(crate::parameters::DParameter::MaxBlockSize(131_072)),
+            Ok(())
+        );
+        assert_matches!(
+            d.set_parameter(crate::parameters::DParameter::MaxBlockSize(1023)),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: max block size out of bounds"
+        );
+        assert_matches!(
+            d.set_parameter(crate::parameters::DParameter::MaxBlockSize(131_073)),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string() == "invalid argument: max block size out of bounds"
+        );
+    }
+
+    #[test]
+    fn max_block_size_rejects_block_over_cap_and_accepts_capped() {
+        use crate::bulk::Compressor;
+        let data = repeating_text_data(5_000);
+        let default_frame = Compressor::new(3).unwrap().compress(&data).unwrap();
+        let mut capped_compressor = Compressor::new(3).unwrap();
+        capped_compressor
+            .set_parameter(crate::parameters::CParameter::MaxBlockSize(1024))
+            .unwrap();
+        let capped_frame = capped_compressor.compress(&data).unwrap();
+
+        let mut d = Decompressor::default();
+        d.set_parameter(crate::parameters::DParameter::MaxBlockSize(1024))
+            .unwrap();
+        assert_eq!(d.decompress(&capped_frame, data.len()).unwrap(), data);
+        assert_matches!(
+            d.decompress(&default_frame, data.len()),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+        );
+        assert_matches!(
+            d.decompress(&raw_frame(&vec![7u8; 2_000], false), 2_000),
+            Err(e) if matches!(e, Error::InvalidBlock) && e.to_string() == "invalid block"
+        );
+        assert_eq!(
+            d.decompress(&raw_frame(&vec![7u8; 500], false), 500)
+                .unwrap(),
+            vec![7u8; 500]
+        );
     }
 }

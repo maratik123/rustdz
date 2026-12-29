@@ -438,4 +438,7 @@ impl<W: Write> crate::compress::mt::MTEncoderState for Encoder<'_, W> {
     fn overlap_log(&self) -> Option<i32> {
         self.overlap_log
     }
+    fn max_block_size(&self) -> u32 {
+        self.max_block_size
+    }
 }

@@ -93,7 +93,8 @@ impl<'a, W: Write> Decoder<'a, W> {
     /// Sets the given zstd decompression parameter.
     ///
     /// Applied parameters: `WindowLogMax` (stored; eager decompression enforces
-    /// the bound at decompress time) and `Format` (magicbytes expectation).
+    /// the bound at decompress time), `MaxBlockSize` (stored; enforced at
+    /// decompress time) and `Format` (magicbytes expectation).
     ///
     /// # Errors
     ///
@@ -160,6 +161,7 @@ impl<W: Write> Write for Decoder<'_, W> {
                 dict: self.dictionary.as_ref(),
                 window_log_max: self.window_log_max,
                 magicbytes: self.magicbytes,
+                max_block_size: self.max_block_size,
                 cancel: NeverCancelled,
             },
             &mut self.workspace,

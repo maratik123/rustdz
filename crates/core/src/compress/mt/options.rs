@@ -125,6 +125,11 @@ pub(crate) struct MTOptions {
     pub(crate) dictionary: Option<Vec<u8>>,
     /// Explicit long-distance-matching override (`None` = C default heuristic).
     pub(crate) enable_ldm: Option<bool>,
+    /// `maxBlockSize` (`0` = default `DEFAULT_MAX_BLOCK_SIZE`, C
+    /// `ZSTD_resolveMaxBlockSize`). Stored as `u32` like the encoder
+    /// states that feed it, not `Option` like `job_size`: `0` is the
+    /// documented default, and jobs resolve it once in `BuiltJobs`.
+    pub(crate) max_block_size: u32,
 }
 
 /// job floor (`<= JOBSIZE_MIN`) this delegates verbatim to the plain single-thread
@@ -157,11 +162,16 @@ pub(crate) fn compress_mt_single_job_with_workspace(
     workspace: &mut CompressWorkspace,
 ) -> Result<Vec<u8>, Error> {
     if chunk.len() <= JOBSIZE_MIN {
+        let block_size_max = if opts.max_block_size == 0 {
+            DEFAULT_MAX_BLOCK_SIZE
+        } else {
+            opts.max_block_size as usize
+        };
         if let Some(dict) = opts.dictionary.as_deref() {
             let dictionary =
                 (!dict.is_empty()).then_some(DictState::Raw(std::borrow::Cow::Borrowed(dict)));
             let settings = FrameSettings {
-                block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+                block_size_max,
                 magicbytes: opts.magicbytes,
                 content_size: Some(opts.pledged_src_size.unwrap_or(chunk.len() as u64)),
                 dictionary,
@@ -191,7 +201,7 @@ pub(crate) fn compress_mt_single_job_with_workspace(
             );
         }
         let settings = FrameSettings {
-            block_size_max: DEFAULT_MAX_BLOCK_SIZE,
+            block_size_max,
             magicbytes: opts.magicbytes,
             content_size: Some(opts.pledged_src_size.unwrap_or(chunk.len() as u64)),
             dictionary: None,
@@ -246,6 +256,7 @@ pub(crate) struct MTInputs {
     pub overlap_log: Option<i32>,
     pub dictionary: Option<Vec<u8>>,
     pub enable_ldm: Option<bool>,
+    pub max_block_size: u32,
 }
 
 /// Builds an [`MTOptions`] from the common encoder state. Shared by the bulk
@@ -276,6 +287,7 @@ pub(crate) fn mt_opts(input: MTInputs) -> MTOptions {
         overlap_log: input.overlap_log,
         dictionary: input.dictionary,
         enable_ldm: input.enable_ldm,
+        max_block_size: input.max_block_size,
     }
 }
 
@@ -321,6 +333,7 @@ pub(crate) trait MTEncoderState {
     fn ldm_hash_rate_log(&self) -> Option<NonZeroU8>;
     fn job_size(&self) -> Option<usize>;
     fn overlap_log(&self) -> Option<i32>;
+    fn max_block_size(&self) -> u32;
 }
 
 /// Builds an [`MTOptions`] from the shared encoder state. Performs the
@@ -347,5 +360,6 @@ pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOpt
         overlap_log: state.overlap_log(),
         dictionary,
         enable_ldm: state.enable_ldm(),
+        max_block_size: state.max_block_size(),
     }))
 }

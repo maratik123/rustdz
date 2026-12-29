@@ -316,8 +316,8 @@ pub(crate) const fn apply_dparam(
 
 /// Sets one of the B.3.2b decompression parameters, returning the stored
 /// value (C `setParameter` returns the stored value). `MaxBlockSize` is
-/// enforced by the internal `IncrementalDecoder`; the eager decoder
-/// paths store it without enforcing it.
+/// enforced by `IncrementalDecoder` and by the eager decoder paths
+/// (`DecoderPipeline` cap check).
 #[cfg_attr(
     not(test),
     expect(
@@ -701,8 +701,8 @@ macro_rules! encoder_set_parameter_method {
         /// `JobSize` and `OverlapSizeLog` (MT-only; silently ignored in the
         /// single-thread path), `StableInBuffer`, `StableOutBuffer`,
         /// `SrcSizeHint` (stored only; no effect on the whole-frame path)
-        /// and `MaxBlockSize` (caps blocks via `make_frame_settings`;
-        /// MT jobs keep the default). Multithreading is not a
+        /// and `MaxBlockSize` (caps blocks via `make_frame_settings` and
+        /// via MT jobs). Multithreading is not a
         /// `CParameter`; use `multithread()` (the single public MT-toggle).
         ///
         /// # Errors

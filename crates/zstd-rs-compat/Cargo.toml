@@ -19,6 +19,7 @@ rayon = ["parallel", "rustdz/rayon"]
 
 [dependencies]
 rustdz = { path = "../core", features = ["std"] }
+zstd_c_compat = { package = "c-compat", path = "../c-compat" }
 
 [dev-dependencies]
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }

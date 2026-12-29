@@ -14,7 +14,13 @@
 //! * `estimate_*` port the C formulas (using core `CParams`); C struct
 //!   sizes that have no Rust analogue (`ZSTD_CCtx`, `ZSTD_DCtx`) are
 //!   approximated by the corresponding Rust wrapper sizes, so values are
-//!   advisory budgets, not byte-identical to C.
+//!   advisory budgets, not byte-identical to C. `estimate_*_usingCParams`
+//!   is not exposed separately: in C, `ZSTD_compressionParameters` has no
+//!   `maxBlockSize` field (it lives in `ZSTD_CCtx_params` and is resolved
+//!   to the default `BLOCKSIZE_MAX` by `ZSTD_makeCCtxParamsFromCParams`),
+//!   so the `usingCParams` path always uses `resolve_max_block_size(0)`,
+//!   exactly what `estimate_using_cparams_internal` hardcodes. The
+//!   level-based `estimate_*` therefore already cover it.
 //! * `CCtx` requires `C: CancelCheck + Clone` (the plan's bare
 //!   `CancelCheck` bound cannot rebuild the inner compressor after a
 //!   `reset_session_only` without a second cancel token) and leaks one
@@ -28,8 +34,7 @@
 //!   `stabilityCondition_notRespected`), checked by the wrapper before
 //!   delegating, so the core's `InvalidState` stable check is not
 //!   surfaced for this case.
-//! * `genRandomDict` is deferred; `SeqStore` is re-exported as-is and
-//!   its public shape is deferred.
+//! * `SeqStore` is re-exported as-is and its public shape is deferred.
 
 #![deny(missing_docs)]
 
@@ -51,6 +56,7 @@ use rustdz::compress::sequences::external;
 use rustdz::decompress::buffered::BufferedDecompressor;
 use rustdz::decompress::incremental::IncrementalDecoder;
 use rustdz::dict::finalize::finalize_dictionary as core_finalize_dictionary;
+use rustdz::dict::finalize::gen_random_dict as core_gen_random_dict;
 use rustdz::frame_toggles::FrameToggles;
 use rustdz::stream::{
     EncoderParams, FrameSettingsInput, apply_cparam, get_c_parameter, make_frame_settings,
@@ -896,6 +902,16 @@ pub fn finalize_dictionary(
     compression_level: i32,
 ) -> Result<Vec<u8>, Error> {
     core_finalize_dictionary(content, samples, max_size, dict_id, compression_level)
+}
+
+/// Generates a deterministic random dictionary (`genRandomDict`).
+///
+/// # Errors
+///
+/// Returns `Error` when `dict_size` is too small or the header does not
+/// validate.
+pub fn gen_random_dict(dict_id: u32, seed: u32, dict_size: usize) -> Result<Vec<u8>, Error> {
+    core_gen_random_dict(dict_id, seed, dict_size)
 }
 
 // --- Estimate helpers (C zstd_compress.c:1744 / 1832 / 1898) ---

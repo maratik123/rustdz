@@ -238,7 +238,7 @@ Status: planned
 
 ---
 
-## [ ] 16.8 — Public `compressStream2` / `getParameter` / `estimate*` / `sizeof_*` re-export
+## [x] 16.8 — Public `compressStream2` / `getParameter` / `estimate*` / `sizeof_*` re-export
 
 **Цель.** Drop-in parity с C API: re-export из `c-compat`/core в `zstd-rs-compat`.
 
@@ -247,9 +247,7 @@ Status: planned
 - `crates/zstd-rs-compat/Cargo.toml` — зависит только от `rustdz` (path), не от `c-compat`; `crates/c-compat/Cargo.toml` — зависит только от `rustdz`. Re-export из `c-compat` требует добавить `zstd_c_compat` dep в `zstd-rs-compat` (probe: lib name `zstd_c_compat`, features — c-compat std-only).
 - `CCtx` deviation: `CancelCheck + Clone` bound + `Box::leak` per lazy rebuild (line 325-347, documented in c-compat header lines 19-21). Re-export не меняет deviation — assessment обязателен: либо оставить как есть (documented), либо probe — можно ли `IncrementalCompressor` без leak через owned settings? (AGENTS: no compat shims; breaking change allowed.)
 
-**Probe перед кодом.**
-1. `estimate*_usingCParams` (`zstd_compress.c:1744-1920`): `ZSTD_resolveMaxBlockSize(params.maxBlockSize)`, row/no-row max. Rust `estimate_using_cparams_internal` (`c-compat/lib.rs:1002`) хардкод `resolve_max_block_size(0)`; `CParams` (`compress/params.rs:91`) — поля без `max_block_size`. Scope `usingCParams` — probe: добавить `max_block_size` в `CParams` или оставить `estimate_*` level-based (как сейчас) и `usingCParams` deferred? Decision в probe, не mid-stage.
-2. `CCtx` `Box::leak`/`Clone` — re-export changes nothing; probe owned-settings redesign только если evidence показывает feasible без `unsafe`.
+**Probe (done).** 1. C `ZSTD_compressionParameters` (`zstd.h:1453`) has no `maxBlockSize`; it lives in `ZSTD_CCtx_params` and `ZSTD_makeCCtxParamsFromCParams` resolves it to the default `BLOCKSIZE_MAX`, so `usingCParams` always uses `resolve_max_block_size(0)` — Rust's hardcode is faithful and no `CParams` field is added; `estimate_*` stays level-based, `usingCParams` is not exposed separately (documented in `crates/c-compat/src/lib.rs` header). 2. Owned-settings redesign is infeasible without `unsafe`: `IncrementalCompressor.settings: &'a FrameSettings<'a>` and `FrameSettings` itself borrows dictionary refs for `'a`, so storing an owned settings field and borrowing it into an inner stored in the same `CCtx` is a self-referential borrow. The documented `CancelCheck + Clone` + `Box::leak` deviation is kept, not hidden by the re-export. `c-compat` is std-only (no `[features]`, `rustdz` default `std`), so `zstd_c_compat = { package = "c-compat", path = "../c-compat" }` needs no feature forwarding; `Error`/`compress_bound` are re-exported from `rustdz` directly to avoid duplicate imports. `c-compat` re-exports `EndDirective` but not `IncrementalCompressor`, so the latter is re-exported directly from `rustdz::compress::incremental`.
 
 **Точные файлы/сигнатуры.**
 - `crates/zstd-rs-compat/Cargo.toml`: `zstd_c_compat = { path = "../c-compat" }` (если re-export из c-compat — preferred, т.к. `CCtx`/`DCtx`/`DStream` живут там).

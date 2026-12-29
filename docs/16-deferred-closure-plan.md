@@ -1,6 +1,6 @@
 # 16 — Deferred closure: owner decisions 2026-12-29
 
-Status: planned
+Status: done
 
 Источник: `docs/14-remaining-gaps-plan.md` §«Решения владельца (2026-12-29)», после аудита `docs/15.6-final-audit.md` (HEAD `141f20c`). Этот план — только планирование; код не меняется. Реализация — последовательными субагентами, каждый коммитит свою работу; push — только по явному разрешению владельца.
 
@@ -15,12 +15,14 @@ Status: planned
 
 ## Закрытия без кода (C1–C4)
 
-Эти решения не требуют имплементации. Закрытие — запись статуса в этом плане и, при закрытии этапа 16, пометка в `docs/14-remaining-gaps-plan.md` (без проверки parent-чекбокса до конца 16).
+Эти решения не требуют имплементации. **Закрыты решением владельца 2026-12-29** (записано при закрытии этапа 16 в 16.9; `docs/14` parent-чекбокс не проверяется — см. «Закрытие этапа 16» ниже).
 
 - **C1. `highbit32`** — закрыт навсегда. 3 каста `highbit32(..) as u8` в `crates/core/src/compress/sequences/seq_store.rs` (`llcode`/`mlcode`/`ofcode`) — приемлемая дивергенция. Не переоткрывать.
 - **C2. MT LIFO `nbWorkers > 1`** — принят навсегда. Race-dependent в C по определению; Rust — детерминированный job-index. Byte-exact гарантирован только при `nbWorkers = 1`. Документировано, код не меняется.
 - **C3. playTests multi-GB** — N-A навсегда. `-g270000000` … `-g5000000000` (`playTests.sh:1945-1994`) не портируются и не запускаются; практический subset уже в `crates/zstd-rs-compat/tests/upstream_playtests.rs`.
 - **C4. Partition RLE short-run proof** — закрыт как empirical-only. Batch 11.3 остаётся open; `< 150` — эмпирика bounded sweep (max 54, `docs/14` §A.3), proof не требуется для DoD. `docs/11.3-strategies-split.md` §11.3.8.6 уже исправлен: `<= 1`/`<= 2` ложны, `<= 5` опровергнута вообще, `< 150` не доказана. Код/тесты не добавляются.
+
+C1–C4 закрыты только решением владельца (owner decision 2026-12-29): highbit32, MT LIFO, playTests multi-GB и Partition RLE empirical-only — без кода и без переоткрытия.
 
 ## Зависимости (общая картина)
 
@@ -262,7 +264,7 @@ Status: planned
 
 ---
 
-## [ ] 16.9 — Generator scripts one-shot run + determinism/diff check
+## [x] 16.9 — Generator scripts one-shot run + determinism/diff check
 
 **Цель.** Разовый прогон всех 12 `tests/data/scripts/*.sh`, проверка детерминизма и diff fixtures; не в CI.
 
@@ -280,13 +282,16 @@ Status: planned
 
 **Acceptance.** Все 12 scripts exit 0; fixtures deterministic; `git diff` explained (empty или fixed).
 
+**Результат (2026-12-29, HEAD `d07679e` + два фикса ниже).** Backup `cp -r tests/data target/gen-backup-2026-12-29` (gitignored). Каждый из 12 scripts прогонялся последовательно дважды (`generate-goldens.sh` — с явными аргументами `tests/data/parity tests/data/row`, иначе parity не перегенерируется); после каждого — `git diff --stat tests/data/` и sha256-снапшот всех tracked fixtures. Все 12 exit 0, pass 1 == pass 2 по sha256 для всех, финальный `git diff tests/data/` пуст. Два divergence объяснены и исправлены отдельными коммитами: `generate.sh` — `zstd` без `--force` отказывался перезаписывать существующие `.zst` (после усечения `manifest.txt`) — `6fab002`; `generate-goldens.sh` — вставка `w13` в head сдвинула shared splitmix64 на один 4 KiB блок, изменив входы `w14/w17/w23/single/large` — reset `s_rng` перед `w13` и перед `w14` — `f6a2065` (probe: все 12 parity + 4 row byte-identical с текущим C 1.6.0). `./checks.sh` — exit 0. В `checks.sh`/CI scripts не добавлены (требуют checkout `zstd-rs/`).
+
 **Зависимости.** Все 16.1–16.8 (fixtures могут измениться от реализации).
 
 ---
 
 ## Закрытие этапа 16
 
-- Все `[ ]` → `[x]` только после `./checks.sh` exit 0 на каждой партии.
-- `docs/14-remaining-gaps-plan.md` §«Решения владельца» — пометить как implemented (не parent-чекбокс §B до всех).
-- `docs/README.md` — entry 16 (уже добавлен при планировании, статус `planned` → `done` только при закрытии всего этапа).
-- Subtask docs `docs/16.6-genrandomdict.md`, `docs/16.7-streaming-mt.md` — `Status: planned` → `done` по завершении своих этапов.
+- Все `[ ]` → `[x]` только после `./checks.sh` exit 0 на каждой партии. **Сделано:** 16.1–16.9 все `[x]`, `Status: done`, `./checks.sh` exit 0 на каждой партии (финально — после 16.9).
+- `docs/14-remaining-gaps-plan.md` §«Решения владельца» — implemented, **записано здесь, файл `docs/14` не тронут в 16.9**: публичные части §B реализованы через 16.4 (bufferless re-export), 16.5 (`SeqStore` dst-capacity), 16.6 (`genRandomDict`/finalize byte-parity), 16.7 (streaming-MT + cancel), 16.8 (public `compressStream2`/`getParameter`/`estimate*`/`sizeof_*` re-export). Parent-чекбокс `docs/14` **не** проверяется — он остаётся как был.
+- `docs/README.md` — entry 16: статус `planned` → `done` при закрытии всего этапа. **Сделано.**
+- Subtask docs `docs/16.6-genrandomdict.md`, `docs/16.7-streaming-mt.md` — `Status: done` (уже при своих этапах).
+- C1–C4 — закрыты решением владельца (см. «Закрытия без кода» выше), без кода.

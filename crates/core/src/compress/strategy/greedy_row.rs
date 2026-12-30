@@ -35,7 +35,7 @@ pub(crate) fn greedy_row_sequences(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let init = init_row_segment(input);
+    let init = init_row_segment(input)?;
     let frame = init.frame;
     let rep = init.rep;
     let next_to_update = init.next_to_update;
@@ -77,7 +77,7 @@ pub(crate) fn greedy_row_sequences(
         }
 
         // first search (depth 0)
-        let (ml, offbase_found) = state.find_best_match(ip, iend, lazy_skipping);
+        let (ml, offbase_found) = state.find_best_match(ip, iend, lazy_skipping)?;
         if ml > match_length {
             match_length = ml;
             start_ = ip;
@@ -115,7 +115,10 @@ pub(crate) fn greedy_row_sequences(
         ip = anchor;
         if lazy_skipping {
             // Refill the hash cache (C: ZSTD_row_fillHashCache).
-            state.fill_hash_cache(state.next_to_update, ilimit);
+            state.fill_hash_cache(
+                state.next_to_update,
+                u32::try_from(ilimit).map_err(|_| Error::InvalidBlock)?,
+            );
             lazy_skipping = false;
         }
 
@@ -130,7 +133,7 @@ pub(crate) fn greedy_row_sequences(
     write_back(
         rep,
         next_to_update,
-        state.next_to_update,
+        state.next_to_update as usize,
         offset,
         offset_saved1,
         offset_saved2,

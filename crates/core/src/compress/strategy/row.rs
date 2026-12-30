@@ -9,13 +9,14 @@ use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
+use crate::error::Error;
 
 pub(crate) const ROW_HASH_CACHE_SIZE: usize = 8;
 pub(crate) const ROW_HASH_TAG_BITS: u8 = 8;
 pub(crate) const ROW_HASH_CACHE_MASK: usize = ROW_HASH_CACHE_SIZE - 1;
-pub(crate) const K_SKIP_THRESHOLD: usize = 384;
-pub(crate) const K_MAX_START_POSITIONS_TO_UPDATE: usize = 96;
-pub(crate) const K_MAX_END_POSITIONS_TO_UPDATE: usize = 32;
+pub(crate) const K_SKIP_THRESHOLD: u32 = 384;
+pub(crate) const K_MAX_START_POSITIONS_TO_UPDATE: u32 = 96;
+pub(crate) const K_MAX_END_POSITIONS_TO_UPDATE: u32 = 32;
 
 // ---- hash salt (C ZSTD_bitmix / ZSTD_advanceHashSalt) ----------
 
@@ -42,34 +43,28 @@ pub(crate) const FIRST_HASH_SALT: u64 = advance_hash_salt(0, 0);
 
 // ---- salted hash (C ZSTD_hashPtrSalted, mls ∈ 4..6) ----------
 
-pub(crate) fn hash_ptr_salted(
-    data: &[u8],
-    pos: usize,
-    h_bits: u8,
-    mls: MinMatch,
-    salt: u64,
-) -> u32 {
+pub(crate) fn hash_ptr_salted(data: &[u8], pos: u32, h_bits: u8, mls: MinMatch, salt: u64) -> u32 {
     let bits = u32::from(h_bits).min(32);
     let value: u64 = match mls {
         MinMatch4 => {
-            let u = read_le32(data, pos);
+            let u = read_le32(data, pos as usize);
             u64::from(
                 (u.wrapping_mul(2_654_435_761) ^ u32::try_from(salt).unwrap_or(u32::MAX))
                     >> (32 - bits),
             )
         }
         MinMatch::MinMatch5 => {
-            let u = crate::common::read_le64(data, pos);
+            let u = crate::common::read_le64(data, pos as usize);
             let v = (u << (64 - 40)).wrapping_mul(889_523_592_379) ^ salt;
             (v >> (64 - bits)) & 0xFFFF_FFFF
         }
         MinMatch6 => {
-            let u = crate::common::read_le64(data, pos);
+            let u = crate::common::read_le64(data, pos as usize);
             let v = (u << (64 - 48)).wrapping_mul(227_718_039_650_203) ^ salt;
             (v >> (64 - bits)) & 0xFFFF_FFFF
         }
         _ => {
-            let u = crate::common::read_le64(data, pos);
+            let u = crate::common::read_le64(data, pos as usize);
             let v = u.wrapping_mul(0xCF1B_BCDC_B7A5_6463) ^ salt;
             (v >> (64 - bits)) & 0xFFFF_FFFF
         }
@@ -140,13 +135,13 @@ pub(crate) fn row_get_match_mask(
 
 /// `ZSTD_row_nextIndex` — returns the next circular row position (index 0 is
 /// skipped, mirroring C).
-pub(crate) const fn row_next_index(tag_row: &mut [u8], row_mask: u8) -> usize {
+pub(crate) const fn row_next_index(tag_row: &mut [u8], row_mask: u8) -> u32 {
     let mut next = tag_row[0].wrapping_sub(1) & row_mask;
     if next == 0 {
         next = row_mask;
     }
     tag_row[0] = next;
-    next as usize
+    next as u32
 }
 
 // ---- row-match context (tables + layout + search state) ----
@@ -177,7 +172,7 @@ pub(crate) struct RowCtx<'a> {
     pub row_log: u8,
     pub row_hash_log_plus: u8,
     pub row_mask: usize,
-    pub next_to_update: usize,
+    pub next_to_update: u32,
     pub hash_salt: u64,
     pub hash_salt_entropy: u32,
     pub dict: Option<DictRowCtx<'a>>,
@@ -201,7 +196,7 @@ fn improve_best_row(
 }
 
 impl RowCtx<'_> {
-    pub(crate) fn compute_hash(&self, pos: usize) -> u32 {
+    pub(crate) fn compute_hash(&self, pos: u32) -> u32 {
         hash_ptr_salted(
             self.data,
             pos,
@@ -212,33 +207,35 @@ impl RowCtx<'_> {
     }
 
     /// `ZSTD_row_fillHashCache` — fills `hash_cache` positions [`idx`, `lim`).
-    pub(crate) fn fill_hash_cache(&mut self, idx: usize, i_limit: usize) {
+    pub(crate) fn fill_hash_cache(&mut self, idx: u32, i_limit: u32) {
         let max_elems = if idx > i_limit { 0 } else { i_limit - idx + 1 };
-        let lim = idx + max_elems.min(ROW_HASH_CACHE_SIZE);
+        // ROW_HASH_CACHE_SIZE is 8, provably < u32::MAX.
+        let lim = idx + max_elems.min(u32::try_from(ROW_HASH_CACHE_SIZE).unwrap_or(u32::MAX));
         let mut i = idx;
         while i < lim {
-            self.hash_cache[i & ROW_HASH_CACHE_MASK] = self.compute_hash(i);
+            self.hash_cache[i as usize & ROW_HASH_CACHE_MASK] = self.compute_hash(i);
             i += 1;
         }
     }
 
     /// `ZSTD_row_nextCachedHash` — returns the hash for position `idx`, replacing
     /// the cached entry with the hash for `idx + 8`.
-    pub(crate) fn cached_hash(&mut self, idx: usize) -> u32 {
+    pub(crate) fn cached_hash(&mut self, idx: u32) -> u32 {
+        // ROW_HASH_CACHE_SIZE is 8, provably < u32::MAX.
         let new_hash = hash_ptr_salted(
             self.data,
-            idx + ROW_HASH_CACHE_SIZE,
+            idx + u32::try_from(ROW_HASH_CACHE_SIZE).unwrap_or(u32::MAX),
             self.row_hash_log_plus,
             self.mls,
             self.hash_salt,
         );
-        let hash = self.hash_cache[idx & ROW_HASH_CACHE_MASK];
-        self.hash_cache[idx & ROW_HASH_CACHE_MASK] = new_hash;
+        let hash = self.hash_cache[idx as usize & ROW_HASH_CACHE_MASK];
+        self.hash_cache[idx as usize & ROW_HASH_CACHE_MASK] = new_hash;
         hash
     }
 
     /// `ZSTD_row_update_internalImpl` — inserts [`idx`, `target`).
-    pub(crate) fn row_update_impl(&mut self, idx: usize, target: usize, use_cache: bool) {
+    pub(crate) fn row_update_impl(&mut self, idx: u32, target: u32, use_cache: bool) {
         let mut i = idx;
         while i < target {
             let hash = if use_cache {
@@ -247,14 +244,12 @@ impl RowCtx<'_> {
                 self.compute_hash(i)
             };
             let rel_row = ((hash >> ROW_HASH_TAG_BITS) as usize) << self.row_log as usize;
-            let idx_i = i;
-            let rel_row_pos = rel_row;
             row_insert(
                 self.hash_table,
                 self.tag_table,
                 hash,
-                rel_row_pos,
-                idx_i,
+                rel_row,
+                i,
                 self.row_mask,
             );
             i += 1;
@@ -262,7 +257,7 @@ impl RowCtx<'_> {
     }
 
     /// `ZSTD_row_update_internal` — inserts [`next_to_update`, `target`).
-    pub(crate) fn row_update_internal(&mut self, target: usize, use_cache: bool) {
+    pub(crate) fn row_update_internal(&mut self, target: u32, use_cache: bool) {
         let mut idx = self.next_to_update;
         if use_cache && target - idx > K_SKIP_THRESHOLD {
             let bound = idx + K_MAX_START_POSITIONS_TO_UPDATE;
@@ -285,12 +280,13 @@ impl RowCtx<'_> {
         ip: usize,
         i_limit: usize,
         lazy_skipping: bool,
-    ) -> (usize, u32) {
+    ) -> Result<(usize, u32), Error> {
         let row_entries = 1usize << self.row_log;
         let row_mask = row_entries - 1;
         let capped_search_log = self.search_log.min(self.row_log);
         let mut nb_attempts = 1usize << capped_search_log;
         let curr = ip;
+        let curr_u32 = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
         let max_distance = 1usize << self.window_log;
         let low_limit = curr.saturating_sub(max_distance);
         let mut ml = 3usize; // 4 - 1
@@ -298,11 +294,11 @@ impl RowCtx<'_> {
 
         let hash;
         if lazy_skipping {
-            hash = self.compute_hash(ip);
-            self.next_to_update = curr;
+            hash = self.compute_hash(curr_u32);
+            self.next_to_update = curr_u32;
         } else {
-            self.row_update_internal(curr, true);
-            hash = self.cached_hash(curr);
+            self.row_update_internal(curr_u32, true);
+            hash = self.cached_hash(curr_u32);
         }
         // C (zstd_lazy.c:1259): collect entropy for the next salt advance.
         self.hash_salt_entropy = self.hash_salt_entropy.wrapping_add(hash);
@@ -318,21 +314,15 @@ impl RowCtx<'_> {
         let mut match_buffer: [u32; 64] = [0; 64];
         while matches > 0 && nb_attempts > 0 {
             let match_pos = (head_grouped + matches.trailing_zeros() as usize) & row_mask;
-            let match_index = row[match_pos] as usize;
+            let match_index = row[match_pos];
             if match_pos == 0 {
                 matches &= matches - 1;
                 continue;
             }
-            if match_index < low_limit {
+            if (match_index as usize) < low_limit {
                 break;
             }
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "row positions/tags are bounded by the fixed table dimensions"
-            )]
-            {
-                match_buffer[num_matches] = match_index as u32;
-            }
+            match_buffer[num_matches] = match_index;
             num_matches += 1;
             nb_attempts -= 1;
             matches &= matches - 1;
@@ -341,14 +331,8 @@ impl RowCtx<'_> {
         // Speed opt: insert the current position.
         {
             let pos = row_next_index(tag_row, u8::try_from(row_mask).unwrap_or(0));
-            tag_row[pos] = tag;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "row positions/tags are bounded by the fixed table dimensions"
-            )]
-            {
-                row[pos] = self.next_to_update as u32;
-            }
+            tag_row[pos as usize] = tag;
+            row[pos as usize] = self.next_to_update;
             self.next_to_update += 1;
         }
 
@@ -397,18 +381,12 @@ impl RowCtx<'_> {
             while dict_matches > 0 && nb_attempts > 0 {
                 let match_pos =
                     (dict_head + dict_matches.trailing_zeros() as usize) & dict.row_mask;
-                let match_index = dict_row[match_pos] as usize;
+                let match_index = dict_row[match_pos];
                 if match_pos == 0 {
                     dict_matches &= dict_matches - 1;
                     continue;
                 }
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "row positions/tags are bounded by the fixed table dimensions"
-                )]
-                {
-                    dict_buffer[dict_num] = match_index as u32;
-                }
+                dict_buffer[dict_num] = match_index;
                 dict_num += 1;
                 nb_attempts -= 1;
                 dict_matches &= dict_matches - 1;
@@ -436,7 +414,7 @@ impl RowCtx<'_> {
             }
         }
 
-        (ml, offbase_found)
+        Ok((ml, offbase_found))
     }
 }
 
@@ -498,7 +476,7 @@ pub(crate) struct RowInit<'a> {
     clippy::too_many_lines,
     reason = "mirrors the single C ZSTD_compressBlock_generic init (prefix seeding, hash-cache fill, dict tables)"
 )]
-pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
+pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> Result<RowInit<'_>, Error> {
     let RowSegmentInput {
         frame,
         start,
@@ -516,10 +494,20 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
         dict_hash_table,
         dict_tag_table,
     } = input;
+    // Entry conversion: absolute positions feed `u32` tables, so convert
+    // once here (checked; absolute frame positions are not bounded by
+    // BLOCKSIZE_MAX, only by the frame length).
+    let start_u32 = u32::try_from(start).map_err(|_| Error::InvalidBlock)?;
+    let end_u32 = u32::try_from(end).map_err(|_| Error::InvalidBlock)?;
+    let prefix_len_u32 = u32::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
+    let hash_read_size_u32 = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
     let mls = params.min_match.clamp(MinMatch4, MinMatch6);
     let window_size = 1usize << params.window_log.get();
-    let iend = end;
-    let ilimit = iend.saturating_sub(HASH_READ_SIZE + ROW_HASH_CACHE_SIZE);
+    let iend = end_u32 as usize;
+    let ilimit_u32 = end_u32.saturating_sub(
+        hash_read_size_u32 + u32::try_from(ROW_HASH_CACHE_SIZE).map_err(|_| Error::InvalidBlock)?,
+    );
+    let ilimit = ilimit_u32 as usize;
     let layout = row_layout(params);
     let row_log = layout.log;
     let row_hash_log_plus = layout.hash_log_plus;
@@ -541,11 +529,11 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
             let dict_was_empty = ensure_table_size(dict_hash_table, dict_layout.hash_log);
             ensure_table_size(dict_tag_table, dict_layout.hash_log);
             if dict_was_empty {
-                let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+                let fi_end = prefix_len_u32.saturating_sub(hash_read_size_u32);
                 // C `ZSTD_RowFindBestMatch` hashes both the main and the
                 // dict tables with the main `mls`.
                 for idx in 0..fi_end {
-                    let hash = hash_ptr(&frame[idx..], dict_layout.hash_log_plus, mls);
+                    let hash = hash_ptr(&frame[idx as usize..], dict_layout.hash_log_plus, mls);
                     let rel_row =
                         ((hash >> ROW_HASH_TAG_BITS) as usize) << dict_layout.log as usize;
                     row_insert(
@@ -589,7 +577,7 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
     if was_empty && prefix_len > 0 {
         if dict_params.is_none() {
             // Plain/copy path: seed the main tables with the prefix.
-            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+            let fi_end = prefix_len_u32.saturating_sub(hash_read_size_u32);
             state.row_update_impl(0, fi_end, false);
         }
         // Attach path (C `window_clear` after attaching): the main finder
@@ -599,16 +587,16 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
     }
     state.search_log = params.search_log.get();
     state.window_log = params.window_log.get();
-    state.next_to_update = *next_to_update;
+    state.next_to_update = u32::try_from(*next_to_update).map_err(|_| Error::InvalidBlock)?;
 
     // Initial fixup (before the match loop). Mirrors C
     // `ip = istart + (dictAndPrefixLength == 0)`: only a job with no
     // prefix (no dictionary) starts one past `istart`; with a prefix the
     // first input position is searched.
-    let ip = if start == prefix_len && prefix_len == 0 {
-        start + 1
+    let ip = if start_u32 == prefix_len_u32 && prefix_len_u32 == 0 {
+        (start_u32 + 1) as usize
     } else {
-        start
+        start_u32 as usize
     };
     let mut offset = [rep[0], rep[1]];
 
@@ -631,9 +619,9 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
     let lazy_skipping = false;
 
     // Initial hash-cache fill (C: ZSTD_row_fillHashCache before the loop).
-    state.fill_hash_cache(state.next_to_update, ilimit);
+    state.fill_hash_cache(state.next_to_update, ilimit_u32);
 
-    RowInit {
+    Ok(RowInit {
         frame,
         rep,
         next_to_update,
@@ -648,7 +636,7 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> RowInit<'_> {
         offset_saved2,
         lazy_skipping,
         state,
-    }
+    })
 }
 
 // ---- table insert ----------
@@ -658,19 +646,13 @@ pub(crate) fn row_insert(
     tag_table: &mut [u8],
     hash: u32,
     rel_row: usize,
-    idx: usize,
+    idx: u32,
     row_mask: usize,
 ) {
     let tag_row = &mut tag_table[rel_row..rel_row + (row_mask + 1)];
     let pos = row_next_index(tag_row, u8::try_from(row_mask).unwrap_or(0));
-    tag_row[pos] = (hash & 0xFF) as u8;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "row positions/tags are bounded by the fixed table dimensions"
-    )]
-    {
-        hash_table[rel_row + pos] = idx as u32;
-    }
+    tag_row[pos as usize] = (hash & 0xFF) as u8;
+    hash_table[rel_row + pos as usize] = idx;
 }
 
 #[cfg(test)]
@@ -809,7 +791,7 @@ mod row_unit_tests {
             assert_eq!(first.state.hash_salt, FIRST_HASH_SALT);
             assert_eq!(first.state.hash_salt_entropy, 0);
             let ip = first.ip;
-            let expected_entropy = first.state.compute_hash(ip);
+            let expected_entropy = first.state.compute_hash(u32::try_from(ip).unwrap());
             assert_ne!(expected_entropy, 0);
             let _ = first.state.find_best_match(ip, first.iend, false);
             assert_eq!(first.state.hash_salt_entropy, expected_entropy);
@@ -859,7 +841,7 @@ mod row_unit_tests {
             (&frame, 0, 0),
         ));
         let ip = init.ip;
-        let expected = init.state.compute_hash(ip);
+        let expected = init.state.compute_hash(u32::try_from(ip).unwrap());
         assert_ne!(expected, 0);
         let _ = init.state.find_best_match(ip, init.iend, false);
         // C (zstd_lazy.c:1259): hashSaltEntropy += hash for the search.

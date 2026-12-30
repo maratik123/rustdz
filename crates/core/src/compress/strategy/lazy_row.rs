@@ -55,7 +55,7 @@ fn row_depth1_loop(
             &mut *start_,
         )?;
         // search at ip
-        let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, ctx.lazy_skipping);
+        let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, ctx.lazy_skipping)?;
         let gain2 = gain(
             ml2,
             4,
@@ -88,7 +88,7 @@ fn row_depth1_loop(
                 }
             }
             // search at ip
-            let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, ctx.lazy_skipping);
+            let (ml2, ofb_candidate) = state.find_best_match(ip, ctx.iend, ctx.lazy_skipping)?;
             let gain2 = gain(
                 ml2,
                 4,
@@ -119,7 +119,7 @@ fn lazy_row_generic(
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
 ) -> Result<(), Error> {
-    let init = init_row_segment(input);
+    let init = init_row_segment(input)?;
     let frame = init.frame;
     let iend = init.iend;
     let ilimit = init.ilimit;
@@ -141,7 +141,7 @@ fn lazy_row_generic(
         let mut match_length = repcode_first_match(frame, ip, offset[0], iend);
 
         // first search (depth 0)
-        let (ml, offbase_found) = state.find_best_match(ip, iend, lazy_skipping);
+        let (ml, offbase_found) = state.find_best_match(ip, iend, lazy_skipping)?;
         if ml > match_length {
             match_length = ml;
             start_ = ip;
@@ -195,7 +195,10 @@ fn lazy_row_generic(
         ip = anchor;
         if lazy_skipping {
             // Refill the hash cache (C: ZSTD_row_fillHashCache).
-            state.fill_hash_cache(state.next_to_update, ilimit);
+            state.fill_hash_cache(
+                state.next_to_update,
+                u32::try_from(ilimit).map_err(|_| Error::InvalidBlock)?,
+            );
             lazy_skipping = false;
         }
 
@@ -207,7 +210,7 @@ fn lazy_row_generic(
     write_back(
         init.rep,
         init.next_to_update,
-        state.next_to_update,
+        state.next_to_update as usize,
         offset,
         offset_saved1,
         offset_saved2,

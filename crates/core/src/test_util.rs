@@ -243,6 +243,7 @@ pub(crate) fn init_row_segment_fresh(
             dict_tag_table,
         },
     )
+    .unwrap()
 }
 
 pub(crate) fn assert_salt_pool_advances(after_first: &[(u64, u32)], after_second: &[(u64, u32)]) {

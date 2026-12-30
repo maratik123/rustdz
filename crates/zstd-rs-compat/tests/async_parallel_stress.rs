@@ -45,9 +45,9 @@ use std::task::{Context, Poll};
 #[cfg(any(feature = "async", feature = "parallel"))]
 use std::time::Duration;
 
-#[cfg(any(feature = "async", feature = "parallel"))]
+#[cfg(any(feature = "parallel", all(feature = "async", feature = "rayon")))]
 const PAYLOAD: usize = 1_000_000;
-#[cfg(any(feature = "async", feature = "parallel"))]
+#[cfg(any(feature = "parallel", all(feature = "async", feature = "rayon")))]
 const TASK_COUNT: u32 = 32;
 #[cfg(feature = "async")]
 const TIMEOUT: Duration = Duration::from_secs(120);

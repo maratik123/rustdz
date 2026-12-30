@@ -113,7 +113,7 @@ pub enum CParameter {
 #[non_exhaustive]
 pub enum DParameter {
     /// Maximum allowed back-reference distance (log of the window size).
-    WindowLogMax(u32),
+    WindowLogMax(u8),
     /// Frame format toggle. Experimental (always available in rustdz; zstd-rs gates behind
     /// an `experimental` feature).
     Format(FrameFormat),

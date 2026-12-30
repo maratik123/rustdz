@@ -39,14 +39,7 @@ pub use rustdz::bulk;
 pub use rustdz::dict;
 
 /// Bufferless decompression.
-#[expect(
-    clippy::inline_modules,
-    reason = "16.4 forwarding module stays inline in lib.rs; no wrapper file"
-)]
-pub mod decompress {
-    pub use rustdz::decompress::buffered;
-    pub use rustdz::decompress::incremental;
-}
+pub mod decompress;
 pub use rustdz::compress::incremental::IncrementalCompressor;
 pub use rustdz::format;
 #[cfg(feature = "parallel")]

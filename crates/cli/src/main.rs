@@ -974,22 +974,30 @@ struct FrameInfo {
     dict_id: Option<u32>,
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "display-only human-readable sizes and ratios; precision loss is immaterial"
-)]
 fn human_readable(size: u64) -> (String, String) {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = size as f64;
+    let mut divisor: u64 = 1;
     let mut unit = 0usize;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
+    while unit + 1 < UNITS.len() && size >= divisor * 1024 {
+        divisor *= 1024;
         unit += 1;
     }
     let text = if unit == 0 {
         format!("{size}")
     } else {
-        format!("{value:.1}")
+        // One decimal place, round-half-even on the exact size/divisor
+        // rational (divisor is a power of two, so `size * 10` fits in u128).
+        // Matches the former `f64` `:.1` formatting: thresholds are
+        // powers of two below 2^53 (exact in f64), and for TiB the f64
+        // rounding of `size` never crosses a tenth boundary.
+        let scaled_num = u128::from(size) * 10;
+        let divisor128 = u128::from(divisor);
+        let mut scaled = scaled_num / divisor128;
+        let rem = scaled_num % divisor128;
+        if 2 * rem > divisor128 || (2 * rem == divisor128 && scaled % 2 == 1) {
+            scaled += 1;
+        }
+        format!("{}.{}", scaled / 10, scaled % 10)
     };
     (text, UNITS.get(unit).map_or("B", |unit| *unit).to_string())
 }

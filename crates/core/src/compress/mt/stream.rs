@@ -760,20 +760,16 @@ mod tests {
         }
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a compress_stream2 failure is a test failure"
-    )]
     fn collect_stream(
         settings: &FrameSettings<'_>,
         pledged: Option<u64>,
         steps: &[(usize, EndDirective)],
         data: &[u8],
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, Error> {
         let mut state = IncrementalMtState::new(
             settings,
             3,
-            Some(NonZeroU8::new(17).unwrap()),
+            Some(NonZeroU8::new(17).ok_or(Error::InvalidBlock)?),
             pledged,
             0,
             true,
@@ -783,15 +779,14 @@ mod tests {
         let mut dst = vec![0u8; 1 << 20];
         let mut off = 0usize;
         for &(len, dir) in steps {
-            let r = state
-                .compress_stream2(&data[off..off + len], &mut dst, dir, &NeverCancelled)
-                .unwrap();
+            let r =
+                state.compress_stream2(&data[off..off + len], &mut dst, dir, &NeverCancelled)?;
             assert_eq!(r.consumed, len);
             assert_eq!(r.remaining, 0);
             out.extend_from_slice(&dst[..r.produced]);
             off += len;
         }
-        out
+        Ok(out)
     }
 
     #[test]
@@ -808,7 +803,8 @@ mod tests {
                 (512 * 1024, EndDirective::End),
             ],
             &data,
-        );
+        )
+        .unwrap();
         assert_eq!(decompress_golden(&out, None), data);
     }
 

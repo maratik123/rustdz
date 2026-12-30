@@ -21,8 +21,6 @@
     clippy::panic,
     reason = "integration test crates use unwrap/expect and non-const test helpers"
 )]
-#![allow(clippy::similar_names, reason = "test code with short local names")]
-
 use std::assert_matches;
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -334,24 +332,24 @@ fn stream_empty_read_buffer_returns_zero() {
     let mut decoder = ReadDecoder::new(&frame[..]);
     assert_eq!(decoder.read(&mut []).unwrap(), 0);
 
-    let mut decoded = Vec::new();
-    decoder.read_to_end(&mut decoded).unwrap();
-    assert_eq!(decoded, b"some data to decompress");
+    let mut decoded_bytes = Vec::new();
+    decoder.read_to_end(&mut decoded_bytes).unwrap();
+    assert_eq!(decoded_bytes, b"some data to decompress");
 
     // Read-side encoder: a small flush must return 0 without breaking.
     let mut encoder = ReadEncoder::new(io::Cursor::new(&b"some data"[..]), 3).unwrap();
     assert_eq!(encoder.flush(&mut []).unwrap(), 0);
 
-    let mut encoded = Vec::new();
+    let mut encoded_bytes = Vec::new();
     let mut buf = [0u8; 7];
     loop {
         let n = encoder.flush(&mut buf).unwrap();
         if n == 0 {
             break;
         }
-        encoded.extend_from_slice(&buf[..n]);
+        encoded_bytes.extend_from_slice(&buf[..n]);
     }
-    assert_eq!(decode_all(&encoded), b"some data");
+    assert_eq!(decode_all(&encoded_bytes), b"some data");
 }
 
 #[cfg_attr(miri, ignore = "slow under miri")]
@@ -403,9 +401,9 @@ fn stream_decoder_finish_incomplete_frame() {
         let mut decoder = WriteDecoder::new(Vec::new());
         decoder.write_all(&encoded[..cut]).unwrap();
         match decoder.finish() {
-            Ok(decoded) => {
+            Ok(decoded_bytes) => {
                 assert!(complete, "cut at {cut} accepted");
-                assert_eq!(decoded, input.repeat(cut / frame.len()));
+                assert_eq!(decoded_bytes, input.repeat(cut / frame.len()));
             }
             Err(e) => {
                 assert!(!complete, "cut at {cut} rejected: {e}");
@@ -433,8 +431,8 @@ fn stream_decoder_do_finish_resume_after_failed_frame() {
     decoder.do_finish().unwrap();
     // The stream is finished: more input is rejected.
     decoder.write_all(&encoded).unwrap_err();
-    let decoded = decoder.finish().unwrap();
-    assert_eq!(decoded, input);
+    let decoded_bytes = decoder.finish().unwrap();
+    assert_eq!(decoded_bytes, input);
 }
 
 // ---- AutoFinishEncoder / AutoFlushDecoder edge paths ----
@@ -462,8 +460,10 @@ fn stream_auto_wrappers_panicking_writer_is_caught() {
     .unwrap_err();
 
     std::panic::catch_unwind(|| {
-        let mut encoder = WriteEncoder::new(Panicking, 1).unwrap().auto_finish();
-        encoder.write_all(&input).and_then(|()| encoder.flush())
+        let mut finish_encoder = WriteEncoder::new(Panicking, 1).unwrap().auto_finish();
+        finish_encoder
+            .write_all(&input)
+            .and_then(|()| finish_encoder.flush())
     })
     .unwrap_err();
 }
@@ -492,8 +492,8 @@ fn stream_auto_wrappers_panic_while_unwinding_are_caught() {
     .unwrap_err();
 
     std::panic::catch_unwind(|| {
-        let mut encoder = WriteEncoder::new(Panicking, 1).unwrap().auto_finish();
-        encoder.write_all(input).unwrap();
+        let mut finish_encoder = WriteEncoder::new(Panicking, 1).unwrap().auto_finish();
+        finish_encoder.write_all(input).unwrap();
         panic!("something else panics");
     })
     .unwrap_err();
@@ -515,8 +515,8 @@ fn stream_auto_wrappers_panic_while_unwinding_are_caught() {
     // A healthy writer still gets the end of the stream during a panic.
     let mut output = Vec::new();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut encoder = WriteEncoder::new(&mut output, 1).unwrap().auto_finish();
-        encoder.write_all(input).unwrap();
+        let mut finish_encoder = WriteEncoder::new(&mut output, 1).unwrap().auto_finish();
+        finish_encoder.write_all(input).unwrap();
         panic!("something else panics");
     }))
     .unwrap_err();
@@ -782,9 +782,9 @@ fn issue_251_finish_does_not_read_when_the_frame_is_complete() {
     let mut decoder = ReadDecoder::with_buffer(Counting::new(io::Cursor::new(&frame)));
 
     // Reading to the end already consumes the epilogue.
-    let mut decoded = Vec::new();
-    decoder.read_to_end(&mut decoded).unwrap();
-    assert_eq!(decoded.len(), 64);
+    let mut decoded_bytes = Vec::new();
+    decoder.read_to_end(&mut decoded_bytes).unwrap();
+    assert_eq!(decoded_bytes.len(), 64);
 
     // From here on the underlying reader must be left alone.
     let before = decoder.get_ref().fill_buf_calls.get();

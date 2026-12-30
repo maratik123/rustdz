@@ -281,19 +281,13 @@ pub(crate) const fn apply_dparam(
 ) -> Result<(), Error> {
     match parameter {
         DParameter::WindowLogMax(log) => {
-            if log > parameters::WINDOWLOG_MAX {
+            if log as u32 > parameters::WINDOWLOG_MAX {
                 return Err(Error::InvalidArgument("invalid window log max"));
             }
             *params.window_log_max = if log == 0 {
                 Some(WINDOWLOG_LIMIT_DEFAULT)
             } else {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "log is validated <= WINDOWLOG_MAX (<= 31); never truncates"
-                )]
-                {
-                    NonZeroU8::new(log as u8)
-                }
+                NonZeroU8::new(log)
             };
         }
         DParameter::Format(format) => {
@@ -791,7 +785,7 @@ mod tests {
             &mut magicbytes,
             &mut stable_out_buffer,
             &mut max_block_size,
-            DParameter::WindowLogMax(max),
+            DParameter::WindowLogMax(u8::try_from(max).unwrap()),
         )
         .unwrap();
         assert_eq!(window_log_max, NonZeroU8::new(u8::try_from(max).unwrap()));
@@ -800,7 +794,7 @@ mod tests {
             &mut magicbytes,
             &mut stable_out_buffer,
             &mut max_block_size,
-            DParameter::WindowLogMax(max + 1),
+            DParameter::WindowLogMax(u8::try_from(max + 1).unwrap()),
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "invalid argument: invalid window log max");

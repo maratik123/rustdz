@@ -37,32 +37,40 @@ use zstd::bulk::{Compressor, Decompressor};
 use zstd::parameters::CParameter;
 use zstd::stream::EncoderParamsView;
 
+#[cfg(target_pointer_width = "64")]
 const CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
+#[cfg(target_pointer_width = "64")]
 const CONTENTSIZE_ERROR: u64 = u64::MAX - 1;
+#[cfg(target_pointer_width = "64")]
 const MAX_BOUND: u64 = CONTENTSIZE_ERROR - 1;
 
 /// C `FUZ_contentSizeFrame`: magic + descriptor 0xE0 (FCS flag, single
 /// segment, 8-byte FCS) + 8-byte FCS field + empty raw last block.
+#[cfg(target_pointer_width = "64")]
 const CONTENT_SIZE_FRAME: [u8; 16] = [
     0x28, 0xB5, 0x2F, 0xFD, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x00, 0x00,
 ];
 
+#[cfg(target_pointer_width = "64")]
 fn write_content_size_frame(out: &mut [u8], content_size: u64) {
     out.copy_from_slice(&CONTENT_SIZE_FRAME);
     out[5..13].copy_from_slice(&content_size.to_le_bytes());
 }
 
+#[cfg(target_pointer_width = "64")]
 fn frame_with_content_size(content_size: u64) -> Vec<u8> {
     let mut out = vec![0u8; CONTENT_SIZE_FRAME.len()];
     write_content_size_frame(&mut out, content_size);
     out
 }
 
+#[cfg(target_pointer_width = "64")]
 fn skippable_frame() -> Vec<u8> {
     // C `skippable`: magic 0x184D2A50 (LE bytes) + 4-byte size 0.
     vec![0x50, 0x2A, 0x4D, 0x18, 0, 0, 0, 0]
 }
 
+#[cfg(target_pointer_width = "64")]
 fn unknown_size_frame() -> Vec<u8> {
     // C `unknownSize`: descriptor 0x00 (no FCS), window byte 0 (1024),
     // empty raw last block.

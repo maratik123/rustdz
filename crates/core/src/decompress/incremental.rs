@@ -108,12 +108,17 @@ pub enum Registration<'a> {
     Prefix(&'a DictState<'a>),
 }
 
+/// Frame-start decode flags: whether an explicit `begin` dict overrides the
+/// registration, whether the first header chunk has been fed, and whether
+/// frames are magicless.
+struct DecodeFlags {
+    use_explicit: bool,
+    prefix_started: bool,
+    magicless: bool,
+}
+
 /// Internal incremental decoder. Caller feeds exactly `next_src_size()`
 /// bytes per call; `dst` must hold the regenerated block output.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "four distinct decoder flags: magicless, explicit-begin, prefix-started, poisoned"
-)]
 pub struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
     stage: Stage,
     expected: usize,
@@ -124,13 +129,11 @@ pub struct IncrementalDecoder<'a, C: CancelCheck + Copy> {
     decoded_size: u64,
     registration: Registration<'a>,
     explicit: Option<&'a DictState<'a>>,
-    use_explicit: bool,
+    flags: DecodeFlags,
     selected: Option<&'a DictState<'a>>,
-    prefix_started: bool,
     workspace: DecompressWorkspace,
     last_repeat: Option<RepeatTables>,
     xxh: Xxh64,
-    magicless: bool,
     max_window_size: Option<u64>,
     /// Stored `DParameter::MaxBlockSize` (0 = default, C `maxBlockSizeParam`).
     /// Shrinks `effective_block_cap` at header time and rejects decoded
@@ -159,13 +162,15 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             decoded_size: 0,
             registration: Registration::None,
             explicit: None,
-            use_explicit: false,
+            flags: DecodeFlags {
+                use_explicit: false,
+                prefix_started: false,
+                magicless,
+            },
             selected: None,
-            prefix_started: false,
             workspace: DecompressWorkspace::new(),
             last_repeat: None,
             xxh: Xxh64::new(0),
-            magicless,
             max_window_size,
             max_block_size: 0,
             stable_out_buffer: false,
@@ -182,9 +187,9 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         self.block = None;
         self.decoded_size = 0;
         self.explicit = None;
-        self.use_explicit = false;
+        self.flags.use_explicit = false;
         self.selected = None;
-        self.prefix_started = false;
+        self.flags.prefix_started = false;
         self.workspace.clear();
         self.last_repeat = None;
         self.xxh.reset(0);
@@ -194,7 +199,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     fn start_frame(&mut self) {
         self.reset_frame_fields();
         self.stage = Stage::GetFrameHeaderSize;
-        self.expected = if self.magicless { 1 } else { 5 };
+        self.expected = if self.flags.magicless { 1 } else { 5 };
     }
 
     /// Begins a frame with an explicit dictionary.
@@ -208,7 +213,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         // not here.
         self.start_frame();
         self.explicit = dict;
-        self.use_explicit = true;
+        self.flags.use_explicit = true;
         Ok(())
     }
 
@@ -269,7 +274,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
             return Err(Error::InvalidState);
         }
         self.registration = Registration::Prefix(dict);
-        self.prefix_started = false;
+        self.flags.prefix_started = false;
         Ok(())
     }
 
@@ -277,7 +282,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     pub fn reset_session_only(&mut self) {
         // Preserves `Single`/`Set` and an unused `Prefix`; discards a
         // `Prefix` only once a frame has started (first header chunk fed).
-        if self.prefix_started && matches!(self.registration, Registration::Prefix(_)) {
+        if self.flags.prefix_started && matches!(self.registration, Registration::Prefix(_)) {
             self.registration = Registration::None;
         }
         self.reset_frame_fields();
@@ -457,16 +462,16 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
     fn get_frame_header_size(&mut self, src: &[u8]) -> usize {
         // First header chunk fed: a frame has started, so a `Prefix` is
         // no longer preserved by `reset_session_only`.
-        self.prefix_started = true;
-        if !self.magicless && skippable_magic(src).is_some() {
+        self.flags.prefix_started = true;
+        if !self.flags.magicless && skippable_magic(src).is_some() {
             self.header_buf[..src.len()].copy_from_slice(src);
             self.expected = 8 - src.len();
             self.stage = Stage::DecodeSkippableHeader;
             return 0;
         }
-        let descriptor = if self.magicless { src[0] } else { src[4] };
+        let descriptor = if self.flags.magicless { src[0] } else { src[4] };
         self.header_size =
-            header_size_from_descriptor(descriptor, if self.magicless { 1 } else { 5 });
+            header_size_from_descriptor(descriptor, if self.flags.magicless { 1 } else { 5 });
         self.header_buf[..src.len()].copy_from_slice(src);
         self.expected = self.header_size - src.len();
         self.stage = Stage::DecodeFrameHeader;
@@ -490,7 +495,7 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         // Deferred selection: only after a complete valid header. Load the
         // prefix here, not at `begin`. Full-magic dicts also seed entropy
         // (B.2.2b) before the window extension.
-        let selected: Option<&'a DictState<'a>> = if self.use_explicit {
+        let selected: Option<&'a DictState<'a>> = if self.flags.use_explicit {
             self.explicit
         } else {
             match &self.registration {
@@ -675,11 +680,11 @@ impl<'a, C: CancelCheck + Copy> IncrementalDecoder<'a, C> {
         self.stage = Stage::FrameComplete;
         self.expected = 0;
         self.selected = None;
-        self.prefix_started = false;
+        self.flags.prefix_started = false;
         // A registration `Prefix` is single-use: consumed by the first
         // completed frame (including skippable). An explicit `begin` frame
         // does not consume it.
-        if !self.use_explicit && matches!(self.registration, Registration::Prefix(_)) {
+        if !self.flags.use_explicit && matches!(self.registration, Registration::Prefix(_)) {
             self.registration = Registration::None;
         }
     }

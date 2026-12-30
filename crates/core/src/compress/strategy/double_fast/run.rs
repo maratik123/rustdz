@@ -1,6 +1,6 @@
 use super::hash::{HASH_READ_SIZE, dict_long_lookup, dict_small_lookup, hash_long, hash_small};
 use super::match_search::{DoubleFastState, MatchSearchCtx};
-use super::{DoubleFastSegmentInput, DoubleFastShared};
+use super::{DoubleFastSegmentFlags, DoubleFastSegmentInput, DoubleFastShared};
 use crate::common::{REP_START, REP_START_LEN, RepStartType};
 use crate::compress::block::{
     EncodeBodyCtx, PrevHufTable, RLE_MAX_LENGTH, encode_compressed_body, min_gain,
@@ -453,9 +453,12 @@ pub(crate) fn double_fast_sequences(
         probe_body,
         prev_huf,
         prev_fse,
-        first_block,
-        dict_prefix,
-        attach,
+        flags:
+            DoubleFastSegmentFlags {
+                first_block,
+                dict_prefix,
+                attach,
+            },
         dict_params,
         dict_long_table,
         dict_small_table,

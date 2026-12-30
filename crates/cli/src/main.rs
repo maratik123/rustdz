@@ -44,22 +44,28 @@ enum AutoThreads {
     Logical,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent CLI toggles mirroring zstdcli.c preferences"
-)]
-struct Options {
-    operation: Operation,
-    level: i32,
+/// Compression toggles: level cap, frame checksum, and content-size storage.
+struct CompressionFlags {
     ultra: bool,
     checksum: bool,
     content_size: bool,
-    threads: Option<u32>,
-    memory: Option<u64>,
-    auto_threads: AutoThreads,
+}
+
+/// Output toggles: destination, overwrite permission, and input preservation.
+struct OutputFlags {
     stdout: bool,
     force: bool,
     keep: bool,
+}
+
+struct Options {
+    operation: Operation,
+    level: i32,
+    compression: CompressionFlags,
+    threads: Option<u32>,
+    memory: Option<u64>,
+    auto_threads: AutoThreads,
+    output_flags: OutputFlags,
     output: Option<String>,
     inputs: Vec<String>,
     display_level: i32,
@@ -309,15 +315,19 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
     let mut options = Options {
         operation: Operation::Compress,
         level: DEFAULT_LEVEL,
-        ultra: false,
-        checksum: true,
-        content_size: true,
+        compression: CompressionFlags {
+            ultra: false,
+            checksum: true,
+            content_size: true,
+        },
         threads: None,
         memory: None,
         auto_threads: AutoThreads::Physical,
-        stdout: false,
-        force: false,
-        keep: true,
+        output_flags: OutputFlags {
+            stdout: false,
+            force: false,
+            keep: true,
+        },
         output: None,
         inputs: Vec::new(),
         display_level: 2,
@@ -354,12 +364,12 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                 "--compress" => options.operation = Operation::Compress,
                 "--decompress" | "--uncompress" => options.operation = Operation::Decompress,
                 "--force" => {
-                    options.force = true;
+                    options.output_flags.force = true;
                 }
-                "--stdout" => options.stdout = true,
-                "--ultra" => options.ultra = true,
-                "--check" => options.checksum = true,
-                "--no-check" => options.checksum = false,
+                "--stdout" => options.output_flags.stdout = true,
+                "--ultra" => options.compression.ultra = true,
+                "--check" => options.compression.checksum = true,
+                "--no-check" => options.compression.checksum = false,
                 "--test" => options.operation = Operation::Test,
                 "--train" => {
                     options.operation = Operation::Train;
@@ -367,9 +377,9 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                         options.output = Some("dictionary".to_string());
                     }
                 }
-                "--keep" => options.keep = true,
-                "--content-size" => options.content_size = true,
-                "--no-content-size" => options.content_size = false,
+                "--keep" => options.output_flags.keep = true,
+                "--content-size" => options.compression.content_size = true,
+                "--no-content-size" => options.compression.content_size = false,
                 "--best" => options.level = 9,
                 "--verbose" => options.display_level += 1,
                 "--quiet" => options.display_level -= 1,
@@ -501,10 +511,10 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                         None => return Err(bad_usage(program, argument, options.display_level)),
                     }
                 }
-                'c' => options.stdout = true,
+                'c' => options.output_flags.stdout = true,
                 'd' => options.operation = Operation::Decompress,
-                'f' => options.force = true,
-                'k' => options.keep = true,
+                'f' => options.output_flags.force = true,
+                'k' => options.output_flags.keep = true,
                 'q' => options.display_level -= 1,
                 'v' => options.display_level += 1,
                 't' => options.operation = Operation::Test,
@@ -522,7 +532,7 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                 }
                 'l' => options.operation = Operation::List,
                 'z' => options.operation = Operation::Compress,
-                'C' => options.checksum = true,
+                'C' => options.compression.checksum = true,
                 'o' => {
                     let Some(value) = take_inline_value(args, &mut index, pos, &chars) else {
                         return Err(bad_usage(program, argument, options.display_level));
@@ -548,7 +558,7 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
         return Err(bad_usage(program, "--level", options.display_level));
     }
     if options.operation == Operation::Compress {
-        let max = if options.ultra {
+        let max = if options.compression.ultra {
             MAX_LEVEL
         } else {
             MAX_LEVEL_NO_ULTRA
@@ -600,7 +610,7 @@ fn open_dest(dest: &Dest, force: bool) -> Result<Box<dyn Write>, CliError> {
 }
 
 fn dest_for_single(options: &Options) -> Dest {
-    if options.stdout {
+    if options.output_flags.stdout {
         Dest::Stdout
     } else if let Some(output) = &options.output {
         Dest::File(output.clone())
@@ -678,12 +688,12 @@ fn drain_remaining(
 
 fn run_compress(options: &Options) -> Result<(), CliError> {
     let inputs = inputs_or_stdin(options);
-    if options.stdout || options.output.is_some() {
+    if options.output_flags.stdout || options.output.is_some() {
         let dest = dest_for_single(options);
         for input in &inputs {
             check_same_file(input, &dest)?;
         }
-        let mut writer = open_dest(&dest, options.force)?;
+        let mut writer = open_dest(&dest, options.output_flags.force)?;
         for input in &inputs {
             compress_into_writer(input, &mut writer, options)?;
         }
@@ -693,7 +703,7 @@ fn run_compress(options: &Options) -> Result<(), CliError> {
     for input in &inputs {
         let dest = derived_dest(input, Operation::Compress)?;
         check_same_file(input, &dest)?;
-        let mut writer = open_dest(&dest, options.force)?;
+        let mut writer = open_dest(&dest, options.output_flags.force)?;
         compress_into_writer(input, &mut writer, options)?;
         writer.flush()?;
         if options.display_level >= 2
@@ -743,8 +753,8 @@ fn stream_compress<R: Read, W: Write>(
     options: &Options,
 ) -> Result<(), CliError> {
     let mut encoder = rustdz::stream::write::Encoder::new(writer, options.level)?;
-    encoder.include_checksum(options.checksum);
-    encoder.include_contentsize(options.content_size);
+    encoder.include_checksum(options.compression.checksum);
+    encoder.include_contentsize(options.compression.content_size);
     if let Some(threads) = options.threads {
         encoder.multithread_with_mode(Some(threads), worker_count_mode(options));
     }
@@ -763,8 +773,8 @@ fn stream_compress<R: Read, W: Write>(
 fn bulk_compress<W: Write>(data: &[u8], mut writer: W, options: &Options) -> Result<(), CliError> {
     let mut compressor = rustdz::bulk::Compressor::new(options.level)?;
     compressor.set_compression_level(options.level)?;
-    compressor.include_checksum(options.checksum);
-    compressor.include_contentsize(options.content_size);
+    compressor.include_checksum(options.compression.checksum);
+    compressor.include_contentsize(options.compression.content_size);
     if let Some(threads) = options.threads {
         compressor.multithread_with_mode(Some(threads), worker_count_mode(options));
     }
@@ -789,8 +799,8 @@ fn incremental_compress<R: Read, W: Write>(
             settings: &settings,
             pledged: Some(size),
             src_size_hint: 0,
-            include_contentsize: options.content_size,
-            with_checksum: options.checksum,
+            include_contentsize: options.compression.content_size,
+            with_checksum: options.compression.checksum,
             nb_workers: 0,
         },
         NeverCancelled,
@@ -831,12 +841,12 @@ fn incremental_compress<R: Read, W: Write>(
 
 fn run_decompress(options: &Options) -> Result<(), CliError> {
     let inputs = inputs_or_stdin(options);
-    if options.stdout || options.output.is_some() {
+    if options.output_flags.stdout || options.output.is_some() {
         let dest = dest_for_single(options);
         for input in &inputs {
             check_same_file(input, &dest)?;
         }
-        let mut writer = open_dest(&dest, options.force)?;
+        let mut writer = open_dest(&dest, options.output_flags.force)?;
         for input in &inputs {
             decompress_into_writer(input, &mut writer, options)?;
         }
@@ -846,7 +856,7 @@ fn run_decompress(options: &Options) -> Result<(), CliError> {
     for input in &inputs {
         let dest = derived_dest(input, Operation::Decompress)?;
         check_same_file(input, &dest)?;
-        let mut writer = open_dest(&dest, options.force)?;
+        let mut writer = open_dest(&dest, options.output_flags.force)?;
         decompress_into_writer(input, &mut writer, options)?;
         writer.flush()?;
         if options.display_level >= 2
@@ -957,11 +967,11 @@ fn run_train(options: &Options) -> Result<(), CliError> {
         .output
         .clone()
         .unwrap_or_else(|| "dictionary".to_string());
-    if options.stdout {
+    if options.output_flags.stdout {
         io::stdout().write_all(&dict).map_err(CliError::Io)?;
         io::stdout().flush().map_err(CliError::Io)?;
     } else {
-        let mut file = create_output_file(&output, options.force)?;
+        let mut file = create_output_file(&output, options.output_flags.force)?;
         file.write_all(&dict).map_err(CliError::Io)?;
         file.flush().map_err(CliError::Io)?;
     }

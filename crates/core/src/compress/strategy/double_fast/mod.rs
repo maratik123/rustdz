@@ -56,12 +56,18 @@ impl DoubleFastShared {
     }
 }
 
+/// Entry flags for a double-fast segment: whether it is the first block,
+/// whether the prefix is a real dictionary, and whether dictionary tables
+/// are attached separately. All three govern the segment's init/finish
+/// treatment of the prefix.
+pub(crate) struct DoubleFastSegmentFlags {
+    pub(crate) first_block: bool,
+    pub(crate) dict_prefix: bool,
+    pub(crate) attach: bool,
+}
+
 /// Shared segment inputs for a double-fast pass (frame range + per-job tables
 /// + scratch buffers), grouping the per-segment threading arguments.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the bool flags mirror distinct C matchState decisions (first_block, dict_prefix, attach, input_wrap)"
-)]
 pub(crate) struct DoubleFastSegmentInput<'a> {
     pub(crate) data: &'a [u8],
     pub(crate) block_start: usize,
@@ -80,15 +86,12 @@ pub(crate) struct DoubleFastSegmentInput<'a> {
     /// the same tables instead of `None`/`default`.
     pub(crate) prev_huf: Option<&'a PrevHufTable>,
     pub(crate) prev_fse: &'a FseEntropy,
-    /// Per-block (not per-segment) first-block flag: C `isFirstBlock` is
-    /// cleared after a whole block, not after an LDM segment.
-    pub(crate) first_block: bool,
-    /// Prefix is a real dictionary (first job), not a contiguous MT overlap
-    /// prefix: C keeps the dictionary valid while `iend - window <= prefix_len`,
-    /// using the extDict bounds instead of the noDict `iend - window` bound.
-    pub(crate) dict_prefix: bool,
-    /// `AttachDict` path: dict tables are built separately (`CDict` params).
-    pub(crate) attach: bool,
+    /// Segment entry flags (`first_block` is per-block, not per-segment:
+    /// C `isFirstBlock` is cleared after a whole block, not after an LDM
+    /// segment; `dict_prefix` marks a real dictionary prefix rather than a
+    /// contiguous MT overlap prefix; `attach` is the `AttachDict` path
+    /// with separately built dict tables).
+    pub(crate) flags: DoubleFastSegmentFlags,
     pub(crate) dict_params: Option<CParams>,
     pub(crate) dict_long_table: &'a mut Vec<u32>,
     pub(crate) dict_small_table: &'a mut Vec<u32>,

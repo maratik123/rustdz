@@ -1,4 +1,6 @@
-use super::{DoubleFastSegmentInput, DoubleFastShared, double_fast_sequences};
+use super::{
+    DoubleFastSegmentFlags, DoubleFastSegmentInput, DoubleFastShared, double_fast_sequences,
+};
 use crate::workspace::{EntropyScratch, SequenceScratch};
 
 struct RunBlockExplicitInput<'a> {
@@ -50,9 +52,11 @@ fn run_block_explicit(input: RunBlockExplicitInput<'_>) -> (Vec<u8>, Vec<Compres
             probe_body: &mut probe_body,
             prev_huf,
             prev_fse,
-            first_block,
-            dict_prefix: false,
-            attach: false,
+            flags: DoubleFastSegmentFlags {
+                first_block,
+                dict_prefix: false,
+                attach: false,
+            },
             dict_params: None,
             dict_long_table: &mut dict_long_table,
             dict_small_table: &mut dict_small_table,
@@ -850,9 +854,11 @@ fn run_block_attach(
             probe_body: &mut probe_body,
             prev_huf: None,
             prev_fse: &FseEntropy::default(),
-            first_block: true,
-            dict_prefix: true,
-            attach: true,
+            flags: DoubleFastSegmentFlags {
+                first_block: true,
+                dict_prefix: true,
+                attach: true,
+            },
             dict_params: Some(*params),
             dict_long_table: &mut dict_long_table,
             dict_small_table: &mut dict_small_table,

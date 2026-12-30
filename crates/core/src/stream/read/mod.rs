@@ -24,6 +24,13 @@ const IN_BUFFER_SIZE: usize = 128 * 1024;
 /// Recommended output buffer size.
 const OUTPUT_BUFFER_SIZE: usize = 128 * 1024;
 
+/// Progression state for `Decoder`: whether the eager decompression has run
+/// and whether the output has been fully served.
+struct DecodeState {
+    decoded: bool,
+    frame_complete: bool,
+}
+
 /// Shared constructor state for `Decoder`: all fields that do not require
 /// runtime allocation, with the given `reader` and `dictionary`.
 const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) -> Decoder<'_, R> {
@@ -32,9 +39,11 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
         single_frame: false,
         output: Vec::new(),
         workspace: DecompressWorkspace::new(),
-        decoded: false,
+        state: DecodeState {
+            decoded: false,
+            frame_complete: false,
+        },
         pos: 0,
-        frame_complete: false,
         dictionary,
         window_log_max: Some(crate::stream::WINDOWLOG_LIMIT_DEFAULT),
         magicbytes: None,
@@ -51,18 +60,13 @@ const fn decoder_base<R: BufRead>(reader: R, dictionary: Option<DictState<'_>>) 
 ///
 /// This is an eager read-all: the entire input is buffered and decompressed
 /// up front. True streaming lands in Phase 5.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "distinct decoder flags: single_frame, decoded, frame_complete, stable_out_buffer"
-)]
 pub struct Decoder<'a, R> {
     reader: R,
     single_frame: bool,
     output: Vec<u8>,
     workspace: DecompressWorkspace,
-    decoded: bool,
+    state: DecodeState,
     pos: usize,
-    frame_complete: bool,
     dictionary: Option<DictState<'a>>,
     window_log_max: Option<NonZeroU8>,
     magicbytes: Option<bool>,
@@ -235,12 +239,12 @@ impl<'a, R: BufRead> Decoder<'a, R> {
     ///
     /// Returns an error if the remaining input cannot be consumed.
     pub const fn finish_frame(&mut self) -> Result<(), Error> {
-        if !self.decoded {
+        if !self.state.decoded {
             // No frame has been started yet (no reads have happened): nothing
             // to consume, matching the reference's no-op case.
             return Ok(());
         }
-        if !self.frame_complete {
+        if !self.state.frame_complete {
             return Err(Error::InvalidState);
         }
         Ok(())
@@ -260,7 +264,7 @@ impl<R: BufRead> Read for Decoder<'_, R> {
     // Eager read-all: buffers and decompresses the whole input on first call;
     // streaming lands in Phase 5.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if !self.decoded {
+        if !self.state.decoded {
             let mut input = Vec::new();
             self.reader.read_to_end(&mut input)?;
             let workspace = &mut self.workspace;
@@ -282,19 +286,19 @@ impl<R: BufRead> Read for Decoder<'_, R> {
                 self.output.clear();
                 return Err(io::Error::from(e));
             }
-            self.decoded = true;
+            self.state.decoded = true;
             self.pos = 0;
         }
         let out = &self.output;
         if self.pos >= out.len() {
-            self.frame_complete = true;
+            self.state.frame_complete = true;
             return Ok(0);
         }
         let n = buf.len().min(out.len() - self.pos);
         buf[..n].copy_from_slice(&out[self.pos..self.pos + n]);
         self.pos += n;
         if self.pos >= out.len() {
-            self.frame_complete = true;
+            self.state.frame_complete = true;
         }
         Ok(n)
     }

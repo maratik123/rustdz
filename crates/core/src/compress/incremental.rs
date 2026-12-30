@@ -59,10 +59,33 @@ enum Stage {
     FrameComplete,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the bool flags mirror distinct C stream stages (header_emitted, ended, frame_ended, first_block, in_buff_wrap_next)"
-)]
+/// Frame header decisions fixed at construction: whether the header carries
+/// the content size and whether a content checksum is emitted.
+#[derive(Debug, Clone, Copy)]
+struct FrameFlags {
+    include_contentsize: bool,
+    with_checksum: bool,
+}
+
+/// Monotonic frame progression within one frame: header written, last block
+/// encoded, epilogue written. All three reset together on `reset_session`.
+#[derive(Debug, Clone, Copy)]
+struct FrameProgress {
+    header_emitted: bool,
+    ended: bool,
+    frame_ended: bool,
+}
+
+impl FrameProgress {
+    const fn initial() -> Self {
+        Self {
+            header_emitted: false,
+            ended: false,
+            frame_ended: false,
+        }
+    }
+}
+
 /// Incremental (streaming) compressor over `FrameSettings`.
 pub struct IncrementalCompressor<'a, C: CancelCheck> {
     settings: &'a FrameSettings<'a>,
@@ -70,8 +93,7 @@ pub struct IncrementalCompressor<'a, C: CancelCheck> {
     window_log: Option<NonZeroU8>,
     pledged: Option<u64>,
     src_size_hint: u32,
-    include_contentsize: bool,
-    with_checksum: bool,
+    frame_flags: FrameFlags,
     /// `nbWorkers` (C `ZSTD_c_nbWorkers`): `0`/`1` take the serial path;
     /// `> 1` delegates to the streaming MT state machine (`parallel`
     /// feature; without it, the serial path is used).
@@ -92,9 +114,7 @@ pub struct IncrementalCompressor<'a, C: CancelCheck> {
     consumed: usize,
     savings: isize,
     first_block: bool,
-    header_emitted: bool,
-    ended: bool,
-    frame_ended: bool,
+    frame_progress: FrameProgress,
     frame_pledged: Option<u64>,
     xxh: Xxh64,
     /// Buffered `inBuff` position (C `inBuffPos`): resets to 0 when the next
@@ -148,8 +168,10 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             window_log,
             pledged,
             src_size_hint,
-            include_contentsize,
-            with_checksum,
+            frame_flags: FrameFlags {
+                include_contentsize,
+                with_checksum,
+            },
             #[cfg(feature = "parallel")]
             nb_workers,
             #[cfg(feature = "parallel")]
@@ -167,9 +189,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             consumed: 0,
             savings: 0,
             first_block: true,
-            header_emitted: false,
-            ended: false,
-            frame_ended: false,
+            frame_progress: FrameProgress::initial(),
             frame_pledged: None,
             xxh: Xxh64::new(0),
             in_buff_pos: 0,
@@ -199,9 +219,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         self.consumed = 0;
         self.savings = 0;
         self.first_block = true;
-        self.header_emitted = false;
-        self.ended = false;
-        self.frame_ended = false;
+        self.frame_progress = FrameProgress::initial();
         self.frame_pledged = None;
         self.xxh.reset(0);
         self.in_buff_pos = 0;
@@ -219,12 +237,12 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             Some(p) => p,
             None => u64::from(self.src_size_hint),
         };
-        let header_content_size = if self.include_contentsize {
+        let header_content_size = if self.frame_flags.include_contentsize {
             frame_pledged
         } else {
             None
         };
-        let single_check = if self.include_contentsize {
+        let single_check = if self.frame_flags.include_contentsize {
             frame_pledged
         } else {
             None
@@ -236,7 +254,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             params_size,
             header_content_size,
             single_check,
-            self.with_checksum,
+            self.frame_flags.with_checksum,
         ))?;
         self.workspace.clear();
         let shared = init_frame_state(&resolved, &self.workspace, true, self.settings);
@@ -259,14 +277,14 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
     }
 
     fn ensure_header(&mut self) -> Result<(), Error> {
-        if self.header_emitted {
+        if self.frame_progress.header_emitted {
             return Ok(());
         }
         let Some(resolved) = &self.resolved else {
             return Err(Error::InvalidState);
         };
         write_frame_header_once(&resolved.header, self.settings, &mut self.out_buff)?;
-        self.header_emitted = true;
+        self.frame_progress.header_emitted = true;
         Ok(())
     }
 
@@ -312,7 +330,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         }
         self.consumed += load_len;
         if is_last && !load.is_empty() {
-            self.ended = true;
+            self.frame_progress.ended = true;
         }
         Ok(())
     }
@@ -325,8 +343,8 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             }
             _ => None,
         };
-        write_epilogue(self.ended, checksum, &mut self.out_buff);
-        self.frame_ended = true;
+        write_epilogue(self.frame_progress.ended, checksum, &mut self.out_buff);
+        self.frame_progress.frame_ended = true;
         Ok(())
     }
 
@@ -349,8 +367,8 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
                     self.window_log,
                     self.pledged,
                     self.src_size_hint,
-                    self.include_contentsize,
-                    self.with_checksum,
+                    self.frame_flags.include_contentsize,
+                    self.frame_flags.with_checksum,
                 )
             });
             return mt.compress_stream2(src, dst, directive, &self.cancel);
@@ -361,7 +379,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         if self.stage == Stage::FrameComplete {
             self.reset_session();
         }
-        if self.frame_ended {
+        if self.frame_progress.frame_ended {
             let produced = self.flush_out(dst);
             if self.out_buff.is_empty() {
                 self.stage = Stage::FrameComplete;

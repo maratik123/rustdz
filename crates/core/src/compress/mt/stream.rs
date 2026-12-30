@@ -196,28 +196,49 @@ struct PendingJob {
     last: bool,
 }
 
+/// Frame header decisions fixed at construction: whether the header carries
+/// the content size and whether a content checksum is emitted.
+#[derive(Debug, Clone, Copy)]
+struct FrameFlags {
+    include_contentsize: bool,
+    with_checksum: bool,
+}
+
+/// Job/ring lifecycle within one frame: a prepared job awaiting a free ring
+/// slot, the last job dispatched, and all dispatched jobs flushed. All three
+/// track the same dispatch/flush progression and reset together.
+#[derive(Debug, Clone, Copy)]
+struct RingState {
+    job_ready: bool,
+    frame_ended: bool,
+    all_jobs_completed: bool,
+}
+
+impl RingState {
+    const fn initial() -> Self {
+        Self {
+            job_ready: false,
+            frame_ended: false,
+            all_jobs_completed: true,
+        }
+    }
+}
+
 /// Streaming MT state over a persistent ring. Created once (ring + salt
 /// pool); per-frame state is reset by `init`/`abandon`, mirroring C
 /// `ZSTDMT_initCStream_internal` / `ZSTDMT_waitForPendingJobs`.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the bool flags mirror distinct C stream stages (job_ready, frame_ended, all_jobs_completed, header_emitted, include_contentsize, with_checksum, ldm_enabled)"
-)]
 pub(crate) struct IncrementalMtState<'a> {
     settings: &'a FrameSettings<'a>,
     level: i32,
     window_log: Option<NonZeroU8>,
     pledged: Option<u64>,
     src_size_hint: u32,
-    include_contentsize: bool,
-    with_checksum: bool,
+    frame_flags: FrameFlags,
     ring: RingBuffer,
     salt_pool: Arc<MtSaltPool>,
     done_job_id: u32,
     next_job_id: u32,
-    job_ready: bool,
-    frame_ended: bool,
-    all_jobs_completed: bool,
+    ring_state: RingState,
     serial: SerialState,
     stage: MtStage,
     resolved: Option<ResolvedFrame>,
@@ -250,17 +271,17 @@ impl<'a> IncrementalMtState<'a> {
             window_log,
             pledged,
             src_size_hint,
-            include_contentsize,
-            with_checksum,
+            frame_flags: FrameFlags {
+                include_contentsize,
+                with_checksum,
+            },
             // Fresh ring flag: only `Drop` cancels it, so it never conflates
             // "ring full" with "cancelled" during a frame.
             ring: RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::default()),
             salt_pool: Arc::new(MtSaltPool::new()),
             done_job_id: 0,
             next_job_id: 0,
-            job_ready: false,
-            frame_ended: false,
-            all_jobs_completed: true,
+            ring_state: RingState::initial(),
             serial: SerialState::new(),
             stage: MtStage::Uninitialized,
             resolved: None,
@@ -287,9 +308,7 @@ impl<'a> IncrementalMtState<'a> {
         self.frame_pledged = None;
         self.done_job_id = 0;
         self.next_job_id = 0;
-        self.job_ready = false;
-        self.frame_ended = false;
-        self.all_jobs_completed = true;
+        self.ring_state = RingState::initial();
         self.job_size = 0;
         self.overlap_size = 0;
         self.ldm_enabled = false;
@@ -315,8 +334,8 @@ impl<'a> IncrementalMtState<'a> {
         }
         self.in_buff.clear();
         self.prepared = None;
-        self.job_ready = false;
-        self.all_jobs_completed = true;
+        self.ring_state.job_ready = false;
+        self.ring_state.all_jobs_completed = true;
         self.header_emitted = false;
         self.out_buff.clear();
         self.prev_tail.clear();
@@ -331,7 +350,7 @@ impl<'a> IncrementalMtState<'a> {
         self.release_all_job_resources();
         self.done_job_id = 0;
         self.next_job_id = 0;
-        self.job_ready = false;
+        self.ring_state.job_ready = false;
         self.stage = MtStage::Uninitialized;
         first.unwrap_or(Error::Cancelled)
     }
@@ -346,7 +365,7 @@ impl<'a> IncrementalMtState<'a> {
     ///
     /// Returns `Error` for a prepared dictionary or a parameter failure.
     fn init(&mut self, directive: EndDirective, first_len: usize) -> Result<(), Error> {
-        if !self.all_jobs_completed {
+        if !self.ring_state.all_jobs_completed {
             let _ = self.wait_for_pending_jobs();
         }
         self.release_all_job_resources();
@@ -368,12 +387,12 @@ impl<'a> IncrementalMtState<'a> {
             Some(p) => p,
             None => u64::from(self.src_size_hint),
         };
-        let header_content_size = if self.include_contentsize {
+        let header_content_size = if self.frame_flags.include_contentsize {
             frame_pledged
         } else {
             None
         };
-        let single_check = if self.include_contentsize {
+        let single_check = if self.frame_flags.include_contentsize {
             frame_pledged
         } else {
             None
@@ -385,7 +404,7 @@ impl<'a> IncrementalMtState<'a> {
             params_size,
             header_content_size,
             single_check,
-            self.with_checksum,
+            self.frame_flags.with_checksum,
         ))?;
         let ldm_enabled = self.settings.enable_ldm.unwrap_or_else(|| {
             resolve_enable_ldm(
@@ -422,7 +441,7 @@ impl<'a> IncrementalMtState<'a> {
                 min_match: self.settings.ldm_min_match,
                 hash_rate_log: self.settings.ldm_hash_rate_log,
             },
-            self.with_checksum,
+            self.frame_flags.with_checksum,
         )?;
         self.resolved = Some(resolved);
         self.frame_pledged = frame_pledged;
@@ -431,9 +450,9 @@ impl<'a> IncrementalMtState<'a> {
         self.ldm_enabled = ldm_enabled;
         self.done_job_id = 0;
         self.next_job_id = 0;
-        self.job_ready = false;
-        self.frame_ended = false;
-        self.all_jobs_completed = false;
+        self.ring_state.job_ready = false;
+        self.ring_state.frame_ended = false;
+        self.ring_state.all_jobs_completed = false;
         self.fed = 0;
         self.stage = MtStage::Initialized;
         Ok(())
@@ -442,7 +461,7 @@ impl<'a> IncrementalMtState<'a> {
     fn dispatchable_len(&self, directive: EndDirective) -> Option<usize> {
         if self.job_size > 0 && self.in_buff.len() >= self.job_size {
             Some(self.job_size)
-        } else if (directive == EndDirective::End && !self.frame_ended)
+        } else if (directive == EndDirective::End && !self.ring_state.frame_ended)
             || (directive == EndDirective::Flush && !self.in_buff.is_empty())
         {
             Some(self.in_buff.len())
@@ -542,7 +561,7 @@ impl<'a> IncrementalMtState<'a> {
             });
         self.pending.push(PendingJob { handle, last });
         self.next_job_id += 1;
-        self.job_ready = false;
+        self.ring_state.job_ready = false;
         Ok(())
     }
 
@@ -555,14 +574,14 @@ impl<'a> IncrementalMtState<'a> {
         directive: EndDirective,
         cancel: &C2,
     ) -> Result<bool, Error> {
-        if self.job_ready {
+        if self.ring_state.job_ready {
             let Some(prepared) = self.prepared.take() else {
-                self.job_ready = false;
+                self.ring_state.job_ready = false;
                 return Ok(false);
             };
             let Some(handle) = self.ring.try_claim_free_slot() else {
                 self.prepared = Some(prepared);
-                self.job_ready = true;
+                self.ring_state.job_ready = true;
                 return Ok(false);
             };
             self.dispatch_prepared(prepared, handle, cancel)?;
@@ -575,7 +594,7 @@ impl<'a> IncrementalMtState<'a> {
         let job_id = self.next_job_id;
         let last = directive == EndDirective::End;
         if last {
-            self.frame_ended = true;
+            self.ring_state.frame_ended = true;
         }
         let prefix = if job_id == 0 {
             match &self.settings.dictionary {
@@ -597,7 +616,7 @@ impl<'a> IncrementalMtState<'a> {
         };
         let Some(handle) = self.ring.try_claim_free_slot() else {
             self.prepared = Some(prepared);
-            self.job_ready = true;
+            self.ring_state.job_ready = true;
             return Ok(false);
         };
         self.dispatch_prepared(prepared, handle, cancel)?;
@@ -624,7 +643,7 @@ impl<'a> IncrementalMtState<'a> {
                     }
                     self.out_buff.extend_from_slice(&bytes);
                     drop(bytes);
-                    if pending.last && self.with_checksum {
+                    if pending.last && self.frame_flags.with_checksum {
                         let checksum =
                             u32::try_from(self.serial.xxh.digest() & 0xFFFF_FFFF).unwrap_or(0);
                         crate::format::checksum::write_checksum(checksum, &mut self.out_buff);
@@ -640,8 +659,11 @@ impl<'a> IncrementalMtState<'a> {
                 }
             }
         }
-        if self.done_job_id == self.next_job_id && !self.job_ready && self.in_buff.is_empty() {
-            self.all_jobs_completed = self.frame_ended;
+        if self.done_job_id == self.next_job_id
+            && !self.ring_state.job_ready
+            && self.in_buff.is_empty()
+        {
+            self.ring_state.all_jobs_completed = self.ring_state.frame_ended;
         }
         Ok(())
     }
@@ -670,7 +692,10 @@ impl<'a> IncrementalMtState<'a> {
         if self.stage == MtStage::FrameComplete {
             self.reset_session();
         }
-        if self.frame_ended && self.pending.is_empty() && !self.job_ready && self.in_buff.is_empty()
+        if self.ring_state.frame_ended
+            && self.pending.is_empty()
+            && !self.ring_state.job_ready
+            && self.in_buff.is_empty()
         {
             let produced = self.flush_out(dst);
             if self.out_buff.is_empty() {
@@ -718,7 +743,7 @@ impl<'a> IncrementalMtState<'a> {
             }
             // No dispatchable chunk and no prepared job: done. A prepared
             // job (`job_ready`) retries after `flush_pending` freed slots.
-            if !dispatched && !self.job_ready {
+            if !dispatched && !self.ring_state.job_ready {
                 break;
             }
         }
@@ -832,7 +857,7 @@ mod tests {
         assert!(state.ring.all_slots_free());
         assert_eq!(state.done_job_id, 0);
         assert_eq!(state.next_job_id, 0);
-        assert!(!state.job_ready);
+        assert!(!state.ring_state.job_ready);
         let second = fill_deterministic(4096);
         let mut dst = vec![0u8; 1 << 20];
         let r = state
@@ -867,13 +892,13 @@ mod tests {
         {
             dispatched += 1;
         }
-        assert!(state.job_ready);
+        assert!(state.ring_state.job_ready);
         assert_eq!(state.pending.len(), state.ring.capacity());
         assert!(dispatched > 0);
         assert!(!state.ring.cancel_flag().is_cancelled());
         assert!(matches!(state.abandon(), Error::Cancelled));
         assert!(state.ring.all_slots_free());
-        assert!(!state.job_ready);
+        assert!(!state.ring_state.job_ready);
     }
 
     #[test]

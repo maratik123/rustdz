@@ -270,7 +270,7 @@ pub(crate) fn run_outer(
 }
 
 /// Inputs for [`init_double_fast_state`]: the per-segment
-/// [`DoubleFastSegmentInput`](super::DoubleFastSegmentInput) subset the
+/// [`DoubleFastSegmentInput`] subset the
 /// init needs (frame range, params, the four job tables, dict flags and
 /// the shared state). `params`/`dict_params`/`shared` use `'b`, the
 /// data/tables `'a` (the state borrows the tables for `'a`).

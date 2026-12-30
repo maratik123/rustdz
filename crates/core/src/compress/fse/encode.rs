@@ -81,7 +81,7 @@ pub(crate) fn flush_c_state(bit_stream: &mut BitCStream, state: &CState) {
 pub(crate) struct BitCStream<'a> {
     out: &'a mut Vec<u8>,
     container: u64,
-    bit_pos: u8,
+    bit_pos: u32,
     ptr: usize,
     end_ptr: usize,
 }
@@ -114,39 +114,33 @@ impl<'a> BitCStream<'a> {
         };
         let value = u64::from(value) & mask;
         self.container |= value << self.bit_pos;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "nb_bits is at most 32, bit_pos stays < 64"
-        )]
-        {
-            self.bit_pos += nb_bits as u8;
-        }
+        self.bit_pos += nb_bits;
     }
 
     /// Mirrors C `BIT_flushBits`: writes the full 8-byte container, advances
     /// `ptr` by the number of committed full bytes, and keeps any remaining
     /// bits in the local register.
     pub(crate) fn flush_bits(&mut self) {
-        let nb_bytes = (usize::from(self.bit_pos)) >> 3;
+        let nb_bytes = self.bit_pos >> 3;
         let end = self.end_ptr;
         let bytes = self.container.to_le_bytes();
         self.out[self.ptr..self.ptr + 8].copy_from_slice(&bytes);
-        self.ptr += nb_bytes;
+        self.ptr += nb_bytes as usize;
         if self.ptr > end {
             self.ptr = end;
         }
-        self.bit_pos = u8::try_from(usize::from(self.bit_pos) - nb_bytes * 8).unwrap_or(0);
+        self.bit_pos -= nb_bytes * 8;
         self.container >>= nb_bytes * 8;
     }
 
     /// Mirrors C `BIT_flushBitsFast`: like `flush_bits`, but does not clamp
     /// `ptr` to `end_ptr` (used when the buffer bound is already proven).
     pub(crate) fn flush_bits_unchecked(&mut self) {
-        let nb_bytes = (usize::from(self.bit_pos)) >> 3;
+        let nb_bytes = self.bit_pos >> 3;
         let bytes = self.container.to_le_bytes();
         self.out[self.ptr..self.ptr + 8].copy_from_slice(&bytes);
-        self.ptr += nb_bytes;
-        self.bit_pos = u8::try_from(usize::from(self.bit_pos) - nb_bytes * 8).unwrap_or(0);
+        self.ptr += nb_bytes as usize;
+        self.bit_pos -= nb_bytes * 8;
         self.container >>= nb_bytes * 8;
     }
 

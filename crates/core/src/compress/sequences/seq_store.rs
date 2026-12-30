@@ -59,17 +59,22 @@ const ML_CODE: [u8; 128] = [
     42, 42, 42, 42, 42, 42,
 ];
 
+/// Index of the highest set bit, as `u8` (at most 31 for a `u32`).
+const fn highbit_u8(val: u32) -> u8 {
+    let mut result = 0u8;
+    let mut shifted = val;
+    while shifted > 1 {
+        shifted >>= 1;
+        result += 1;
+    }
+    result
+}
+
 /// Mirrors C `ZSTD_LLcode` (litLength > 63 → highbit32 + 19).
 #[must_use]
 pub const fn llcode(lit_length: u32) -> u8 {
     if lit_length > 63 {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "code is at most 60 by construction"
-        )]
-        {
-            (highbit32(lit_length) + 19) as u8
-        }
+        highbit_u8(lit_length) + 19
     } else {
         LL_CODE[lit_length as usize]
     }
@@ -79,13 +84,7 @@ pub const fn llcode(lit_length: u32) -> u8 {
 #[must_use]
 pub const fn mlcode(ml_base: u32) -> u8 {
     if ml_base > 127 {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "code is at most 61 by construction"
-        )]
-        {
-            (highbit32(ml_base) + 36) as u8
-        }
+        highbit_u8(ml_base) + 36
     } else {
         ML_CODE[ml_base as usize]
     }
@@ -95,13 +94,7 @@ pub const fn mlcode(ml_base: u32) -> u8 {
 /// bit count. Mirrors C `ZSTD_highbit32(offBase)`.
 #[must_use]
 pub const fn ofcode(off_base: u32) -> u8 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "highbit32 output is at most 31"
-    )]
-    {
-        highbit32(off_base) as u8
-    }
+    highbit_u8(off_base)
 }
 
 /// Symbol encoding types (mirror C `SymbolEncodingType_e`).

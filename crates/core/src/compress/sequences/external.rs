@@ -421,10 +421,68 @@ fn transfer_w_block_delim(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors C ZSTD_transferSequences_noDelim, including the match-split adjustment"
-)]
+fn adjust_no_delim_sequence(
+    curr: ExternalSequence,
+    block_size: usize,
+    min_match: u32,
+    start_pos: &mut u64,
+    end_pos: &mut u64,
+    bytes_adjustment: &mut u32,
+    final_match_split: &mut bool,
+) -> Result<Option<(u32, u32)>, Error> {
+    let mut lit_length = curr.lit_length;
+    let mut match_length = curr.match_length;
+    let sequence_length = u64::from(lit_length) + u64::from(match_length);
+    if *end_pos >= sequence_length {
+        if *start_pos >= u64::from(lit_length) {
+            *start_pos -= u64::from(lit_length);
+            lit_length = 0;
+            match_length -= u32::try_from(*start_pos)
+                .map_err(|_| invalid("external sequences invalid: block too large"))?;
+        } else {
+            lit_length -= u32::try_from(*start_pos)
+                .map_err(|_| invalid("external sequences invalid: block too large"))?;
+        }
+        *end_pos -= sequence_length;
+        *start_pos = 0;
+        return Ok(Some((lit_length, match_length)));
+    }
+    if *end_pos > u64::from(lit_length) {
+        let adjusted_lit = if *start_pos >= u64::from(lit_length) {
+            0
+        } else {
+            lit_length
+                - u32::try_from(*start_pos)
+                    .map_err(|_| invalid("external sequences invalid: block too large"))?
+        };
+        let first_half = u32::try_from(*end_pos - *start_pos)
+            .map_err(|_| invalid("external sequences invalid: block too large"))?
+            - adjusted_lit;
+        if match_length
+            > u32::try_from(block_size)
+                .map_err(|_| invalid("external sequences invalid: block too large"))?
+            && first_half >= min_match
+        {
+            let second_half = u32::try_from(sequence_length - *end_pos)
+                .map_err(|_| invalid("external sequences invalid: block too large"))?;
+            let mut first_half = first_half;
+            if second_half < min_match {
+                let adjustment = min_match - second_half;
+                *end_pos -= u64::from(adjustment);
+                *bytes_adjustment = adjustment;
+                first_half -= adjustment;
+            }
+            *final_match_split = true;
+            return Ok(Some((adjusted_lit, first_half)));
+        }
+        *bytes_adjustment = u32::try_from(*end_pos - u64::from(curr.lit_length))
+            .map_err(|_| invalid("external sequences invalid: block too large"))?;
+        *end_pos = u64::from(curr.lit_length);
+        return Ok(None);
+    }
+    Ok(None)
+}
+
 fn transfer_no_delim(
     seqs: &[ExternalSequence],
     block: &[u8],
@@ -446,58 +504,18 @@ fn transfer_no_delim(
     let mut final_match_split = false;
     while end_pos != 0 && idx < seqs.len() && !final_match_split {
         let curr = seqs[idx];
-        let mut lit_length = curr.lit_length;
-        let mut match_length = curr.match_length;
-        let sequence_length = u64::from(lit_length) + u64::from(match_length);
-        if end_pos >= sequence_length {
-            if start_pos >= u64::from(lit_length) {
-                start_pos -= u64::from(lit_length);
-                lit_length = 0;
-                match_length -= u32::try_from(start_pos)
-                    .map_err(|_| invalid("external sequences invalid: block too large"))?;
-            } else {
-                lit_length -= u32::try_from(start_pos)
-                    .map_err(|_| invalid("external sequences invalid: block too large"))?;
-            }
-            end_pos -= sequence_length;
-            start_pos = 0;
-        } else if end_pos > u64::from(lit_length) {
-            let adjusted_lit = if start_pos >= u64::from(lit_length) {
-                0
-            } else {
-                lit_length
-                    - u32::try_from(start_pos)
-                        .map_err(|_| invalid("external sequences invalid: block too large"))?
-            };
-            let first_half = u32::try_from(end_pos - start_pos)
-                .map_err(|_| invalid("external sequences invalid: block too large"))?
-                - adjusted_lit;
-            if match_length
-                > u32::try_from(block_size)
-                    .map_err(|_| invalid("external sequences invalid: block too large"))?
-                && first_half >= params.min_match
-            {
-                let second_half = u32::try_from(sequence_length - end_pos)
-                    .map_err(|_| invalid("external sequences invalid: block too large"))?;
-                let mut first_half = first_half;
-                if second_half < params.min_match {
-                    let adjustment = params.min_match - second_half;
-                    end_pos -= u64::from(adjustment);
-                    bytes_adjustment = adjustment;
-                    first_half -= adjustment;
-                }
-                match_length = first_half;
-                final_match_split = true;
-                lit_length = adjusted_lit;
-            } else {
-                bytes_adjustment = u32::try_from(end_pos - u64::from(curr.lit_length))
-                    .map_err(|_| invalid("external sequences invalid: block too large"))?;
-                end_pos = u64::from(curr.lit_length);
-                break;
-            }
-        } else {
+        let Some((lit_length, match_length)) = adjust_no_delim_sequence(
+            curr,
+            block_size,
+            params.min_match,
+            &mut start_pos,
+            &mut end_pos,
+            &mut bytes_adjustment,
+            &mut final_match_split,
+        )?
+        else {
             break;
-        }
+        };
         let ll0 = u32::from(lit_length == 0);
         let off_base = finalize_off_base(curr.offset, &rep, ll0);
         update_rep(&mut rep, off_base, ll0);
@@ -792,10 +810,413 @@ fn confirm_entropy(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors C ZSTD_compressSequences_internal block loop (determine, transfer, entropy, RLE/raw/compressed)"
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockMode {
+    Fallback,
+    Strict,
+}
+
+struct BlockWork<'a> {
+    store: SeqStore,
+    literals: Vec<u8>,
+    block: Option<&'a [u8]>,
+    block_size: usize,
+    last_block: bool,
+    next_rep: RepStartType,
+}
+
+struct BlockLoopState {
+    entropy: EntropyScratch,
+    seq_scratch: SequenceScratch,
+    prev_huf: Option<PrevHufTable>,
+    prev_fse: FseEntropy,
+    prev_rep: RepStartType,
+    first_block: bool,
+}
+
+fn fallback_compressed_size(
+    first_block: bool,
+    nb_seq: usize,
+    literals_len: usize,
+    block: &[u8],
+    outcome: &EntropyOutcome,
+    max_compressed: usize,
+) -> usize {
+    if !first_block && maybe_rle(nb_seq, literals_len) && is_rle(block) {
+        1
+    } else if outcome.section.declined || outcome.section.size >= max_compressed {
+        0
+    } else {
+        outcome.section.size
+    }
+}
+
+struct EntropyRunInput<'d, 'o, 's, 't> {
+    dst: &'d mut [u8],
+    pos: usize,
+    cap: usize,
+    options: &'o ExternalCompressParams,
+    block_size_max: usize,
+    mode: BlockMode,
+    state: &'s mut BlockLoopState,
+    store: &'t SeqStore,
+    literals: &'t [u8],
+}
+
+fn run_entropy_block(
+    input: EntropyRunInput<'_, '_, '_, '_>,
+) -> Result<(usize, Result<EntropyOutcome, Error>), Error> {
+    let EntropyRunInput {
+        dst,
+        pos,
+        cap,
+        options,
+        block_size_max,
+        mode,
+        state,
+        store,
+        literals,
+    } = input;
+    if effective_cap(dst, cap).saturating_sub(pos) < BLOCK_HEADER_SIZE {
+        return Err(Error::DestinationTooSmall);
+    }
+    let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
+    let max_block_size = if mode == BlockMode::Strict {
+        usize::MAX
+    } else {
+        block_size_max
+    };
+    let entropy_result = entropy_compress_block(EntropyCompressInput {
+        dst: &mut *dst,
+        pos: pos + BLOCK_HEADER_SIZE,
+        cap: body_cap,
+        store,
+        literals,
+        params: options,
+        prev_huf: state.prev_huf.as_ref(),
+        prev_fse: &state.prev_fse,
+        entropy: &mut state.entropy,
+        seq_scratch: &mut state.seq_scratch,
+        max_block_size,
+    });
+    Ok((body_cap, entropy_result))
+}
+
+struct EmitBlockInput<'d, 'o, 's, 'w> {
+    dst: &'d mut [u8],
+    pos: usize,
+    cap: usize,
+    options: &'o ExternalCompressParams,
+    block_size_max: usize,
+    mode: BlockMode,
+    state: &'s mut BlockLoopState,
+    work: BlockWork<'w>,
+}
+
+struct StrictBlockInput<'d, 's> {
+    dst: &'d mut [u8],
+    pos: usize,
+    cap: usize,
+    block_size_max: usize,
+    state: &'s mut BlockLoopState,
+    last_block: bool,
+    next_rep: RepStartType,
+}
+
+fn write_strict_block(
+    input: StrictBlockInput<'_, '_>,
+    entropy_result: Result<EntropyOutcome, Error>,
+) -> Result<usize, Error> {
+    let StrictBlockInput {
+        dst,
+        pos,
+        cap,
+        block_size_max,
+        state,
+        last_block,
+        next_rep,
+    } = input;
+    let outcome = entropy_result?;
+    if outcome.section.declined
+        || outcome.section.size > block_size_max
+        || outcome.section.size <= 1
+    {
+        return Err(invalid(
+            "external sequences invalid: cannot produce uncompressed block",
+        ));
+    }
+    confirm_entropy(&mut state.prev_huf, &mut state.prev_fse, &outcome.section);
+    state.prev_rep = next_rep;
+    let written = write_block_header_into(
+        dst,
+        pos,
+        cap,
+        last_block,
+        2,
+        u32::try_from(outcome.section.size).map_err(|_| Error::InvalidBlock)?,
+    )?;
+    Ok(written + outcome.written)
+}
+
+fn emit_block(input: EmitBlockInput<'_, '_, '_, '_>) -> Result<usize, Error> {
+    let EmitBlockInput {
+        dst,
+        pos,
+        cap,
+        options,
+        block_size_max,
+        mode,
+        state,
+        work,
+    } = input;
+    let last_block = work.last_block;
+    let BlockWork {
+        store,
+        literals,
+        block,
+        block_size,
+        next_rep,
+        ..
+    } = work;
+    if mode == BlockMode::Fallback && block_size < SMALL_BLOCK_THRESHOLD {
+        let Some(block_bytes) = block else {
+            unreachable!("fallback blocks carry source bytes")
+        };
+        return write_raw_block_into(dst, pos, cap, block_bytes, last_block);
+    }
+    let (body_cap, entropy_result) = run_entropy_block(EntropyRunInput {
+        dst: &mut *dst,
+        pos,
+        cap,
+        options,
+        block_size_max,
+        mode,
+        state,
+        store: &store,
+        literals: &literals,
+    })?;
+    match mode {
+        BlockMode::Strict => write_strict_block(
+            StrictBlockInput {
+                dst: &mut *dst,
+                pos,
+                cap,
+                block_size_max,
+                state,
+                last_block,
+                next_rep,
+            },
+            entropy_result,
+        ),
+        BlockMode::Fallback => {
+            let Some(block_bytes) = block else {
+                unreachable!("fallback blocks carry source bytes")
+            };
+            let entropy_outcome = match entropy_result {
+                Ok(outcome) => Some(outcome),
+                Err(Error::DestinationTooSmall) if block_size <= body_cap => None,
+                Err(e) => return Err(e),
+            };
+            let compressed_size = match &entropy_outcome {
+                Some(outcome) => fallback_compressed_size(
+                    state.first_block,
+                    store.nb_seq(),
+                    literals.len(),
+                    block_bytes,
+                    outcome,
+                    block_size.saturating_sub(min_gain(block_size, options.params.strategy)),
+                ),
+                None => 0,
+            };
+            state.first_block = false;
+            let written = if compressed_size == 0 {
+                write_raw_block_into(dst, pos, cap, block_bytes, last_block)?
+            } else if compressed_size == 1 {
+                write_rle_block_into(
+                    dst,
+                    pos,
+                    cap,
+                    block_bytes[0],
+                    u32::try_from(block_bytes.len()).map_err(|_| Error::InvalidBlock)?,
+                    last_block,
+                )?
+            } else {
+                let size = u32::try_from(compressed_size).map_err(|_| Error::InvalidBlock)?;
+                write_block_header_into(dst, pos, cap, last_block, 2, size)?;
+                let Some(outcome) = entropy_outcome else {
+                    unreachable!("compressed_size is non-zero only for a successful entropy result")
+                };
+                confirm_entropy(&mut state.prev_huf, &mut state.prev_fse, &outcome.section);
+                state.prev_rep = next_rep;
+                BLOCK_HEADER_SIZE + compressed_size
+            };
+            Ok(written)
+        }
+    }
+}
+
+struct BlockLoopInput<'d, 'o> {
+    dst: &'d mut [u8],
+    cap: usize,
+    pos: usize,
+    options: &'o ExternalCompressParams,
+    block_size_max: usize,
+    mode: BlockMode,
+}
+
+fn write_blocks_into<'a, D, F>(
+    input: BlockLoopInput<'_, '_>,
+    state: &mut D,
+    next_block: &mut F,
+) -> Result<usize, Error>
+where
+    F: FnMut(RepStartType, &mut D) -> Result<Option<BlockWork<'a>>, Error>,
+{
+    let BlockLoopInput {
+        dst,
+        cap,
+        mut pos,
+        options,
+        block_size_max,
+        mode,
+    } = input;
+    let mut loop_state = BlockLoopState {
+        entropy: EntropyScratch::default(),
+        seq_scratch: SequenceScratch::default(),
+        prev_huf: None,
+        prev_fse: FseEntropy::default(),
+        prev_rep: crate::common::REP_START,
+        first_block: true,
+    };
+    while let Some(work) = next_block(loop_state.prev_rep, state)? {
+        let last_block = work.last_block;
+        pos += emit_block(EmitBlockInput {
+            dst: &mut *dst,
+            pos,
+            cap,
+            options,
+            block_size_max,
+            mode,
+            state: &mut loop_state,
+            work,
+        })?;
+        if last_block {
+            break;
+        }
+    }
+    Ok(pos)
+}
+
+struct SeqBlockState {
+    position: SeqPosition,
+    remaining: usize,
+    ip: usize,
+}
+
+fn next_seq_block<'a>(
+    state: &mut SeqBlockState,
+    seqs: &[ExternalSequence],
+    src: &'a [u8],
+    options: &ExternalCompressParams,
+    block_size_max: usize,
+    transfer_params: &TransferParams,
+    prev_rep: RepStartType,
+) -> Result<Option<BlockWork<'a>>, Error> {
+    if state.remaining == 0 {
+        return Ok(None);
+    }
+    let block_size_target = determine_block_size(
+        options.sequence_flags.explicit_delimiters,
+        block_size_max,
+        state.remaining,
+        seqs,
+        state.position.idx,
+    )?;
+    let last_block = block_size_target == state.remaining;
+    let transfer = if options.sequence_flags.explicit_delimiters {
+        transfer_w_block_delim(
+            seqs,
+            &src[state.ip..state.ip + block_size_target],
+            block_size_target,
+            state.position,
+            prev_rep,
+            transfer_params,
+        )?
+    } else {
+        transfer_no_delim(
+            seqs,
+            &src[state.ip..state.ip + block_size_target],
+            block_size_target,
+            state.position,
+            prev_rep,
+            transfer_params,
+        )?
+    };
+    let block_size = transfer.consumed;
+    state.position = transfer.position;
+    let block = &src[state.ip..state.ip + block_size];
+    state.ip += block_size;
+    state.remaining -= block_size;
+    Ok(Some(BlockWork {
+        store: transfer.store,
+        literals: transfer.literals,
+        block: Some(block),
+        block_size,
+        last_block,
+        next_rep: transfer.next_rep,
+    }))
+}
+
+struct LitBlockState {
+    seq_offset: usize,
+    lit_offset: usize,
+    remaining: usize,
+}
+
+fn next_literals_block<'a>(
+    state: &mut LitBlockState,
+    seqs: &[ExternalSequence],
+    literals: &'a [u8],
+    options: &ExternalCompressParams,
+    block_size_max: usize,
+    prev_rep: RepStartType,
+) -> Result<Option<BlockWork<'a>>, Error> {
+    if state.seq_offset >= seqs.len() {
+        return Ok(None);
+    }
+    let block = get1_block_summary(&seqs[state.seq_offset..])?;
+    let last_block = block.nb_sequences == seqs.len() - state.seq_offset;
+    if block.lit_size > literals.len() - state.lit_offset {
+        return Err(invalid("external sequences invalid: literals discrepancy"));
+    }
+    if block.block_size > block_size_max {
+        return Err(invalid("external sequences invalid: block too large"));
+    }
+    let mut store = SeqStore::new();
+    let next_rep = convert_block_sequences(
+        &mut store,
+        &seqs[state.seq_offset..state.seq_offset + block.nb_sequences],
+        prev_rep,
+        options.sequence_flags.repcode_resolution,
+        max_nb_seq(block_size_max, options.params.min_match as u32),
+    )?;
+    state.seq_offset += block.nb_sequences;
+    state.remaining = state
+        .remaining
+        .checked_sub(block.block_size)
+        .ok_or_else(|| invalid("external sequences invalid: block too large"))?;
+    let block_literals = &literals[state.lit_offset..state.lit_offset + block.lit_size];
+    state.lit_offset += block.lit_size;
+    Ok(Some(BlockWork {
+        store,
+        literals: block_literals.to_vec(),
+        block: None,
+        block_size: block.block_size,
+        last_block,
+        next_rep,
+    }))
+}
+
 /// Internal `ZSTD_compressSequences` (no dictionary): explicit or
 ///
 /// non-delimited external sequences over `src`. Small blocks go raw,
@@ -836,19 +1257,6 @@ pub fn compress_sequences(
         }
         return Ok(pos);
     }
-    let mut entropy = EntropyScratch::default();
-    let mut seq_scratch = SequenceScratch::default();
-    let mut prev_huf: Option<PrevHufTable> = None;
-    let mut prev_fse = FseEntropy::default();
-    let mut prev_rep: RepStartType = crate::common::REP_START;
-    let mut position = SeqPosition {
-        idx: 0,
-        pos_in_src: 0,
-        pos_in_sequence: 0,
-    };
-    let mut remaining = src.len();
-    let mut ip = 0usize;
-    let mut first_block = true;
     let transfer_params = TransferParams {
         validate: options.sequence_flags.validate_sequences,
         repcode_resolution: options.sequence_flags.repcode_resolution,
@@ -857,132 +1265,43 @@ pub fn compress_sequences(
         dict_size: options.dict_size,
         max_nb_seq: max_nb_seq(block_size_max, params.min_match as u32),
     };
-    while remaining != 0 {
-        let block_size_target = determine_block_size(
-            options.sequence_flags.explicit_delimiters,
+    let mut state = SeqBlockState {
+        position: SeqPosition {
+            idx: 0,
+            pos_in_src: 0,
+            pos_in_sequence: 0,
+        },
+        remaining: src.len(),
+        ip: 0,
+    };
+    pos = write_blocks_into(
+        BlockLoopInput {
+            dst,
+            cap,
+            pos,
+            options: &options,
             block_size_max,
-            remaining,
-            seqs,
-            position.idx,
-        )?;
-        let last_block = block_size_target == remaining;
-        let block = &src[ip..ip + block_size_target];
-        let transfer = if options.sequence_flags.explicit_delimiters {
-            transfer_w_block_delim(
+            mode: BlockMode::Fallback,
+        },
+        &mut state,
+        &mut |prev_rep, state: &mut SeqBlockState| {
+            next_seq_block(
+                state,
                 seqs,
-                block,
-                block_size_target,
-                position,
-                prev_rep,
+                src,
+                &options,
+                block_size_max,
                 &transfer_params,
-            )?
-        } else {
-            transfer_no_delim(
-                seqs,
-                block,
-                block_size_target,
-                position,
                 prev_rep,
-                &transfer_params,
-            )?
-        };
-        let block_size = transfer.consumed;
-        position = transfer.position;
-        let block = &src[ip..ip + block_size];
-        if block_size < SMALL_BLOCK_THRESHOLD {
-            pos += write_raw_block_into(dst, pos, cap, block, last_block)?;
-            ip += block_size;
-            remaining -= block_size;
-            if last_block {
-                break;
-            }
-            continue;
-        }
-        // C: `dstCapacity < blockHeaderSize` before entropy.
-        if effective_cap(dst, cap).saturating_sub(pos) < BLOCK_HEADER_SIZE {
-            return Err(Error::DestinationTooSmall);
-        }
-        let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
-        let entropy_result = entropy_compress_block(EntropyCompressInput {
-            dst: &mut *dst,
-            pos: pos + BLOCK_HEADER_SIZE,
-            cap: body_cap,
-            store: &transfer.store,
-            literals: &transfer.literals,
-            params: &options,
-            prev_huf: prev_huf.as_ref(),
-            prev_fse: &prev_fse,
-            entropy: &mut entropy,
-            seq_scratch: &mut seq_scratch,
-            max_block_size: block_size_max,
-        });
-        // C `ZSTD_entropyCompressSeqStore_wExtLitBuffer`: a too-small
-        // entropy body falls back to a raw block when the raw block fits.
-        let entropy_outcome = match entropy_result {
-            Ok(outcome) => Some(outcome),
-            Err(Error::DestinationTooSmall) if block_size <= body_cap => None,
-            Err(e) => return Err(e),
-        };
-        let compressed_size = match &entropy_outcome {
-            Some(outcome) => {
-                if !first_block
-                    && maybe_rle(transfer.store.nb_seq(), transfer.literals.len())
-                    && is_rle(block)
-                {
-                    1
-                } else if outcome.section.declined
-                    || outcome.section.size
-                        >= block_size.saturating_sub(min_gain(block_size, params.strategy))
-                {
-                    0
-                } else {
-                    outcome.section.size
-                }
-            }
-            None => 0,
-        };
-        let written = if compressed_size == 0 {
-            write_raw_block_into(dst, pos, cap, block, last_block)?
-        } else if compressed_size == 1 {
-            let byte = block[0];
-            write_rle_block_into(
-                dst,
-                pos,
-                cap,
-                byte,
-                u32::try_from(block.len()).map_err(|_| Error::InvalidBlock)?,
-                last_block,
-            )?
-        } else {
-            // Entropy already wrote the body at `pos + 3`.
-            let size = u32::try_from(compressed_size).map_err(|_| Error::InvalidBlock)?;
-            write_block_header_into(dst, pos, cap, last_block, 2, size)?;
-            // Confirm only after the size decision, as in C.
-            let Some(outcome) = entropy_outcome else {
-                unreachable!("compressed_size is non-zero only for a successful entropy result")
-            };
-            confirm_entropy(&mut prev_huf, &mut prev_fse, &outcome.section);
-            prev_rep = transfer.next_rep;
-            BLOCK_HEADER_SIZE + compressed_size
-        };
-        pos += written;
-        ip += block_size;
-        remaining -= block_size;
-        first_block = false;
-        if last_block {
-            break;
-        }
-    }
+            )
+        },
+    )?;
     if options.checksum {
         pos += write_checksum_into(dst, pos, cap, checksum(src))?;
     }
     Ok(pos)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors C ZSTD_compressSequencesAndLiterals_internal block loop (summary, convert, entropy, confirm)"
-)]
 /// Internal `ZSTD_compressSequencesAndLiterals`: explicit delimiters,
 /// no checksum / validation, and no raw fallback (a declined or
 /// oversized block is `InvalidArgument`).
@@ -1037,85 +1356,31 @@ pub fn compress_sequences_and_literals(
         pos += write_raw_block_into(dst, pos, cap, &[], true)?;
         return Ok(pos);
     }
-    let mut entropy = EntropyScratch::default();
-    let mut seq_scratch = SequenceScratch::default();
-    let mut prev_huf: Option<PrevHufTable> = None;
-    let mut prev_fse = FseEntropy::default();
-    let mut prev_rep: RepStartType = crate::common::REP_START;
-    let mut seq_offset = 0usize;
-    let mut lit_offset = 0usize;
-    let mut remaining = decompressed_size;
-    while seq_offset < seqs.len() {
-        let block = get1_block_summary(&seqs[seq_offset..])?;
-        let last_block = block.nb_sequences == seqs.len() - seq_offset;
-        if block.lit_size > literals.len() - lit_offset {
-            return Err(invalid("external sequences invalid: literals discrepancy"));
-        }
-        if block.block_size > block_size_max {
-            return Err(invalid("external sequences invalid: block too large"));
-        }
-        let mut store = SeqStore::new();
-        let next_rep = convert_block_sequences(
-            &mut store,
-            &seqs[seq_offset..seq_offset + block.nb_sequences],
-            prev_rep,
-            options.sequence_flags.repcode_resolution,
-            max_nb_seq(block_size_max, params.min_match as u32),
-        )?;
-        seq_offset += block.nb_sequences;
-        remaining = remaining
-            .checked_sub(block.block_size)
-            .ok_or_else(|| invalid("external sequences invalid: block too large"))?;
-        let block_literals = &literals[lit_offset..lit_offset + block.lit_size];
-        lit_offset += block.lit_size;
-        // C: `dstCapacity < blockHeaderSize` before entropy; entropy
-        // errors (including `dstSize_tooSmall`) propagate directly.
-        if effective_cap(dst, cap).saturating_sub(pos) < BLOCK_HEADER_SIZE {
-            return Err(Error::DestinationTooSmall);
-        }
-        let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
-        let outcome = entropy_compress_block(EntropyCompressInput {
-            dst: &mut *dst,
-            pos: pos + BLOCK_HEADER_SIZE,
-            cap: body_cap,
-            store: &store,
-            literals: block_literals,
-            params: &options,
-            prev_huf: prev_huf.as_ref(),
-            prev_fse: &prev_fse,
-            entropy: &mut entropy,
-            seq_scratch: &mut seq_scratch,
-            max_block_size: usize::MAX,
-        })?;
-        if outcome.section.declined
-            || outcome.section.size > block_size_max
-            || outcome.section.size <= 1
-        {
-            return Err(invalid(
-                "external sequences invalid: cannot produce uncompressed block",
-            ));
-        }
-        confirm_entropy(&mut prev_huf, &mut prev_fse, &outcome.section);
-        prev_rep = next_rep;
-        pos += write_block_header_into(
+    let mut state = LitBlockState {
+        seq_offset: 0,
+        lit_offset: 0,
+        remaining: decompressed_size,
+    };
+    pos = write_blocks_into(
+        BlockLoopInput {
             dst,
-            pos,
             cap,
-            last_block,
-            2,
-            u32::try_from(outcome.section.size).map_err(|_| Error::InvalidBlock)?,
-        )?;
-        pos += outcome.written;
-        if last_block {
-            break;
-        }
-    }
-    if lit_offset != literals.len() {
+            pos,
+            options: &options,
+            block_size_max,
+            mode: BlockMode::Strict,
+        },
+        &mut state,
+        &mut |prev_rep, state: &mut LitBlockState| {
+            next_literals_block(state, seqs, literals, &options, block_size_max, prev_rep)
+        },
+    )?;
+    if state.lit_offset != literals.len() {
         return Err(invalid(
             "external sequences invalid: literals not entirely consumed",
         ));
     }
-    if remaining != 0 {
+    if state.remaining != 0 {
         return Err(invalid(
             "external sequences invalid: sequences do not represent src size",
         ));

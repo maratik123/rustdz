@@ -503,6 +503,9 @@ pub(crate) fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     ctx2.run()?;
     // Mirror C `ZSTD_ldm_blockCompress`: advance raw sequence store past the
     // whole block, whatever the parser reserved.
-    opt_ldm_skip_raw_seq_store_bytes(ldm_store, iend - block_start);
+    opt_ldm_skip_raw_seq_store_bytes(
+        ldm_store,
+        u32::try_from(iend - block_start).map_err(|_| Error::InvalidBlock)?,
+    );
     Ok(())
 }

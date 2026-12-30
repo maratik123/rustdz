@@ -350,16 +350,14 @@ pub(crate) const fn gear_feed(
     n
 }
 pub(crate) fn insert_entry(state: &mut LdState, hash: usize, entry: LdEntry, bucket_size_log: u32) {
-    let offset = state.bucket_offsets[hash] as usize;
+    let offset = u32::from(state.bucket_offsets[hash]);
     let bucket_start = hash << bucket_size_log;
-    state.hash_table[bucket_start + offset] = entry;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "offset is masked to bucket_size_log bits, so fits in u8"
-    )]
-    {
-        state.bucket_offsets[hash] = ((offset + 1) & ((1usize << bucket_size_log) - 1)) as u8;
-    }
+    state.hash_table[bucket_start + offset as usize] = entry;
+    // `bucket_size_log <= 8` for every valid parameter set (derived <= 8,
+    // C bound `ZSTD_LDM_BUCKETSIZELOG_MAX = 8`; see docs/9.1.2-bounds-audit.md),
+    // so the masked value is <= 255 and the conversion cannot fail.
+    let masked = (offset + 1) & ((1u32 << bucket_size_log) - 1);
+    state.bucket_offsets[hash] = u8::try_from(masked).unwrap_or(0);
 }
 // mirrors C `ZSTD_ldm_adjustParameters` (`zstd_ldm.c`) with unset params.
 impl LdmParams {

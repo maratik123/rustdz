@@ -149,7 +149,7 @@ pub(crate) fn ldm_store_for_block(
         src_size,
         false,
         true,
-    );
+    )?;
     crate::compress::ldm::generate_sequences(
         state,
         &mut store,

@@ -22,11 +22,10 @@ pub(crate) fn hash_value_from_le(u64_le: u64, u32_le: u32, mls: MinMatch, hlog: 
         }
         MinMatch::MinMatch8 => u64_le.wrapping_mul(0xCF1B_BCDC_B7A5_6463) >> (64 - bits),
     };
-    // Result is < 2^bits ≤ 2^32, so the u64 -> u32 cast is never truncating.
-    #[expect(clippy::cast_possible_truncation, reason = "hlog is clamped to <= 32")]
-    {
-        value as u32
-    }
+    // Every arm shifts right by `64 - bits` (or `32 - bits` for the u32
+    // arms), so the result is < 2^bits <= 2^32 and the checked conversion
+    // cannot fail; `unwrap_or(0)` is unreachable for valid `bits`.
+    u32::try_from(value).unwrap_or(0)
 }
 
 /// Resize `table` to `1 << log` zeroed slots when it is empty (first use);

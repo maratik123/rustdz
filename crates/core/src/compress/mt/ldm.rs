@@ -59,8 +59,8 @@ pub(super) fn build_serial_ldm_state(
         // loadedDictEnd = dictEnd - window.base (window-relative). The dict
         // occupies virtual positions 0..dictSize (prefix), so local splits
         // are dict offsets.
-        window_update(&mut state, 0, d.len(), false, true);
-        fill_dict_hash_table(&mut state, d, &ldm_params);
+        window_update(&mut state, 0, d.len(), false, true)?;
+        fill_dict_hash_table(&mut state, d, &ldm_params)?;
         // C: loadedDictEnd = dictEnd - window.base (window-relative).
         let dict_offset_i64 = i64::try_from(dict_offset).map_err(|_| Error::InvalidBlock)?;
         state.loaded_dict_end =
@@ -81,7 +81,7 @@ pub(super) fn build_serial_ldm_state(
             job_len,
             false,
             i == 0,
-        );
+        )?;
         let mut store = crate::compress::ldm::RawSeqStore::new(capacity.max(1));
         generate_sequences(&mut state, &mut store, &ldm_params, frame, start, end)?;
         stores.push(store);

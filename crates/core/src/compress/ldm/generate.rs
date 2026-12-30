@@ -22,7 +22,7 @@ pub(crate) struct RawSeq {
 pub(crate) struct RawSeqStore {
     pub(crate) seq: Vec<RawSeq>,
     pub(crate) pos: usize,
-    pub(crate) pos_in_sequence: usize,
+    pub(crate) pos_in_sequence: u32,
     pub(crate) capacity: usize,
 }
 pub(crate) struct OptLdm<'a> {
@@ -42,12 +42,8 @@ impl<'a> OptLdm<'a> {
     }
 }
 /// Mirrors C `ZSTD_optLdm_skipRawSeqStoreBytes`.
-pub(crate) fn opt_ldm_skip_raw_seq_store_bytes(store: &mut RawSeqStore, nb_bytes: usize) {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
-    let mut curr_pos = (store.pos_in_sequence + nb_bytes) as u32;
+pub(crate) fn opt_ldm_skip_raw_seq_store_bytes(store: &mut RawSeqStore, nb_bytes: u32) {
+    let mut curr_pos = store.pos_in_sequence.saturating_add(nb_bytes);
     while curr_pos > 0 && store.pos < store.seq.len() {
         let curr_seq = &store.seq[store.pos];
         let total = curr_seq.lit_length + curr_seq.match_length;
@@ -55,7 +51,7 @@ pub(crate) fn opt_ldm_skip_raw_seq_store_bytes(store: &mut RawSeqStore, nb_bytes
             curr_pos -= total;
             store.pos += 1;
         } else {
-            store.pos_in_sequence = curr_pos as usize;
+            store.pos_in_sequence = curr_pos;
             break;
         }
     }
@@ -77,19 +73,11 @@ pub(crate) fn opt_get_next_match_and_update_seq_store(
     }
     let curr_seq = &opt_ldm.seq_store.seq[opt_ldm.seq_store.pos];
     let curr_block_end_pos = curr_pos_in_block + block_bytes_remaining;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
     let literals_bytes_remaining = curr_seq
         .lit_length
-        .saturating_sub(opt_ldm.seq_store.pos_in_sequence as u32);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
+        .saturating_sub(opt_ldm.seq_store.pos_in_sequence);
     let match_bytes_remaining = if literals_bytes_remaining == 0 {
-        curr_seq.match_length - (opt_ldm.seq_store.pos_in_sequence as u32 - curr_seq.lit_length)
+        curr_seq.match_length - (opt_ldm.seq_store.pos_in_sequence - curr_seq.lit_length)
     } else {
         curr_seq.match_length
     };
@@ -97,7 +85,7 @@ pub(crate) fn opt_get_next_match_and_update_seq_store(
     if literals_bytes_remaining >= block_bytes_remaining {
         opt_ldm.start_pos_in_block = u32::MAX;
         opt_ldm.end_pos_in_block = u32::MAX;
-        opt_ldm_skip_raw_seq_store_bytes(&mut *opt_ldm.seq_store, block_bytes_remaining as usize);
+        opt_ldm_skip_raw_seq_store_bytes(&mut *opt_ldm.seq_store, block_bytes_remaining);
         return;
     }
 
@@ -109,12 +97,12 @@ pub(crate) fn opt_get_next_match_and_update_seq_store(
         opt_ldm.end_pos_in_block = curr_block_end_pos;
         opt_ldm_skip_raw_seq_store_bytes(
             &mut *opt_ldm.seq_store,
-            (curr_block_end_pos - curr_pos_in_block) as usize,
+            curr_block_end_pos - curr_pos_in_block,
         );
     } else {
         opt_ldm_skip_raw_seq_store_bytes(
             &mut *opt_ldm.seq_store,
-            (literals_bytes_remaining + match_bytes_remaining) as usize,
+            literals_bytes_remaining + match_bytes_remaining,
         );
     }
 }
@@ -165,7 +153,7 @@ pub(crate) fn opt_ldm_process_match_candidate(
     if curr_pos_in_block >= opt_ldm.end_pos_in_block {
         if curr_pos_in_block > opt_ldm.end_pos_in_block {
             let pos_overshoot = curr_pos_in_block - opt_ldm.end_pos_in_block;
-            opt_ldm_skip_raw_seq_store_bytes(&mut *opt_ldm.seq_store, pos_overshoot as usize);
+            opt_ldm_skip_raw_seq_store_bytes(&mut *opt_ldm.seq_store, pos_overshoot);
         }
         opt_get_next_match_and_update_seq_store(opt_ldm, curr_pos_in_block, remaining_bytes);
     }
@@ -188,7 +176,7 @@ pub(crate) fn generate_sequences(
     block_end: usize,
 ) -> Result<usize, Error> {
     let src_size = block_end - block_start;
-    let max_dist = 1u64 << params.window_log;
+    let max_dist = u32::try_from(1u64 << params.window_log).map_err(|_| Error::InvalidBlock)?;
     let k_max_chunk_size = 1usize << 20;
     let nb_chunks =
         (src_size / k_max_chunk_size) + usize::from(!src_size.is_multiple_of(k_max_chunk_size));
@@ -210,11 +198,7 @@ pub(crate) fn generate_sequences(
 
         // 1. Overflow correction, if indices are getting too large.
         if window_need_overflow_correction(state, chunk_end_raw) {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            let correction = window_correct_overflow(state, chunk_start_raw, max_dist as u32);
+            let correction = window_correct_overflow(state, chunk_start_raw, max_dist)?;
             ldm_reduce_table(
                 state.hash_table.as_mut_slice(),
                 1usize << params.hash_log,
@@ -223,24 +207,16 @@ pub(crate) fn generate_sequences(
             state.loaded_dict_end = 0;
         }
         // 2. Enforce the maximum allowed distance.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "seq store positions and lengths are window-relative and fit in u32"
-        )]
-        window_enforce_max_dist(state, chunk_end_raw, max_dist as u32);
+        window_enforce_max_dist(state, chunk_end_raw, max_dist)?;
         // 3. Generate the sequences for the chunk.
         let new_leftover =
             generate_sequences_internal(state, store, params, src, chunk_start_raw, chunk_end_raw)?;
         // 4. Append the new leftover literals to the first newly generated sequence.
         if prev_size < store.seq.len() {
             let seq = &mut store.seq[prev_size];
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "seq store positions and lengths are window-relative and fit in u32"
-            )]
-            {
-                seq.lit_length = seq.lit_length.saturating_add(leftover_size as u32);
-            }
+            seq.lit_length = seq
+                .lit_length
+                .saturating_add(u32::try_from(leftover_size).map_err(|_| Error::InvalidBlock)?);
             leftover_size = new_leftover;
         } else {
             leftover_size += chunk_size;
@@ -256,55 +232,51 @@ pub(crate) fn generate_sequences(
 /// positions are contiguous, so callers pass this for the very first update
 /// after window init and for the job 0 chunk when a dictionary is present).
 /// Returns non-zero (true) when the segment is contiguous.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap,
-    clippy::cast_lossless,
-    reason = "C window-relative index arithmetic keeps u32 chains of i64"
-)]
 pub(crate) fn window_update(
     state: &mut LdState,
     src_raw: i64,
     src_size: usize,
     force_non_contiguous: bool,
     new_input_segment: bool,
-) -> bool {
+) -> Result<bool, Error> {
     if src_size == 0 {
-        return true;
+        return Ok(true);
     }
     let ip = src_raw;
+    let src_size_i64 = i64::try_from(src_size).map_err(|_| Error::InvalidBlock)?;
     let contiguous = !(state.next_src != ip || force_non_contiguous || new_input_segment);
     if !contiguous {
         let distance_from_base = state.next_src - state.base;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "window-relative offsets are fit in u32"
-        )]
-        let distance_u32 = distance_from_base as u32;
+        let distance_u32 = u32::try_from(distance_from_base).map_err(|_| Error::InvalidBlock)?;
         state.low_limit = state.dict_limit;
         state.dict_limit = distance_u32;
         state.dict_base_raw = state.base;
         state.base = ip - distance_from_base;
-        if state.dict_limit - state.low_limit < HASH_READ_SIZE as u32 {
+        let hash_read_size = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
+        if state.dict_limit - state.low_limit < hash_read_size {
             state.low_limit = state.dict_limit;
         }
     }
-    state.next_src = ip + src_size as i64;
-    let ip_end = ip + src_size as i64;
-    if (ip_end > state.dict_base_raw + state.low_limit as i64)
-        && (ip < state.dict_base_raw + state.dict_limit as i64)
+    state.next_src = ip + src_size_i64;
+    let ip_end = ip + src_size_i64;
+    if (ip_end > state.dict_base_raw + i64::from(state.low_limit))
+        && (ip < state.dict_base_raw + i64::from(state.dict_limit))
     {
         let high_input_idx = ip_end - state.dict_base_raw;
-        let low_limit_max = high_input_idx.min(state.dict_limit as i64) as u32;
+        let low_limit_max = u32::try_from(high_input_idx.min(i64::from(state.dict_limit)))
+            .map_err(|_| Error::InvalidBlock)?;
         state.low_limit = low_limit_max;
     }
-    contiguous
+    Ok(contiguous)
 }
 
 /// Mirrors `ZSTD_ldm_fillHashTable` (`zstd_ldm.c`). `dict` holds the dictionary
 /// bytes starting at raw 0; entry offsets are window-relative to `state.base`.
-pub(crate) fn fill_dict_hash_table(state: &mut LdState, dict: &[u8], params: &LdmParams) {
+pub(crate) fn fill_dict_hash_table(
+    state: &mut LdState,
+    dict: &[u8],
+    params: &LdmParams,
+) -> Result<(), Error> {
     let min_match_length = params.min_match_length as usize;
     // `with_overrides` clamps bucket_size_log <= hash_log; saturating keeps
     // manually-built params from underflowing instead of panicking.
@@ -322,18 +294,12 @@ pub(crate) fn fill_dict_hash_table(state: &mut LdState, dict: &[u8], params: &Ld
             }
             let local_split = ip + split - min_match_length;
             let xxhash = xxh64(&dict[local_split..local_split + min_match_length], 0);
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "window-relative offsets are fit in u32"
-            )]
-            let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "window-relative offsets are fit in u32"
-            )]
+            let hash =
+                u32::try_from(xxhash & ((1u64 << h_bits) - 1)).map_err(|_| Error::InvalidBlock)?;
             let entry = LdEntry {
-                offset: (local_split as u64).wrapping_sub_signed(state.base) as u32,
-                checksum: (xxhash >> 32) as u32,
+                offset: u32::try_from((local_split as u64).wrapping_sub_signed(state.base))
+                    .map_err(|_| Error::InvalidBlock)?,
+                checksum: u32::try_from(xxhash >> 32).map_err(|_| Error::InvalidBlock)?,
             };
             insert_entry(state, hash as usize, entry, bucket_size_log);
         }
@@ -342,6 +308,7 @@ pub(crate) fn fill_dict_hash_table(state: &mut LdState, dict: &[u8], params: &Ld
             break;
         }
     }
+    Ok(())
 }
 
 // Mirrors `ZSTD_window_needOverflowCorrection` (`zstd_window.h`) with the
@@ -358,14 +325,11 @@ pub(crate) fn window_correct_overflow(
     state: &mut LdState,
     chunk_start_raw: usize,
     max_dist: u32,
-) -> u32 {
+) -> Result<u32, Error> {
     let cycle_size = 1u32 << 0;
     let cycle_mask = cycle_size - 1;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
-    let curr = (chunk_start_raw as u64).wrapping_sub_signed(state.base) as u32;
+    let curr = u32::try_from((chunk_start_raw as u64).wrapping_sub_signed(state.base))
+        .map_err(|_| Error::InvalidBlock)?;
     let current_cycle = curr & cycle_mask;
     let current_cycle_correction = if current_cycle < WINDOW_START_INDEX {
         cycle_size.max(WINDOW_START_INDEX)
@@ -387,15 +351,16 @@ pub(crate) fn window_correct_overflow(
     } else {
         state.dict_limit -= correction;
     }
-    correction
+    Ok(correction)
 }
 // Mirrors `ZSTD_window_enforceMaxDist` (`zstd_window.h`), noDict (loadedDictEnd == 0).
-const fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_dist: u32) {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
-    let block_end_idx = (chunk_end_raw as u64).wrapping_sub_signed(state.base) as u32;
+fn window_enforce_max_dist(
+    state: &mut LdState,
+    chunk_end_raw: usize,
+    max_dist: u32,
+) -> Result<(), Error> {
+    let block_end_idx = u32::try_from((chunk_end_raw as u64).wrapping_sub_signed(state.base))
+        .map_err(|_| Error::InvalidBlock)?;
     let loaded_dict_end = state.loaded_dict_end;
     if block_end_idx > max_dist.saturating_add(loaded_dict_end) {
         let new_low_limit = block_end_idx - max_dist;
@@ -407,6 +372,7 @@ const fn window_enforce_max_dist(state: &mut LdState, chunk_end_raw: usize, max_
         }
         state.loaded_dict_end = 0;
     }
+    Ok(())
 }
 // Mirrors `ZSTD_ldm_reduceTable` (`zstd_ldm.c`).
 pub(crate) fn ldm_reduce_table(table: &mut [LdEntry], size: usize, reducer_value: u32) {
@@ -445,7 +411,7 @@ fn record_candidates(
     h_bits: u32,
     hash_state: &mut RollingHashState,
     buffers: &mut CandidateBuffers<'_>,
-) -> (usize, usize) {
+) -> Result<(usize, usize), Error> {
     let mut num_splits = 0usize;
     let hashed = gear_feed(
         hash_state,
@@ -456,16 +422,14 @@ fn record_candidates(
     for n in 0..num_splits {
         let split = ip + buffers.splits[n] - min_match_length;
         let xxhash = xxh64(&src[split..split + min_match_length], 0);
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "seq store positions and lengths are window-relative and fit in u32"
-        )]
-        let hash = (xxhash & ((1u64 << h_bits) - 1)) as u32;
+        let hash =
+            u32::try_from(xxhash & ((1u64 << h_bits) - 1)).map_err(|_| Error::InvalidBlock)?;
         buffers.candidate_split[n] = split;
         buffers.candidate_hash[n] = hash;
-        buffers.candidate_checksum[n] = (xxhash >> 32) as u32;
+        buffers.candidate_checksum[n] =
+            u32::try_from(xxhash >> 32).map_err(|_| Error::InvalidBlock)?;
     }
-    (hashed, num_splits)
+    Ok((hashed, num_splits))
 }
 
 struct ProcessContext<'a> {
@@ -515,12 +479,9 @@ fn process_candidate(
     let dict_base_raw = ctx.dict_base_raw;
     let dict_start_raw = ctx.dict_start_raw;
     let dict_end_raw = ctx.dict_end_raw;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
     let new_entry = LdEntry {
-        offset: (split as u64).wrapping_sub_signed(base) as u32,
+        offset: u32::try_from((split as u64).wrapping_sub_signed(base))
+            .map_err(|_| Error::InvalidBlock)?,
         checksum,
     };
 
@@ -564,25 +525,18 @@ fn process_candidate(
 
     let m_length = forward_match_length + backward_match_length;
     // C: offset = (split - base) - bestEntry.offset (window coordinates).
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
-    let split_offset = (split as u64).wrapping_sub_signed(base) as u32;
-    let offset = split_offset.saturating_sub(best_entry.offset) as usize;
+    let split_offset =
+        u32::try_from((split as u64).wrapping_sub_signed(base)).map_err(|_| Error::InvalidBlock)?;
+    let offset = split_offset.saturating_sub(best_entry.offset);
 
     if store.seq.len() >= store.capacity {
         return Err(Error::DestinationTooSmall);
     }
     let lit_length = split - backward_match_length - anchor;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "seq store positions and lengths are window-relative and fit in u32"
-    )]
     store.seq.push(RawSeq {
-        offset: offset as u32,
-        lit_length: lit_length as u32,
-        match_length: m_length as u32,
+        offset,
+        lit_length: u32::try_from(lit_length).map_err(|_| Error::InvalidBlock)?,
+        match_length: u32::try_from(m_length).map_err(|_| Error::InvalidBlock)?,
     });
 
     insert_entry(state, hash as usize, new_entry, params.bucket_size_log);
@@ -666,7 +620,7 @@ fn generate_sequences_internal(
                 candidate_hash: &mut candidate_hash,
                 candidate_checksum: &mut candidate_checksum,
             },
-        );
+        )?;
 
         for n in 0..num_splits {
             let outcome = process_candidate(

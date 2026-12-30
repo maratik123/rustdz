@@ -105,9 +105,9 @@ impl BtOptShared {
         self.prefix_len = prefix_len;
         self.dict_prefix = dict_prefix;
         let ldm_params = LdmParams::with_overrides(params, &self.ldm_overrides);
-        window_update(&mut self.ldm_state, 0, prefix_len, false, true);
+        window_update(&mut self.ldm_state, 0, prefix_len, false, true)?;
         if fill_ldm_dict {
-            fill_dict_hash_table(&mut self.ldm_state, &frame[..prefix_len], &ldm_params);
+            fill_dict_hash_table(&mut self.ldm_state, &frame[..prefix_len], &ldm_params)?;
         }
         let prefix_i64 = i64::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
         self.ldm_state.loaded_dict_end =

@@ -54,7 +54,7 @@ pub(crate) fn ldm_store_for(input: LdmStoreInput<'_>) -> Result<bool, Error> {
         src_size,
         false,
         true,
-    );
+    )?;
     generate_sequences(ldm_state, store, &ldm_params, data, block_start, block_end)?;
     Ok(true)
 }

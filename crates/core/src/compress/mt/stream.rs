@@ -99,8 +99,8 @@ impl SerialState {
             let ldm_params = LdmParams::with_overrides(params, &overrides);
             let mut state = LdState::new(-2, &ldm_params);
             if !dict.is_empty() {
-                window_update(&mut state, 0, dict.len(), false, true);
-                fill_dict_hash_table(&mut state, dict, &ldm_params);
+                window_update(&mut state, 0, dict.len(), false, true)?;
+                fill_dict_hash_table(&mut state, dict, &ldm_params)?;
                 state.loaded_dict_end = u32::try_from(
                     i64::try_from(dict.len()).map_err(|_| Error::InvalidBlock)? - state.base,
                 )
@@ -147,7 +147,7 @@ impl SerialState {
                         chunk.len(),
                         false,
                         job_id == 0,
-                    );
+                    )?;
                     let mut new_store = RawSeqStore::new(capacity.max(1));
                     generate_sequences(
                         ld,

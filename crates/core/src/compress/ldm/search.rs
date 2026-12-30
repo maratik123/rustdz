@@ -24,14 +24,11 @@ pub(crate) struct BucketSearchParams<'a> {
 /// Window-relative offset -> raw position in `src`. The bases used here are
 /// only ever shifted so valid offsets map to `raw >= 0`; saturating at 0
 /// keeps a stale entry from indexing out of bounds instead of panicking.
-#[expect(
-    clippy::cast_sign_loss,
-    clippy::cast_possible_truncation,
-    reason = "valid offsets map to a non-negative raw position that fits in usize"
-)]
 pub(crate) fn offset_to_raw(base: i64, offset: u32) -> usize {
-    let raw = base + i64::from(offset);
-    if raw < 0 { 0 } else { raw as usize }
+    // Valid offsets give `raw >= 0` and `raw <= src.len()`, so the checked
+    // conversion succeeds; `unwrap_or(0)` only fires for a stale entry,
+    // preserving the documented saturating-at-0 behavior above.
+    usize::try_from(base + i64::from(offset)).unwrap_or(0)
 }
 
 /// Mirrors C `ZSTD_count_2segments` (`zstd_compress_internal.h`): counts

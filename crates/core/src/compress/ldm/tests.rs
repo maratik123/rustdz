@@ -308,7 +308,8 @@ fn window_correct_overflow_sets_limits_to_window_start_index() {
     };
     // Absurdly large absolute position → correction exceeds the limits,
     // so both low_limit and dict_limit are reset to WINDOW_START_INDEX.
-    let correction = window_correct_overflow(&mut state, 3_500 * (1 << 20) + 100, 1 << 20);
+    let correction = window_correct_overflow(&mut state, 3_500 * (1 << 20) + 100, 1 << 20)
+        .expect("correction should fit in u32");
     assert!(correction > 0);
     assert_eq!(state.base, i64::from(correction));
     assert_eq!(state.dict_base_raw, i64::from(correction));
@@ -337,7 +338,8 @@ fn window_correct_overflow_subtracts_small_correction() {
     };
     // curr = max_dist + WINDOW_START_INDEX + 5 → correction = 5.
     let chunk_start = max_dist as usize + WINDOW_START_INDEX as usize + 5;
-    let correction = window_correct_overflow(&mut state, chunk_start, max_dist);
+    let correction = window_correct_overflow(&mut state, chunk_start, max_dist)
+        .expect("correction should fit in u32");
     assert_eq!(correction, 5);
     assert_eq!(state.base, 5);
     assert_eq!(state.dict_base_raw, 5);

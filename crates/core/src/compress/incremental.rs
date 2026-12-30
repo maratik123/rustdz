@@ -10,8 +10,8 @@ use xxhash_rust::xxh64::Xxh64;
 
 use super::frame::settings::ResolvedFrame;
 use super::frame::{
-    FrameSettings, dict_content_size, encode_load_chunk, init_frame_state, resolve_header_init,
-    write_epilogue, write_frame_header_once,
+    FrameSettings, LoadChunkInput, ResolveHeaderInitInput, encode_load_chunk, init_frame_state,
+    resolve_header_init, write_epilogue, write_frame_header_once,
 };
 use crate::compress::block::FrameShared;
 #[cfg(feature = "parallel")]
@@ -210,17 +210,15 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
         } else {
             None
         };
-        let resolved = resolve_header_init(
+        let resolved = resolve_header_init(&ResolveHeaderInitInput::from_pledged(
             self.level,
             self.window_log,
             self.settings,
-            dict_content_size(self.settings),
             params_size,
             header_content_size,
             single_check,
-            true,
             self.with_checksum,
-        )?;
+        ))?;
         self.workspace.clear();
         let shared = init_frame_state(&resolved, &self.workspace, true, self.settings);
         self.window = match &self.settings.dictionary {
@@ -269,26 +267,26 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             self.xxh.update(&load);
         }
         let start = self.consumed;
-        encode_load_chunk(
-            &self.window,
+        encode_load_chunk(LoadChunkInput {
+            window: &self.window,
             prefix_len,
             block_size_max,
             target,
             params,
-            self.shared.as_mut().ok_or(Error::InvalidState)?,
-            &mut self.workspace,
-            &mut self.out_buff,
-            &self.cancel,
-            None,
-            start,
-            start + load_len,
+            shared: self.shared.as_mut().ok_or(Error::InvalidState)?,
+            workspace: &mut self.workspace,
+            out: &mut self.out_buff,
+            cancel: &self.cancel,
+            external_seqs: None,
+            load_start: start,
+            load_end: start + load_len,
             is_last,
-            &mut self.first_block,
-            &mut self.savings,
-            true,
-            &mut self.in_buff_pos,
-            &mut self.in_buff_wrap_next,
-        )?;
+            first_block: &mut self.first_block,
+            savings: &mut self.savings,
+            buffered: true,
+            in_buff_pos: &mut self.in_buff_pos,
+            in_buff_wrap_next: &mut self.in_buff_wrap_next,
+        })?;
         if let Some(shared) = &self.shared {
             self.workspace.row_hash_salt = shared.row_hash_salt;
             self.workspace.row_hash_salt_entropy = shared.row_hash_salt_entropy;

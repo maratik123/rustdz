@@ -20,7 +20,7 @@ use std::sync::Arc;
 use crate::cancel::CancelCheck;
 use crate::compress::frame::settings::ResolvedFrame;
 use crate::compress::frame::{
-    FrameSettings, JobBlocksInput, dict_content_size, encode_job_blocks_into_out,
+    FrameSettings, JobBlocksInput, ResolveHeaderInitInput, encode_job_blocks_into_out,
     resolve_header_init, write_frame_header_once,
 };
 use crate::compress::incremental::{
@@ -378,17 +378,15 @@ impl<'a> IncrementalMtState<'a> {
         } else {
             None
         };
-        let resolved = resolve_header_init(
+        let resolved = resolve_header_init(&ResolveHeaderInitInput::from_pledged(
             self.level,
             self.window_log,
             self.settings,
-            dict_content_size(self.settings),
             params_size,
             header_content_size,
             single_check,
-            true,
             self.with_checksum,
-        )?;
+        ))?;
         let ldm_enabled = self.settings.enable_ldm.unwrap_or_else(|| {
             resolve_enable_ldm(
                 resolved.params.strategy,

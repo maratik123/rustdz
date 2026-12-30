@@ -195,6 +195,96 @@ fn improve_best_row(
     false
 }
 
+fn probe_row_candidates(
+    row: &[u32],
+    tag_row: &[u8],
+    tag: u8,
+    row_entries: usize,
+    row_mask: usize,
+    low_limit: Option<usize>,
+    nb_attempts: usize,
+) -> ([u32; 64], usize, usize) {
+    let head_grouped = tag_row[0] as usize & row_mask;
+    let mut matches = row_get_match_mask(tag_row, tag, head_grouped, row_entries);
+    let mut match_buffer: [u32; 64] = [0; 64];
+    let mut num_matches = 0usize;
+    let mut nb_attempts = nb_attempts;
+    while matches > 0 && nb_attempts > 0 {
+        let match_pos = (head_grouped + matches.trailing_zeros() as usize) & row_mask;
+        let match_index = row[match_pos];
+        if match_pos == 0 {
+            matches &= matches - 1;
+            continue;
+        }
+        if let Some(low_limit) = low_limit
+            && (match_index as usize) < low_limit
+        {
+            break;
+        }
+        match_buffer[num_matches] = match_index;
+        num_matches += 1;
+        nb_attempts -= 1;
+        matches &= matches - 1;
+    }
+    (match_buffer, num_matches, nb_attempts)
+}
+
+fn insert_current_row(
+    row: &mut [u32],
+    tag_row: &mut [u8],
+    tag: u8,
+    row_mask: usize,
+    next_to_update: &mut u32,
+) {
+    let pos = row_next_index(tag_row, u8::try_from(row_mask).unwrap_or(0));
+    tag_row[pos as usize] = tag;
+    row[pos as usize] = *next_to_update;
+    *next_to_update += 1;
+}
+
+fn improve_row_candidates(
+    data: &[u8],
+    candidates: &[u32],
+    best: &mut (usize, u32),
+    curr: usize,
+    ip: usize,
+    i_limit: usize,
+    tail_check: bool,
+) {
+    let ml = &mut best.0;
+    let offbase_found = &mut best.1;
+    let mut curr_match = 0usize;
+    while curr_match < candidates.len() {
+        let match_index = candidates[curr_match] as usize;
+        let current_ml = if tail_check {
+            if match_index + *ml - 3 < data.len()
+                && ip + *ml - 3 < data.len()
+                && read_ne32(data, match_index + *ml - 3) == read_ne32(data, ip + *ml - 3)
+            {
+                count_match(data, ip, match_index, i_limit)
+            } else {
+                0usize
+            }
+        } else if read_ne32(data, match_index) == read_ne32(data, ip) {
+            count_match(data, ip, match_index, i_limit)
+        } else {
+            0
+        };
+        if improve_best_row(
+            ml,
+            offbase_found,
+            curr,
+            match_index,
+            ip,
+            current_ml,
+            i_limit,
+        ) {
+            break;
+        }
+        curr_match += 1;
+    }
+}
+
 impl RowCtx<'_> {
     pub(crate) fn compute_hash(&self, pos: u32) -> u32 {
         hash_ptr_salted(
@@ -271,10 +361,6 @@ impl RowCtx<'_> {
 
     /// `ZSTD_RowFindBestMatch` (noDict, SWAR row path). Returns `(ml, offbase)`;
     /// `offbase == u32::MAX` when nothing improved the baseline.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "mirrors the single C ZSTD_RowFindBestMatch SWAR search loop"
-    )]
     pub(crate) fn find_best_match(
         &mut self,
         ip: usize,
@@ -289,8 +375,7 @@ impl RowCtx<'_> {
         let curr_u32 = u32::try_from(curr).map_err(|_| Error::InvalidBlock)?;
         let max_distance = 1usize << self.window_log;
         let low_limit = curr.saturating_sub(max_distance);
-        let mut ml = 3usize; // 4 - 1
-        let mut offbase_found = OFFSET_BASE_CANDIDATE;
+        let mut best = (3usize, OFFSET_BASE_CANDIDATE); // 4 - 1
 
         let hash;
         if lazy_skipping {
@@ -307,59 +392,27 @@ impl RowCtx<'_> {
         let tag = (hash & 0xFF) as u8;
         let row = &mut self.hash_table[rel_row..rel_row + row_entries];
         let tag_row = &mut self.tag_table[rel_row..rel_row + row_entries];
-        let head_grouped = tag_row[0] as usize & row_mask; // SWAR group width = 1
-        let mut matches = row_get_match_mask(tag_row, tag, head_grouped, row_entries);
-
-        let mut num_matches = 0usize;
-        let mut match_buffer: [u32; 64] = [0; 64];
-        while matches > 0 && nb_attempts > 0 {
-            let match_pos = (head_grouped + matches.trailing_zeros() as usize) & row_mask;
-            let match_index = row[match_pos];
-            if match_pos == 0 {
-                matches &= matches - 1;
-                continue;
-            }
-            if (match_index as usize) < low_limit {
-                break;
-            }
-            match_buffer[num_matches] = match_index;
-            num_matches += 1;
-            nb_attempts -= 1;
-            matches &= matches - 1;
-        }
-
+        let (match_buffer, num_matches, remaining) = probe_row_candidates(
+            row,
+            tag_row,
+            tag,
+            row_entries,
+            row_mask,
+            Some(low_limit),
+            nb_attempts,
+        );
+        nb_attempts = remaining;
         // Speed opt: insert the current position.
-        {
-            let pos = row_next_index(tag_row, u8::try_from(row_mask).unwrap_or(0));
-            tag_row[pos as usize] = tag;
-            row[pos as usize] = self.next_to_update;
-            self.next_to_update += 1;
-        }
-
-        let mut curr_match = 0usize;
-        while curr_match < num_matches {
-            let match_index = match_buffer[curr_match] as usize;
-            let current_ml = if match_index + ml - 3 < self.data.len()
-                && ip + ml - 3 < self.data.len()
-                && read_ne32(self.data, match_index + ml - 3) == read_ne32(self.data, ip + ml - 3)
-            {
-                count_match(self.data, ip, match_index, i_limit)
-            } else {
-                0usize
-            };
-            if improve_best_row(
-                &mut ml,
-                &mut offbase_found,
-                curr,
-                match_index,
-                ip,
-                current_ml,
-                i_limit,
-            ) {
-                break; // best possible, avoids read overflow
-            }
-            curr_match += 1;
-        }
+        insert_current_row(row, tag_row, tag, row_mask, &mut self.next_to_update);
+        improve_row_candidates(
+            self.data,
+            &match_buffer[..num_matches],
+            &mut best,
+            curr,
+            ip,
+            i_limit,
+            true,
+        );
 
         // `dictMatchState` (attachDict): search the separate salt-0 dict
         // tables with the `nbAttempts` left after the main search. Dict
@@ -373,48 +426,27 @@ impl RowCtx<'_> {
             let dict_tag = (dict_hash & 0xFF) as u8;
             let dict_row = &dict.hash_table[dict_rel_row..dict_rel_row + dict_entries];
             let dict_tag_row = &dict.tag_table[dict_rel_row..dict_rel_row + dict_entries];
-            let dict_head = dict_tag_row[0] as usize & dict.row_mask;
-            let mut dict_matches =
-                row_get_match_mask(dict_tag_row, dict_tag, dict_head, dict_entries);
-            let mut dict_buffer: [u32; 64] = [0; 64];
-            let mut dict_num = 0usize;
-            while dict_matches > 0 && nb_attempts > 0 {
-                let match_pos =
-                    (dict_head + dict_matches.trailing_zeros() as usize) & dict.row_mask;
-                let match_index = dict_row[match_pos];
-                if match_pos == 0 {
-                    dict_matches &= dict_matches - 1;
-                    continue;
-                }
-                dict_buffer[dict_num] = match_index;
-                dict_num += 1;
-                nb_attempts -= 1;
-                dict_matches &= dict_matches - 1;
-            }
-            let mut dict_match = 0usize;
-            while dict_match < dict_num {
-                let match_index = dict_buffer[dict_match] as usize;
-                let current_ml = if read_ne32(self.data, match_index) == read_ne32(self.data, ip) {
-                    count_match(self.data, ip, match_index, i_limit)
-                } else {
-                    0
-                };
-                if improve_best_row(
-                    &mut ml,
-                    &mut offbase_found,
-                    curr,
-                    match_index,
-                    ip,
-                    current_ml,
-                    i_limit,
-                ) {
-                    break;
-                }
-                dict_match += 1;
-            }
+            let (dict_buffer, dict_num, _) = probe_row_candidates(
+                dict_row,
+                dict_tag_row,
+                dict_tag,
+                dict_entries,
+                dict.row_mask,
+                None,
+                nb_attempts,
+            );
+            improve_row_candidates(
+                self.data,
+                &dict_buffer[..dict_num],
+                &mut best,
+                curr,
+                ip,
+                i_limit,
+                false,
+            );
         }
 
-        Ok((ml, offbase_found))
+        Ok(best)
     }
 }
 
@@ -467,15 +499,241 @@ pub(crate) struct RowInit<'a> {
     pub state: RowCtx<'a>,
 }
 
+struct DictRowInput<'a> {
+    frame: &'a [u8],
+    prefix_len: usize,
+    prefix_len_u32: u32,
+    hash_read_size_u32: u32,
+    mls: MinMatch,
+    dict_params: Option<&'a CParams>,
+    hash_table: &'a mut Vec<u32>,
+    tag_table: &'a mut Vec<u8>,
+}
+
+fn build_dict_row_ctx(input: DictRowInput<'_>) -> Option<DictRowCtx<'_>> {
+    let DictRowInput {
+        frame,
+        prefix_len,
+        prefix_len_u32,
+        hash_read_size_u32,
+        mls,
+        dict_params,
+        hash_table,
+        tag_table,
+    } = input;
+    // `dictMatchState`: build the separate CDict tables once per job
+    // (salt 0, unsalted hash, `CDict` parameters), mirroring C
+    // `ZSTD_loadDictionaryContent` for a `CDict`. The main tables stay
+    // clean (no prefix seeding) in attach mode.
+    match dict_params {
+        Some(dp) if prefix_len > 0 => {
+            let dict_layout = row_layout(dp);
+            let dict_was_empty = ensure_table_size(hash_table, dict_layout.hash_log);
+            ensure_table_size(tag_table, dict_layout.hash_log);
+            if dict_was_empty {
+                let fi_end = prefix_len_u32.saturating_sub(hash_read_size_u32);
+                // C `ZSTD_RowFindBestMatch` hashes both the main and the
+                // dict tables with the main `mls`.
+                for idx in 0..fi_end {
+                    let hash = hash_ptr(&frame[idx as usize..], dict_layout.hash_log_plus, mls);
+                    let rel_row =
+                        ((hash >> ROW_HASH_TAG_BITS) as usize) << dict_layout.log as usize;
+                    row_insert(
+                        &mut *hash_table,
+                        &mut *tag_table,
+                        hash,
+                        rel_row,
+                        idx,
+                        dict_layout.mask,
+                    );
+                }
+            }
+            Some(DictRowCtx {
+                hash_table: &mut *hash_table,
+                tag_table: &mut *tag_table,
+                mls,
+                row_log: dict_layout.log,
+                row_hash_log_plus: dict_layout.hash_log_plus,
+                row_mask: dict_layout.mask,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn seed_prefix_tables_row(
+    state: &mut RowCtx<'_>,
+    was_empty: bool,
+    prefix_len: usize,
+    prefix_len_u32: u32,
+    hash_read_size_u32: u32,
+    dict_params: Option<&CParams>,
+    next_to_update: &mut usize,
+) {
+    if was_empty && prefix_len > 0 {
+        if dict_params.is_none() {
+            // Plain/copy path: seed the main tables with the prefix.
+            let fi_end = prefix_len_u32.saturating_sub(hash_read_size_u32);
+            state.row_update_impl(0, fi_end, false);
+        }
+        // Attach path (C `window_clear` after attaching): the main finder
+        // starts at the input, so `next_to_update` is the prefix length
+        // and no dict positions enter the main tables.
+        *next_to_update = prefix_len;
+    }
+}
+
+struct RowStateInput<'a, 'b> {
+    frame: &'a [u8],
+    hash_table: &'a mut Vec<u32>,
+    tag_table: &'a mut Vec<u8>,
+    hash_cache: &'a mut [u32; ROW_HASH_CACHE_SIZE],
+    mls: MinMatch,
+    row_log: u8,
+    row_hash_log_plus: u8,
+    row_mask: usize,
+    hash_salt: u64,
+    hash_salt_entropy: u32,
+    dict: Option<DictRowCtx<'a>>,
+    was_empty: bool,
+    prefix_len: usize,
+    prefix_len_u32: u32,
+    hash_read_size_u32: u32,
+    dict_params: Option<&'a CParams>,
+    next_to_update: &'b mut usize,
+    params: &'a CParams,
+}
+
+fn build_row_state<'a>(input: RowStateInput<'a, '_>) -> Result<RowCtx<'a>, Error> {
+    let RowStateInput {
+        frame,
+        hash_table,
+        tag_table,
+        hash_cache,
+        mls,
+        row_log,
+        row_hash_log_plus,
+        row_mask,
+        hash_salt,
+        hash_salt_entropy,
+        dict,
+        was_empty,
+        prefix_len,
+        prefix_len_u32,
+        hash_read_size_u32,
+        dict_params,
+        next_to_update,
+        params,
+    } = input;
+    let mut state = RowCtx {
+        data: frame,
+        hash_table: &mut *hash_table,
+        tag_table: &mut tag_table[..],
+        hash_cache: &mut *hash_cache,
+        mls,
+        search_log: 0,
+        window_log: 0,
+        row_log,
+        row_hash_log_plus,
+        row_mask,
+        next_to_update: 0,
+        hash_salt,
+        hash_salt_entropy,
+        dict,
+    };
+    seed_prefix_tables_row(
+        &mut state,
+        was_empty,
+        prefix_len,
+        prefix_len_u32,
+        hash_read_size_u32,
+        dict_params,
+        &mut *next_to_update,
+    );
+    state.search_log = params.search_log.get();
+    state.window_log = params.window_log.get();
+    state.next_to_update = u32::try_from(*next_to_update).map_err(|_| Error::InvalidBlock)?;
+    Ok(state)
+}
+
+const fn clamp_row_offsets(
+    ip: usize,
+    window_size: usize,
+    rep: &RepStartType,
+) -> ([u32; 2], u32, u32) {
+    let mut offset = [rep[0], rep[1]];
+    let mut offset_saved1 = 0u32;
+    let mut offset_saved2 = 0u32;
+    let window_low = ip.saturating_sub(window_size);
+    let max_rep = ip - window_low;
+    if offset[1] as usize > max_rep {
+        offset_saved2 = offset[1];
+        offset[1] = 0;
+    }
+    if offset[0] as usize > max_rep {
+        offset_saved1 = offset[0];
+        offset[0] = 0;
+    }
+    (offset, offset_saved1, offset_saved2)
+}
+
+struct RowInitLayout {
+    start_u32: u32,
+    prefix_len_u32: u32,
+    hash_read_size_u32: u32,
+    mls: MinMatch,
+    window_size: usize,
+    iend: usize,
+    ilimit_u32: u32,
+    ilimit: usize,
+    row_log: u8,
+    row_hash_log_plus: u8,
+    row_mask: usize,
+    hash_log: u8,
+}
+
+fn compute_row_init_layout(
+    start: usize,
+    end: usize,
+    prefix_len: usize,
+    params: &CParams,
+) -> Result<RowInitLayout, Error> {
+    // Entry conversion: absolute positions feed `u32` tables, so convert
+    // once here (checked; absolute frame positions are not bounded by
+    // BLOCKSIZE_MAX, only by the frame length).
+    let start_u32 = u32::try_from(start).map_err(|_| Error::InvalidBlock)?;
+    let end_u32 = u32::try_from(end).map_err(|_| Error::InvalidBlock)?;
+    let prefix_len_u32 = u32::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
+    let hash_read_size_u32 = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
+    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
+    let window_size = 1usize << params.window_log.get();
+    let iend = end_u32 as usize;
+    let ilimit_u32 = end_u32.saturating_sub(
+        hash_read_size_u32 + u32::try_from(ROW_HASH_CACHE_SIZE).map_err(|_| Error::InvalidBlock)?,
+    );
+    let ilimit = ilimit_u32 as usize;
+    let layout = row_layout(params);
+    Ok(RowInitLayout {
+        start_u32,
+        prefix_len_u32,
+        hash_read_size_u32,
+        mls,
+        window_size,
+        iend,
+        ilimit_u32,
+        ilimit,
+        row_log: layout.log,
+        row_hash_log_plus: layout.hash_log_plus,
+        row_mask: layout.mask,
+        hash_log: layout.hash_log,
+    })
+}
+
 /// Shared row-matchfinder init: prefix seeding, noDict ip fixup, offset clamp,
 /// initial hash-cache fill. The tables are caller-owned (persisted per job),
 /// and the salt/entropy are the caller's job-level state: the salt is
 /// carried unchanged (C advances it only on a `CCtx` reset) and the entropy
 /// accumulated by previous segments is carried forward.
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the single C ZSTD_compressBlock_generic init (prefix seeding, hash-cache fill, dict tables)"
-)]
 pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> Result<RowInit<'_>, Error> {
     let RowSegmentInput {
         frame,
@@ -494,23 +752,7 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> Result<RowInit<'_>
         dict_hash_table,
         dict_tag_table,
     } = input;
-    // Entry conversion: absolute positions feed `u32` tables, so convert
-    // once here (checked; absolute frame positions are not bounded by
-    // BLOCKSIZE_MAX, only by the frame length).
-    let start_u32 = u32::try_from(start).map_err(|_| Error::InvalidBlock)?;
-    let end_u32 = u32::try_from(end).map_err(|_| Error::InvalidBlock)?;
-    let prefix_len_u32 = u32::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
-    let hash_read_size_u32 = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
-    let mls = params.min_match.clamp(MinMatch4, MinMatch6);
-    let window_size = 1usize << params.window_log.get();
-    let iend = end_u32 as usize;
-    let ilimit_u32 = end_u32.saturating_sub(
-        hash_read_size_u32 + u32::try_from(ROW_HASH_CACHE_SIZE).map_err(|_| Error::InvalidBlock)?,
-    );
-    let ilimit = ilimit_u32 as usize;
-    let layout = row_layout(params);
-    let row_log = layout.log;
-    let row_hash_log_plus = layout.hash_log_plus;
+    let layout = compute_row_init_layout(start, end, prefix_len, params)?;
 
     // Prefix seeding, once per job: mirrors C loadDictionaryContent's row
     // path (memset tagTable + ZSTD_row_update(fi_end)), useCache=0.
@@ -519,107 +761,55 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> Result<RowInit<'_>
     let was_empty = ensure_table_size(hash_table, layout.hash_log);
     ensure_table_size(tag_table, layout.hash_log);
 
-    // `dictMatchState`: build the separate CDict tables once per job
-    // (salt 0, unsalted hash, `CDict` parameters), mirroring C
-    // `ZSTD_loadDictionaryContent` for a `CDict`. The main tables stay
-    // clean (no prefix seeding) in attach mode.
-    let dict_ctx = match dict_params {
-        Some(dp) if prefix_len > 0 => {
-            let dict_layout = row_layout(dp);
-            let dict_was_empty = ensure_table_size(dict_hash_table, dict_layout.hash_log);
-            ensure_table_size(dict_tag_table, dict_layout.hash_log);
-            if dict_was_empty {
-                let fi_end = prefix_len_u32.saturating_sub(hash_read_size_u32);
-                // C `ZSTD_RowFindBestMatch` hashes both the main and the
-                // dict tables with the main `mls`.
-                for idx in 0..fi_end {
-                    let hash = hash_ptr(&frame[idx as usize..], dict_layout.hash_log_plus, mls);
-                    let rel_row =
-                        ((hash >> ROW_HASH_TAG_BITS) as usize) << dict_layout.log as usize;
-                    row_insert(
-                        &mut *dict_hash_table,
-                        &mut *dict_tag_table,
-                        hash,
-                        rel_row,
-                        idx,
-                        dict_layout.mask,
-                    );
-                }
-            }
-            Some(DictRowCtx {
-                hash_table: &mut *dict_hash_table,
-                tag_table: &mut *dict_tag_table,
-                mls,
-                row_log: dict_layout.log,
-                row_hash_log_plus: dict_layout.hash_log_plus,
-                row_mask: dict_layout.mask,
-            })
-        }
-        _ => None,
-    };
-
-    let mut state = RowCtx {
-        data: frame,
-        hash_table: &mut *hash_table,
-        tag_table: &mut tag_table[..],
-        hash_cache: &mut *hash_cache,
-        mls,
-        search_log: 0,
-        window_log: 0,
-        row_log,
-        row_hash_log_plus,
-        row_mask: layout.mask,
-        next_to_update: 0,
+    let dict_ctx = build_dict_row_ctx(DictRowInput {
+        frame,
+        prefix_len,
+        prefix_len_u32: layout.prefix_len_u32,
+        hash_read_size_u32: layout.hash_read_size_u32,
+        mls: layout.mls,
+        dict_params,
+        hash_table: dict_hash_table,
+        tag_table: dict_tag_table,
+    });
+    let mut state = build_row_state(RowStateInput {
+        frame,
+        hash_table,
+        tag_table,
+        hash_cache,
+        mls: layout.mls,
+        row_log: layout.row_log,
+        row_hash_log_plus: layout.row_hash_log_plus,
+        row_mask: layout.row_mask,
         hash_salt: *hash_salt,
         hash_salt_entropy: *hash_salt_entropy,
         dict: dict_ctx,
-    };
-    if was_empty && prefix_len > 0 {
-        if dict_params.is_none() {
-            // Plain/copy path: seed the main tables with the prefix.
-            let fi_end = prefix_len_u32.saturating_sub(hash_read_size_u32);
-            state.row_update_impl(0, fi_end, false);
-        }
-        // Attach path (C `window_clear` after attaching): the main finder
-        // starts at the input, so `next_to_update` is the prefix length
-        // and no dict positions enter the main tables.
-        *next_to_update = prefix_len;
-    }
-    state.search_log = params.search_log.get();
-    state.window_log = params.window_log.get();
-    state.next_to_update = u32::try_from(*next_to_update).map_err(|_| Error::InvalidBlock)?;
+        was_empty,
+        prefix_len,
+        prefix_len_u32: layout.prefix_len_u32,
+        hash_read_size_u32: layout.hash_read_size_u32,
+        dict_params,
+        next_to_update: &mut *next_to_update,
+        params,
+    })?;
 
     // Initial fixup (before the match loop). Mirrors C
     // `ip = istart + (dictAndPrefixLength == 0)`: only a job with no
     // prefix (no dictionary) starts one past `istart`; with a prefix the
     // first input position is searched.
-    let ip = if start_u32 == prefix_len_u32 && prefix_len_u32 == 0 {
-        (start_u32 + 1) as usize
+    let ip = if layout.start_u32 == layout.prefix_len_u32 && layout.prefix_len_u32 == 0 {
+        (layout.start_u32 + 1) as usize
     } else {
-        start_u32 as usize
+        layout.start_u32 as usize
     };
-    let mut offset = [rep[0], rep[1]];
-
     // C init clamp (noDict): save pre-clamp offsets that fall outside the
     // window, then null them out.
-    let mut offset_saved1 = 0u32;
-    let mut offset_saved2 = 0u32;
-    let window_low = ip.saturating_sub(window_size);
-    let max_rep = ip - window_low;
-    if offset[1] as usize > max_rep {
-        offset_saved2 = offset[1];
-        offset[1] = 0;
-    }
-    if offset[0] as usize > max_rep {
-        offset_saved1 = offset[0];
-        offset[0] = 0;
-    }
+    let (offset, offset_saved1, offset_saved2) = clamp_row_offsets(ip, layout.window_size, rep);
 
     let anchor = start;
     let lazy_skipping = false;
 
     // Initial hash-cache fill (C: ZSTD_row_fillHashCache before the loop).
-    state.fill_hash_cache(state.next_to_update, ilimit_u32);
+    state.fill_hash_cache(state.next_to_update, layout.ilimit_u32);
 
     Ok(RowInit {
         frame,
@@ -627,8 +817,8 @@ pub(crate) fn init_row_segment(input: RowSegmentInput<'_>) -> Result<RowInit<'_>
         next_to_update,
         hash_salt,
         hash_salt_entropy,
-        iend,
-        ilimit,
+        iend: layout.iend,
+        ilimit: layout.ilimit,
         anchor,
         ip,
         offset,

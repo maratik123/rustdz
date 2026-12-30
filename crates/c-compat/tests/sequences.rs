@@ -12,8 +12,9 @@ use std::assert_matches;
 use rustdz::Error;
 use rustdz::compress::{CParams, ParamOverrides, params_for_level_and_size};
 use zstd_c_compat::{
-    BlockSummary, ExternalCompressParams, ExternalSequence, SeqStore, compress_sequences,
-    compress_sequences_and_literals, convert_block_sequences, get1_block_summary,
+    BlockSummary, ExternalCompressParams, ExternalSequence, SeqStore, SequenceFlags,
+    compress_sequences, compress_sequences_and_literals, convert_block_sequences,
+    get1_block_summary,
 };
 
 fn ext(offset: u32, lit_length: u32, match_length: u32) -> ExternalSequence {
@@ -33,9 +34,11 @@ fn external_params(params: CParams) -> ExternalCompressParams {
     ExternalCompressParams {
         params,
         block_size_max: 0,
-        explicit_delimiters: true,
-        validate_sequences: false,
-        repcode_resolution: false,
+        sequence_flags: SequenceFlags {
+            explicit_delimiters: true,
+            validate_sequences: false,
+            repcode_resolution: false,
+        },
         dict_size: 0,
         checksum: false,
     }

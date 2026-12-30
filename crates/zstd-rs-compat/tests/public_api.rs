@@ -411,9 +411,11 @@ fn compress_sequences_via_public_api_round_trip() {
     let options = zstd::ExternalCompressParams {
         params,
         block_size_max: 0,
-        explicit_delimiters: true,
-        validate_sequences: false,
-        repcode_resolution: false,
+        sequence_flags: zstd::SequenceFlags {
+            explicit_delimiters: true,
+            validate_sequences: false,
+            repcode_resolution: false,
+        },
         dict_size: 0,
         checksum: false,
     };

@@ -43,7 +43,7 @@ pub use rustdz::cancel::CancelCheck;
 pub use rustdz::cancel::NeverCancelled;
 pub use rustdz::compress::incremental::{EndDirective, IncrementalResult};
 pub use rustdz::compress::sequences::external::{
-    BlockSummary, ExternalCompressParams, ExternalSequence,
+    BlockSummary, ExternalCompressParams, ExternalSequence, SequenceFlags,
 };
 pub use rustdz::compress::sequences::seq_store::SeqStore;
 pub use rustdz::decompress::buffered::BufferedFeed;

@@ -54,23 +54,26 @@ pub struct BlockSummary {
     pub lit_size: usize,
 }
 
-/// Options for the internal external-sequence entry points.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the bool flags mirror distinct C CCtxParams decisions (delimiters, validation, repcode search, checksum)"
-)]
+/// Sequence-processing flags for external-sequence compression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExternalCompressParams {
-    /// Resolved compression parameters.
-    pub params: CParams,
-    /// Raw `maxBlockSize` config value; 0 selects the default.
-    pub block_size_max: usize,
+pub struct SequenceFlags {
     /// Whether sequences are delimited by explicit terminators.
     pub explicit_delimiters: bool,
     /// Whether sequences are validated before conversion.
     pub validate_sequences: bool,
     /// `searchForExternalRepcodes` resolved (true = enable).
     pub repcode_resolution: bool,
+}
+
+/// Options for the internal external-sequence entry points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalCompressParams {
+    /// Resolved compression parameters.
+    pub params: CParams,
+    /// Raw `maxBlockSize` config value; 0 selects the default.
+    pub block_size_max: usize,
+    /// Sequence-processing flags.
+    pub sequence_flags: SequenceFlags,
     /// Dictionary size used for offset validation.
     pub dict_size: usize,
     /// Whether the frame carries a content checksum.
@@ -847,8 +850,8 @@ pub fn compress_sequences(
     let mut ip = 0usize;
     let mut first_block = true;
     let transfer_params = TransferParams {
-        validate: options.validate_sequences,
-        repcode_resolution: options.repcode_resolution,
+        validate: options.sequence_flags.validate_sequences,
+        repcode_resolution: options.sequence_flags.repcode_resolution,
         min_match: params.min_match as u32,
         window_log: u32::from(params.window_log.get()),
         dict_size: options.dict_size,
@@ -856,7 +859,7 @@ pub fn compress_sequences(
     };
     while remaining != 0 {
         let block_size_target = determine_block_size(
-            options.explicit_delimiters,
+            options.sequence_flags.explicit_delimiters,
             block_size_max,
             remaining,
             seqs,
@@ -864,7 +867,7 @@ pub fn compress_sequences(
         )?;
         let last_block = block_size_target == remaining;
         let block = &src[ip..ip + block_size_target];
-        let transfer = if options.explicit_delimiters {
+        let transfer = if options.sequence_flags.explicit_delimiters {
             transfer_w_block_delim(
                 seqs,
                 block,
@@ -1003,12 +1006,12 @@ pub fn compress_sequences_and_literals(
             "external sequences invalid: checksum not supported",
         ));
     }
-    if options.validate_sequences {
+    if options.sequence_flags.validate_sequences {
         return Err(invalid(
             "external sequences invalid: sequence validation not supported",
         ));
     }
-    if !options.explicit_delimiters {
+    if !options.sequence_flags.explicit_delimiters {
         return Err(invalid(
             "external sequences invalid: explicit delimiters required",
         ));
@@ -1056,7 +1059,7 @@ pub fn compress_sequences_and_literals(
             &mut store,
             &seqs[seq_offset..seq_offset + block.nb_sequences],
             prev_rep,
-            options.repcode_resolution,
+            options.sequence_flags.repcode_resolution,
             max_nb_seq(block_size_max, params.min_match as u32),
         )?;
         seq_offset += block.nb_sequences;
@@ -1145,9 +1148,11 @@ mod tests {
         ExternalCompressParams {
             params,
             block_size_max: 0,
-            explicit_delimiters: true,
-            validate_sequences: false,
-            repcode_resolution: false,
+            sequence_flags: SequenceFlags {
+                explicit_delimiters: true,
+                validate_sequences: false,
+                repcode_resolution: false,
+            },
             dict_size: 0,
             checksum: false,
         }
@@ -1480,8 +1485,8 @@ mod tests {
         let src: Vec<u8> = pattern.iter().copied().cycle().take(160).collect();
         let seqs = vec![ext(8, 8, 152)];
         let mut options = external_params(params_for(src.len()));
-        options.explicit_delimiters = false;
-        options.validate_sequences = true;
+        options.sequence_flags.explicit_delimiters = false;
+        options.sequence_flags.validate_sequences = true;
         let frame = compress_sequences_vec(&seqs, &src, options).unwrap();
         assert_eq!(block_kinds(&frame), vec![2]);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
@@ -1494,7 +1499,7 @@ mod tests {
         let literals: Vec<u8> = src[..8].to_vec();
         let seqs = vec![ext(8, 8, 152), ext(0, 0, 0)];
         let mut options = external_params(params_for(src.len()));
-        options.repcode_resolution = true;
+        options.sequence_flags.repcode_resolution = true;
         let frame =
             compress_sequences_and_literals_vec(&seqs, &literals, src.len(), options).unwrap();
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);

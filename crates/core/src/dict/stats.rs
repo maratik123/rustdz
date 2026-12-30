@@ -5,8 +5,8 @@
 use crate::common::REP_START;
 use crate::compress::block::match_finding::longest_match;
 use crate::compress::block::{
-    BlockPipelineCtx, EncodeBodyCtx, FrameShared, MIN_PRESKIP_SIZE, build_sequences,
-    encode_compressed_body, min_gain,
+    BlockPipelineCtx, DictFlags, DictMode, EncodeBodyCtx, FrameShared, MIN_PRESKIP_SIZE,
+    build_sequences, encode_compressed_body, min_gain,
 };
 use crate::compress::consts::BLOCKSIZE_MAX;
 use crate::compress::hash_table::{HashTable, hash_ptr};
@@ -183,26 +183,33 @@ impl DictAwareStats {
         params: CParams,
         workspace: &mut CompressWorkspace,
     ) -> FrameShared {
-        let mut shared = FrameShared::default();
-        shared.prefix_len = content.len();
-        shared.dict_prefix = !content.is_empty();
-        shared.attach_dict = true;
-        shared.dict_params = Some(params);
-        shared.dict_row_matchfinder =
+        let dict_row_matchfinder =
             resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get()));
-        shared.prev_rep = REP_START;
-        shared.ldm_rep = REP_START;
-        shared.row_rep = REP_START;
-        shared.column_rep = REP_START;
-        shared.ldm_next_to_update = content.len();
-        shared.row_next_to_update = content.len();
-        shared.column_next_to_update = content.len();
-        shared.row_hash_salt = if shared.dict_row_matchfinder {
+        let row_hash_salt = if dict_row_matchfinder {
             advance_hash_salt(workspace.row_hash_salt, workspace.row_hash_salt_entropy)
         } else {
             workspace.row_hash_salt
         };
-        shared.row_hash_salt_entropy = workspace.row_hash_salt_entropy;
+        let shared = FrameShared {
+            prefix_len: content.len(),
+            dict_flags: DictFlags {
+                dict_prefix: !content.is_empty(),
+                dict_row_matchfinder,
+                fill_ldm_dict: false,
+            },
+            dict_mode: DictMode::Attach,
+            dict_params: Some(params),
+            prev_rep: REP_START,
+            ldm_rep: REP_START,
+            row_rep: REP_START,
+            column_rep: REP_START,
+            ldm_next_to_update: content.len(),
+            row_next_to_update: content.len(),
+            column_next_to_update: content.len(),
+            row_hash_salt,
+            row_hash_salt_entropy: workspace.row_hash_salt_entropy,
+            ..FrameShared::default()
+        };
         // The `compressBegin` reset already advanced the row salt; persist
         // it before any early return, as a reused CCtx does.
         workspace.row_hash_salt = shared.row_hash_salt;

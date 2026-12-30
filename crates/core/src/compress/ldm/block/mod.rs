@@ -26,7 +26,7 @@ pub(crate) mod fill;
 mod tests;
 
 use crate::common::{RepStartType, offset_to_offbase};
-use crate::compress::block::FrameShared;
+use crate::compress::block::{DictMode, FrameShared};
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
 use crate::compress::params::CParams;
 use crate::compress::params::resolve_row_match_finder;
@@ -189,8 +189,8 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
     // explicit TODO (see below). btlazy2 is column-only in C and in Rust.
     // With a CDict path (attach/copy), C overrides `useRowMatchFinder`
     // with the CDict's decision, as on the plain path.
-    let row_enabled = if shared.dict_params.is_some() || shared.dict_copy {
-        shared.dict_row_matchfinder
+    let row_enabled = if shared.dict_params.is_some() || shared.dict_mode == DictMode::Copy {
+        shared.dict_flags.dict_row_matchfinder
     } else {
         resolve_row_match_finder(None, strategy, u32::from(params.window_log.get()))
     };

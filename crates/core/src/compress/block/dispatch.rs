@@ -2,8 +2,8 @@
 //! shared row/column segment dispatch used by both the plain path and the
 //! LDM wrapper (`crate::compress::ldm::block`).
 
-use super::FrameShared;
 use super::match_finding::longest_match;
+use super::{DictMode, FrameShared};
 use crate::common::RepStartType;
 use crate::compress::hash_table::{HashTable, hash_ptr};
 use crate::compress::ldm::RawSeqStore;
@@ -82,14 +82,14 @@ fn btopt_branch(
     external_seqs: Option<&mut RawSeqStore>,
 ) -> Result<bool, Error> {
     let prefix_len = shared.prefix_len;
-    let dict_prefix = shared.dict_prefix;
+    let dict_prefix = shared.dict_flags.dict_prefix;
     let strategy = params.strategy;
     if prefix_len > 0 {
         let shared_btopt = shared.btopt.get_or_insert_with(|| {
             BtOptShared::new(
                 params,
                 &shared.ldm_overrides,
-                shared.attach_dict,
+                shared.dict_mode == DictMode::Attach,
                 shared.dict_params,
             )
         });
@@ -99,7 +99,7 @@ fn btopt_branch(
                 prefix_len,
                 params,
                 dict_prefix,
-                shared.fill_ldm_dict,
+                shared.dict_flags.fill_ldm_dict,
             )?;
         }
     }
@@ -111,7 +111,7 @@ fn btopt_branch(
             BtOptShared::new(
                 params,
                 &shared.ldm_overrides,
-                shared.attach_dict,
+                shared.dict_mode == DictMode::Attach,
                 shared.dict_params,
             )
         });
@@ -124,7 +124,7 @@ fn btopt_branch(
             BtOptShared::new(
                 params,
                 &shared.ldm_overrides,
-                shared.attach_dict,
+                shared.dict_mode == DictMode::Attach,
                 shared.dict_params,
             )
         });
@@ -150,7 +150,7 @@ fn btopt_branch(
             BtOptShared::new(
                 params,
                 &shared.ldm_overrides,
-                shared.attach_dict,
+                shared.dict_mode == DictMode::Attach,
                 shared.dict_params,
             )
         });
@@ -199,7 +199,7 @@ fn fast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             params: &params,
             table: &mut shared.matcher.hash_fast,
             state: &mut shared.fast,
-            dict_prefix: shared.dict_prefix,
+            dict_prefix: shared.dict_flags.dict_prefix,
             input_wrap: shared.in_buff_wrap,
         },
         &mut shared.matcher.literals_buf,
@@ -233,8 +233,8 @@ fn dfast_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
             prev_huf: shared.prev_huf.as_ref(),
             prev_fse: &shared.fse,
             first_block,
-            dict_prefix: shared.dict_prefix,
-            attach: shared.attach_dict,
+            dict_prefix: shared.dict_flags.dict_prefix,
+            attach: shared.dict_mode == DictMode::Attach,
             dict_params: shared.dict_params,
             dict_long_table: &mut shared.matcher.dict_long,
             dict_small_table: &mut shared.matcher.dict_small,
@@ -491,8 +491,8 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
     // (attach/copy), C overrides `useRowMatchFinder` with the CDict's
     // decision (its shrunk window log), so the main params' decision
     // must not be used.
-    let row_enabled = if shared.dict_params.is_some() || shared.dict_copy {
-        shared.dict_row_matchfinder
+    let row_enabled = if shared.dict_params.is_some() || shared.dict_mode == DictMode::Copy {
+        shared.dict_flags.dict_row_matchfinder
     } else {
         resolve_row_match_finder(None, params.strategy, u32::from(params.window_log.get()))
     };
@@ -548,7 +548,7 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
         column_rep,
         column_next_to_update,
         dict_params,
-        dict_copy,
+        dict_mode,
         ..
     } = shared;
     clamp_next_to_update(
@@ -567,7 +567,7 @@ fn plain_arm(ctx: &mut BlockPipelineCtx<'_>) -> Result<(), Error> {
         next_to_update: column_next_to_update,
         rep: column_rep,
         dict_params: dict_params.as_ref(),
-        dict_copy: *dict_copy,
+        dict_copy: *dict_mode == DictMode::Copy,
     })
 }
 

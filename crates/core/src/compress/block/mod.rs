@@ -89,13 +89,37 @@ pub(crate) struct EncodedLiteralSection {
     pub(crate) declined: bool,
 }
 
+/// Dictionary mode for a frame: no `CDict` path, a separate `CDict` finder
+/// attached (`ZSTD_resetCCtx_byAttachingCDict`), or a `CDict` copied into
+/// the context (`ZSTD_resetCCtx_byCopyingCDict`). The attach and copy paths
+/// are mutually exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DictMode {
+    /// No `CDict` path.
+    None,
+    /// `AttachDict` path: separate `CDict` finder for the dictionary.
+    Attach,
+    /// `CDict` copied into the `CCtx`.
+    Copy,
+}
+
+/// Dictionary-related flags for `FrameShared`: prefix handling, the
+/// `CDict`-derived row decision, and LDM dictionary seeding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DictFlags {
+    /// Prefix is a real dictionary (first job), not a contiguous MT overlap
+    /// prefix: C's `dictLimit` then points at the first content position.
+    pub(crate) dict_prefix: bool,
+    /// Row/chain decision from the `CDict` parameters (attach/copy only).
+    pub(crate) dict_row_matchfinder: bool,
+    /// Fill the LDM hash table with the dictionary prefix (`seed_prefix`):
+    /// Raw dictionaries only (see `ResolvedFrame::fill_ldm_dict`).
+    pub(crate) fill_ldm_dict: bool,
+}
+
 /// Frame-level match-finding state. Mirrors the C reference's `matchState`,
 /// which persists across blocks of a frame so matches may point back into a
 /// previous block within the window.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the bool flags mirror distinct C matchState/dict decisions (dict_prefix, attach_dict, dict_row_matchfinder, dict_copy)"
-)]
 pub(crate) struct FrameShared {
     /// Matchfinder-owned tables, literals, sequences and scratch buffers.
     pub(crate) matcher: MatchFinderScratch,
@@ -108,21 +132,13 @@ pub(crate) struct FrameShared {
     /// Previous-block repcodes (mirrors C `nextCBlock`/`prevCBlock` rep).
     pub(crate) prev_rep: RepStartType,
     pub(crate) prefix_len: usize,
-    /// Prefix is a real dictionary (first job), not a contiguous MT overlap
-    /// prefix: C's `dictLimit` then points at the first content position.
-    pub(crate) dict_prefix: bool,
     pub(crate) btopt: Option<BtOptShared>,
-    /// `AttachDict` path: separate `CDict` finder for the dictionary.
-    pub(crate) attach_dict: bool,
+    /// Dictionary mode (attach/copy are mutually exclusive).
+    pub(crate) dict_mode: DictMode,
     /// `CDict` parameters for the dict finder (attachDict only).
     pub(crate) dict_params: Option<CParams>,
-    /// Row/chain decision from the `CDict` parameters (attach/copy only).
-    pub(crate) dict_row_matchfinder: bool,
-    /// `CDict` copied into the `CCtx` (attach/copy only).
-    pub(crate) dict_copy: bool,
-    /// Fill the LDM hash table with the dictionary prefix (`seed_prefix`):
-    /// Raw dictionaries only (see `ResolvedFrame::fill_ldm_dict`).
-    pub(crate) fill_ldm_dict: bool,
+    /// Dictionary-related flags grouped to keep the parent's bool count low.
+    pub(crate) dict_flags: DictFlags,
 
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
@@ -173,13 +189,10 @@ impl Default for FrameShared {
             fse: FseEntropy::default(),
             prev_rep: [0, 0, 0],
             prefix_len: 0,
-            dict_prefix: false,
             btopt: None,
-            attach_dict: false,
+            dict_mode: DictMode::None,
             dict_params: None,
-            dict_row_matchfinder: false,
-            dict_copy: false,
-            fill_ldm_dict: false,
+            dict_flags: DictFlags::default(),
             enable_ldm: None,
             ldm_rep: [0, 0, 0],
             ldm_next_to_update: 0,

@@ -1,6 +1,7 @@
 use super::SegmentCtx;
 use crate::compress::block::{
-    ColumnSegmentDispatch, RowSegmentDispatch, dispatch_column_segment, dispatch_row_segment,
+    ColumnSegmentDispatch, DictMode, RowSegmentDispatch, dispatch_column_segment,
+    dispatch_row_segment,
 };
 use crate::compress::strategy::double_fast::double_fast_sequences;
 use crate::compress::strategy::fast::fast_sequences;
@@ -42,7 +43,7 @@ fn fast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
             params,
             table: &mut shared.matcher.hash_fast,
             state: &mut shared.fast,
-            dict_prefix: shared.dict_prefix,
+            dict_prefix: shared.dict_flags.dict_prefix,
             input_wrap: shared.in_buff_wrap,
         },
         &mut shared.matcher.literals_buf,
@@ -93,7 +94,7 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
             prev_huf: shared.prev_huf.as_ref(),
             prev_fse: &shared.fse,
             first_block: *first_block,
-            dict_prefix: shared.dict_prefix,
+            dict_prefix: shared.dict_flags.dict_prefix,
             attach: false,
             dict_params: None,
             dict_long_table: &mut shared.matcher.dict_long,
@@ -152,7 +153,7 @@ fn column_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
         dict_params: ctx.shared.dict_params.as_ref(),
         dict_hash_table: &mut ctx.shared.matcher.dict_hash,
         dict_chain_table: &mut ctx.shared.matcher.dict_chain,
-        dict_copy: ctx.shared.dict_copy,
+        dict_copy: ctx.shared.dict_mode == DictMode::Copy,
         literals: &mut ctx.shared.matcher.literals_buf,
         seqs: &mut ctx.shared.matcher.seqs,
     })

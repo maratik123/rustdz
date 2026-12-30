@@ -4,7 +4,7 @@ use super::core::{BlockWork, FrameCoreInput, encode_blocks};
 use super::settings::{FrameSettings, ResolvedFrame};
 use crate::cancel::CancelCheck;
 use crate::common::REP_START;
-use crate::compress::block::{FrameShared, encode_raw_block};
+use crate::compress::block::{DictFlags, DictMode, FrameShared, encode_raw_block};
 use crate::compress::ldm::RawSeqStore;
 use crate::compress::params::resolve_row_match_finder;
 use crate::compress::strategy::row::advance_hash_salt;
@@ -31,7 +31,7 @@ pub(crate) fn init_frame_state(
         resolved.params.strategy,
         u32::from(resolved.params.window_log.get()),
     );
-    let row_hash_salt = if resolved.dict_copy {
+    let row_hash_salt = if resolved.dict_mode == DictMode::Copy {
         // `ZSTD_resetCCtx_byCopyingCDict` restores the CDict salt (`0`),
         // discarding the advanced `CCtx` salt for this job.
         0
@@ -42,12 +42,13 @@ pub(crate) fn init_frame_state(
     };
     FrameShared {
         prefix_len,
-        attach_dict: resolved.attach_dict,
+        dict_mode: resolved.dict_mode,
         dict_params: resolved.dict_params,
-        dict_row_matchfinder: resolved.dict_row_matchfinder,
-        dict_copy: resolved.dict_copy,
-        fill_ldm_dict: resolved.fill_ldm_dict,
-        dict_prefix: job_first && prefix_len > 0,
+        dict_flags: DictFlags {
+            dict_prefix: job_first && prefix_len > 0,
+            dict_row_matchfinder: resolved.dict_row_matchfinder,
+            fill_ldm_dict: resolved.fill_ldm_dict,
+        },
         enable_ldm: settings.enable_ldm,
         prev_rep: rep,
         ldm_rep: rep,

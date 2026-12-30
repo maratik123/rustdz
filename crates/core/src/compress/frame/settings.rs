@@ -11,7 +11,7 @@ use std::num::NonZeroU8;
 use std::num::NonZeroU32;
 
 use super::core::{FrameCoreInput, encode_frame_with_settings};
-use crate::compress::block::{DEFAULT_MAX_BLOCK_SIZE, max_block_size};
+use crate::compress::block::{DEFAULT_MAX_BLOCK_SIZE, DictMode, max_block_size};
 use crate::compress::params::{
     adjust_cparams, attach_dict_cutoff, attach_main_params_for_level, cdict_params_for_level,
     clamp_params, params_for_level_and_size, resolve_row_match_finder,
@@ -192,10 +192,6 @@ fn header_buf_len(header: &FrameHeader) -> Result<usize, Error> {
 
 /// Resolved frame staging: header bits, the window/prefix bookkeeping and
 /// the sizing knobs derived from the input, ready for worker dispatch.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the bool flags mirror distinct C matchState/dict decisions (attach, copy, row matchfinder, LDM fill)"
-)]
 pub(crate) struct ResolvedFrame {
     pub(crate) header: FrameHeader,
     pub(crate) fh_size: usize,
@@ -205,15 +201,14 @@ pub(crate) struct ResolvedFrame {
     pub(crate) target: Option<usize>,
     /// Prefix+data window contents (empty when no dictionary prefix).
     pub(crate) full: Vec<u8>,
-    /// `AttachDict` path (C `ZSTD_resetCCtx_byAttachingCDict`): main finder
-    /// searches only the input and a separate `CDict` finder searches the dict.
-    pub(crate) attach_dict: bool,
+    /// Dictionary mode: `Attach` (`ZSTD_resetCCtx_byAttachingCDict`: main
+    /// finder searches only the input and a separate `CDict` finder searches
+    /// the dict), `Copy` (`ZSTD_resetCCtx_byCopyingCDict`: the row
+    /// matchfinder then seeds the prefix with `hashSalt = 0`, the `CDict`
+    /// salt, instead of the advanced `CCtx` salt), or `None`.
+    pub(crate) dict_mode: DictMode,
     /// `CDict` parameters used for the separate dict finder, when attaching.
     pub(crate) dict_params: Option<crate::compress::params::CParams>,
-    /// `CDict` copied into the `CCtx` (`ZSTD_resetCCtx_byCopyingCDict`):
-    /// the row matchfinder then seeds the prefix with `hashSalt = 0`
-    /// (the `CDict` salt) instead of the advanced `CCtx` salt.
-    pub(crate) dict_copy: bool,
     /// Row matchfinder decision taken from the `CDict` parameters (attach/
     /// copy): C overrides `useRowMatchFinder` with the `CDict`'s, whose
     /// window log is shrunk for the small-source assumption, so a 4096-byte
@@ -275,9 +270,8 @@ fn row_dict_params(
 ) -> Result<
     (
         crate::compress::params::CParams,
-        bool,
+        DictMode,
         Option<crate::compress::params::CParams>,
-        bool,
         bool,
     ),
     Error,
@@ -305,11 +299,16 @@ fn row_dict_params(
             input.overrides,
             input.is_raw,
         )?;
-        return Ok((main, true, Some(dict_params), false, dict_row_matchfinder));
+        return Ok((
+            main,
+            DictMode::Attach,
+            Some(dict_params),
+            dict_row_matchfinder,
+        ));
     }
     let mut cdict = dict_params;
     cdict.window_log = input.params.window_log;
-    Ok((cdict, false, None, true, dict_row_matchfinder))
+    Ok((cdict, DictMode::Copy, None, dict_row_matchfinder))
 }
 
 /// Dictionary parameters: attachDict for opt/DFast small inputs (C
@@ -325,9 +324,8 @@ fn resolve_dict_params(
 ) -> Result<
     (
         crate::compress::params::CParams,
-        bool,
+        DictMode,
         Option<crate::compress::params::CParams>,
-        bool,
         bool,
     ),
     Error,
@@ -365,13 +363,13 @@ fn resolve_dict_params(
             overrides,
             is_raw,
         )?;
-        return Ok((main, true, Some(dict_params), false, false));
+        return Ok((main, DictMode::Attach, Some(dict_params), false));
     }
     if params.strategy == Strategy::BtOpt && has_cdict && data_len as u64 > 32 * 1024 {
         let cdict = copy_cdict_params(
             params, level, dict_size, window_log, settings, overrides, is_raw,
         )?;
-        return Ok((cdict, false, None, false, false));
+        return Ok((cdict, DictMode::None, None, false));
     }
     // Real dictionaries only: MT jobs use `dict_size == 0` (noAttachDict
     // mode) and keep the main params, as before.
@@ -383,7 +381,7 @@ fn resolve_dict_params(
         let cdict = copy_cdict_params(
             params, level, dict_size, window_log, settings, overrides, is_raw,
         )?;
-        return Ok((cdict, false, None, false, false));
+        return Ok((cdict, DictMode::None, None, false));
     }
     // Greedy/Lazy/Lazy2 with a `CDict` (see `row_dict_params`).
     if has_cdict
@@ -417,9 +415,9 @@ fn resolve_dict_params(
         let cdict = copy_cdict_params(
             params, level, dict_size, window_log, settings, overrides, is_raw,
         )?;
-        return Ok((cdict, false, None, false, false));
+        return Ok((cdict, DictMode::None, None, false));
     }
-    Ok((params, false, None, false, false))
+    Ok((params, DictMode::None, None, false))
 }
 
 /// Inputs for [`resolve_header_init`]: the C `ZSTD_getCParamsFromCCtxParams`
@@ -492,7 +490,7 @@ pub(crate) fn resolve_header_init(
         params = adjust_cparams(clamp_params(params), r_size, input.dict_size);
     }
     let effective_len = usize::try_from(input.effective_size).unwrap_or(usize::MAX);
-    let (params, attach_dict, dict_params, dict_copy, dict_row_matchfinder) = resolve_dict_params(
+    let (params, dict_mode, dict_params, dict_row_matchfinder) = resolve_dict_params(
         params,
         effective_len,
         input.level,
@@ -552,9 +550,8 @@ pub(crate) fn resolve_header_init(
         block_size_max,
         target,
         full: Vec::new(),
-        attach_dict,
+        dict_mode,
         dict_params,
-        dict_copy,
         dict_row_matchfinder,
         fill_ldm_dict: matches!(input.settings.dictionary, Some(DictState::Raw(_)))
             && input.dict_size == 0,

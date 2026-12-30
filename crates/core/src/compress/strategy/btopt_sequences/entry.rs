@@ -31,7 +31,7 @@ pub(crate) struct BtOptShared {
     pub(crate) dict_prefix: bool,
     /// Window low limit (C referential: content index + 2), monotonically raised
     /// per block (C `window->lowLimit`, `ZSTD_window_enforceMaxDist`).
-    pub(crate) window_low_limit: usize,
+    pub(crate) window_low_limit: u32,
     /// LDM overrides used to load the dictionary prefix into the LDM hash table.
     pub(crate) ldm_overrides: LdmOverrides,
 }
@@ -65,9 +65,13 @@ impl BtOptShared {
     /// raises `window_low_limit` (C referential: content index + 2). Also applies
     /// the frame-loop clamp `next_to_update = max(next_to_update, low_limit)`
     /// (`ZSTD_compress_frameChunk`).
-    pub(crate) const fn enforce_window_low_limit(&mut self, params: &CParams, block_start: usize) {
-        let block_start_c = block_start + 2;
-        let max_dist = 1usize << params.window_log.get();
+    pub(crate) fn enforce_window_low_limit(
+        &mut self,
+        params: &CParams,
+        block_start: usize,
+    ) -> Result<(), Error> {
+        let block_start_c = u32::try_from(block_start + 2).map_err(|_| Error::InvalidBlock)?;
+        let max_dist = 1u32 << params.window_log.get();
         if block_start_c > max_dist {
             let new_low = block_start_c - max_dist;
             if self.window_low_limit < new_low {
@@ -79,6 +83,7 @@ impl BtOptShared {
             self.finder.set_next_to_update_c_referential(low);
         }
         self.finder.set_window_low_limit(self.window_low_limit);
+        Ok(())
     }
 
     /// Job-level prefix seeding for non-first MT jobs: mirrors the C reference
@@ -107,23 +112,27 @@ impl BtOptShared {
         let prefix_i64 = i64::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
         self.ldm_state.loaded_dict_end =
             u32::try_from(prefix_i64 - self.ldm_state.base).map_err(|_| Error::InvalidBlock)?;
+        let prefix_len_u32 = u32::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
         if self.attach {
             // AttachDict: main finder starts at the first content position
             // (window.dictLimit), dict finder holds the dictionary only.
             self.rep = REP_START;
-            self.finder.set_next_to_update_c_referential(prefix_len + 2);
-            self.finder.set_window_low_limit(prefix_len + 2);
+            self.finder
+                .set_next_to_update_c_referential(prefix_len_u32 + 2);
+            self.finder.set_window_low_limit(prefix_len_u32 + 2);
             if let Some(dict_finder) = self.finder.dict_finder.as_mut() {
                 if prefix_len > HASH_READ_SIZE {
                     let mls = dict_finder.min_match_clamp();
                     dict_finder.update_tree(
                         frame,
-                        prefix_len.saturating_sub(HASH_READ_SIZE),
+                        prefix_len_u32.saturating_sub(
+                            u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?,
+                        ),
                         prefix_len,
                         mls,
-                    );
+                    )?;
                 }
-                dict_finder.set_next_to_update_c_referential(prefix_len + 2);
+                dict_finder.set_next_to_update_c_referential(prefix_len_u32 + 2);
             }
             return Ok(());
         }
@@ -131,11 +140,13 @@ impl BtOptShared {
         if prefix_len <= HASH_READ_SIZE {
             return Ok(());
         }
-        let fill_end = prefix_len.saturating_sub(HASH_READ_SIZE);
+        let fill_end = prefix_len_u32
+            .saturating_sub(u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?);
         let mls = params.min_match.clamp(MinMatch3, MinMatch6);
-        self.finder.update_tree(frame, fill_end, prefix_len, mls);
+        self.finder.update_tree(frame, fill_end, prefix_len, mls)?;
         // Dict-load path: after `ZSTD_updateTree`, nextToUpdate is reset to (iend - base).
-        self.finder.set_next_to_update_c_referential(prefix_len + 2);
+        self.finder
+            .set_next_to_update_c_referential(prefix_len_u32 + 2);
         Ok(())
     }
 }
@@ -219,7 +230,8 @@ pub(crate) fn btopt_sequences_frame(input: BtoptFrameInput<'_>) -> Result<(), Er
     let mut opt = PriceTable::new(&mut scratch.stretches);
     // C `ZSTD_buildSeqStore` (zstd_compress.c:3262-3266): limit table
     // updates to the last 384 positions before the block start.
-    let curr = block_start + 2 + shared.finder.base_shift();
+    let curr = u32::try_from(block_start + 2).map_err(|_| Error::InvalidBlock)?
+        + shared.finder.base_shift();
     let next = shared.finder.next_to_update();
     if curr > next + 384 {
         let skip = curr.saturating_sub(next + 384).min(192);
@@ -304,7 +316,8 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
         external_seqs,
         ldm_overrides,
     } = input;
-    let curr = block_start + 2 + shared.finder.base_shift();
+    let curr = u32::try_from(block_start + 2).map_err(|_| Error::InvalidBlock)?
+        + shared.finder.base_shift();
     let next = shared.finder.next_to_update();
     if curr > next + 384 {
         let skip = curr.saturating_sub(next + 384).min(192);
@@ -366,7 +379,7 @@ pub(crate) fn btultra2_sequences_frame(input: BtUltra2FrameInput<'_>) -> Result<
             sequences: &mut scratch.seqs,
         };
         run_opt(&mut run)?;
-        shared.finder.apply_init_stats_mutations(src_size);
+        shared.finder.apply_init_stats_mutations(src_size)?;
         // window.lowLimit = window.dictLimit (C referential).
         shared.window_low_limit = shared.finder.base_shift() + 2;
         scratch.matches.clear();

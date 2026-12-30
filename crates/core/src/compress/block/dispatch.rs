@@ -115,7 +115,7 @@ fn btopt_branch(
                 shared.dict_params,
             )
         });
-        shared_btopt.enforce_window_low_limit(params, block_start);
+        shared_btopt.enforce_window_low_limit(params, block_start)?;
     }
     if strategy == Strategy::BtOpt || strategy == Strategy::BtUltra {
         let opt_level = if strategy == Strategy::BtUltra { 2 } else { 0 };

@@ -18,7 +18,7 @@ struct ExpectedBlock {
     rep: RepStartType,
     length_to_beat: u32,
     matches: Vec<(u32, u32)>,
-    next_to_update: usize,
+    next_to_update: u32,
 }
 
 const fn fixture_params() -> CParams {
@@ -106,8 +106,9 @@ fn btopt_finder_matches_c_fixture() {
             mls,
             matches: &mut matches,
             prefix_len: 0,
-        });
-        finder.get_all_matches(&mut ctx);
+        })
+        .expect("MatchSearchCtx::new");
+        finder.get_all_matches(&mut ctx).expect("get_all_matches");
         assert_eq!(
             matches.len(),
             blk.matches.len(),

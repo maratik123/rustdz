@@ -98,7 +98,7 @@ struct ForwardOutcome {
     cur: usize,
 }
 
-fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) {
+fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) -> Result<(), Error> {
     let opt = &mut *ctx.opt;
     let finder = &mut *ctx.finder;
     let opt_ldm = &mut ctx.opt_ldm;
@@ -120,7 +120,7 @@ fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) {
         mls,
         matches,
         prefix_len: ctx.prefix_len,
-    }));
+    })?)?;
     #[expect(
         clippy::cast_possible_truncation,
         reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -132,6 +132,7 @@ fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) {
         (iend - inr) as u32,
         min_match,
     );
+    Ok(())
 }
 
 const fn maybe_goto_last(
@@ -165,7 +166,7 @@ const fn maybe_goto_last(
 
 /// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
 /// updating prices and rep history for each current position.
-fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> ForwardOutcome {
+fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> Result<ForwardOutcome, Error> {
     let mut cur = 1usize;
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
@@ -192,7 +193,7 @@ fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> ForwardOutcome {
             continue;
         }
 
-        search_matches(&mut *ctx, inr, cur);
+        search_matches(&mut *ctx, inr, cur)?;
         if ctx.matches.is_empty() {
             cur += 1;
             continue;
@@ -222,13 +223,13 @@ fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> ForwardOutcome {
         cur += 1;
     }
 
-    ForwardOutcome {
+    Ok(ForwardOutcome {
         goto_shortest_path,
         goto_last_stretch,
         goto_last_pos,
         last_pos,
         cur,
-    }
+    })
 }
 
 /// `opt` table context for the forward-pass loop of the noDict opt block.
@@ -258,7 +259,7 @@ impl OptCtx<'_, '_> {
     /// Finds the first match for the current position and initializes opt[0].
     /// Returns `Some((litlen, matches))` or `None` when ip advanced past the
     /// unmatchable region (no match found) — the caller must `continue`.
-    fn find_first_match(&mut self) -> Option<u32> {
+    fn find_first_match(&mut self) -> Result<Option<u32>, Error> {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -278,7 +279,7 @@ impl OptCtx<'_, '_> {
                 mls: self.mls,
                 matches: self.matches,
                 prefix_len: self.prefix_len,
-            }));
+            })?)?;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "block positions and lens are < 2^24 (128 KiB blocks)"
@@ -292,7 +293,7 @@ impl OptCtx<'_, '_> {
         );
         if self.matches.is_empty() {
             self.ip += 1;
-            return None;
+            return Ok(None);
         }
         self.opt.stretch_mut(0).mlen = 0;
         self.opt.stretch_mut(0).litlen = litlen;
@@ -301,7 +302,7 @@ impl OptCtx<'_, '_> {
             .lit_length_price(litlen, self.opt_level)
             .cast_signed();
         self.opt.stretch_mut(0).rep = rep_cur;
-        Some(litlen)
+        Ok(Some(litlen))
     }
 
     fn emit_current_sequences(
@@ -372,7 +373,7 @@ impl OptCtx<'_, '_> {
             self.opt_level,
         );
 
-        let outcome = forward_pass(&mut *self, last_pos);
+        let outcome = forward_pass(&mut *self, last_pos)?;
 
         if outcome.goto_shortest_path {
             let last_stretch = outcome.goto_last_stretch.unwrap_or(Stretch {
@@ -424,7 +425,7 @@ impl OptCtx<'_, '_> {
     /// The `while ip < ilimit` loop.
     fn run(&mut self) -> Result<(), Error> {
         while self.ip < self.ilimit {
-            let Some(litlen) = self.find_first_match() else {
+            let Some(litlen) = self.find_first_match()? else {
                 continue;
             };
             if self.handle_large_match()? {

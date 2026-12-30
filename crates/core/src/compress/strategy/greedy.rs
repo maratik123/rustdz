@@ -636,19 +636,13 @@ mod row_greedy_tests {
         let mut next_to_update = prefix_len;
         let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
-        crate::test_util::run_row_segment(
+        crate::test_util::run_row_segment(crate::test_util::RunRowSegmentInput::new(
             crate::compress::strategy::greedy_row::greedy_row_sequences,
-            &frame,
-            prefix_len,
-            prefix_len,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
-            &mut literals,
-            &mut sequences,
-        )
+            (&frame, prefix_len, prefix_len),
+            (&params, &mut rep, &mut next_to_update),
+            (&mut hash_salt, &mut hash_salt_entropy),
+            (&mut literals, &mut sequences),
+        ))
         .expect("greedy row should succeed");
         // next_to_update must advance monotonically past prefix_len.
         assert!(next_to_update >= prefix_len);

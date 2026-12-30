@@ -174,19 +174,13 @@ mod row_lazy_tests {
         let mut next_to_update = prefix_len;
         let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
-        crate::test_util::run_row_segment(
+        crate::test_util::run_row_segment(crate::test_util::RunRowSegmentInput::new(
             crate::compress::strategy::lazy_row::lazy_row_sequences,
-            &frame,
-            prefix_len,
-            prefix_len,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
-            &mut literals,
-            &mut sequences,
-        )
+            (&frame, prefix_len, prefix_len),
+            (&params, &mut rep, &mut next_to_update),
+            (&mut hash_salt, &mut hash_salt_entropy),
+            (&mut literals, &mut sequences),
+        ))
         .expect("lazy row should succeed");
         assert!(next_to_update >= prefix_len);
     }

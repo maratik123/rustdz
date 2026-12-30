@@ -10,21 +10,42 @@ use crate::error::Error;
 use crate::parameters::Strategy;
 use crate::workspace::EntropyScratch;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test helper mirrors SubBlockSequencesInput"
-)]
-fn run_sub_block_sequences<'a>(
+struct RunSubBlockSequencesInput<'a> {
     sequences: &'a [CompressSeq],
-    ll_codes: &'a [u8],
-    ml_codes: &'a [u8],
-    of_codes: &'a [u8],
-    fse: &'a FseEntropy,
-    meta: &'a FseMetadata,
-    write_entropy: bool,
+    codes: (&'a [u8], &'a [u8], &'a [u8]),
+    entropy: (&'a FseEntropy, &'a FseMetadata, bool),
     dst: &'a mut Vec<u8>,
     dst_cap: usize,
-) -> Result<(usize, bool), Error> {
+}
+
+impl<'a> RunSubBlockSequencesInput<'a> {
+    fn new(
+        sequences: &'a [CompressSeq],
+        codes: (&'a [u8], &'a [u8], &'a [u8]),
+        entropy: (&'a FseEntropy, &'a FseMetadata, bool),
+        dst: &'a mut Vec<u8>,
+        dst_cap: usize,
+    ) -> Self {
+        Self {
+            sequences,
+            codes,
+            entropy,
+            dst,
+            dst_cap,
+        }
+    }
+}
+
+fn run_sub_block_sequences(input: RunSubBlockSequencesInput<'_>) -> Result<(usize, bool), Error> {
+    let RunSubBlockSequencesInput {
+        sequences,
+        codes,
+        entropy,
+        dst,
+        dst_cap,
+    } = input;
+    let (ll_codes, ml_codes, of_codes) = codes;
+    let (fse, meta, write_entropy) = entropy;
     compress_sub_block_sequences(SubBlockSequencesInput {
         sequences,
         ll_codes,
@@ -413,9 +434,14 @@ fn compress_sub_block_sequences_accepts_seq_head_plus_3_byte_bitstream() {
             .unwrap();
     let (ll, ml, of) = derive_codes(&seqs);
     let mut dst = Vec::new();
-    let result =
-        run_sub_block_sequences(&seqs, &ll, &ml, &of, &fse, &meta, false, &mut dst, 131_072)
-            .unwrap();
+    let result = run_sub_block_sequences(RunSubBlockSequencesInput::new(
+        &seqs,
+        (&ll, &ml, &of),
+        (&fse, &meta, false),
+        &mut dst,
+        131_072,
+    ))
+    .unwrap();
     assert_eq!(dst, [1, 252, 4, 14, 8]);
     assert_eq!(result, (5, true));
 }
@@ -445,17 +471,13 @@ fn compress_sub_block_sequences_write_entropy_counts_tables_at_seq_head_plus_4()
     meta_with_tables.fse_tables_size = 2;
     meta_with_tables.last_count_size = 0;
     let mut dst = Vec::new();
-    let result = run_sub_block_sequences(
+    let result = run_sub_block_sequences(RunSubBlockSequencesInput::new(
         &seqs,
-        &ll,
-        &ml,
-        &of,
-        &fse,
-        &meta_with_tables,
-        true,
+        (&ll, &ml, &of),
+        (&fse, &meta_with_tables, true),
         &mut dst,
         131_072,
-    )
+    ))
     .unwrap();
     assert_eq!(dst.len(), 5);
     assert_eq!(result, (5, true));
@@ -465,17 +487,13 @@ fn compress_sub_block_sequences_write_entropy_counts_tables_at_seq_head_plus_4()
     meta_no_tables.fse_tables_size = 1;
     meta_no_tables.last_count_size = 0;
     let mut dst = Vec::new();
-    let result = run_sub_block_sequences(
+    let result = run_sub_block_sequences(RunSubBlockSequencesInput::new(
         &seqs,
-        &ll,
-        &ml,
-        &of,
-        &fse,
-        &meta_no_tables,
-        true,
+        (&ll, &ml, &of),
+        (&fse, &meta_no_tables, true),
         &mut dst,
         131_072,
-    )
+    ))
     .unwrap();
     assert_eq!(dst.len(), 4);
     assert_eq!(result, (0, false));
@@ -494,9 +512,14 @@ fn compress_sub_block_sequences_rejects_seq_head_plus_2_byte_bitstream() {
             .unwrap();
     let (ll, ml, of) = derive_codes(&seqs);
     let mut dst = Vec::new();
-    let result =
-        run_sub_block_sequences(&seqs, &ll, &ml, &of, &fse, &meta, false, &mut dst, 131_072)
-            .unwrap();
+    let result = run_sub_block_sequences(RunSubBlockSequencesInput::new(
+        &seqs,
+        (&ll, &ml, &of),
+        (&fse, &meta, false),
+        &mut dst,
+        131_072,
+    ))
+    .unwrap();
     assert_eq!(dst.len(), 4);
     assert_eq!(result, (0, false));
 }

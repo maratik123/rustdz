@@ -1,21 +1,30 @@
 use super::{DoubleFastSegmentInput, DoubleFastShared, double_fast_sequences};
 use crate::workspace::{EntropyScratch, SequenceScratch};
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test helper mirrors DoubleFastSegmentInput"
-)]
-fn run_block_explicit(
-    data: &[u8],
+struct RunBlockExplicitInput<'a> {
+    data: &'a [u8],
     base: usize,
     block_end: usize,
-    params: &CParams,
+    params: &'a CParams,
     max_block_size: usize,
-    shared: &mut DoubleFastShared,
-    prev_huf: Option<&PrevHufTable>,
-    prev_fse: &FseEntropy,
+    shared: &'a mut DoubleFastShared,
+    prev_huf: Option<&'a PrevHufTable>,
+    prev_fse: &'a FseEntropy,
     first_block: bool,
-) -> (Vec<u8>, Vec<CompressSeq>) {
+}
+
+fn run_block_explicit(input: RunBlockExplicitInput<'_>) -> (Vec<u8>, Vec<CompressSeq>) {
+    let RunBlockExplicitInput {
+        data,
+        base,
+        block_end,
+        params,
+        max_block_size,
+        shared,
+        prev_huf,
+        prev_fse,
+        first_block,
+    } = input;
     let mut entropy = EntropyScratch::default();
     let mut sequences_scratch = SequenceScratch::default();
     let mut long_table = Vec::new();
@@ -64,17 +73,17 @@ fn run_block(
     max_block_size: usize,
     shared: &mut DoubleFastShared,
 ) -> (Vec<u8>, Vec<CompressSeq>) {
-    run_block_explicit(
+    run_block_explicit(RunBlockExplicitInput {
         data,
         base,
         block_end,
         params,
         max_block_size,
         shared,
-        None,
-        &FseEntropy::default(),
-        base == 0,
-    )
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        first_block: base == 0,
+    })
 }
 
 use super::{DoubleFastInitInput, dict_long_lookup, dict_small_lookup, init_double_fast_state};
@@ -316,17 +325,17 @@ fn probe_treats_later_segment_of_first_block_as_first() {
     let mut shared = DoubleFastShared::default();
     run_block(&data, 0, 4096, &params, 131_072usize, &mut shared);
     let before = shared.offset;
-    let (_literals, sequences) = run_block_explicit(
-        &data,
-        4096,
-        5096,
-        &params,
-        131_072usize,
-        &mut shared,
-        None,
-        &FseEntropy::default(),
-        true,
-    );
+    let (_literals, sequences) = run_block_explicit(RunBlockExplicitInput {
+        data: &data,
+        base: 4096,
+        block_end: 5096,
+        params: &params,
+        max_block_size: 131_072usize,
+        shared: &mut shared,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        first_block: true,
+    });
     assert_ne!(
         sequences,
         Vec::<CompressSeq>::new(),
@@ -395,17 +404,17 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
     let before = shared.offset;
 
     let mut default_shared = shared;
-    let (_lit, seqs) = run_block_explicit(
-        &data,
-        8192,
-        8192 + 512,
-        &params,
-        131_072usize,
-        &mut default_shared,
-        None,
-        &FseEntropy::default(),
-        false,
-    );
+    let (_lit, seqs) = run_block_explicit(RunBlockExplicitInput {
+        data: &data,
+        base: 8192,
+        block_end: 8192 + 512,
+        params: &params,
+        max_block_size: 131_072usize,
+        shared: &mut default_shared,
+        prev_huf: None,
+        prev_fse: &FseEntropy::default(),
+        first_block: false,
+    });
     assert_ne!(
         seqs,
         Vec::<CompressSeq>::new(),
@@ -418,17 +427,17 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
     );
 
     let mut real_shared = shared;
-    let (_lit, seqs) = run_block_explicit(
-        &data,
-        8192,
-        8192 + 512,
-        &params,
-        131_072usize,
-        &mut real_shared,
-        prev_huf.as_ref(),
-        &prev_fse,
-        false,
-    );
+    let (_lit, seqs) = run_block_explicit(RunBlockExplicitInput {
+        data: &data,
+        base: 8192,
+        block_end: 8192 + 512,
+        params: &params,
+        max_block_size: 131_072usize,
+        shared: &mut real_shared,
+        prev_huf: prev_huf.as_ref(),
+        prev_fse: &prev_fse,
+        first_block: false,
+    });
     assert_ne!(
         seqs,
         Vec::<CompressSeq>::new(),

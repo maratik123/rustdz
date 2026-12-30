@@ -718,14 +718,11 @@ mod row_unit_tests {
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
         let init = crate::test_util::init_row_segment_fresh(
-            &frame,
-            0,
-            0,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
+            crate::test_util::InitRowSegmentFreshInput::new(
+                (&frame, 0, 0),
+                (&params, &mut rep, &mut next_to_update),
+                (&mut hash_salt, &mut hash_salt_entropy),
+            ),
         );
         assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
         assert_ne!(init.state.hash_salt, 0);
@@ -762,14 +759,11 @@ mod row_unit_tests {
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
         let init = crate::test_util::init_row_segment_fresh(
-            &frame,
-            prefix_len,
-            prefix_len,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
+            crate::test_util::InitRowSegmentFreshInput::new(
+                (&frame, prefix_len, prefix_len),
+                (&params, &mut rep, &mut next_to_update),
+                (&mut hash_salt, &mut hash_salt_entropy),
+            ),
         );
         assert_eq!(init.state.hash_salt, FIRST_HASH_SALT);
         assert_ne!(init.state.hash_salt, 0);
@@ -806,14 +800,11 @@ mod row_unit_tests {
         // Write the accumulated state back, as the entry point does.
         let (carried_salt, carried_entropy, expected_entropy) = {
             let mut first = crate::test_util::init_row_segment_fresh(
-                &frame,
-                0,
-                0,
-                &params,
-                &mut rep,
-                &mut next_to_update,
-                &mut hash_salt,
-                &mut hash_salt_entropy,
+                crate::test_util::InitRowSegmentFreshInput::new(
+                    (&frame, 0, 0),
+                    (&params, &mut rep, &mut next_to_update),
+                    (&mut hash_salt, &mut hash_salt_entropy),
+                ),
             );
             assert_eq!(first.state.hash_salt, FIRST_HASH_SALT);
             assert_eq!(first.state.hash_salt_entropy, 0);
@@ -831,20 +822,25 @@ mod row_unit_tests {
         hash_salt = carried_salt;
         hash_salt_entropy = carried_entropy;
         let second = crate::test_util::init_row_segment_fresh(
-            &frame,
-            0,
-            0,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
+            crate::test_util::InitRowSegmentFreshInput::new(
+                (&frame, 0, 0),
+                (&params, &mut rep, &mut next_to_update),
+                (&mut hash_salt, &mut hash_salt_entropy),
+            ),
         );
         // C advances the salt only on a CCtx reset, never per segment.
         assert_eq!(second.state.hash_salt, FIRST_HASH_SALT);
         // The entropy accumulated by the first segment must be carried,
         // not reset to 0.
         assert_eq!(second.state.hash_salt_entropy, expected_entropy);
+    }
+
+    fn init_row_input_reversed<'a>(
+        salt: (&'a mut u64, &'a mut u32),
+        state: (&'a CParams, &'a mut RepStartType, &'a mut usize),
+        segment: (&'a [u8], usize, usize),
+    ) -> crate::test_util::InitRowSegmentFreshInput<'a> {
+        crate::test_util::InitRowSegmentFreshInput::new(segment, state, salt)
     }
 
     #[test]
@@ -857,16 +853,11 @@ mod row_unit_tests {
         let mut next_to_update = 0usize;
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
-        let mut init = crate::test_util::init_row_segment_fresh(
-            &frame,
-            0,
-            0,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
-        );
+        let mut init = crate::test_util::init_row_segment_fresh(init_row_input_reversed(
+            (&mut hash_salt, &mut hash_salt_entropy),
+            (&params, &mut rep, &mut next_to_update),
+            (&frame, 0, 0),
+        ));
         let ip = init.ip;
         let expected = init.state.compute_hash(ip);
         assert_ne!(expected, 0);

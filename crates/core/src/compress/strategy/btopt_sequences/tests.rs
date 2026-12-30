@@ -874,11 +874,7 @@ fn sweep_config(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Stage A range helper mirrors the config plus lo/hi and counters"
-)]
-fn sweep_stage_a_range(
+struct SweepStageARangeInput<'a> {
     kind: SweepHistory,
     opt_level: i32,
     min_match: MinMatch,
@@ -887,9 +883,23 @@ fn sweep_stage_a_range(
     suffix_len: usize,
     lo: usize,
     hi: usize,
-    cases: &mut usize,
-    max_seen: &mut usize,
-) {
+    cases: &'a mut usize,
+    max_seen: &'a mut usize,
+}
+
+fn sweep_stage_a_range(input: SweepStageARangeInput<'_>) {
+    let SweepStageARangeInput {
+        kind,
+        opt_level,
+        min_match,
+        target_length,
+        prefix_len,
+        suffix_len,
+        lo,
+        hi,
+        cases,
+        max_seen,
+    } = input;
     // Full run lengths for a dangerous config, reusing the exact
     // pinning history definitions and block shapes. Reduced for the 60 s
     // debug gate: runs_r1 full sweep dropped (sampled in Stage B) and
@@ -1023,18 +1033,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_1_256() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        1,
-        256,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 1,
+        hi: 256,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1048,18 +1058,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_257_512() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        257,
-        512,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 257,
+        hi: 512,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1073,18 +1083,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_513_1024() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        513,
-        1024,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 513,
+        hi: 1024,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1098,18 +1108,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_1025_1280() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        1025,
-        1280,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 1025,
+        hi: 1280,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1123,18 +1133,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_1281_1536() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        1281,
-        1536,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 1281,
+        hi: 1536,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1148,18 +1158,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_1537_1792() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        1537,
-        1792,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 1537,
+        hi: 1792,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1173,18 +1183,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_1793_2048() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        1793,
-        2048,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 1793,
+        hi: 2048,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1198,18 +1208,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_2049_2304() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        2049,
-        2304,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 2049,
+        hi: 2304,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1223,18 +1233,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_2305_2560() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        2305,
-        2560,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 2305,
+        hi: 2560,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1248,18 +1258,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_2561_2816() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        2561,
-        2816,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 2561,
+        hi: 2816,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1273,18 +1283,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_2817_3072() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        2817,
-        3072,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 2817,
+        hi: 3072,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1298,18 +1308,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_3073_3328() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        3073,
-        3328,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 3073,
+        hi: 3328,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1323,18 +1333,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_3329_3584() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        3329,
-        3584,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 3329,
+        hi: 3584,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1348,18 +1358,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_3585_3840() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        3585,
-        3840,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 3585,
+        hi: 3840,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1373,18 +1383,18 @@ fn partition_rle_bounded_sweep_stage_a_runs_r4_3841_4095() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::RunsR4,
-        0,
-        MinMatch5,
-        8,
-        0,
-        0,
-        3841,
-        4095,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::RunsR4,
+        opt_level: 0,
+        min_match: MinMatch5,
+        target_length: 8,
+        prefix_len: 0,
+        suffix_len: 0,
+        lo: 3841,
+        hi: 4095,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1398,18 +1408,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1_64() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1,
-        64,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1,
+        hi: 64,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1423,18 +1433,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_65_128() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        65,
-        128,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 65,
+        hi: 128,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1448,18 +1458,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_129_192() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        129,
-        192,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 129,
+        hi: 192,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1473,18 +1483,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_193_256() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        193,
-        256,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 193,
+        hi: 256,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1498,18 +1508,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_257_320() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        257,
-        320,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 257,
+        hi: 320,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1523,18 +1533,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_321_384() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        321,
-        384,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 321,
+        hi: 384,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1548,18 +1558,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_385_448() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        385,
-        448,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 385,
+        hi: 448,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1573,18 +1583,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_449_512() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        449,
-        512,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 449,
+        hi: 512,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1598,18 +1608,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_513_576() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        513,
-        576,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 513,
+        hi: 576,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1623,18 +1633,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_577_640() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        577,
-        640,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 577,
+        hi: 640,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1648,18 +1658,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_641_704() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        641,
-        704,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 641,
+        hi: 704,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1673,18 +1683,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_705_768() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        705,
-        768,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 705,
+        hi: 768,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1698,18 +1708,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_769_832() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        769,
-        832,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 769,
+        hi: 832,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1723,18 +1733,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_833_896() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        833,
-        896,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 833,
+        hi: 896,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1748,18 +1758,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_897_960() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        897,
-        960,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 897,
+        hi: 960,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1773,18 +1783,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_961_1024() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        961,
-        1024,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 961,
+        hi: 1024,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1798,18 +1808,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1025_1088() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1025,
-        1088,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1025,
+        hi: 1088,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1823,18 +1833,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1089_1152() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1089,
-        1152,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1089,
+        hi: 1152,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1848,18 +1858,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1153_1216() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1153,
-        1216,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1153,
+        hi: 1216,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1873,18 +1883,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1217_1280() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1217,
-        1280,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1217,
+        hi: 1280,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1898,18 +1908,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1281_1344() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1281,
-        1344,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1281,
+        hi: 1344,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1923,18 +1933,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1345_1408() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1345,
-        1408,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1345,
+        hi: 1408,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1948,18 +1958,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1409_1472() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1409,
-        1472,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1409,
+        hi: 1472,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1973,18 +1983,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1473_1536() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1473,
-        1536,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1473,
+        hi: 1536,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -1998,18 +2008,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1537_1600() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1537,
-        1600,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1537,
+        hi: 1600,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2023,18 +2033,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1601_1664() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1601,
-        1664,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1601,
+        hi: 1664,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2048,18 +2058,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1665_1728() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1665,
-        1728,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1665,
+        hi: 1728,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2073,18 +2083,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1729_1792() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1729,
-        1792,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1729,
+        hi: 1792,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2098,18 +2108,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1793_1856() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1793,
-        1856,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1793,
+        hi: 1856,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2123,18 +2133,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1857_1920() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1857,
-        1920,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1857,
+        hi: 1920,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2148,18 +2158,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1921_1984() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1921,
-        1984,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1921,
+        hi: 1984,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }
@@ -2173,18 +2183,18 @@ fn partition_rle_bounded_sweep_stage_a_skewed_1985_2048() {
     // <= 5, so a 6..149 finding keeps the test green and is recorded in docs.
     let mut cases = 0usize;
     let mut max_seen = 0usize;
-    sweep_stage_a_range(
-        SweepHistory::Skewed,
-        2,
-        MinMatch3,
-        4095,
-        0,
-        16,
-        1985,
-        2048,
-        &mut cases,
-        &mut max_seen,
-    );
+    sweep_stage_a_range(SweepStageARangeInput {
+        kind: SweepHistory::Skewed,
+        opt_level: 2,
+        min_match: MinMatch3,
+        target_length: 4095,
+        prefix_len: 0,
+        suffix_len: 16,
+        lo: 1985,
+        hi: 2048,
+        cases: &mut cases,
+        max_seen: &mut max_seen,
+    });
     eprintln!("partition_rle_bounded_sweep: cases={cases} max_seen={max_seen}");
     assert!(max_seen < 150, "max_seen {max_seen} >= 150");
 }

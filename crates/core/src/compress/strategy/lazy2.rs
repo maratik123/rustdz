@@ -160,10 +160,30 @@ mod row_lazy2_tests {
     use crate::compress::consts::HASH_READ_SIZE;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
+    use crate::compress::sequences::CompressSeq;
     use crate::parameters::Strategy;
 
     const ROW_HASH_TAG_BITS: u8 = 8;
     const ROW_HASH_CACHE_SIZE: usize = 8;
+
+    fn lazy2_row_input<'a>(
+        outputs: (&'a mut Vec<u8>, &'a mut Vec<CompressSeq>),
+        salt: (&'a mut u64, &'a mut u32),
+        state: (
+            &'a CParams,
+            &'a mut crate::common::RepStartType,
+            &'a mut usize,
+        ),
+        segment: (&'a [u8], usize, usize),
+    ) -> crate::test_util::RunRowSegmentInput<'a> {
+        crate::test_util::RunRowSegmentInput::new(
+            crate::compress::strategy::lazy_row::lazy2_row_sequences,
+            segment,
+            state,
+            salt,
+            outputs,
+        )
+    }
 
     #[test]
     fn row_lazy2_absolute_positions_prefix_rep_writeback() {
@@ -176,19 +196,12 @@ mod row_lazy2_tests {
         let mut next_to_update = prefix_len;
         let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
-        crate::test_util::run_row_segment(
-            crate::compress::strategy::lazy_row::lazy2_row_sequences,
-            &frame,
-            prefix_len,
-            prefix_len,
-            &params,
-            &mut rep,
-            &mut next_to_update,
-            &mut hash_salt,
-            &mut hash_salt_entropy,
-            &mut literals,
-            &mut sequences,
-        )
+        crate::test_util::run_row_segment(lazy2_row_input(
+            (&mut literals, &mut sequences),
+            (&mut hash_salt, &mut hash_salt_entropy),
+            (&params, &mut rep, &mut next_to_update),
+            (&frame, prefix_len, prefix_len),
+        ))
         .expect("lazy2 row should succeed");
         assert!(next_to_update >= prefix_len);
     }

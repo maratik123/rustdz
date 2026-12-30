@@ -75,23 +75,52 @@ pub(crate) type RowSequenceFn = for<'a> fn(
     &mut Vec<CompressSeq>,
 ) -> Result<(), crate::error::Error>;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test helper mirrors RowSegmentInput plus literals/sequences outputs"
-)]
-pub(crate) fn run_row_segment(
-    run_fn: RowSequenceFn,
-    frame: &[u8],
-    start: usize,
-    prefix_len: usize,
-    params: &crate::compress::params::CParams,
-    rep: &mut crate::common::RepStartType,
-    next_to_update: &mut usize,
-    hash_salt: &mut u64,
-    hash_salt_entropy: &mut u32,
-    literals: &mut Vec<u8>,
-    sequences: &mut Vec<CompressSeq>,
-) -> Result<(), crate::error::Error> {
+pub(crate) struct RunRowSegmentInput<'a> {
+    pub run_fn: RowSequenceFn,
+    pub segment: (&'a [u8], usize, usize),
+    pub state: (
+        &'a crate::compress::params::CParams,
+        &'a mut crate::common::RepStartType,
+        &'a mut usize,
+    ),
+    pub salt: (&'a mut u64, &'a mut u32),
+    pub outputs: (&'a mut Vec<u8>, &'a mut Vec<CompressSeq>),
+}
+
+impl<'a> RunRowSegmentInput<'a> {
+    pub(crate) fn new(
+        run_fn: RowSequenceFn,
+        segment: (&'a [u8], usize, usize),
+        state: (
+            &'a crate::compress::params::CParams,
+            &'a mut crate::common::RepStartType,
+            &'a mut usize,
+        ),
+        salt: (&'a mut u64, &'a mut u32),
+        outputs: (&'a mut Vec<u8>, &'a mut Vec<CompressSeq>),
+    ) -> Self {
+        Self {
+            run_fn,
+            segment,
+            state,
+            salt,
+            outputs,
+        }
+    }
+}
+
+pub(crate) fn run_row_segment(input: RunRowSegmentInput<'_>) -> Result<(), crate::error::Error> {
+    let RunRowSegmentInput {
+        run_fn,
+        segment,
+        state,
+        salt,
+        outputs,
+    } = input;
+    let (frame, start, prefix_len) = segment;
+    let (params, rep, next_to_update) = state;
+    let (hash_salt, hash_salt_entropy) = salt;
+    let (literals, sequences) = outputs;
     let hash_table = Box::leak(Box::new(Vec::new()));
     let tag_table = Box::leak(Box::new(Vec::new()));
     let hash_cache = Box::leak(Box::new(
@@ -149,20 +178,45 @@ pub(crate) fn assert_first_salt_pool(states: &[(u64, u32)]) {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test helper mirrors init_row_segment inputs"
-)]
-pub(crate) fn init_row_segment_fresh<'a>(
-    frame: &'a [u8],
-    start: usize,
-    prefix_len: usize,
-    params: &'a crate::compress::params::CParams,
-    rep: &'a mut crate::common::RepStartType,
-    next_to_update: &'a mut usize,
-    hash_salt: &'a mut u64,
-    hash_salt_entropy: &'a mut u32,
-) -> crate::compress::strategy::row::RowInit<'a> {
+pub(crate) struct InitRowSegmentFreshInput<'a> {
+    pub segment: (&'a [u8], usize, usize),
+    pub state: (
+        &'a crate::compress::params::CParams,
+        &'a mut crate::common::RepStartType,
+        &'a mut usize,
+    ),
+    pub salt: (&'a mut u64, &'a mut u32),
+}
+
+impl<'a> InitRowSegmentFreshInput<'a> {
+    pub(crate) fn new(
+        segment: (&'a [u8], usize, usize),
+        state: (
+            &'a crate::compress::params::CParams,
+            &'a mut crate::common::RepStartType,
+            &'a mut usize,
+        ),
+        salt: (&'a mut u64, &'a mut u32),
+    ) -> Self {
+        Self {
+            segment,
+            state,
+            salt,
+        }
+    }
+}
+
+pub(crate) fn init_row_segment_fresh(
+    input: InitRowSegmentFreshInput<'_>,
+) -> crate::compress::strategy::row::RowInit<'_> {
+    let InitRowSegmentFreshInput {
+        segment,
+        state,
+        salt,
+    } = input;
+    let (frame, start, prefix_len) = segment;
+    let (params, rep, next_to_update) = state;
+    let (hash_salt, hash_salt_entropy) = salt;
     let hash_table = Box::leak(Box::new(Vec::new()));
     let tag_table = Box::leak(Box::new(Vec::new()));
     let hash_cache = Box::leak(Box::new(

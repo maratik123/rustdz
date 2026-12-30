@@ -327,10 +327,242 @@ fn drain_repcodes_for_mode(input: RepcodeDrainInput<'_>) -> Result<usize, Error>
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the single C compressBlock_lazy_generic match loop with its depth branches"
-)]
+enum InitialProbe {
+    Immediate {
+        start: usize,
+        match_length: usize,
+    },
+    Skipped,
+    Match {
+        match_length: usize,
+        offbase: u32,
+        start: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct InitialProbeInput<'a> {
+    frame: &'a [u8],
+    anchor: usize,
+    mls: MinMatch,
+    iend: usize,
+    depth: u32,
+    dict_mode: ColumnDictMode,
+    prefix_len: usize,
+    offset_1: u32,
+}
+
+fn initial_probe(
+    input: InitialProbeInput<'_>,
+    state: &mut ColumnState<'_>,
+    ip: &mut usize,
+) -> InitialProbe {
+    let InitialProbeInput {
+        frame,
+        anchor,
+        mls,
+        iend,
+        depth,
+        dict_mode,
+        prefix_len,
+        offset_1,
+    } = input;
+    let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
+    let mut start_ = *ip + 1;
+    let mut match_length = match dict_mode {
+        ColumnDictMode::NoDict => repcode_first_match(frame, *ip, offset_1, iend),
+        ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+            dms_repcode_first_match(frame, *ip, offset_1, iend, prefix_len)
+        }
+    };
+    if depth == 0 && match_length > 0 {
+        return InitialProbe::Immediate {
+            start: start_,
+            match_length,
+        };
+    }
+    let (ml, offbase_found) = state.hc_find_best_match(*ip, iend, 3, mls);
+    if ml > match_length {
+        match_length = ml;
+        start_ = *ip;
+        offbase = offbase_found;
+    }
+    if match_length < 4 {
+        // `extDict`'s generic computes the raw step and advances by
+        // `step + 1`, comparing the raw step for lazy skipping;
+        // the other modes fold the `+ 1` into `step` itself.
+        if dict_mode == ColumnDictMode::ExtDict {
+            let raw_step = (*ip - anchor) >> K_SEARCH_STRENGTH;
+            *ip += raw_step + 1;
+            state.lazy_skipping = raw_step > K_LAZY_SKIPPING_STEP;
+        } else {
+            let step = ((*ip - anchor) >> K_SEARCH_STRENGTH) + 1;
+            *ip += step;
+            state.lazy_skipping = step > K_LAZY_SKIPPING_STEP;
+        }
+        return InitialProbe::Skipped;
+    }
+    InitialProbe::Match {
+        match_length,
+        offbase,
+        start: start_,
+    }
+}
+
+struct EmitAndDrainInput<'a> {
+    frame: &'a [u8],
+    ilimit: usize,
+    iend: usize,
+    anchor: usize,
+    start: usize,
+    offbase: u32,
+    match_length: usize,
+    offset: &'a mut [u32; 2],
+    prefix_len: usize,
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
+    dict_mode: ColumnDictMode,
+}
+
+fn emit_and_drain_match(
+    input: EmitAndDrainInput<'_>,
+    state: &mut ColumnState<'_>,
+) -> Result<usize, Error> {
+    let EmitAndDrainInput {
+        frame,
+        ilimit,
+        iend,
+        anchor,
+        start,
+        offbase,
+        match_length,
+        offset,
+        prefix_len,
+        literals,
+        sequences,
+        dict_mode,
+    } = input;
+    let mut ip = emit_sequence(
+        literals,
+        sequences,
+        frame,
+        anchor,
+        start,
+        offbase,
+        match_length,
+    )?;
+    if state.lazy_skipping {
+        state.lazy_skipping = false;
+    }
+    ip = drain_repcodes_for_mode(RepcodeDrainInput {
+        frame,
+        ilimit,
+        iend,
+        ip,
+        offset,
+        prefix_len,
+        sequences,
+        dict_mode,
+    })?;
+    Ok(ip)
+}
+
+struct CatchUpInput<'a> {
+    frame: &'a [u8],
+    ilimit: usize,
+    iend: usize,
+    mls: MinMatch,
+    anchor: usize,
+    depth: u32,
+    dict_mode: ColumnDictMode,
+    prefix_len: usize,
+    start: usize,
+    offbase: u32,
+    match_length: usize,
+    offset: &'a mut [u32; 2],
+    literals: &'a mut Vec<u8>,
+    sequences: &'a mut Vec<CompressSeq>,
+}
+
+fn catch_up_and_store(
+    input: CatchUpInput<'_>,
+    state: &mut ColumnState<'_>,
+    ip: &mut usize,
+) -> Result<usize, Error> {
+    let CatchUpInput {
+        frame,
+        ilimit,
+        iend,
+        mls,
+        anchor,
+        depth,
+        dict_mode,
+        prefix_len,
+        mut start,
+        mut offbase,
+        mut match_length,
+        offset,
+        literals,
+        sequences,
+    } = input;
+    if depth >= 1 {
+        let ctx = LazySearchCtx {
+            frame,
+            ilimit,
+            iend,
+            mls,
+            offset_1: offset[0],
+            depth,
+            dict_mode,
+            prefix_len,
+        };
+        let (match_length_out, offbase_out, start_out) =
+            lazy_search(&ctx, state, ip, match_length, offbase, start)?;
+        match_length = match_length_out;
+        offbase = offbase_out;
+        start = start_out;
+    }
+
+    // catch up (offset-based only); `dictMatchState`/`extDict` back-track
+    // with the segment-start guard.
+    match dict_mode {
+        ColumnDictMode::NoDict => backtrack_offset_match(
+            frame,
+            anchor,
+            &mut start,
+            offbase,
+            &mut match_length,
+            offset,
+        ),
+        ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => backtrack_dms(
+            frame,
+            anchor,
+            &mut start,
+            offbase,
+            &mut match_length,
+            offset,
+            prefix_len,
+        ),
+    }
+    emit_and_drain_match(
+        EmitAndDrainInput {
+            frame,
+            ilimit,
+            iend,
+            anchor,
+            start,
+            offbase,
+            match_length,
+            offset,
+            prefix_len,
+            literals,
+            sequences,
+            dict_mode,
+        },
+        state,
+    )
+}
+
 pub(crate) fn column_lazy_sequences(
     depth: u32,
     input: crate::compress::strategy::ColumnSegmentInput<'_>,
@@ -352,126 +584,74 @@ pub(crate) fn column_lazy_sequences(
     let mut state = init.state;
 
     while ip < ilimit {
-        let mut offbase = 1u32; // REPCODE1_TO_OFFBASE
-        let mut start_ = ip + 1;
-
-        // check repCode (`noDict` plain, `dictMatchState`/`extDict` guarded)
-        let mut match_length = match dict_mode {
-            ColumnDictMode::NoDict => repcode_first_match(frame, ip, offset[0], iend),
-            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
-                dms_repcode_first_match(frame, ip, offset[0], iend, prefix_len)
-            }
-        };
-        if depth == 0 && match_length > 0 {
-            // depth == 0: store immediately (no catch-up)
-            anchor = emit_sequence(literals, sequences, frame, anchor, start_, 1, match_length)?;
-            ip = anchor;
-            if state.lazy_skipping {
-                state.lazy_skipping = false;
-            }
-            ip = drain_repcodes_for_mode(RepcodeDrainInput {
+        let probe = initial_probe(
+            InitialProbeInput {
                 frame,
-                ilimit,
-                iend,
-                ip,
-                offset: &mut offset,
-                prefix_len,
-                sequences,
-                dict_mode,
-            })?;
-            anchor = ip;
-            continue;
-        }
-
-        // first search (depth 0)
-        let (ml, offbase_found) = state.hc_find_best_match(ip, iend, 3, mls);
-        if ml > match_length {
-            match_length = ml;
-            start_ = ip;
-            offbase = offbase_found;
-        }
-
-        if match_length < 4 {
-            // `extDict`'s generic computes the raw step and advances by
-            // `step + 1`, comparing the raw step for lazy skipping;
-            // the other modes fold the `+ 1` into `step` itself.
-            if dict_mode == ColumnDictMode::ExtDict {
-                let raw_step = (ip - anchor) >> K_SEARCH_STRENGTH;
-                ip += raw_step + 1;
-                state.lazy_skipping = raw_step > K_LAZY_SKIPPING_STEP;
-            } else {
-                let step = ((ip - anchor) >> K_SEARCH_STRENGTH) + 1;
-                ip += step;
-                state.lazy_skipping = step > K_LAZY_SKIPPING_STEP;
-            }
-            continue;
-        }
-
-        if depth >= 1 {
-            let ctx = LazySearchCtx {
-                frame,
-                ilimit,
-                iend,
+                anchor,
                 mls,
-                offset_1: offset[0],
+                iend,
                 depth,
                 dict_mode,
                 prefix_len,
-            };
-            let (match_length_out, offbase_out, start_out) =
-                lazy_search(&ctx, &mut state, &mut ip, match_length, offbase, start_)?;
-            match_length = match_length_out;
-            offbase = offbase_out;
-            start_ = start_out;
-        }
-
-        // catch up (offset-based only); `dictMatchState`/`extDict` back-track
-        // with the segment-start guard.
-        match dict_mode {
-            ColumnDictMode::NoDict => backtrack_offset_match(
-                frame,
-                anchor,
-                &mut start_,
+                offset_1: offset[0],
+            },
+            &mut state,
+            &mut ip,
+        );
+        match probe {
+            InitialProbe::Immediate {
+                start,
+                match_length,
+            } => {
+                // depth == 0: store immediately (no catch-up)
+                ip = emit_and_drain_match(
+                    EmitAndDrainInput {
+                        frame,
+                        ilimit,
+                        iend,
+                        anchor,
+                        start,
+                        offbase: 1,
+                        match_length,
+                        offset: &mut offset,
+                        prefix_len,
+                        literals,
+                        sequences,
+                        dict_mode,
+                    },
+                    &mut state,
+                )?;
+                anchor = ip;
+            }
+            InitialProbe::Skipped => {}
+            InitialProbe::Match {
+                match_length,
                 offbase,
-                &mut match_length,
-                &mut offset,
-            ),
-            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => backtrack_dms(
-                frame,
-                anchor,
-                &mut start_,
-                offbase,
-                &mut match_length,
-                &mut offset,
-                prefix_len,
-            ),
+                start,
+            } => {
+                ip = catch_up_and_store(
+                    CatchUpInput {
+                        frame,
+                        ilimit,
+                        iend,
+                        mls,
+                        anchor,
+                        depth,
+                        dict_mode,
+                        prefix_len,
+                        start,
+                        offbase,
+                        match_length,
+                        offset: &mut offset,
+                        literals,
+                        sequences,
+                    },
+                    &mut state,
+                    &mut ip,
+                )?;
+                anchor = ip;
+            }
         }
-        anchor = emit_sequence(
-            literals,
-            sequences,
-            frame,
-            anchor,
-            start_,
-            offbase,
-            match_length,
-        )?;
-        ip = anchor;
-        if state.lazy_skipping {
-            state.lazy_skipping = false;
-        }
-
-        // immediate repcode drain (`noDict` plain, others guarded)
-        ip = drain_repcodes_for_mode(RepcodeDrainInput {
-            frame,
-            ilimit,
-            iend,
-            ip,
-            offset: &mut offset,
-            prefix_len,
-            sequences,
-            dict_mode,
-        })?;
-        anchor = ip;
     }
 
     // Return the last literals size (pending run) — not stored in seqs.

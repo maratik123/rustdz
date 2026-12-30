@@ -283,44 +283,51 @@ pub(crate) struct DoubleFastInitInput<'a, 'b> {
     pub(crate) shared: &'b mut DoubleFastShared,
 }
 
-/// Job-level table initialization (once per job) plus per-block state
-/// construction. Returns `(state, ip, prefix_start, hlog_long, iend)`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "mirrors the C DoubleFast per-segment init (dict table fill, prefix seeding, state construction)"
-)]
-pub(crate) fn init_double_fast_state<'a>(
-    input: DoubleFastInitInput<'a, '_>,
-) -> Result<(DoubleFastState<'a>, u32, u32, u8, u32), Error> {
-    let DoubleFastInitInput {
+/// Inputs for [`init_tables`]: the job tables, prefix range, hash logs,
+/// dict flags and shared state used by the once-per-job initialization.
+pub(crate) struct TableInitInput<'a, 'b> {
+    pub(crate) data: &'a [u8],
+    pub(crate) prefix_len: u32,
+    pub(crate) hlog_long: u8,
+    pub(crate) hlog_small: u8,
+    pub(crate) mls: MinMatch,
+    pub(crate) long_table: &'a mut Vec<u32>,
+    pub(crate) small_table: &'a mut Vec<u32>,
+    pub(crate) dict_long_table: &'a mut Vec<u32>,
+    pub(crate) dict_small_table: &'a mut Vec<u32>,
+    pub(crate) dict_params: Option<&'b CParams>,
+    pub(crate) attach: bool,
+    pub(crate) hash_read_size_u32: u32,
+    pub(crate) shared: &'b mut DoubleFastShared,
+}
+
+/// Job-level table initialization (once per job): sizes the main tables,
+/// derives the dict hash logs, then either fills the dict tables (`attach`)
+/// or seeds the main tables with prefix positions. Returns the dict hash
+/// logs. Preserves the `shared.initialized` gate and the `shared.offset`
+/// seeding in each branch.
+pub(crate) fn init_tables(input: TableInitInput<'_, '_>) -> (u8, u8) {
+    let TableInitInput {
         data,
-        block_start,
-        block_end,
         prefix_len,
-        dict_prefix,
-        params,
+        hlog_long,
+        hlog_small,
+        mls,
         long_table,
         small_table,
         dict_long_table,
         dict_small_table,
         dict_params,
         attach,
-        input_wrap,
+        hash_read_size_u32,
         shared,
     } = input;
-    let hlog_long = params.hash_log.get();
-    let hlog_small = params.chain_log.get();
-    let mls = params.min_match;
-    // window_log <= 31, so the shift fits u32.
-    let window_size =
-        u32::try_from(1usize << params.window_log.get()).map_err(|_| Error::InvalidBlock)?;
-    let hash_read_size_u32 = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
-
-    // Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
-    // mirror the C reference worker path: rep=[0,0,0] (`ZSTD_invalidateRepCodes`),
-    // forceMaxWindow=true (loadedDictEnd=0, no ext-dict semantics),
-    // deterministicRefPrefix=0 (prefix treated as raw content). Only the
-    // no-prefix case keeps the repStartValue seeding from `new`.
+    // Job-level initialization (once per job). Non-first MT jobs (prefix
+    // loaded) mirror the C reference worker path: rep=[0,0,0]
+    // (`ZSTD_invalidateRepCodes`), forceMaxWindow=true (loadedDictEnd=0,
+    // no ext-dict semantics), deterministicRefPrefix=0 (prefix treated as
+    // raw content). Only the no-prefix case keeps the repStartValue
+    // seeding from `new`.
     ensure_table_size(long_table, hlog_long);
     ensure_table_size(small_table, hlog_small);
     let (dict_hlog_long, dict_hlog_small) = match dict_params {
@@ -333,7 +340,8 @@ pub(crate) fn init_double_fast_state<'a>(
         if !shared.initialized {
             shared.offset = REP_START;
             // Build the dict tables (C `ZSTD_fillDoubleHashTableForCDict`,
-            // dtlm_full: every position, tagged indices via `ZSTD_writeTaggedIndex`).
+            // dtlm_full: every position, tagged indices via
+            // `ZSTD_writeTaggedIndex`).
             let fi_end = prefix_len.saturating_sub(hash_read_size_u32);
             let mut ip = 0u32;
             while ip + 2 <= fi_end {
@@ -377,6 +385,53 @@ pub(crate) fn init_double_fast_state<'a>(
         }
         shared.initialized = true;
     }
+    (dict_hlog_long, dict_hlog_small)
+}
+
+/// Job-level table initialization (once per job) plus per-block state
+/// construction. Returns `(state, ip, prefix_start, hlog_long, iend)`.
+pub(crate) fn init_double_fast_state<'a>(
+    input: DoubleFastInitInput<'a, '_>,
+) -> Result<(DoubleFastState<'a>, u32, u32, u8, u32), Error> {
+    let DoubleFastInitInput {
+        data,
+        block_start,
+        block_end,
+        prefix_len,
+        dict_prefix,
+        params,
+        long_table,
+        small_table,
+        dict_long_table,
+        dict_small_table,
+        dict_params,
+        attach,
+        input_wrap,
+        shared,
+    } = input;
+    let hlog_long = params.hash_log.get();
+    let hlog_small = params.chain_log.get();
+    let mls = params.min_match;
+    // window_log <= 31, so the shift fits u32.
+    let window_size =
+        u32::try_from(1usize << params.window_log.get()).map_err(|_| Error::InvalidBlock)?;
+    let hash_read_size_u32 = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
+
+    let (dict_hlog_long, dict_hlog_small) = init_tables(TableInitInput {
+        data,
+        prefix_len,
+        hlog_long,
+        hlog_small,
+        mls,
+        long_table,
+        small_table,
+        dict_long_table,
+        dict_small_table,
+        dict_params,
+        attach,
+        hash_read_size_u32,
+        shared,
+    });
 
     let iend = block_end;
     let ilimit = iend.saturating_sub(hash_read_size_u32);

@@ -307,10 +307,261 @@ fn parse_auto_threads(value: &str) -> AutoThreads {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single sequential flag parser mirroring zstdcli.c argument handling"
-)]
+enum FlagOutcome {
+    Continue,
+    FilesOnly,
+}
+
+fn take_next_value(
+    args: &[String],
+    index: &mut usize,
+    program: &str,
+    argument: &str,
+    display_level: i32,
+) -> Result<String, i32> {
+    match args.get(*index) {
+        Some(value) => {
+            *index += 1;
+            Ok(value.clone())
+        }
+        None => Err(bad_usage(program, argument, display_level)),
+    }
+}
+
+fn apply_long_value_flag(
+    program: &str,
+    args: &[String],
+    index: &mut usize,
+    options: &mut Options,
+    argument: &str,
+) -> Result<FlagOutcome, i32> {
+    if let Some(value) = argument.strip_prefix("--fast=") {
+        match parse_u32_value(value) {
+            Some(0) | None => return Err(bad_usage(program, argument, options.display_level)),
+            Some(n) => {
+                options.level = -i32::try_from(n.min(MAX_FAST as u32)).unwrap_or(0);
+            }
+        }
+    } else if let Some(value) = argument.strip_prefix("--threads=") {
+        match parse_u32_value(value) {
+            Some(n) => options.threads = Some(n),
+            None => return Err(bad_usage(program, argument, options.display_level)),
+        }
+    } else if argument == "--threads" {
+        let value = take_next_value(args, index, program, argument, options.display_level)?;
+        match parse_u32_value(&value) {
+            Some(n) => options.threads = Some(n),
+            None => return Err(bad_usage(program, argument, options.display_level)),
+        }
+    } else if let Some(value) = argument.strip_prefix("--level=") {
+        match parse_i32_value(value) {
+            Some(n) => options.level = n,
+            None => return Err(bad_usage(program, argument, options.display_level)),
+        }
+    } else if argument == "--level" {
+        let value = take_next_value(args, index, program, argument, options.display_level)?;
+        match parse_i32_value(&value) {
+            Some(n) => options.level = n,
+            None => return Err(bad_usage(program, argument, options.display_level)),
+        }
+    } else if let Some(value) = argument.strip_prefix("--memory=") {
+        match parse_memory_value(value) {
+            Some(n) => options.memory = Some(n),
+            None => return Err(bad_usage(program, argument, options.display_level)),
+        }
+    } else if argument == "--memory" {
+        let value = take_next_value(args, index, program, argument, options.display_level)?;
+        match parse_memory_value(&value) {
+            Some(n) => options.memory = Some(n),
+            None => return Err(bad_usage(program, argument, options.display_level)),
+        }
+    } else if let Some(value) = argument.strip_prefix("--auto-threads=") {
+        options.auto_threads = parse_auto_threads(value);
+    } else if argument == "--auto-threads" {
+        let value = take_next_value(args, index, program, argument, options.display_level)?;
+        options.auto_threads = parse_auto_threads(&value);
+    } else {
+        return Err(bad_usage(program, argument, options.display_level));
+    }
+    Ok(FlagOutcome::Continue)
+}
+
+fn apply_long_flag(
+    program: &str,
+    args: &[String],
+    index: &mut usize,
+    options: &mut Options,
+    argument: &str,
+) -> Result<FlagOutcome, i32> {
+    match argument {
+        "--" => Ok(FlagOutcome::FilesOnly),
+        "--help" => {
+            print_usage(program, true);
+            Err(0)
+        }
+        "--version" => {
+            print_version(options.display_level);
+            Err(0)
+        }
+        "--list" => {
+            options.operation = Operation::List;
+            Ok(FlagOutcome::Continue)
+        }
+        "--compress" => {
+            options.operation = Operation::Compress;
+            Ok(FlagOutcome::Continue)
+        }
+        "--decompress" | "--uncompress" => {
+            options.operation = Operation::Decompress;
+            Ok(FlagOutcome::Continue)
+        }
+        "--force" => {
+            options.output_flags.force = true;
+            Ok(FlagOutcome::Continue)
+        }
+        "--stdout" => {
+            options.output_flags.stdout = true;
+            Ok(FlagOutcome::Continue)
+        }
+        "--ultra" => {
+            options.compression.ultra = true;
+            Ok(FlagOutcome::Continue)
+        }
+        "--check" => {
+            options.compression.checksum = true;
+            Ok(FlagOutcome::Continue)
+        }
+        "--no-check" => {
+            options.compression.checksum = false;
+            Ok(FlagOutcome::Continue)
+        }
+        "--test" => {
+            options.operation = Operation::Test;
+            Ok(FlagOutcome::Continue)
+        }
+        "--train" => {
+            options.operation = Operation::Train;
+            if options.output.is_none() {
+                options.output = Some("dictionary".to_string());
+            }
+            Ok(FlagOutcome::Continue)
+        }
+        "--keep" => {
+            options.output_flags.keep = true;
+            Ok(FlagOutcome::Continue)
+        }
+        "--content-size" => {
+            options.compression.content_size = true;
+            Ok(FlagOutcome::Continue)
+        }
+        "--no-content-size" => {
+            options.compression.content_size = false;
+            Ok(FlagOutcome::Continue)
+        }
+        "--best" => {
+            options.level = 9;
+            Ok(FlagOutcome::Continue)
+        }
+        "--verbose" => {
+            options.display_level += 1;
+            Ok(FlagOutcome::Continue)
+        }
+        "--quiet" => {
+            options.display_level -= 1;
+            Ok(FlagOutcome::Continue)
+        }
+        "--fast" => {
+            options.level = -1;
+            Ok(FlagOutcome::Continue)
+        }
+        _ => apply_long_value_flag(program, args, index, options, argument),
+    }
+}
+
+fn apply_short_flag(
+    program: &str,
+    args: &[String],
+    index: &mut usize,
+    options: &mut Options,
+    argument: &str,
+) -> Result<FlagOutcome, i32> {
+    let chars: Vec<char> = argument.chars().collect();
+    let mut pos = 1;
+    while pos < chars.len() {
+        let ch = chars[pos];
+        pos += 1;
+        match ch {
+            '0'..='9' => {
+                let mut digits = String::new();
+                digits.push(ch);
+                while pos < chars.len() && chars[pos].is_ascii_digit() {
+                    digits.push(chars[pos]);
+                    pos += 1;
+                }
+                match parse_u32_value(&digits) {
+                    Some(n) => options.level = i32::try_from(n).unwrap_or(i32::MAX),
+                    None => return Err(bad_usage(program, argument, options.display_level)),
+                }
+            }
+            'c' => options.output_flags.stdout = true,
+            'd' => options.operation = Operation::Decompress,
+            'f' => options.output_flags.force = true,
+            'k' => options.output_flags.keep = true,
+            'q' => options.display_level -= 1,
+            'v' => options.display_level += 1,
+            't' => options.operation = Operation::Test,
+            'h' => {
+                print_usage(program, false);
+                return Err(0);
+            }
+            'H' => {
+                print_usage(program, true);
+                return Err(0);
+            }
+            'V' => {
+                print_version(options.display_level);
+                return Err(0);
+            }
+            'l' => options.operation = Operation::List,
+            'z' => options.operation = Operation::Compress,
+            'C' => options.compression.checksum = true,
+            'o' => {
+                let Some(value) = take_inline_value(args, &mut *index, pos, &chars) else {
+                    return Err(bad_usage(program, argument, options.display_level));
+                };
+                options.output = Some(value);
+                break;
+            }
+            'T' => {
+                let Some(value) = take_inline_value(args, &mut *index, pos, &chars) else {
+                    return Err(bad_usage(program, argument, options.display_level));
+                };
+                match parse_u32_value(&value) {
+                    Some(n) => options.threads = Some(n),
+                    None => return Err(bad_usage(program, argument, options.display_level)),
+                }
+                break;
+            }
+            _ => return Err(bad_usage(program, &format!("-{ch}"), options.display_level)),
+        }
+    }
+    Ok(FlagOutcome::Continue)
+}
+
+fn apply_flag(
+    program: &str,
+    args: &[String],
+    index: &mut usize,
+    options: &mut Options,
+    argument: &str,
+) -> Result<FlagOutcome, i32> {
+    if argument.starts_with("--") {
+        apply_long_flag(program, args, index, options, argument)
+    } else {
+        apply_short_flag(program, args, index, options, argument)
+    }
+}
+
 fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
     let mut options = Options {
         operation: Operation::Compress,
@@ -349,209 +600,11 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
             options.inputs.push(argument.clone());
             continue;
         }
-        if argument.starts_with("--") {
-            match argument.as_str() {
-                "--" => files_only = true,
-                "--help" => {
-                    print_usage(program, true);
-                    return Err(0);
-                }
-                "--version" => {
-                    print_version(options.display_level);
-                    return Err(0);
-                }
-                "--list" => options.operation = Operation::List,
-                "--compress" => options.operation = Operation::Compress,
-                "--decompress" | "--uncompress" => options.operation = Operation::Decompress,
-                "--force" => {
-                    options.output_flags.force = true;
-                }
-                "--stdout" => options.output_flags.stdout = true,
-                "--ultra" => options.compression.ultra = true,
-                "--check" => options.compression.checksum = true,
-                "--no-check" => options.compression.checksum = false,
-                "--test" => options.operation = Operation::Test,
-                "--train" => {
-                    options.operation = Operation::Train;
-                    if options.output.is_none() {
-                        options.output = Some("dictionary".to_string());
-                    }
-                }
-                "--keep" => options.output_flags.keep = true,
-                "--content-size" => options.compression.content_size = true,
-                "--no-content-size" => options.compression.content_size = false,
-                "--best" => options.level = 9,
-                "--verbose" => options.display_level += 1,
-                "--quiet" => options.display_level -= 1,
-                "--fast" => options.level = -1,
-                _ => {
-                    if let Some(value) = argument.strip_prefix("--fast=") {
-                        let parsed = parse_u32_value(value);
-                        match parsed {
-                            Some(0) | None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                            Some(n) => {
-                                options.level = -i32::try_from(n.min(MAX_FAST as u32)).unwrap_or(0);
-                            }
-                        }
-                    } else if let Some(value) = argument.strip_prefix("--threads=") {
-                        match parse_u32_value(value) {
-                            Some(n) => options.threads = Some(n),
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else if argument == "--threads" {
-                        match args.get(index) {
-                            Some(value) => {
-                                index += 1;
-                                match parse_u32_value(value) {
-                                    Some(n) => options.threads = Some(n),
-                                    None => {
-                                        return Err(bad_usage(
-                                            program,
-                                            argument,
-                                            options.display_level,
-                                        ));
-                                    }
-                                }
-                            }
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else if let Some(value) = argument.strip_prefix("--level=") {
-                        match parse_i32_value(value) {
-                            Some(n) => options.level = n,
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else if argument == "--level" {
-                        match args.get(index) {
-                            Some(value) => {
-                                index += 1;
-                                match parse_i32_value(value) {
-                                    Some(n) => options.level = n,
-                                    None => {
-                                        return Err(bad_usage(
-                                            program,
-                                            argument,
-                                            options.display_level,
-                                        ));
-                                    }
-                                }
-                            }
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else if let Some(value) = argument.strip_prefix("--memory=") {
-                        match parse_memory_value(value) {
-                            Some(n) => options.memory = Some(n),
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else if argument == "--memory" {
-                        match args.get(index) {
-                            Some(value) => {
-                                index += 1;
-                                match parse_memory_value(value) {
-                                    Some(n) => options.memory = Some(n),
-                                    None => {
-                                        return Err(bad_usage(
-                                            program,
-                                            argument,
-                                            options.display_level,
-                                        ));
-                                    }
-                                }
-                            }
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else if let Some(value) = argument.strip_prefix("--auto-threads=") {
-                        options.auto_threads = parse_auto_threads(value);
-                    } else if argument == "--auto-threads" {
-                        match args.get(index) {
-                            Some(value) => {
-                                index += 1;
-                                options.auto_threads = parse_auto_threads(value);
-                            }
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
-                    } else {
-                        return Err(bad_usage(program, argument, options.display_level));
-                    }
-                }
-            }
-            continue;
-        }
-        // Short flags, aggregated.
-        let chars: Vec<char> = argument.chars().collect();
-        let mut pos = 1;
-        while pos < chars.len() {
-            let ch = chars[pos];
-            pos += 1;
-            match ch {
-                '0'..='9' => {
-                    let mut digits = String::new();
-                    digits.push(ch);
-                    while pos < chars.len() && chars[pos].is_ascii_digit() {
-                        digits.push(chars[pos]);
-                        pos += 1;
-                    }
-                    match parse_u32_value(&digits) {
-                        Some(n) => options.level = i32::try_from(n).unwrap_or(i32::MAX),
-                        None => return Err(bad_usage(program, argument, options.display_level)),
-                    }
-                }
-                'c' => options.output_flags.stdout = true,
-                'd' => options.operation = Operation::Decompress,
-                'f' => options.output_flags.force = true,
-                'k' => options.output_flags.keep = true,
-                'q' => options.display_level -= 1,
-                'v' => options.display_level += 1,
-                't' => options.operation = Operation::Test,
-                'h' => {
-                    print_usage(program, false);
-                    return Err(0);
-                }
-                'H' => {
-                    print_usage(program, true);
-                    return Err(0);
-                }
-                'V' => {
-                    print_version(options.display_level);
-                    return Err(0);
-                }
-                'l' => options.operation = Operation::List,
-                'z' => options.operation = Operation::Compress,
-                'C' => options.compression.checksum = true,
-                'o' => {
-                    let Some(value) = take_inline_value(args, &mut index, pos, &chars) else {
-                        return Err(bad_usage(program, argument, options.display_level));
-                    };
-                    options.output = Some(value);
-                    break;
-                }
-                'T' => {
-                    let Some(value) = take_inline_value(args, &mut index, pos, &chars) else {
-                        return Err(bad_usage(program, argument, options.display_level));
-                    };
-                    match parse_u32_value(&value) {
-                        Some(n) => options.threads = Some(n),
-                        None => return Err(bad_usage(program, argument, options.display_level)),
-                    }
-                    break;
-                }
-                _ => return Err(bad_usage(program, &format!("-{ch}"), options.display_level)),
-            }
+        if matches!(
+            apply_flag(program, args, &mut index, &mut options, argument)?,
+            FlagOutcome::FilesOnly
+        ) {
+            files_only = true;
         }
     }
     if options.operation == Operation::Compress && options.level < -MAX_FAST {

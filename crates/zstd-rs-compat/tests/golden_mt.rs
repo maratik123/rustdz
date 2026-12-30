@@ -28,134 +28,190 @@ const FIXTURES: &[(&str, i32, Option<u8>)] = &[
     ("mt-text-l3-2mb-t1.zst", 3, None),
 ];
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one include_bytes arm per committed MT fixture (24)"
-)]
-fn fixture(name: &str) -> Vec<u8> {
+fn fixture_first(name: &str) -> Option<Vec<u8>> {
     match name {
-        "mt-empty-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-empty-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-small-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-small-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-single-job-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-single-job-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-l1-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-l1-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-l19-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-l19-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-text-l3-2mb-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-text-l3-2mb-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-dict-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-dict-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-empty-magicless-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-empty-magicless-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-empty-with-checksum-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-empty-with-checksum-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-magicless-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-magicless-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-with-checksum-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-with-checksum-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-strategy-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-strategy-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-targetcblock-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-targetcblock-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-single-thread-targetcblock-l3-w17-t0.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-single-thread-targetcblock-l3-w17-t0.zst"
-        ))
-        .to_vec(),
-        "mt-single-thread-targetcblock-empty-l3-w17-t0.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-single-thread-targetcblock-empty-l3-w17-t0.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-greedy.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-greedy.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-lazy.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-lazy2.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy2.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-btlazy2.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-btlazy2.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-greedy-row.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-greedy-row.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-lazy-row.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy-row.zst"
-        ))
-        .to_vec(),
-        "mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst" => include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst"
-        ))
-        .to_vec(),
-        _ => panic!("unknown fixture {name}"),
+        "mt-empty-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-empty-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-small-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-small-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-single-job-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-single-job-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-l1-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-l1-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-l19-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-l19-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-text-l3-2mb-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-text-l3-2mb-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-dict-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-dict-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-empty-magicless-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-empty-magicless-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-empty-with-checksum-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-empty-with-checksum-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-magicless-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-magicless-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-with-checksum-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-with-checksum-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        _ => None,
     }
+}
+
+fn fixture_second(name: &str) -> Option<Vec<u8>> {
+    match name {
+        "mt-multi-job-strategy-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-strategy-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-targetcblock-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-targetcblock-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-single-thread-targetcblock-l3-w17-t0.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-single-thread-targetcblock-l3-w17-t0.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-single-thread-targetcblock-empty-l3-w17-t0.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-single-thread-targetcblock-empty-l3-w17-t0.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-greedy.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-greedy.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-lazy.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-lazy2.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy2.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-btlazy2.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-btlazy2.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-greedy-row.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-greedy-row.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-lazy-row.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy-row.zst"
+            ))
+            .to_vec(),
+        ),
+        "mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst" => Some(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/data/mt/mt-multi-job-ldm-l3-w17-t1-lazy2-row.zst"
+            ))
+            .to_vec(),
+        ),
+        _ => None,
+    }
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    fixture_first(name)
+        .or_else(|| fixture_second(name))
+        .unwrap_or_else(|| panic!("unknown fixture {name}"))
 }
 
 fn decompress_fixture(name: &str) -> Vec<u8> {

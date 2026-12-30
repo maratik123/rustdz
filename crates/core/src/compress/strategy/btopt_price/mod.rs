@@ -28,6 +28,9 @@ use crate::decompress::sequences::{LL_BITS, ML_BITS};
 /// Mirrors `ZSTD_OPT_SIZE`.
 const OPT_SIZE: usize = ZSTD_OPT_NUM + 3;
 
+/// `ZSTD_OPT_SIZE` in `u32` (for `u32` positions).
+const OPT_SIZE_U32: u32 = (1 << 12) + 3;
+
 const MAX_LIT: usize = 255;
 const MAX_LL: usize = 35;
 const MAX_ML: usize = 52;
@@ -404,22 +407,11 @@ impl<'a> PriceTable<'a> {
         s.price = state.lit_length_price(litlen, opt_level).cast_signed();
         s.rep = rep;
 
-        for (pos, s) in self
-            .stretches
-            .iter_mut()
-            .enumerate()
-            .take(min_match as usize)
-            .skip(1)
-        {
+        for pos in 1..min_match {
+            let s = &mut self.stretches[pos as usize];
             s.price = ZSTD_MAX_PRICE;
             s.mlen = 0;
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-            )]
-            {
-                s.litlen = litlen + pos as u32;
-            }
+            s.litlen = litlen + pos;
         }
     }
 
@@ -434,38 +426,24 @@ impl<'a> PriceTable<'a> {
         state: &OptPriceState,
         opt_level: i32,
     ) -> u32 {
-        let mut pos = min_match as usize;
+        let mut pos = min_match;
         for &m in matches {
-            let end = m.len as usize;
-            while pos <= end && pos < OPT_SIZE {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-                )]
-                let match_price = state.get_match_price(m.off, pos as u32, opt_level);
+            let end = m.len;
+            while pos <= end && pos < OPT_SIZE_U32 {
+                let match_price = state.get_match_price(m.off, pos, opt_level);
                 let sequence_price = self.stretches[0].price + match_price.cast_signed();
-                let s = &mut self.stretches[pos];
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-                )]
-                {
-                    s.mlen = pos as u32;
-                }
+                let s = &mut self.stretches[pos as usize];
+                s.mlen = pos;
                 s.off = m.off;
                 s.litlen = 0;
                 s.price = sequence_price + state.lit_length_price(0, opt_level).cast_signed();
                 pos += 1;
             }
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        if pos > 0 && pos < OPT_SIZE {
+        if pos > 0 && pos < OPT_SIZE_U32 {
             let last_pos = pos - 1;
-            self.stretches[pos].price = ZSTD_MAX_PRICE;
-            last_pos as u32
+            self.stretches[pos as usize].price = ZSTD_MAX_PRICE;
+            last_pos
         } else {
             // pos 0 impossible (min_match >= 3)
             min_match.saturating_sub(1)
@@ -478,20 +456,20 @@ impl<'a> PriceTable<'a> {
     /// before the update) if the literal improved the price at `cur`.
     pub(crate) fn literal_step(
         &mut self,
-        cur: usize,
+        cur: u32,
         literal: u8,
         state: &OptPriceState,
         opt_level: i32,
     ) -> Option<Stretch> {
-        let lit_len = self.stretches[cur - 1].litlen + 1;
-        let price = self.stretches[cur - 1].price
+        let lit_len = self.stretches[(cur - 1) as usize].litlen + 1;
+        let price = self.stretches[(cur - 1) as usize].price
             + literal_price(literal, state, opt_level).cast_signed()
             + ll_inc_price(lit_len, state, opt_level);
-        if price <= self.stretches[cur].price {
-            let prev_match = self.stretches[cur];
-            self.stretches[cur] = self.stretches[cur - 1];
-            self.stretches[cur].litlen = lit_len;
-            self.stretches[cur].price = price;
+        if price <= self.stretches[cur as usize].price {
+            let prev_match = self.stretches[cur as usize];
+            self.stretches[cur as usize] = self.stretches[(cur - 1) as usize];
+            self.stretches[cur as usize].litlen = lit_len;
+            self.stretches[cur as usize].price = price;
             Some(prev_match)
         } else {
             None
@@ -503,7 +481,7 @@ impl<'a> PriceTable<'a> {
     /// those found at `ip + cur`. Returns the updated `last_pos`.
     pub(crate) fn set_match_prices(
         &mut self,
-        cur: usize,
+        cur: u32,
         matches: &[Match],
         min_match: u32,
         state: &OptPriceState,
@@ -511,8 +489,8 @@ impl<'a> PriceTable<'a> {
         last_pos: u32,
     ) -> u32 {
         let base_price =
-            self.stretches[cur].price + state.lit_length_price(0, opt_level).cast_signed();
-        let mut last_pos = last_pos as usize;
+            self.stretches[cur as usize].price + state.lit_length_price(0, opt_level).cast_signed();
+        let mut last_pos = last_pos;
         for (match_nb, &m) in matches.iter().enumerate() {
             let offset = m.off;
             let last_ml = m.len;
@@ -523,19 +501,19 @@ impl<'a> PriceTable<'a> {
             };
             let mut mlen = last_ml;
             while mlen >= start_ml {
-                let pos = cur + mlen as usize;
-                if pos >= OPT_SIZE {
+                let pos = cur + mlen;
+                if pos >= OPT_SIZE_U32 {
                     break;
                 }
                 let price =
                     base_price + state.get_match_price(offset, mlen, opt_level).cast_signed();
-                if (pos > last_pos) || (price < self.stretches[pos].price) {
+                if (pos > last_pos) || (price < self.stretches[pos as usize].price) {
                     while last_pos < pos {
                         last_pos += 1;
-                        self.stretches[last_pos].price = ZSTD_MAX_PRICE;
-                        self.stretches[last_pos].litlen = 1;
+                        self.stretches[last_pos as usize].price = ZSTD_MAX_PRICE;
+                        self.stretches[last_pos as usize].litlen = 1;
                     }
-                    let s = &mut self.stretches[pos];
+                    let s = &mut self.stretches[pos as usize];
                     s.mlen = mlen;
                     s.off = offset;
                     s.litlen = 0;
@@ -546,16 +524,10 @@ impl<'a> PriceTable<'a> {
                 mlen = mlen.saturating_sub(1);
             }
         }
-        if last_pos < OPT_SIZE - 1 {
-            self.stretches[last_pos + 1].price = ZSTD_MAX_PRICE;
+        if last_pos < OPT_SIZE_U32 - 1 {
+            self.stretches[(last_pos + 1) as usize].price = ZSTD_MAX_PRICE;
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        {
-            last_pos as u32
-        }
+        last_pos
     }
 }
 

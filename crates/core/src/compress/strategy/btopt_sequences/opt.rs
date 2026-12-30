@@ -1,6 +1,5 @@
 use super::emit::{EmitSeqCtx, emit_sequences};
 use crate::common::RepStartType;
-use crate::compress::consts::ZSTD_OPT_NUM;
 use crate::compress::ldm::{
     OptLdm, RawSeqStore, opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
     opt_ldm_skip_raw_seq_store_bytes,
@@ -16,6 +15,9 @@ use crate::error::Error;
 
 const BITCOST_MULTIPLIER: i32 = 1 << 8;
 
+/// `ZSTD_OPT_NUM` in `u32` (for `u32` positions).
+const OPT_NUM_U32: u32 = 1 << 12;
+
 /// Mirrors C `ZSTD_newRep` (`zstd_compress_internal.h`): returns the updated
 /// history (copy + update).
 const fn new_rep(mut rep: RepStartType, off_base: u32, ll0: u32) -> RepStartType {
@@ -27,7 +29,7 @@ const fn new_rep(mut rep: RepStartType, off_base: u32, ll0: u32) -> RepStartType
 /// Returns the possibly-extended `last_pos`.
 /// Mirrors the `fix current position with one literal` improvement block.
 /// Returns the possibly-extended `last_pos`.
-fn fix_with_one_literal(ctx: &mut OptCtx<'_, '_>, cur: usize, inr: usize, last_pos: u32) -> u32 {
+fn fix_with_one_literal(ctx: &mut OptCtx<'_, '_>, cur: u32, inr: usize, last_pos: u32) -> u32 {
     let opt = &mut *ctx.opt;
     let data = ctx.data;
     let state = &*ctx.state;
@@ -43,49 +45,45 @@ fn fix_with_one_literal(ctx: &mut OptCtx<'_, '_>, cur: usize, inr: usize, last_p
     if prev_match.litlen != 0 || ll_inc_price(1, state, opt_level) >= 0 || inr >= iend {
         return last_pos;
     }
-    let lit_len = opt.stretch(cur - 1).litlen + 1;
+    let lit_len = opt.stretch((cur - 1) as usize).litlen + 1;
     let lit_price_cur = literal_price(data[inr], state, opt_level).cast_signed();
     let with1literal = prev_match.price + lit_price_cur + ll_inc_price(1, state, opt_level);
-    let price_cur = opt.stretch(cur).price;
+    let price_cur = opt.stretch(cur as usize).price;
     let with_more_literals =
         price_cur + lit_price_cur + ll_inc_price(lit_len + 1, state, opt_level);
-    if with1literal < with_more_literals && with1literal < opt.stretch(cur + 1).price {
-        let prev = cur - prev_match.mlen as usize;
-        let prev_litlen = opt.stretch(prev).litlen;
+    if with1literal < with_more_literals && with1literal < opt.stretch((cur + 1) as usize).price {
+        let prev = cur - prev_match.mlen;
+        let prev_litlen = opt.stretch(prev as usize).litlen;
         let new_reps = new_rep(
-            opt.stretch(prev).rep,
+            opt.stretch(prev as usize).rep,
             prev_match.off,
             u32::from(prev_litlen == 0),
         );
-        let s = opt.stretch_mut(cur + 1);
+        let s = opt.stretch_mut((cur + 1) as usize);
         s.mlen = prev_match.mlen;
         s.off = prev_match.off;
         s.litlen = 1;
         s.rep = new_reps;
         s.price = with1literal;
-        if (last_pos as usize) < cur + 1 {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-            )]
-            return (cur + 1) as u32;
+        if last_pos < cur + 1 {
+            return cur + 1;
         }
     }
     last_pos
 }
 
 /// Offset history update for the confirmed stretch at `cur` (litlen == 0 only).
-fn update_rep_for_confirmed_stretch(opt: &mut PriceTable, cur: usize) {
-    if opt.stretch(cur).litlen == 0 {
-        let mlen = opt.stretch(cur).mlen as usize;
+fn update_rep_for_confirmed_stretch(opt: &mut PriceTable, cur: u32) {
+    if opt.stretch(cur as usize).litlen == 0 {
+        let mlen = opt.stretch(cur as usize).mlen;
         let prev = cur - mlen;
-        let prev_litlen = opt.stretch(prev).litlen;
+        let prev_litlen = opt.stretch(prev as usize).litlen;
         let new_reps = new_rep(
-            opt.stretch(prev).rep,
-            opt.stretch(cur).off,
+            opt.stretch(prev as usize).rep,
+            opt.stretch(cur as usize).off,
             u32::from(prev_litlen == 0),
         );
-        opt.stretch_mut(cur).rep = new_reps;
+        opt.stretch_mut(cur as usize).rep = new_reps;
     }
 }
 
@@ -95,10 +93,10 @@ struct ForwardOutcome {
     goto_last_stretch: Option<Stretch>,
     goto_last_pos: u32,
     last_pos: u32,
-    cur: usize,
+    cur: u32,
 }
 
-fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) -> Result<(), Error> {
+fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: u32) -> Result<(), Error> {
     let opt = &mut *ctx.opt;
     let finder = &mut *ctx.finder;
     let opt_ldm = &mut ctx.opt_ldm;
@@ -108,8 +106,8 @@ fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) -> Result<()
     let block_start = ctx.block_start;
     let min_match = ctx.min_match;
     let mls = ctx.mls;
-    let ll0_cur = u32::from(opt.stretch(cur).litlen == 0);
-    let cur_rep = opt.stretch(cur).rep;
+    let ll0_cur = u32::from(opt.stretch(cur as usize).litlen == 0);
+    let cur_rep = opt.stretch(cur as usize).rep;
     finder.get_all_matches(&mut MatchSearchCtx::new(MatchSearchInput {
         data,
         ip_idx: inr,
@@ -121,15 +119,11 @@ fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) -> Result<()
         matches,
         prefix_len: ctx.prefix_len,
     })?)?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-    )]
     opt_ldm_process_match_candidate(
         opt_ldm,
         matches,
-        (inr - block_start) as u32,
-        (iend - inr) as u32,
+        u32::try_from(inr - block_start).map_err(|_| Error::InvalidBlock)?,
+        u32::try_from(iend - inr).map_err(|_| Error::InvalidBlock)?,
         min_match,
     );
     Ok(())
@@ -137,15 +131,15 @@ fn search_matches(ctx: &mut OptCtx<'_, '_>, inr: usize, cur: usize) -> Result<()
 
 const fn maybe_goto_last(
     matches_cur: &[Match],
-    cur: usize,
+    cur: u32,
     ip: usize,
     iend: usize,
     sufficient_len: u32,
 ) -> Option<(Stretch, u32)> {
     let longest_ml = matches_cur[matches_cur.len() - 1].len;
     if longest_ml > sufficient_len
-        || (cur + longest_ml as usize) >= ZSTD_OPT_NUM
-        || (ip + cur + longest_ml as usize) >= iend
+        || (cur + longest_ml) >= OPT_NUM_U32
+        || (ip + cur as usize + longest_ml as usize) >= iend
     {
         let stretch = Stretch {
             price: 0,
@@ -154,11 +148,7 @@ const fn maybe_goto_last(
             litlen: 0,
             rep: [0, 0, 0],
         };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        let goto_last_pos = cur as u32 + longest_ml;
+        let goto_last_pos = cur + longest_ml;
         return Some((stretch, goto_last_pos));
     }
     None
@@ -167,12 +157,12 @@ const fn maybe_goto_last(
 /// Mirrors the forward pass: iterates `cur` from 1 while `cur <= last_pos`,
 /// updating prices and rep history for each current position.
 fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> Result<ForwardOutcome, Error> {
-    let mut cur = 1usize;
+    let mut cur = 1u32;
     let mut goto_shortest_path = false;
     let mut goto_last_stretch: Option<Stretch> = None;
     let mut goto_last_pos = 0u32;
-    while cur <= last_pos as usize {
-        let inr = ctx.ip + cur;
+    while cur <= last_pos {
+        let inr = ctx.ip + cur as usize;
 
         last_pos = fix_with_one_literal(&mut *ctx, cur, inr, last_pos);
         update_rep_for_confirmed_stretch(ctx.opt, cur);
@@ -182,12 +172,13 @@ fn forward_pass(ctx: &mut OptCtx<'_, '_>, mut last_pos: u32) -> Result<ForwardOu
             cur += 1;
             continue;
         }
-        if cur == last_pos as usize {
+        if cur == last_pos {
             break;
         }
         // early update abort (optLevel 0 only)
         if ctx.opt_level == 0
-            && ctx.opt.stretch(cur + 1).price <= ctx.opt.stretch(cur).price + BITCOST_MULTIPLIER / 2
+            && ctx.opt.stretch((cur + 1) as usize).price
+                <= ctx.opt.stretch(cur as usize).price + BITCOST_MULTIPLIER / 2
         {
             cur += 1;
             continue;
@@ -260,11 +251,7 @@ impl OptCtx<'_, '_> {
     /// Returns `Some((litlen, matches))` or `None` when ip advanced past the
     /// unmatchable region (no match found) — the caller must `continue`.
     fn find_first_match(&mut self) -> Result<Option<u32>, Error> {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
-        let litlen = (self.ip - self.anchor) as u32;
+        let litlen = u32::try_from(self.ip - self.anchor).map_err(|_| Error::InvalidBlock)?;
         let ll0 = u32::from(litlen == 0);
         let rep_cur = *self.rep;
         self.matches.clear();
@@ -280,15 +267,11 @@ impl OptCtx<'_, '_> {
                 matches: self.matches,
                 prefix_len: self.prefix_len,
             })?)?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-        )]
         opt_ldm_process_match_candidate(
             &mut self.opt_ldm,
             self.matches,
-            (self.ip - self.block_start) as u32,
-            (self.iend - self.ip) as u32,
+            u32::try_from(self.ip - self.block_start).map_err(|_| Error::InvalidBlock)?,
+            u32::try_from(self.iend - self.ip).map_err(|_| Error::InvalidBlock)?,
             self.min_match,
         );
         if self.matches.is_empty() {
@@ -308,7 +291,7 @@ impl OptCtx<'_, '_> {
     fn emit_current_sequences(
         &mut self,
         last_stretch: Stretch,
-        cur: usize,
+        cur: u32,
         last_pos: u32,
     ) -> Result<(), Error> {
         emit_sequences(
@@ -323,7 +306,7 @@ impl OptCtx<'_, '_> {
                 opt_level: self.opt_level,
             },
             last_stretch,
-            cur,
+            cur as usize,
             last_pos,
         )
     }
@@ -346,7 +329,7 @@ impl OptCtx<'_, '_> {
             litlen: 0,
             rep: [0, 0, 0],
         };
-        let cur = 0usize;
+        let cur = 0u32;
         let last_pos = max_ml;
         *self.rep = new_rep(
             self.opt.stretch(0).rep,
@@ -386,16 +369,16 @@ impl OptCtx<'_, '_> {
             let last_pos = outcome.goto_last_pos;
             let cur = outcome.cur;
             *self.rep = new_rep(
-                self.opt.stretch(cur).rep,
+                self.opt.stretch(cur as usize).rep,
                 last_stretch.off,
-                u32::from(self.opt.stretch(cur).litlen == 0),
+                u32::from(self.opt.stretch(cur as usize).litlen == 0),
             );
             self.emit_current_sequences(last_stretch, cur, last_pos)?;
             return Ok(());
         }
 
         let last_stretch = *self.opt.stretch(outcome.last_pos as usize);
-        let cur = (outcome.last_pos as usize).saturating_sub(last_stretch.mlen as usize);
+        let cur = outcome.last_pos.saturating_sub(last_stretch.mlen);
 
         if last_stretch.mlen == 0 {
             // no solution: all matches converted into literals
@@ -405,9 +388,9 @@ impl OptCtx<'_, '_> {
 
         if last_stretch.litlen == 0 {
             *self.rep = new_rep(
-                self.opt.stretch(cur).rep,
+                self.opt.stretch(cur as usize).rep,
                 last_stretch.off,
-                u32::from(self.opt.stretch(cur).litlen == 0),
+                u32::from(self.opt.stretch(cur as usize).litlen == 0),
             );
         } else {
             *self.rep = last_stretch.rep;
@@ -416,7 +399,7 @@ impl OptCtx<'_, '_> {
         let emit_cur = if last_stretch.litlen == 0 {
             cur
         } else {
-            cur.saturating_sub(last_stretch.litlen as usize)
+            cur.saturating_sub(last_stretch.litlen)
         };
         self.emit_current_sequences(last_stretch, emit_cur, outcome.last_pos)?;
         Ok(())
@@ -480,11 +463,11 @@ pub(crate) fn run_opt(ctx: &mut RunOptCtx<'_, '_>) -> Result<(), Error> {
     state.set_base_prices(opt_level);
 
     let mut opt_ldm = OptLdm::new(ldm_store);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "block positions and lens are < 2^24 (128 KiB blocks)"
-    )]
-    opt_get_next_match_and_update_seq_store(&mut opt_ldm, 0, (iend - block_start) as u32);
+    opt_get_next_match_and_update_seq_store(
+        &mut opt_ldm,
+        0,
+        u32::try_from(iend - block_start).map_err(|_| Error::InvalidBlock)?,
+    );
 
     // C `ip += (ip == prefixStart)`: skip the first content position. With a
     // real dictionary, `prefixStart` is the first content position

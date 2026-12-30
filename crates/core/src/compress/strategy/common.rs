@@ -439,28 +439,43 @@ fn improve_best_col(
     false
 }
 
+/// Inputs for [`ColumnState::new`]: the per-segment
+/// [`ColumnSegmentInput`](crate::compress::strategy::ColumnSegmentInput)
+/// subset the state needs (frame, params, the main and `dictMatchState`
+/// tables, insert cursor, minimum match, prefix length and dict mode).
+pub(crate) struct ColumnStateInput<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) params: &'a CParams,
+    pub(crate) hash_table: &'a mut Vec<u32>,
+    pub(crate) chain_table: &'a mut Vec<u32>,
+    pub(crate) next_to_update: usize,
+    pub(crate) mls: MinMatch,
+    pub(crate) dict_params: Option<&'a CParams>,
+    pub(crate) dict_hash_table: &'a mut Vec<u32>,
+    pub(crate) dict_chain_table: &'a mut Vec<u32>,
+    pub(crate) prefix_len: usize,
+    pub(crate) dict_mode: ColumnDictMode,
+}
+
 impl<'a> ColumnState<'a> {
     /// Builds a column state. Tables are NOT cleared per call (they persist
     /// per job for the LDM wrapper): they are resized only when empty, which
     /// is the plain path / first-call case. The caller clears the tables when
     /// a fresh per-segment state is wanted (see `build_sequences`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors the per-segment ColumnSegmentInput plus the dictMatchState tables"
-    )]
-    pub(crate) fn new(
-        data: &'a [u8],
-        params: &CParams,
-        hash_table: &'a mut Vec<u32>,
-        chain_table: &'a mut Vec<u32>,
-        next_to_update: usize,
-        mls: MinMatch,
-        dict_params: Option<&CParams>,
-        dict_hash_table: &'a mut Vec<u32>,
-        dict_chain_table: &'a mut Vec<u32>,
-        prefix_len: usize,
-        dict_mode: ColumnDictMode,
-    ) -> Self {
+    pub(crate) fn new(input: ColumnStateInput<'a>) -> Self {
+        let ColumnStateInput {
+            data,
+            params,
+            hash_table,
+            chain_table,
+            next_to_update,
+            mls,
+            dict_params,
+            dict_hash_table,
+            dict_chain_table,
+            prefix_len,
+            dict_mode,
+        } = input;
         ensure_table_size(hash_table, params.hash_log.get());
         ensure_table_size(chain_table, params.chain_log.get());
         // `dictMatchState`: build the separate dict tables once per job

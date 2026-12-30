@@ -14,10 +14,11 @@
 //! for plain offsets).
 
 use super::common::{
-    ColumnDictMode, ColumnState, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE,
-    backtrack_dms, backtrack_offset_match, dms_drain_repcodes, dms_lazy_repcode_at,
-    dms_repcode_first_match, dms_repcode_match_at, drain_repcodes, emit_sequence, gain,
-    lazy_repcode_at, repcode_first_match, repcode_match_at, seed_prefix_tables, write_back,
+    ColumnDictMode, ColumnState, ColumnStateInput, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH,
+    OFFSET_BASE_CANDIDATE, backtrack_dms, backtrack_offset_match, dms_drain_repcodes,
+    dms_lazy_repcode_at, dms_repcode_first_match, dms_repcode_match_at, drain_repcodes,
+    emit_sequence, gain, lazy_repcode_at, repcode_first_match, repcode_match_at,
+    seed_prefix_tables, write_back,
 };
 use crate::common::RepStartType;
 use crate::compress::params::MinMatch;
@@ -126,19 +127,19 @@ pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<
         }
     }
 
-    let state = ColumnState::new(
-        frame,
+    let state = ColumnState::new(ColumnStateInput {
+        data: frame,
         params,
-        &mut *hash_table,
-        &mut *chain_table,
-        *next_to_update,
+        hash_table: &mut *hash_table,
+        chain_table: &mut *chain_table,
+        next_to_update: *next_to_update,
         mls,
         dict_params,
         dict_hash_table,
         dict_chain_table,
         prefix_len,
         dict_mode,
-    );
+    });
 
     SegmentInit {
         frame,

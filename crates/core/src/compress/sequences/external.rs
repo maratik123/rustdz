@@ -139,6 +139,95 @@ fn finalize_off_base_then_update(raw_offset: u32, rep: &mut RepHistory, ll0: boo
     off_base
 }
 
+/// Shared conversion of a run of non-delimiter sequences into a `SeqStore`.
+///
+/// `SeqConvertStrictness::Strict` applies the C `convertSequences_noRepcodes`
+/// rules (minimum match and single long length); `stop_on_delimiter` is set
+/// only by `transfer_w_block_delim`. The `per_seq` hook runs after `off_base`
+/// is computed and before the sequence is pushed (validation, `max_nb_seq`,
+/// and literal extraction in `transfer_w_block_delim`). Returns
+/// `(consumed, long_len)`.
+fn convert_seqs<F>(
+    store: &mut SeqStore,
+    seqs: &[ExternalSequence],
+    rep: &mut RepHistory,
+    opts: &SeqConvertOpts,
+    per_seq: &mut F,
+) -> Result<(usize, usize), Error>
+where
+    F: FnMut(&ExternalSequence, u32, usize) -> Result<(), Error>,
+{
+    store.clear_keep_capacity();
+    let strict = matches!(opts.strict, SeqConvertStrictness::Strict);
+    let mut long_len = 0usize;
+    let mut consumed = 0usize;
+    for (n, seq) in seqs.iter().enumerate() {
+        if opts.stop_on_delimiter && seq.match_length == 0 && seq.offset == 0 {
+            break;
+        }
+        if strict && seq.match_length < 3 {
+            return Err(invalid(
+                "external sequences invalid: match length too small",
+            ));
+        }
+        let off_base = if opts.repcode_resolution {
+            finalize_off_base_then_update(seq.offset, rep, seq.lit_length == 0)
+        } else {
+            seq.offset
+                .checked_add(RepHistory::LEN)
+                .ok_or_else(|| invalid("external sequences invalid: offset too large"))?
+        };
+        per_seq(seq, off_base, n)?;
+        store.sequences.push(CompressSeq {
+            literals_length: seq.lit_length,
+            off_base,
+            match_length: seq.match_length,
+        });
+        if strict {
+            if seq.match_length > 65_535 + 3 {
+                if long_len != 0 {
+                    return Err(invalid("external sequences invalid: multiple long lengths"));
+                }
+                long_len = n + 1;
+                store.long_length_type = LongLengthType::MatchLength;
+                store.long_length_pos = n;
+            }
+            if seq.lit_length > 65_535 {
+                if long_len != 0 {
+                    return Err(invalid("external sequences invalid: multiple long lengths"));
+                }
+                long_len = n + seqs.len() + 1;
+                store.long_length_type = LongLengthType::LiteralLength;
+                store.long_length_pos = n;
+            }
+        }
+        consumed = n + 1;
+    }
+    Ok((consumed, long_len))
+}
+
+/// Rebuilds the rep history from the raw offsets of the consumed
+/// sequences (oldest first): `RepHistory::put` shifts the previous two
+/// entries, preserving them when fewer than three sequences were consumed.
+fn rebuild_rep_no_repcodes(rep: &mut RepHistory, consumed: &[ExternalSequence]) {
+    for seq in consumed {
+        rep.put(seq.offset);
+    }
+}
+
+enum SeqConvertStrictness {
+    /// No minimum-match or long-length checks.
+    Plain,
+    /// Minimum-match check and single long-length tracking.
+    Strict,
+}
+
+struct SeqConvertOpts {
+    repcode_resolution: bool,
+    strict: SeqConvertStrictness,
+    stop_on_delimiter: bool,
+}
+
 /// Mirrors the scalar C `convertSequences_noRepcodes`: `offBase =
 /// offset + REP_START_LEN`, at most one long length (`litLength > 65535`
 /// or `matchLength > 65535 + MINMATCH`).
@@ -154,40 +243,14 @@ pub fn convert_sequences_no_repcodes(
     dst: &mut SeqStore,
     in_seqs: &[ExternalSequence],
 ) -> Result<usize, Error> {
-    dst.clear_keep_capacity();
-    let mut long_len = 0usize;
-    for (n, seq) in in_seqs.iter().enumerate() {
-        if seq.match_length < 3 {
-            return Err(invalid(
-                "external sequences invalid: match length too small",
-            ));
-        }
-        let off_base = seq
-            .offset
-            .checked_add(RepHistory::LEN)
-            .ok_or_else(|| invalid("external sequences invalid: offset too large"))?;
-        dst.sequences.push(CompressSeq {
-            literals_length: seq.lit_length,
-            off_base,
-            match_length: seq.match_length,
-        });
-        if seq.match_length > 65_535 + 3 {
-            if long_len != 0 {
-                return Err(invalid("external sequences invalid: multiple long lengths"));
-            }
-            long_len = n + 1;
-            dst.long_length_type = LongLengthType::MatchLength;
-            dst.long_length_pos = n;
-        }
-        if seq.lit_length > 65_535 {
-            if long_len != 0 {
-                return Err(invalid("external sequences invalid: multiple long lengths"));
-            }
-            long_len = n + in_seqs.len() + 1;
-            dst.long_length_type = LongLengthType::LiteralLength;
-            dst.long_length_pos = n;
-        }
-    }
+    let mut rep = RepHistory::new();
+    let mut noop = |_: &ExternalSequence, _: u32, _: usize| Ok(());
+    let opts = SeqConvertOpts {
+        repcode_resolution: false,
+        strict: SeqConvertStrictness::Strict,
+        stop_on_delimiter: false,
+    };
+    let (_, long_len) = convert_seqs(dst, in_seqs, &mut rep, &opts, &mut noop)?;
     Ok(long_len)
 }
 
@@ -253,35 +316,20 @@ pub fn convert_block_sequences(
             "external sequences invalid: last sequence is not a block delimiter",
         ));
     }
+    let mut noop = |_: &ExternalSequence, _: u32, _: usize| Ok(());
+    let body = &in_seqs[..in_seqs.len() - 1];
+    let opts = SeqConvertOpts {
+        repcode_resolution,
+        strict: if repcode_resolution {
+            SeqConvertStrictness::Plain
+        } else {
+            SeqConvertStrictness::Strict
+        },
+        stop_on_delimiter: false,
+    };
+    convert_seqs(store, body, &mut rep, &opts, &mut noop)?;
     if !repcode_resolution {
-        convert_sequences_no_repcodes(store, &in_seqs[..in_seqs.len() - 1])?;
-        if in_seqs.len() > 1 {
-            // TODO: merge with similar code in `transfer_w_block_delim`
-            let last_seq_idx = in_seqs.len() - 2;
-            if last_seq_idx >= 2 {
-                rep.arr[2] = in_seqs[last_seq_idx - 2].offset;
-                rep.arr[1] = in_seqs[last_seq_idx - 1].offset;
-            } else if last_seq_idx == 1 {
-                rep.arr[2] = rep.arr[0];
-                rep.arr[1] = in_seqs[0].offset;
-            } else {
-                rep.arr[2] = rep.arr[1];
-                rep.arr[1] = rep.arr[0];
-            }
-            rep.arr[0] = in_seqs[last_seq_idx].offset;
-            return Ok(rep);
-        }
-        return Ok(rep);
-    }
-    store.clear_keep_capacity();
-    for seq in &in_seqs[..in_seqs.len() - 1] {
-        let ll0 = seq.lit_length == 0;
-        let off_base = finalize_off_base_then_update(seq.offset, &mut rep, ll0);
-        store.sequences.push(CompressSeq {
-            literals_length: seq.lit_length,
-            off_base,
-            match_length: seq.match_length,
-        });
+        rebuild_rep_no_repcodes(&mut rep, body);
     }
     Ok(rep)
 }
@@ -302,6 +350,7 @@ struct TransferParams {
     max_nb_seq: usize,
 }
 
+#[derive(Debug)]
 struct TransferResult {
     consumed: usize,
     next_rep: RepHistory,
@@ -337,16 +386,7 @@ fn transfer_w_block_delim(
     let mut ip = 0usize;
     let mut pos_in_src = start.pos_in_src;
     let start_idx = start.idx;
-    let mut idx = start.idx;
-    while idx < seqs.len() && (seqs[idx].match_length != 0 || seqs[idx].offset != 0) {
-        let seq = seqs[idx];
-        let off_base = if params.repcode_resolution {
-            finalize_off_base_then_update(seq.offset, &mut rep, seq.lit_length == 0)
-        } else {
-            seq.offset
-                .checked_add(RepHistory::LEN)
-                .ok_or_else(|| invalid("external sequences invalid: offset too large"))?
-        };
+    let mut per_seq = |seq: &ExternalSequence, off_base: u32, n: usize| -> Result<(), Error> {
         if params.validate {
             pos_in_src = pos_in_src
                 .checked_add((seq.lit_length + seq.match_length) as usize)
@@ -361,39 +401,35 @@ fn transfer_w_block_delim(
                 false,
             )?;
         }
-        if idx - start_idx >= params.max_nb_seq {
+        if n >= params.max_nb_seq {
             return Err(invalid(
                 "external sequences invalid: not enough memory allocated",
             ));
         }
         store_literals(&mut literals, block, ip, seq.lit_length as usize)?;
-        store.sequences.push(CompressSeq {
-            literals_length: seq.lit_length,
-            off_base,
-            match_length: seq.match_length,
-        });
         ip = ip
             .checked_add((seq.lit_length + seq.match_length) as usize)
             .ok_or_else(|| invalid("external sequences invalid: block too large"))?;
-        idx += 1;
-    }
+        Ok(())
+    };
+    let opts = SeqConvertOpts {
+        repcode_resolution: params.repcode_resolution,
+        strict: SeqConvertStrictness::Plain,
+        stop_on_delimiter: true,
+    };
+    let (consumed, _) = convert_seqs(
+        &mut store,
+        &seqs[start_idx..],
+        &mut rep,
+        &opts,
+        &mut per_seq,
+    )?;
+    let idx = start_idx + consumed;
     if idx == seqs.len() {
         return Err(invalid("external sequences invalid: no block delimiter"));
     }
-    if !params.repcode_resolution && idx != start_idx {
-        // TODO: merge with similar code in `convert_block_sequences`
-        let last_seq_idx = idx - 1;
-        if last_seq_idx >= start_idx + 2 {
-            rep.arr[2] = seqs[last_seq_idx - 2].offset;
-            rep.arr[1] = seqs[last_seq_idx - 1].offset;
-        } else if last_seq_idx == start_idx + 1 {
-            rep.arr[2] = rep.arr[0];
-            rep.arr[1] = seqs[last_seq_idx - 1].offset;
-        } else {
-            rep.arr[2] = rep.arr[1];
-            rep.arr[1] = rep.arr[0];
-        }
-        rep.arr[0] = seqs[last_seq_idx].offset;
+    if !params.repcode_resolution {
+        rebuild_rep_no_repcodes(&mut rep, &seqs[start_idx..idx]);
     }
     let delimiter = seqs[idx];
     if delimiter.lit_length != 0 {
@@ -1655,6 +1691,192 @@ mod tests {
         );
     }
 
+    #[test]
+    fn convert_block_sequences_no_repcodes_single_sequence_preserves_history() {
+        let mut store = SeqStore::new();
+        let seqs = vec![ext(10, 1, 3), ext(0, 0, 0)];
+        let next_rep = convert_block_sequences(
+            &mut store,
+            &seqs,
+            RepHistory { arr: [9, 7, 5] },
+            false,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(store.sequences[0].off_base, 13);
+        assert_eq!(next_rep, RepHistory { arr: [10, 9, 7] });
+    }
+
+    #[test]
+    fn convert_block_sequences_no_repcodes_two_sequences_preserves_history() {
+        let mut store = SeqStore::new();
+        let seqs = vec![ext(10, 1, 3), ext(20, 1, 3), ext(0, 0, 0)];
+        let next_rep = convert_block_sequences(
+            &mut store,
+            &seqs,
+            RepHistory { arr: [9, 7, 5] },
+            false,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(store.nb_seq(), 2);
+        assert_eq!(next_rep, RepHistory { arr: [20, 10, 9] });
+    }
+
+    #[test]
+    fn convert_block_sequences_delimiter_only_keeps_history() {
+        let mut store = SeqStore::new();
+        let seqs = vec![ext(0, 0, 0)];
+        let next_rep = convert_block_sequences(
+            &mut store,
+            &seqs,
+            RepHistory { arr: [9, 7, 5] },
+            false,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(store.nb_seq(), 0);
+        assert_eq!(next_rep, RepHistory { arr: [9, 7, 5] });
+    }
+
+    #[test]
+    fn convert_block_sequences_repcode_resolution_accepts_match_below_three() {
+        let mut store = SeqStore::new();
+        let seqs = vec![ext(5, 1, 2), ext(0, 0, 0)];
+        let next_rep =
+            convert_block_sequences(&mut store, &seqs, RepHistory { arr: [5, 4, 8] }, true, 1024)
+                .unwrap();
+        assert_eq!(store.sequences[0].off_base, 1);
+        assert_eq!(next_rep, RepHistory { arr: [5, 4, 8] });
+    }
+
+    fn transfer_params(repcode_resolution: bool, max_nb_seq: usize) -> TransferParams {
+        TransferParams {
+            validate: false,
+            repcode_resolution,
+            min_match: 3,
+            window_log: 10,
+            dict_size: 0,
+            max_nb_seq,
+        }
+    }
+
+    #[test]
+    fn transfer_w_block_delim_second_block_rebuilds_rep_history() {
+        let seqs = vec![
+            ext(8, 8, 12),
+            ext(0, 0, 0),
+            ext(10, 1, 3),
+            ext(20, 1, 3),
+            ext(0, 1, 0),
+        ];
+        let result = transfer_w_block_delim(
+            &seqs,
+            &[b'a'; 9],
+            9,
+            SeqPosition {
+                idx: 2,
+                pos_in_src: 20,
+                pos_in_sequence: 0,
+            },
+            RepHistory { arr: [9, 7, 5] },
+            &transfer_params(false, 1024),
+        )
+        .unwrap();
+        assert_eq!(result.consumed, 9);
+        assert_eq!(result.store.nb_seq(), 2);
+        assert_eq!(result.store.sequences[0].off_base, 13);
+        assert_eq!(result.store.sequences[1].off_base, 23);
+        assert_eq!(result.next_rep, RepHistory { arr: [20, 10, 9] });
+        assert_eq!(result.literals.len(), 3);
+        assert_eq!(result.position.idx, 5);
+        assert_eq!(result.position.pos_in_src, 21);
+    }
+
+    #[test]
+    fn transfer_w_block_delim_no_delimiter_is_error() {
+        assert_matches!(
+            transfer_w_block_delim(
+                &[ext(8, 1, 3)],
+                &[0; 4],
+                4,
+                SeqPosition {
+                    idx: 0,
+                    pos_in_src: 0,
+                    pos_in_sequence: 0,
+                },
+                RepHistory::new(),
+                &transfer_params(false, 1024),
+            ),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string()
+                    == "invalid argument: external sequences invalid: no block delimiter"
+        );
+    }
+
+    #[test]
+    fn transfer_w_block_delim_max_nb_seq_is_error() {
+        assert_matches!(
+            transfer_w_block_delim(
+                &[ext(8, 1, 3), ext(8, 1, 3), ext(0, 0, 0)],
+                &[0; 8],
+                8,
+                SeqPosition {
+                    idx: 0,
+                    pos_in_src: 0,
+                    pos_in_sequence: 0,
+                },
+                RepHistory::new(),
+                &transfer_params(false, 1),
+            ),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string()
+                    == "invalid argument: external sequences invalid: not enough memory allocated"
+        );
+    }
+
+    #[test]
+    fn transfer_w_block_delim_block_size_mismatch_is_error() {
+        assert_matches!(
+            transfer_w_block_delim(
+                &[ext(8, 1, 3), ext(0, 0, 0)],
+                &[0; 4],
+                5,
+                SeqPosition {
+                    idx: 0,
+                    pos_in_src: 0,
+                    pos_in_sequence: 0,
+                },
+                RepHistory::new(),
+                &transfer_params(false, 1024),
+            ),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string()
+                    == "invalid argument: external sequences invalid: block size mismatch"
+        );
+    }
+
+    #[test]
+    fn transfer_w_block_delim_offset_overflow_is_error() {
+        assert_matches!(
+            transfer_w_block_delim(
+                &[ext(u32::MAX, 1, 3), ext(0, 0, 0)],
+                &[0; 4],
+                4,
+                SeqPosition {
+                    idx: 0,
+                    pos_in_src: 0,
+                    pos_in_sequence: 0,
+                },
+                RepHistory::new(),
+                &transfer_params(false, 1024),
+            ),
+            Err(e) if matches!(e, Error::InvalidArgument(_))
+                && e.to_string()
+                    == "invalid argument: external sequences invalid: offset too large"
+        );
+    }
+
     fn block_kinds(frame: &[u8]) -> Vec<u8> {
         let (_header, rest) = crate::format::header::parse::parse_header(&frame[4..]).unwrap();
         let mut kinds = Vec::new();
@@ -1725,6 +1947,23 @@ mod tests {
             compress_sequences_vec(&seqs, &src, external_params(params_for(src.len()))).unwrap();
         assert_eq!(block_kinds(&frame).len(), 2);
         assert_eq!(block_kinds(&frame)[1], 1);
+        assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
+    }
+
+    #[test]
+    fn compress_sequences_two_blocks_no_repcodes_round_trip() {
+        let pattern = b"abcdefgh";
+        let src: Vec<u8> = pattern.iter().copied().cycle().take(52).collect();
+        let seqs = vec![
+            ext(8, 8, 12),
+            ext(0, 0, 0),
+            ext(8, 8, 8),
+            ext(8, 8, 8),
+            ext(0, 0, 0),
+        ];
+        let frame =
+            compress_sequences_vec(&seqs, &src, external_params(params_for(src.len()))).unwrap();
+        assert_eq!(block_kinds(&frame).len(), 2);
         assert_eq!(crate::bulk::decompress(&frame, src.len()).unwrap(), src);
     }
 

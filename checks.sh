@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export RUSTDOCFLAGS="-D warnings"
+
 command -v cargo-nextest >/dev/null || { echo "cargo-nextest required"; exit 1; }
 
 shellcheck checks.sh coverage.sh tests/data/scripts/*.sh
@@ -10,6 +12,23 @@ cargo fmt --all -- --check
 for spec in --all-features --no-default-features; do
   cargo check --quiet --workspace --all-targets "$spec"
   cargo clippy --quiet --workspace --all-targets "$spec" -- -D warnings -W clippy::all
+done
+
+# Feature matrix: the gated nextest runs below compile each combination, so
+# clippy must cover every combination (not just the two workspace specs
+# above) or warnings in a single-feature build slip through.
+FEATURE_COMBOS=(
+  std
+  async
+  parallel
+  "parallel rayon"
+  "async parallel"
+  "async parallel rayon"
+)
+for pkg in rustdz zstd-rs-compat; do
+  for combo in "${FEATURE_COMBOS[@]}"; do
+    cargo clippy --quiet -p "$pkg" --all-targets --features "$combo" -- -D warnings -W clippy::all
+  done
 done
 
 cargo test --quiet --workspace --doc
@@ -48,6 +67,7 @@ run_heavy_release
 run_sweep_release
 
 export AR_i686_unknown_linux_gnu=ar CC_i686_unknown_linux_gnu="gcc -m32"
+cargo clippy --quiet --target i686-unknown-linux-gnu --workspace --all-targets --all-features -- -D warnings -W clippy::all
 cargo test --target i686-unknown-linux-gnu --quiet --workspace --doc
 run_debug --target i686-unknown-linux-gnu
 run_heavy_release --target i686-unknown-linux-gnu

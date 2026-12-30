@@ -349,6 +349,37 @@ pub(crate) struct MTInputs {
     pub max_block_size: u32,
 }
 
+impl Default for MTInputs {
+    /// Defaults matching the former test builder `mt_options`: magic bytes
+    /// on, checksum off (via [`crate::frame_toggles::FrameToggles::default`]),
+    /// every override `None` and `max_block_size` 0. Test call sites
+    /// override the fields they care about with `..MTInputs::default()`.
+    fn default() -> Self {
+        Self {
+            toggles: crate::frame_toggles::FrameToggles::default(),
+            window_log: None,
+            level: 0,
+            target_cblock_size: None,
+            strategy: None,
+            pledged_src_size: None,
+            hash_log: None,
+            chain_log: None,
+            search_log: None,
+            min_match: None,
+            target_length: None,
+            ldm_hash_log: None,
+            ldm_bucket_size_log: None,
+            ldm_min_match: None,
+            ldm_hash_rate_log: None,
+            job_size: None,
+            overlap_log: None,
+            dictionary: None,
+            enable_ldm: None,
+            max_block_size: 0,
+        }
+    }
+}
+
 /// Builds an [`MTOptions`] from the common encoder state. Shared by the bulk
 /// compressor path and the stream write-side encoder.
 ///
@@ -454,43 +485,12 @@ pub(crate) fn mt_opts_from_encoder<T: MTEncoderState>(state: &T) -> Result<MTOpt
     }))
 }
 
+/// Test builder for [`MTOptions`]: delegates to [`mt_opts`]. Call sites
+/// construct an [`MTInputs`] and override only the fields they care about
+/// with `..MTInputs::default()`. Not `const`: a `const fn` taking
+/// `MTInputs` by value fails with E0493 (the `Vec` dictionary's
+/// destructor cannot be evaluated at compile time).
 #[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test builder mirrors MTOptions fields"
-)]
-pub(crate) const fn mt_options(
-    window_log: Option<NonZeroU8>,
-    level: i32,
-    target_cblock_size: Option<NonZeroU32>,
-    strategy: Option<Strategy>,
-    pledged_src_size: Option<u64>,
-    dictionary: Option<Vec<u8>>,
-    enable_ldm: Option<bool>,
-    job_size: Option<usize>,
-    max_block_size: u32,
-) -> MTOptions {
-    MTOptions {
-        window_log,
-        level,
-        checksum: false,
-        magicbytes: true,
-        target_cblock_size,
-        strategy,
-        pledged_src_size,
-        hash_log: None,
-        chain_log: None,
-        search_log: None,
-        min_match: None,
-        target_length: None,
-        ldm_hash_log: None,
-        ldm_bucket_size_log: None,
-        ldm_min_match: None,
-        ldm_hash_rate_log: None,
-        job_size,
-        overlap_log: None,
-        dictionary,
-        enable_ldm,
-        max_block_size,
-    }
+pub(crate) fn mt_options(input: MTInputs) -> MTOptions {
+    mt_opts(input)
 }

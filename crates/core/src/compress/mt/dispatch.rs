@@ -445,17 +445,18 @@ mod tests {
     #[test]
     fn compress_mt_parallel_pre_cancelled_dispatches_nothing_then_fresh_call_succeeds() {
         let chunk = fill_deterministic(1024 * 1024);
-        let opts = super::super::options::mt_options(
-            Some(NonZeroU8::new(17).unwrap()),
-            3,
-            None,
-            None,
-            None,
-            None,
-            Some(false),
-            Some(512 * 1024),
-            0,
-        );
+        let opts = super::super::options::mt_options(super::super::options::MTInputs {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            target_cblock_size: None,
+            strategy: None,
+            pledged_src_size: None,
+            dictionary: None,
+            enable_ldm: Some(false),
+            job_size: Some(512 * 1024),
+            max_block_size: 0,
+            ..super::super::options::MTInputs::default()
+        });
         let salt_pool = Arc::new(MtSaltPool::new());
         let cancelled = Arc::new(CancelFlag::default());
         cancelled.cancel();
@@ -488,17 +489,18 @@ mod tests {
     #[test]
     fn compress_mt_parallel_max_block_size_4096_caps_blocks() {
         let chunk = fill_deterministic(1024 * 1024);
-        let opts = super::super::options::mt_options(
-            Some(NonZeroU8::new(17).unwrap()),
-            3,
-            None,
-            None,
-            None,
-            None,
-            Some(false),
-            Some(512 * 1024),
-            4096,
-        );
+        let opts = super::super::options::mt_options(super::super::options::MTInputs {
+            window_log: Some(NonZeroU8::new(17).unwrap()),
+            level: 3,
+            target_cblock_size: None,
+            strategy: None,
+            pledged_src_size: None,
+            dictionary: None,
+            enable_ldm: Some(false),
+            job_size: Some(512 * 1024),
+            max_block_size: 4096,
+            ..super::super::options::MTInputs::default()
+        });
         let salt_pool = Arc::new(MtSaltPool::new());
         let fresh = Arc::new(CancelFlag::default());
         let mut built = build_mt_jobs(&chunk, &opts).unwrap();

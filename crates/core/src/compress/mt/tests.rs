@@ -1,8 +1,8 @@
 use super::encode::MtSaltPool;
 use super::jobs::build_mt_jobs;
 use super::options::{
-    MTOptions, compress_mt_single_job, mt_options, mt_overlap_log_default, mt_overlap_size,
-    target_job_log,
+    MTInputs, MTOptions, compress_mt_single_job, mt_options, mt_overlap_log_default,
+    mt_overlap_size, target_job_log,
 };
 use crate::cancel::NeverCancelled;
 use crate::compress::frame::{FrameSettings, encode_frame_with_settings};
@@ -560,17 +560,18 @@ fn mt_floor_honors_strategy_target_cblock_and_pledged_src_size() {
     // Window (2^17) < data len and pledged (999_999) > window, so the
     // pledged content size is observable in the header.
     let data = fill_deterministic(512 * 1024);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        Some(NonZeroU32::new(1024).unwrap()),
-        Some(Strategy::BtUltra2),
-        Some(999_999),
-        None,
-        None,
-        None,
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: Some(NonZeroU32::new(1024).unwrap()),
+        strategy: Some(Strategy::BtUltra2),
+        pledged_src_size: Some(999_999),
+        dictionary: None,
+        enable_ldm: None,
+        job_size: None,
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let floor =
         compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
     let expected = encode_frame_with_settings(
@@ -615,17 +616,18 @@ fn mt_floor_with_dictionary_honors_strategy_target_cblock_and_pledged_src_size()
     // must be forwarded, not dropped.
     let dict = fill_deterministic(1024);
     let data = fill_deterministic(256 * 1024);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        Some(NonZeroU32::new(1024).unwrap()),
-        Some(Strategy::BtUltra2),
-        Some(999_999),
-        Some(dict.clone()),
-        None,
-        None,
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: Some(NonZeroU32::new(1024).unwrap()),
+        strategy: Some(Strategy::BtUltra2),
+        pledged_src_size: Some(999_999),
+        dictionary: Some(dict.clone()),
+        enable_ldm: None,
+        job_size: None,
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let floor =
         compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
     let expected = encode_frame_with_settings(
@@ -668,17 +670,18 @@ fn mt_single_job_max_block_size_4096_matches_serial() {
     // <= JOBSIZE_MIN delegation must forward maxBlockSize like serial
     // `compressBegin` (C `ZSTD_resolveMaxBlockSize` on job params).
     let data = fill_deterministic(100_000);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        4096,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        dictionary: None,
+        enable_ldm: None,
+        job_size: None,
+        max_block_size: 4096,
+        ..MTInputs::default()
+    });
     let ours =
         compress_mt_single_job(&data, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
     let expected = encode_frame_with_settings(
@@ -718,17 +721,18 @@ fn mt_multi_job_max_block_size_4096_caps_blocks_and_roundtrips() {
     use crate::decompress::block::{BlockKind, parse_block_header};
     use crate::format::header::parse::parse_header;
     let chunk = fill_deterministic(1024 * 1024);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        None,
-        None,
-        None,
-        Some(false),
-        Some(512 * 1024),
-        4096,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+        job_size: Some(512 * 1024),
+        max_block_size: 4096,
+        ..MTInputs::default()
+    });
     let out =
         multi_job_compress(&chunk, &opts, NeverCancelled, &Arc::new(MtSaltPool::new())).unwrap();
     let (_, mut rest) = parse_header(&out[4..]).unwrap();
@@ -823,17 +827,18 @@ fn serial_ldm_pre_phase_checksum_and_window_offsets() {
     // LDM sequences can match into the dictionary zone.
     let chunk = structured_chunk(3 * 1024 * 1024 / 2);
     let dict: Vec<u8> = structured_chunk(128 * 1024);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        Some(Strategy::BtOpt),
-        None,
-        Some(dict.clone()),
-        Some(true),
-        None,
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: Some(Strategy::BtOpt),
+        pledged_src_size: None,
+        dictionary: Some(dict.clone()),
+        enable_ldm: Some(true),
+        job_size: None,
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let built = build_mt_jobs(&chunk, &opts).unwrap();
     let jobs = &built.jobs;
     let checksum = crate::format::checksum::checksum(&chunk);
@@ -873,17 +878,18 @@ fn serial_ldm_dict_offset_matches_repeated_block() {
     let mut chunk = Vec::new();
     chunk.extend_from_slice(&block);
     chunk.extend_from_slice(&block);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        Some(Strategy::BtOpt),
-        None,
-        Some(block.clone()),
-        Some(true),
-        None,
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: Some(Strategy::BtOpt),
+        pledged_src_size: None,
+        dictionary: Some(block.clone()),
+        enable_ldm: Some(true),
+        job_size: None,
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let built = build_mt_jobs(&chunk, &opts).unwrap();
     assert_ne!(
         built.serial_ldm[0].seq,
@@ -902,17 +908,18 @@ fn serial_ldm_dict_offset_matches_repeated_block() {
 #[test]
 fn serial_ldm_pre_phase_disabled_is_empty() {
     let chunk = fill_text2(3 * 1024 * 1024 / 2);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        Some(Strategy::Fast),
-        None,
-        None,
-        Some(false),
-        None,
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: Some(Strategy::Fast),
+        pledged_src_size: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+        job_size: None,
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let built = build_mt_jobs(&chunk, &opts).unwrap();
     assert_eq!(built.serial_ldm.len(), 0, "LDM disabled -> no stores");
 }
@@ -988,17 +995,18 @@ fn sequential_boundary_stop_after_first_job_stores_only_completed_job_salt() {
         }
     }
     let chunk = fill_deterministic(1024 * 1024);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        None,
-        None,
-        None,
-        Some(false),
-        Some(512 * 1024),
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+        job_size: Some(512 * 1024),
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let salt_pool = Arc::new(MtSaltPool::new());
     let counter = AtomicUsize::new(0);
     let result = multi_job_compress(&chunk, &opts, CancelAfter(&counter), &salt_pool);
@@ -1021,17 +1029,18 @@ fn sequential_boundary_stop_pre_cancelled_stops_before_first_job_no_salt() {
     use crate::error::Error;
 
     let chunk = fill_deterministic(1024 * 1024);
-    let opts = mt_options(
-        Some(NonZeroU8::new(17).unwrap()),
-        3,
-        None,
-        None,
-        None,
-        None,
-        Some(false),
-        Some(512 * 1024),
-        0,
-    );
+    let opts = mt_options(MTInputs {
+        window_log: Some(NonZeroU8::new(17).unwrap()),
+        level: 3,
+        target_cblock_size: None,
+        strategy: None,
+        pledged_src_size: None,
+        dictionary: None,
+        enable_ldm: Some(false),
+        job_size: Some(512 * 1024),
+        max_block_size: 0,
+        ..MTInputs::default()
+    });
     let salt_pool = Arc::new(MtSaltPool::new());
     let cancelled = Arc::new(CancelFlag::default());
     cancelled.cancel();

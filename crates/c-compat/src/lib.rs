@@ -51,7 +51,7 @@ pub use rustdz::decompress::incremental::Stage;
 pub use rustdz::dict::state::DictState;
 pub use rustdz::parameters::{CParameter, DParameter};
 
-use rustdz::compress::incremental::IncrementalCompressor;
+use rustdz::compress::incremental::{IncrementalCompressor, IncrementalCompressorConfig};
 use rustdz::compress::sequences::external;
 use rustdz::decompress::buffered::BufferedDecompressor;
 use rustdz::decompress::incremental::IncrementalDecoder;
@@ -561,14 +561,16 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
         });
         let settings_ref: &'a rustdz::compress::FrameSettings<'a> = Box::leak(Box::new(settings));
         self.inner = Some(IncrementalCompressor::new(
-            self.level,
-            self.window_log,
-            settings_ref,
-            self.pledged,
-            self.src_size_hint,
-            self.toggles.include_contentsize,
-            self.toggles.checksum,
-            0,
+            IncrementalCompressorConfig {
+                level: self.level,
+                window_log: self.window_log,
+                settings: settings_ref,
+                pledged: self.pledged,
+                src_size_hint: self.src_size_hint,
+                include_contentsize: self.toggles.include_contentsize,
+                with_checksum: self.toggles.checksum,
+                nb_workers: 0,
+            },
             self.cancel.clone(),
         ));
         self.dirty = false;

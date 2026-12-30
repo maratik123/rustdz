@@ -176,14 +176,16 @@ fn compress_stream2_byte_identical_vs_incremental_compressor() {
         max_block_size: 0,
     });
     let mut direct = rustdz::compress::incremental::IncrementalCompressor::new(
-        3,
-        None,
-        &settings,
-        None,
-        0,
-        true,
-        false,
-        0,
+        rustdz::compress::incremental::IncrementalCompressorConfig {
+            level: 3,
+            window_log: None,
+            settings: &settings,
+            pledged: None,
+            src_size_hint: 0,
+            include_contentsize: true,
+            with_checksum: false,
+            nb_workers: 0,
+        },
         NeverCancelled,
     );
     let mut direct_out = Vec::new();

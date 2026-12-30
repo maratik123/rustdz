@@ -4,7 +4,9 @@
 //! frames, and tests integrity. No compression algorithm lives here.
 
 use rustdz::cancel::NeverCancelled;
-use rustdz::compress::incremental::{EndDirective, IncrementalCompressor};
+use rustdz::compress::incremental::{
+    EndDirective, IncrementalCompressor, IncrementalCompressorConfig,
+};
 use rustdz::compress::{FrameSettings, WorkerCountMode};
 use rustdz::decompress::buffered::BufferedDecompressor;
 use rustdz::format::header::parse::parse_header;
@@ -781,14 +783,16 @@ fn incremental_compress<R: Read, W: Write>(
 ) -> Result<(), CliError> {
     let settings = FrameSettings::default();
     let mut compressor = IncrementalCompressor::new(
-        options.level,
-        None,
-        &settings,
-        Some(size),
-        0,
-        options.content_size,
-        options.checksum,
-        0,
+        IncrementalCompressorConfig {
+            level: options.level,
+            window_log: None,
+            settings: &settings,
+            pledged: Some(size),
+            src_size_hint: 0,
+            include_contentsize: options.content_size,
+            with_checksum: options.checksum,
+            nb_workers: 0,
+        },
         NeverCancelled,
     );
     let mut dst = vec![0u8; 256 * 1024];

@@ -104,23 +104,42 @@ pub struct IncrementalCompressor<'a, C: CancelCheck> {
     in_buff_wrap_next: bool,
 }
 
+/// Configuration for [`IncrementalCompressor::new`]: the C
+/// `init_compressStream2` parameter set (level, window log, settings,
+/// pledged size, hint, content-size flag, checksum, worker count).
+#[derive(Debug, Clone, Copy)]
+pub struct IncrementalCompressorConfig<'a> {
+    /// Compression level.
+    pub level: i32,
+    /// Window log override.
+    pub window_log: Option<NonZeroU8>,
+    /// Frame settings borrowed for the compressor's lifetime.
+    pub settings: &'a FrameSettings<'a>,
+    /// Pledged input size, if known.
+    pub pledged: Option<u64>,
+    /// Hint for the input size when `pledged` is unknown.
+    pub src_size_hint: u32,
+    /// Whether to include the content size in the header.
+    pub include_contentsize: bool,
+    /// Whether to emit a content checksum.
+    pub with_checksum: bool,
+    /// Number of workers (`nbWorkers`).
+    pub nb_workers: u32,
+}
+
 impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors the C `init_compressStream2` parameter set (level, window_log, settings, pledged, hint, content flag, checksum, cancel)"
-    )]
-    /// Creates a compressor for the given level, window log, settings, pledged size, hint and flags.
-    pub const fn new(
-        level: i32,
-        window_log: Option<NonZeroU8>,
-        settings: &'a FrameSettings<'a>,
-        pledged: Option<u64>,
-        src_size_hint: u32,
-        include_contentsize: bool,
-        with_checksum: bool,
-        nb_workers: u32,
-        cancel: C,
-    ) -> Self {
+    /// Creates a compressor from `config` and a cancellation check.
+    pub const fn new(config: IncrementalCompressorConfig<'a>, cancel: C) -> Self {
+        let IncrementalCompressorConfig {
+            level,
+            window_log,
+            settings,
+            pledged,
+            src_size_hint,
+            include_contentsize,
+            with_checksum,
+            nb_workers,
+        } = config;
         #[cfg(not(feature = "parallel"))]
         let _ = nb_workers;
         Self {
@@ -518,14 +537,16 @@ mod tests {
         nb_workers: u32,
     ) -> Vec<u8> {
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            settings,
-            pledged,
-            hint,
-            settings.content_size.is_some(),
-            with_checksum,
-            nb_workers,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings,
+                pledged,
+                src_size_hint: hint,
+                include_contentsize: settings.content_size.is_some(),
+                with_checksum,
+                nb_workers,
+            },
             NeverCancelled,
         );
         compress_steps(&mut comp, data, steps)
@@ -565,14 +586,16 @@ mod tests {
         let data = kind0(5000);
         let settings = settings_for(Some(5000), true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            &settings,
-            Some(5000),
-            0,
-            true,
-            false,
-            0,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: Some(5000),
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 0,
+            },
             NeverCancelled,
         );
         let mut dst = vec![0u8; 1 << 20];
@@ -722,14 +745,16 @@ mod tests {
         let data = kind0(5000);
         let settings = settings_for(Some(5000), true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            &settings,
-            Some(5000),
-            0,
-            true,
-            true,
-            0,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: Some(5000),
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: true,
+                nb_workers: 0,
+            },
             NeverCancelled,
         );
         let mut dst = vec![0u8; 1 << 20];
@@ -806,8 +831,19 @@ mod tests {
     fn empty_end_writes_empty_last_raw_block() {
         let data = kind0(1000);
         let settings = settings_for(None, true, DEFAULT_MAX_BLOCK_SIZE, None);
-        let mut comp =
-            IncrementalCompressor::new(3, None, &settings, None, 0, true, false, 0, NeverCancelled);
+        let mut comp = IncrementalCompressor::new(
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: None,
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 0,
+            },
+            NeverCancelled,
+        );
         let mut dst = vec![0u8; 64];
         let r = comp.compress(&[], &mut dst, EndDirective::End).unwrap();
         assert_eq!(r.produced, 9);
@@ -827,14 +863,16 @@ mod tests {
         let data = kind0(5000);
         let settings = settings_for(Some(5000), true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            &settings,
-            Some(5000),
-            0,
-            true,
-            false,
-            0,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: Some(5000),
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 0,
+            },
             NeverCancelled,
         );
         let mut dst = vec![0u8; 10];
@@ -865,8 +903,19 @@ mod tests {
     fn flush_empty_first_produces_nothing_then_end() {
         let data = kind0(1000);
         let settings = settings_for(None, true, DEFAULT_MAX_BLOCK_SIZE, None);
-        let mut comp =
-            IncrementalCompressor::new(3, None, &settings, None, 0, true, false, 0, NeverCancelled);
+        let mut comp = IncrementalCompressor::new(
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: None,
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 0,
+            },
+            NeverCancelled,
+        );
         let mut dst = vec![0u8; 64];
         let r = comp.compress(&[], &mut dst, EndDirective::Flush).unwrap();
         assert_eq!(r.produced, 0);
@@ -881,14 +930,16 @@ mod tests {
         let data = kind0(2000);
         let settings = settings_for(Some(5000), true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            &settings,
-            Some(5000),
-            0,
-            true,
-            false,
-            0,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: Some(5000),
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 0,
+            },
             NeverCancelled,
         );
         let mut dst = vec![0u8; 64];
@@ -906,14 +957,16 @@ mod tests {
         let data = kind0(6000);
         let settings = settings_for(Some(5000), true, DEFAULT_MAX_BLOCK_SIZE, None);
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            &settings,
-            Some(5000),
-            0,
-            true,
-            false,
-            0,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: Some(5000),
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 0,
+            },
             NeverCancelled,
         );
         let mut dst = vec![0u8; 64];
@@ -951,14 +1004,16 @@ mod tests {
         window_log: Option<NonZeroU8>,
     ) -> Vec<u8> {
         let mut comp = IncrementalCompressor::new(
-            3,
-            window_log,
-            settings,
-            pledged,
-            0,
-            settings.content_size.is_some(),
-            false,
-            nb_workers,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log,
+                settings,
+                pledged,
+                src_size_hint: 0,
+                include_contentsize: settings.content_size.is_some(),
+                with_checksum: false,
+                nb_workers,
+            },
             NeverCancelled,
         );
         compress_steps(&mut comp, data, steps)
@@ -995,14 +1050,16 @@ mod tests {
         let settings = settings_for(None, true, DEFAULT_MAX_BLOCK_SIZE, None);
         let flag = std::sync::Arc::new(CancelFlag::default());
         let mut comp = IncrementalCompressor::new(
-            3,
-            None,
-            &settings,
-            None,
-            0,
-            true,
-            false,
-            2,
+            IncrementalCompressorConfig {
+                level: 3,
+                window_log: None,
+                settings: &settings,
+                pledged: None,
+                src_size_hint: 0,
+                include_contentsize: true,
+                with_checksum: false,
+                nb_workers: 2,
+            },
             std::sync::Arc::clone(&flag),
         );
         let mut dst = vec![0u8; 1 << 20];

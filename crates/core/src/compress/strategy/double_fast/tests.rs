@@ -77,7 +77,7 @@ fn run_block(
     )
 }
 
-use super::{dict_long_lookup, dict_small_lookup, init_double_fast_state};
+use super::{DoubleFastInitInput, dict_long_lookup, dict_small_lookup, init_double_fast_state};
 use crate::common::{REP_START, RepStartType};
 use crate::compress::block::{EncodeBodyCtx, PrevHufTable, encode_compressed_body, max_block_size};
 use crate::compress::hash_table::hash_ptr;
@@ -725,22 +725,22 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
     let mut dict_long_table = Vec::new();
     let mut dict_small_table = Vec::new();
     let mut shared = DoubleFastShared::default();
-    init_double_fast_state(
-        &data,
+    init_double_fast_state(DoubleFastInitInput {
+        data: &data,
+        block_start: prefix_len,
+        block_end: data.len(),
         prefix_len,
-        data.len(),
-        prefix_len,
-        true,
-        &params,
-        &mut long_table,
-        &mut small_table,
-        &mut dict_long_table,
-        &mut dict_small_table,
-        Some(&params),
-        true,
-        false,
-        &mut shared,
-    )
+        dict_prefix: true,
+        params: &params,
+        long_table: &mut long_table,
+        small_table: &mut small_table,
+        dict_long_table: &mut dict_long_table,
+        dict_small_table: &mut dict_small_table,
+        dict_params: Some(&params),
+        attach: true,
+        input_wrap: false,
+        shared: &mut shared,
+    })
     .unwrap();
 
     assert_eq!(dict_long_table.len(), 1usize << hlog_long);

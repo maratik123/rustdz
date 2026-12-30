@@ -269,28 +269,49 @@ pub(crate) fn run_outer(
     Ok(())
 }
 
+/// Inputs for [`init_double_fast_state`]: the per-segment
+/// [`DoubleFastSegmentInput`](super::DoubleFastSegmentInput) subset the
+/// init needs (frame range, params, the four job tables, dict flags and
+/// the shared state). `params`/`dict_params`/`shared` use `'b`, the
+/// data/tables `'a` (the state borrows the tables for `'a`).
+pub(crate) struct DoubleFastInitInput<'a, 'b> {
+    pub(crate) data: &'a [u8],
+    pub(crate) block_start: usize,
+    pub(crate) block_end: usize,
+    pub(crate) prefix_len: usize,
+    pub(crate) dict_prefix: bool,
+    pub(crate) params: &'b CParams,
+    pub(crate) long_table: &'a mut Vec<u32>,
+    pub(crate) small_table: &'a mut Vec<u32>,
+    pub(crate) dict_long_table: &'a mut Vec<u32>,
+    pub(crate) dict_small_table: &'a mut Vec<u32>,
+    pub(crate) dict_params: Option<&'b CParams>,
+    pub(crate) attach: bool,
+    pub(crate) input_wrap: bool,
+    pub(crate) shared: &'b mut DoubleFastShared,
+}
+
 /// Job-level table initialization (once per job) plus per-block state
 /// construction. Returns `(state, ip, prefix_start, hlog_long, iend)`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the per-segment DoubleFastSegmentInput fields"
-)]
 pub(crate) fn init_double_fast_state<'a, 'b>(
-    data: &'a [u8],
-    block_start: usize,
-    block_end: usize,
-    prefix_len: usize,
-    dict_prefix: bool,
-    params: &'b CParams,
-    long_table: &'a mut Vec<u32>,
-    small_table: &'a mut Vec<u32>,
-    dict_long_table: &'a mut Vec<u32>,
-    dict_small_table: &'a mut Vec<u32>,
-    dict_params: Option<&'b CParams>,
-    attach: bool,
-    input_wrap: bool,
-    shared: &'b mut DoubleFastShared,
+    input: DoubleFastInitInput<'a, 'b>,
 ) -> Result<(DoubleFastState<'a>, usize, usize, u8, usize), Error> {
+    let DoubleFastInitInput {
+        data,
+        block_start,
+        block_end,
+        prefix_len,
+        dict_prefix,
+        params,
+        long_table,
+        small_table,
+        dict_long_table,
+        dict_small_table,
+        dict_params,
+        attach,
+        input_wrap,
+        shared,
+    } = input;
     let hlog_long = params.hash_log.get();
     let hlog_small = params.chain_log.get();
     let mls = params.min_match;
@@ -439,22 +460,23 @@ pub(crate) fn double_fast_sequences(
         return Ok(());
     }
 
-    let (mut state, mut ip, prefix_start, hlog_long, iend) = init_double_fast_state(
-        data,
-        block_start,
-        block_end,
-        prefix_len,
-        dict_prefix,
-        params,
-        long_table,
-        small_table,
-        dict_long_table,
-        dict_small_table,
-        dict_params.as_ref(),
-        attach,
-        input_wrap,
-        shared,
-    )?;
+    let (mut state, mut ip, prefix_start, hlog_long, iend) =
+        init_double_fast_state(DoubleFastInitInput {
+            data,
+            block_start,
+            block_end,
+            prefix_len,
+            dict_prefix,
+            params,
+            long_table,
+            small_table,
+            dict_long_table,
+            dict_small_table,
+            dict_params: dict_params.as_ref(),
+            attach,
+            input_wrap,
+            shared,
+        })?;
 
     literals.clear();
     sequences.clear();

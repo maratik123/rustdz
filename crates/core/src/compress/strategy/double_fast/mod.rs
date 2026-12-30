@@ -19,7 +19,7 @@ pub(crate) use hash::{dict_long_lookup, dict_small_lookup};
 #[cfg(test)]
 pub(crate) use match_search::DoubleFastState;
 #[cfg(test)]
-pub(crate) use run::init_double_fast_state;
+pub(crate) use run::{DoubleFastInitInput, init_double_fast_state};
 pub(crate) use run::{clamp_rep_offsets, double_fast_sequences};
 
 use crate::common::{REP_START, RepStartType};

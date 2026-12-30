@@ -1,10 +1,5 @@
 //! Shared helpers for integration tests.
 
-#![allow(
-    dead_code,
-    reason = "helpers shared across integration test files; not every file uses every helper"
-)]
-
 use zstd::format::checksum::{checksum, write_checksum};
 use zstd::format::header::FrameHeader;
 use zstd::format::header::write::write_header;

@@ -22,7 +22,6 @@
     clippy::panic,
     reason = "integration test crates use unwrap/expect and non-const test helpers"
 )]
-#![allow(dead_code, reason = "helpers shared across feature-gated tests")]
 
 #[path = "common/datagen.rs"]
 mod datagen;
@@ -43,10 +42,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(feature = "async")]
 use std::task::{Context, Poll};
+#[cfg(any(feature = "async", feature = "parallel"))]
 use std::time::Duration;
 
+#[cfg(any(feature = "async", feature = "parallel"))]
 const PAYLOAD: usize = 1_000_000;
+#[cfg(any(feature = "async", feature = "parallel"))]
 const TASK_COUNT: u32 = 32;
+#[cfg(feature = "async")]
 const TIMEOUT: Duration = Duration::from_secs(120);
 
 // ---- Shared sink (AsyncWrite) ----

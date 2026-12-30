@@ -5,11 +5,6 @@
 //! - P=1.0 — repetition (RLE_Block-like data);
 //! - P=0.3..0.8 — mixed match distances, including long distances > 128 KiB (LDM-like).
 
-#![allow(
-    dead_code,
-    reason = "shared helper; not every test target uses every generator"
-)]
-
 /// `SplitMix64` PRNG with fixed seed 0x5EED.
 pub(crate) struct SplitMix64 {
     state: u64,

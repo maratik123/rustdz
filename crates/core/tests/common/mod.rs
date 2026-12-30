@@ -1,10 +1,5 @@
 //! Shared helpers for integration tests.
 
-#![allow(
-    dead_code,
-    reason = "helpers shared across integration test files; not every file uses every helper"
-)]
-
 use rustdz::format::checksum::{checksum, write_checksum};
 use rustdz::format::header::FrameHeader;
 use rustdz::format::header::write::write_header;
@@ -51,6 +46,10 @@ pub(crate) fn rle_frame(byte: u8, count: u32) -> Vec<u8> {
     out
 }
 
+#[expect(
+    dead_code,
+    reason = "unused by sole consumer corrupted_inputs; kept as shared frame helper"
+)]
 pub(crate) fn skippable_frame(content: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
@@ -59,6 +58,10 @@ pub(crate) fn skippable_frame(content: &[u8]) -> Vec<u8> {
     out
 }
 
+#[expect(
+    dead_code,
+    reason = "unused by sole consumer corrupted_inputs; kept as shared frame helper"
+)]
 pub(crate) fn compressed_frame(content: &[u8]) -> Vec<u8> {
     let header = FrameHeader {
         window_size: 1024,
@@ -82,6 +85,10 @@ pub(crate) fn compressed_frame(content: &[u8]) -> Vec<u8> {
     out
 }
 
+#[expect(
+    dead_code,
+    reason = "unused by sole consumer corrupted_inputs; kept as shared frame helper"
+)]
 pub(crate) fn raw_frame_with_header(block_header: u32, content: &[u8]) -> Vec<u8> {
     let mut out = single_segment_header(content, false);
     out.extend_from_slice(&block_header.to_le_bytes()[..3]);

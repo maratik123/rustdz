@@ -67,27 +67,143 @@ use std::num::{NonZeroU8, NonZeroU32};
 /// Repcode history (`[1, 4, 8]` initially): the core `RepStartType` alias.
 pub type RepStartType = [u32; 3];
 
-/// Exact-feed decoder over `IncrementalDecoder` (`ZSTD_decompressContinue`).
-pub struct DCtx<'a, C: CancelCheck + Copy> {
-    inner: IncrementalDecoder<'a, C>,
+fn check_stable_out(
+    enabled: bool,
+    expected_dst: &mut Option<(usize, usize)>,
+    dst: &[u8],
+) -> Result<(), Error> {
+    if enabled {
+        let key = (dst.as_ptr() as usize, dst.len());
+        match expected_dst {
+            None => *expected_dst = Some(key),
+            Some(prev) if *prev != key => {
+                return Err(Error::InvalidArgument("stable output buffer changed"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Inner decoder operations shared by `DCtx` and `DStream`.
+pub trait StableOutInner<'a> {
+    /// Reset the inner decoder.
+    fn reset(&mut self);
+    /// Reset only the inner session.
+    fn reset_session_only(&mut self);
+    /// Reset inner stored parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    fn reset_parameters(&mut self) -> Result<(), Error>;
+    /// Begin a frame on the inner decoder.
+    ///
+    /// # Errors
+    ///
+    /// Currently always succeeds.
+    fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error>;
+    /// Begin a frame using the registered dictionary.
+    ///
+    /// # Errors
+    ///
+    /// Currently always succeeds.
+    fn begin_with_registration(&mut self) -> Result<(), Error>;
+    /// Register a dictionary on the inner decoder.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error>;
+    /// Register a dictionary prefix on the inner decoder.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame.
+    fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error>;
+    /// Set an inner decompression parameter.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` when called mid-frame, and
+    /// `Error::InvalidArgument` for unsupported or out-of-bounds parameters.
+    fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error>;
+    /// Read a stored inner decompression parameter.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidArgument` for an unsupported parameter.
+    fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error>;
+}
+
+impl<'a, C: CancelCheck + Copy> StableOutInner<'a> for IncrementalDecoder<'a, C> {
+    fn reset(&mut self) {
+        IncrementalDecoder::reset(self);
+    }
+    fn reset_session_only(&mut self) {
+        IncrementalDecoder::reset_session_only(self);
+    }
+    fn reset_parameters(&mut self) -> Result<(), Error> {
+        IncrementalDecoder::reset_parameters(self)
+    }
+    fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+        IncrementalDecoder::begin(self, dict)
+    }
+    fn begin_with_registration(&mut self) -> Result<(), Error> {
+        IncrementalDecoder::begin_with_registration(self)
+    }
+    fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+        IncrementalDecoder::ref_dict(self, dict)
+    }
+    fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
+        IncrementalDecoder::ref_prefix(self, dict)
+    }
+    fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
+        IncrementalDecoder::set_d_parameter(self, parameter)
+    }
+    fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
+        IncrementalDecoder::get_d_parameter(self, parameter)
+    }
+}
+
+impl<'a, C: CancelCheck + Copy> StableOutInner<'a> for BufferedDecompressor<'a, C> {
+    fn reset(&mut self) {
+        BufferedDecompressor::reset(self);
+    }
+    fn reset_session_only(&mut self) {
+        BufferedDecompressor::reset_session_only(self);
+    }
+    fn reset_parameters(&mut self) -> Result<(), Error> {
+        BufferedDecompressor::reset_parameters(self)
+    }
+    fn begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+        BufferedDecompressor::begin(self, dict)
+    }
+    fn begin_with_registration(&mut self) -> Result<(), Error> {
+        BufferedDecompressor::begin_with_registration(self)
+    }
+    fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
+        BufferedDecompressor::ref_dict(self, dict)
+    }
+    fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
+        BufferedDecompressor::ref_prefix(self, dict)
+    }
+    fn set_d_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
+        BufferedDecompressor::set_d_parameter(self, parameter)
+    }
+    fn get_d_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
+        BufferedDecompressor::get_d_parameter(self, parameter)
+    }
+}
+
+/// Decoder wrapper tracking stable-output buffer identity.
+pub struct StableOutDecoder<I> {
+    inner: I,
     stable_out_enabled: bool,
     expected_dst: Option<(usize, usize)>,
 }
 
-impl<'a, C: CancelCheck + Copy> DCtx<'a, C> {
-    /// Creates an uninitialized decoder.
-    pub const fn new(magicless: bool, window_log_max: Option<NonZeroU8>, cancel: C) -> Self {
-        let max_window_size = match window_log_max {
-            Some(log) => Some(1u64 << log.get()),
-            None => None,
-        };
-        Self {
-            inner: IncrementalDecoder::new(magicless, max_window_size, cancel),
-            stable_out_enabled: false,
-            expected_dst: None,
-        }
-    }
-
+impl<'a, I: StableOutInner<'a>> StableOutDecoder<I> {
     /// Resets session, registration and stored parameters.
     pub fn reset(&mut self) {
         self.inner.reset();
@@ -163,32 +279,6 @@ impl<'a, C: CancelCheck + Copy> DCtx<'a, C> {
         Ok(())
     }
 
-    /// Number of bytes the next `decompress_continue` call expects.
-    #[must_use]
-    pub const fn next_src_size(&self) -> usize {
-        self.inner.next_src_size()
-    }
-
-    /// Decodes exactly `next_src_size()` bytes of `src` into `dst`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error` when the stable-output buffer changed, the input
-    /// size is wrong, or decoding fails.
-    pub fn decompress_continue(&mut self, src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
-        if self.stable_out_enabled {
-            let key = (dst.as_ptr() as usize, dst.len());
-            match self.expected_dst {
-                None => self.expected_dst = Some(key),
-                Some(prev) if prev != key => {
-                    return Err(Error::InvalidArgument("stable output buffer changed"));
-                }
-                _ => {}
-            }
-        }
-        self.inner.decompress_continue(src, dst)
-    }
-
     /// Sets a decompression parameter, returning the stored value.
     ///
     /// # Errors
@@ -210,6 +300,41 @@ impl<'a, C: CancelCheck + Copy> DCtx<'a, C> {
     /// Returns `Error::InvalidArgument` for an unsupported parameter.
     pub fn get_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
         self.inner.get_d_parameter(parameter)
+    }
+}
+
+/// Exact-feed decoder over `IncrementalDecoder` (`ZSTD_decompressContinue`).
+pub type DCtx<'a, C> = StableOutDecoder<IncrementalDecoder<'a, C>>;
+
+impl<C: CancelCheck + Copy> DCtx<'_, C> {
+    /// Creates an uninitialized decoder.
+    pub const fn new(magicless: bool, window_log_max: Option<NonZeroU8>, cancel: C) -> Self {
+        let max_window_size = match window_log_max {
+            Some(log) => Some(1u64 << log.get()),
+            None => None,
+        };
+        Self {
+            inner: IncrementalDecoder::new(magicless, max_window_size, cancel),
+            stable_out_enabled: false,
+            expected_dst: None,
+        }
+    }
+
+    /// Number of bytes the next `decompress_continue` call expects.
+    #[must_use]
+    pub const fn next_src_size(&self) -> usize {
+        self.inner.next_src_size()
+    }
+
+    /// Decodes exactly `next_src_size()` bytes of `src` into `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error` when the stable-output buffer changed, the input
+    /// size is wrong, or decoding fails.
+    pub fn decompress_continue(&mut self, src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+        check_stable_out(self.stable_out_enabled, &mut self.expected_dst, dst)?;
+        self.inner.decompress_continue(src, dst)
     }
 
     /// Current decode stage.
@@ -306,6 +431,32 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
         }
     }
 
+    const fn overrides(&self) -> rustdz::compress::ParamOverrides {
+        let Self {
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            ..
+        } = *self;
+        rustdz::compress::ParamOverrides {
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+        }
+    }
+
     const fn params_view(&mut self) -> EncoderParams<'_> {
         EncoderParams {
             level: &mut self.level,
@@ -341,17 +492,7 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
             enable_ldm: self.enable_ldm,
             target_cblock_size: self.target_cblock_size,
             strategy: self.strategy,
-            overrides: rustdz::compress::ParamOverrides {
-                hash_log: self.hash_log,
-                chain_log: self.chain_log,
-                search_log: self.search_log,
-                min_match: self.min_match,
-                target_length: self.target_length,
-                ldm_hash_log: self.ldm_hash_log,
-                ldm_bucket_size_log: self.ldm_bucket_size_log,
-                ldm_min_match: self.ldm_min_match,
-                ldm_hash_rate_log: self.ldm_hash_rate_log,
-            },
+            overrides: self.overrides(),
             max_block_size: self.max_block_size,
         });
         let settings_ref: &'a rustdz::compress::FrameSettings<'a> = Box::leak(Box::new(settings));
@@ -420,50 +561,8 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
     ///
     /// Returns `Error::InvalidArgument` for an unsupported parameter.
     pub fn get_parameter(&self, parameter: CParameter) -> Result<i32, Error> {
-        let mut level = self.level;
-        let mut toggles = self.toggles;
-        let mut window_log = self.window_log;
-        let mut enable_ldm = self.enable_ldm;
-        let mut target_cblock_size = self.target_cblock_size;
-        let mut strategy = self.strategy;
-        let mut hash_log = self.hash_log;
-        let mut chain_log = self.chain_log;
-        let mut search_log = self.search_log;
-        let mut min_match = self.min_match;
-        let mut target_length = self.target_length;
-        let mut ldm_hash_log = self.ldm_hash_log;
-        let mut ldm_bucket_size_log = self.ldm_bucket_size_log;
-        let mut ldm_min_match = self.ldm_min_match;
-        let mut ldm_hash_rate_log = self.ldm_hash_rate_log;
-        let mut job_size = self.job_size;
-        let mut overlap_log = self.overlap_log;
-        let mut stable_in_buffer = self.stable_in_buffer;
-        let mut stable_out_buffer = self.stable_out_buffer;
-        let mut src_size_hint = self.src_size_hint;
-        let mut max_block_size = self.max_block_size;
-        let params = EncoderParams {
-            level: &mut level,
-            toggles: &mut toggles,
-            window_log: &mut window_log,
-            enable_ldm: &mut enable_ldm,
-            target_cblock_size: &mut target_cblock_size,
-            strategy: &mut strategy,
-            hash_log: &mut hash_log,
-            chain_log: &mut chain_log,
-            search_log: &mut search_log,
-            min_match: &mut min_match,
-            target_length: &mut target_length,
-            ldm_hash_log: &mut ldm_hash_log,
-            ldm_bucket_size_log: &mut ldm_bucket_size_log,
-            ldm_min_match: &mut ldm_min_match,
-            ldm_hash_rate_log: &mut ldm_hash_rate_log,
-            job_size: &mut job_size,
-            overlap_log: &mut overlap_log,
-            stable_in_buffer: &mut stable_in_buffer,
-            stable_out_buffer: &mut stable_out_buffer,
-            src_size_hint: &mut src_size_hint,
-            max_block_size: &mut max_block_size,
-        };
+        let mut copied = CopiedParams::from(self);
+        let params = copied.view();
         match parameter {
             CParameter::StableInBuffer(_)
             | CParameter::StableOutBuffer(_)
@@ -502,6 +601,107 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
     }
 }
 
+struct CopiedParams {
+    level: i32,
+    toggles: FrameToggles,
+    window_log: Option<NonZeroU8>,
+    enable_ldm: Option<bool>,
+    target_cblock_size: Option<NonZeroU32>,
+    strategy: Option<rustdz::parameters::Strategy>,
+    hash_log: Option<NonZeroU8>,
+    chain_log: Option<NonZeroU8>,
+    search_log: Option<NonZeroU8>,
+    min_match: Option<rustdz::compress::MinMatch>,
+    target_length: Option<u32>,
+    ldm_hash_log: Option<NonZeroU8>,
+    ldm_bucket_size_log: Option<NonZeroU8>,
+    ldm_min_match: Option<u32>,
+    ldm_hash_rate_log: Option<NonZeroU8>,
+    job_size: Option<usize>,
+    overlap_log: Option<i32>,
+    stable_in_buffer: bool,
+    stable_out_buffer: bool,
+    src_size_hint: u32,
+    max_block_size: u32,
+}
+
+impl CopiedParams {
+    const fn from<C: CancelCheck + Clone>(ctx: &CCtx<'_, C>) -> Self {
+        Self {
+            level: ctx.level,
+            toggles: ctx.toggles,
+            window_log: ctx.window_log,
+            enable_ldm: ctx.enable_ldm,
+            target_cblock_size: ctx.target_cblock_size,
+            strategy: ctx.strategy,
+            hash_log: ctx.hash_log,
+            chain_log: ctx.chain_log,
+            search_log: ctx.search_log,
+            min_match: ctx.min_match,
+            target_length: ctx.target_length,
+            ldm_hash_log: ctx.ldm_hash_log,
+            ldm_bucket_size_log: ctx.ldm_bucket_size_log,
+            ldm_min_match: ctx.ldm_min_match,
+            ldm_hash_rate_log: ctx.ldm_hash_rate_log,
+            job_size: ctx.job_size,
+            overlap_log: ctx.overlap_log,
+            stable_in_buffer: ctx.stable_in_buffer,
+            stable_out_buffer: ctx.stable_out_buffer,
+            src_size_hint: ctx.src_size_hint,
+            max_block_size: ctx.max_block_size,
+        }
+    }
+
+    const fn view(&mut self) -> EncoderParams<'_> {
+        let Self {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            job_size,
+            overlap_log,
+            stable_in_buffer,
+            stable_out_buffer,
+            src_size_hint,
+            max_block_size,
+        } = &mut *self;
+        EncoderParams {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            job_size,
+            overlap_log,
+            stable_in_buffer,
+            stable_out_buffer,
+            src_size_hint,
+            max_block_size,
+        }
+    }
+}
+
 fn stored_value(params: &EncoderParams<'_>, parameter: CParameter) -> i32 {
     match parameter {
         CParameter::CompressionLevel(_) => *params.level,
@@ -513,17 +713,7 @@ fn stored_value(params: &EncoderParams<'_>, parameter: CParameter) -> i32 {
         CParameter::TargetLength(_) => params
             .target_length
             .map_or(0, |v| i32::try_from(v).unwrap_or(i32::MAX)),
-        CParameter::Strategy(_) => params.strategy.map_or(0, |s| match s {
-            rustdz::parameters::Strategy::Fast => 1,
-            rustdz::parameters::Strategy::DFast => 2,
-            rustdz::parameters::Strategy::Greedy => 3,
-            rustdz::parameters::Strategy::Lazy => 4,
-            rustdz::parameters::Strategy::Lazy2 => 5,
-            rustdz::parameters::Strategy::BtLazy2 => 6,
-            rustdz::parameters::Strategy::BtOpt => 7,
-            rustdz::parameters::Strategy::BtUltra => 8,
-            rustdz::parameters::Strategy::BtUltra2 => 9,
-        }),
+        CParameter::Strategy(_) => params.strategy.map_or(0, |s| strategy_c(s).cast_signed()),
         CParameter::EnableLongDistanceMatching(_) => params.enable_ldm.map_or(0, i32::from),
         CParameter::TargetCBlockSize(_) => params
             .target_cblock_size
@@ -556,13 +746,9 @@ fn stored_value(params: &EncoderParams<'_>, parameter: CParameter) -> i32 {
 }
 
 /// Buffered decompressor over `BufferedDecompressor` (`ZSTD_decompressStream`).
-pub struct DStream<'a, C: CancelCheck + Copy> {
-    inner: BufferedDecompressor<'a, C>,
-    stable_out_enabled: bool,
-    expected_dst: Option<(usize, usize)>,
-}
+pub type DStream<'a, C> = StableOutDecoder<BufferedDecompressor<'a, C>>;
 
-impl<'a, C: CancelCheck + Copy> DStream<'a, C> {
+impl<C: CancelCheck + Copy> DStream<'_, C> {
     /// Creates a buffered decompressor.
     pub fn new(
         magicless: bool,
@@ -588,115 +774,8 @@ impl<'a, C: CancelCheck + Copy> DStream<'a, C> {
     ///
     /// Returns `Error` when the stable-output buffer changed or decoding fails.
     pub fn decompress_stream(&mut self, src: &[u8], dst: &mut [u8]) -> Result<BufferedFeed, Error> {
-        if self.stable_out_enabled {
-            let key = (dst.as_ptr() as usize, dst.len());
-            match self.expected_dst {
-                None => self.expected_dst = Some(key),
-                Some(prev) if prev != key => {
-                    return Err(Error::InvalidArgument("stable output buffer changed"));
-                }
-                _ => {}
-            }
-        }
+        check_stable_out(self.stable_out_enabled, &mut self.expected_dst, dst)?;
         self.inner.feed(src, dst)
-    }
-
-    /// Begins a frame with an explicit dictionary.
-    ///
-    /// # Errors
-    ///
-    /// Currently always succeeds.
-    pub fn decompress_begin(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
-        self.inner.begin(dict)?;
-        self.expected_dst = None;
-        Ok(())
-    }
-
-    /// Begins a frame using the registered dictionary.
-    ///
-    /// # Errors
-    ///
-    /// Currently always succeeds.
-    pub fn decompress_begin_with_registration(&mut self) -> Result<(), Error> {
-        self.inner.begin_with_registration()?;
-        self.expected_dst = None;
-        Ok(())
-    }
-
-    /// Resets session, registration and stored parameters.
-    pub fn reset(&mut self) {
-        self.inner.reset();
-        self.expected_dst = None;
-    }
-
-    /// Resets session state, preserving the registration.
-    pub fn reset_session_only(&mut self) {
-        self.inner.reset_session_only();
-        self.expected_dst = None;
-    }
-
-    /// Resets session and stored parameters.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::InvalidState` when called mid-frame.
-    pub fn reset_parameters(&mut self) -> Result<(), Error> {
-        self.inner.reset_parameters()?;
-        self.expected_dst = None;
-        Ok(())
-    }
-
-    /// Registers a dictionary for the next frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::InvalidState` when called mid-frame.
-    pub fn ref_dict(&mut self, dict: Option<&'a DictState<'a>>) -> Result<(), Error> {
-        self.inner.ref_dict(dict)
-    }
-
-    /// Registers a dictionary prefix for the next frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::InvalidState` when called mid-frame.
-    pub fn ref_prefix(&mut self, dict: &'a DictState<'a>) -> Result<(), Error> {
-        self.inner.ref_prefix(dict)
-    }
-
-    /// Registers several dictionaries, promoting the first registration to a set.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::InvalidState` when called mid-frame.
-    pub fn ref_multiple_dicts(&mut self, dicts: &[&'a DictState<'a>]) -> Result<(), Error> {
-        for dict in dicts {
-            self.inner.ref_dict(Some(*dict))?;
-        }
-        Ok(())
-    }
-
-    /// Sets a decompression parameter, returning the stored value.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::InvalidState` when called mid-frame, and
-    /// `Error::InvalidArgument` for unsupported or out-of-bounds parameters.
-    pub fn set_parameter(&mut self, parameter: DParameter) -> Result<i32, Error> {
-        let stored = self.inner.set_d_parameter(parameter)?;
-        if let DParameter::StableOutBuffer(enabled) = parameter {
-            self.stable_out_enabled = enabled;
-        }
-        Ok(stored)
-    }
-
-    /// Reads a stored decompression parameter.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::InvalidArgument` for an unsupported parameter.
-    pub fn get_parameter(&self, parameter: DParameter) -> Result<i32, Error> {
-        self.inner.get_d_parameter(parameter)
     }
 
     /// Advisory input buffer size (`ZSTD_DStreamInSize`).
@@ -711,7 +790,6 @@ impl<'a, C: CancelCheck + Copy> DStream<'a, C> {
         dstream_out_size()
     }
 }
-
 /// Advisory input buffer size (`ZSTD_DStreamInSize`): `BLOCKSIZE_MAX + blockHeaderSize`.
 #[must_use]
 pub const fn dstream_in_size() -> usize {

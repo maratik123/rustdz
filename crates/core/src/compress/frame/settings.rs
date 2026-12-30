@@ -90,6 +90,22 @@ impl Default for FrameSettings<'_> {
     }
 }
 
+impl FrameSettings<'_> {
+    pub(crate) const fn overrides(&self) -> crate::compress::params::ParamOverrides {
+        crate::compress::params::ParamOverrides {
+            hash_log: self.hash_log,
+            chain_log: self.chain_log,
+            search_log: self.search_log,
+            min_match: self.min_match,
+            target_length: self.target_length,
+            ldm_hash_log: self.ldm_hash_log,
+            ldm_bucket_size_log: self.ldm_bucket_size_log,
+            ldm_min_match: self.ldm_min_match,
+            ldm_hash_rate_log: self.ldm_hash_rate_log,
+        }
+    }
+}
+
 /// `header_magicbytes`: the effective emit-magic flag (`false` => no magic bytes).
 pub(crate) const fn header_magicbytes(settings: &FrameSettings<'_>) -> bool {
     settings.magicbytes
@@ -304,17 +320,7 @@ fn resolve_dict_params(
     ),
     Error,
 > {
-    let overrides = crate::compress::params::ParamOverrides {
-        hash_log: settings.hash_log,
-        chain_log: settings.chain_log,
-        search_log: settings.search_log,
-        min_match: settings.min_match,
-        target_length: settings.target_length,
-        ldm_hash_log: settings.ldm_hash_log,
-        ldm_bucket_size_log: settings.ldm_bucket_size_log,
-        ldm_min_match: settings.ldm_min_match,
-        ldm_hash_rate_log: settings.ldm_hash_rate_log,
-    };
+    let overrides = settings.overrides();
     let has_cdict = matches!(
         settings.dictionary,
         Some(DictState::Raw(_) | DictState::Prepared(_))
@@ -429,17 +435,7 @@ pub(crate) fn resolve_header_init(
         window_log,
         None,
         dict_size,
-        crate::compress::params::ParamOverrides {
-            hash_log: settings.hash_log,
-            chain_log: settings.chain_log,
-            search_log: settings.search_log,
-            min_match: settings.min_match,
-            target_length: settings.target_length,
-            ldm_hash_log: settings.ldm_hash_log,
-            ldm_bucket_size_log: settings.ldm_bucket_size_log,
-            ldm_min_match: settings.ldm_min_match,
-            ldm_hash_rate_log: settings.ldm_hash_rate_log,
-        },
+        settings.overrides(),
     )?;
     if let Some(strategy) = settings.strategy {
         params.strategy = strategy;

@@ -7,7 +7,7 @@ use super::estimate::{
     BYTESCALE, EntropyWriteFlags, SubBlockSizeInput, count_literals, estimate_sub_block_size,
     seq_decompressed_size, seq_length, size_block_sequences,
 };
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::block::{block_header_bytes, encode_stream_with, write_raw_literals};
 use crate::compress::consts::{MAXLL, MAXML};
 use crate::compress::huffman::HuffmanTable;
@@ -341,7 +341,7 @@ pub(crate) struct SubBlockMultiInput<'a> {
     pub seqs: &'a [CompressSeq],
     pub entropy: &'a EntropyCTables,
     pub meta: &'a EntropyMetadata,
-    pub prev_rep: RepStartType,
+    pub prev_rep: RepHistory,
     pub last_block: bool,
     pub target_cblock_size: usize,
     pub write_lit_entropy_init: bool,
@@ -349,7 +349,7 @@ pub(crate) struct SubBlockMultiInput<'a> {
     pub dst: &'a mut Vec<u8>,
     pub dst_cap: usize,
     pub entropy_scratch: &'a mut EntropyScratch,
-    pub next_rep: &'a mut RepStartType,
+    pub next_rep: &'a mut RepHistory,
 }
 
 /// Mutable cursor/state shared by the budget loop and the last-sub-block tail
@@ -550,7 +550,7 @@ pub(crate) fn compress_sub_block_multi(mut input: SubBlockMultiInput<'_>) -> Res
             let mut rep = input.prev_rep;
             for (i, seq) in input.seqs[0..state.sp].iter().enumerate() {
                 let effective_lit = seq_length(input.store, seq, i).0;
-                update_rep(&mut rep, seq.off_base, u32::from(effective_lit == 0));
+                update_rep(&mut rep, seq.off_base, effective_lit == 0);
             }
             *input.next_rep = rep;
         }

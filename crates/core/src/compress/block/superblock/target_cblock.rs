@@ -4,7 +4,7 @@ use super::encode::{
     SubBlockMultiInput, compress_sub_block_multi, is_rle, maybe_rle, no_compress_block,
 };
 use super::entropy::{EntropyBuildInput, EntropyCTables, build_entropy_metadata};
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::block::{encode_rle_block, min_gain};
 use crate::compress::huffman::HuffmanTable;
 use crate::compress::sequences::{
@@ -31,7 +31,7 @@ pub(crate) struct TargetCblockOutput {
     /// with `fresh_huf == true`.
     pub huf_repeat_mode: RepeatMode,
     pub fse: FseEntropy,
-    pub next_rep: RepStartType,
+    pub next_rep: RepHistory,
 }
 
 /// Port of C `ZSTD_compressBlock_targetCBlockSize_body`. Appends the block
@@ -61,7 +61,7 @@ pub(crate) struct TargetCblockCtx<'a> {
     pub prev_huf: &'a HuffmanTable,
     pub prev_huf_repeat_mode: RepeatMode,
     pub prev_fse: &'a FseEntropy,
-    pub prev_rep: RepStartType,
+    pub prev_rep: RepHistory,
     pub strategy: Strategy,
     pub literals_compression_disabled: bool,
     pub optimal_depth: bool,
@@ -81,14 +81,14 @@ struct BssAcceptInput<'a> {
     prev_huf: &'a HuffmanTable,
     prev_huf_repeat_mode: RepeatMode,
     prev_fse: &'a FseEntropy,
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
     strategy: Strategy,
     literals_compression_disabled: bool,
     optimal_depth: bool,
     dst: &'a mut Vec<u8>,
     dst_cap: usize,
     scratch: &'a mut EntropyScratch,
-    next_rep: &'a mut RepStartType,
+    next_rep: &'a mut RepHistory,
 }
 
 /// The `ZSTD_compressSubBlock_multi` accept path; returns Some only on a

@@ -7,7 +7,7 @@
 //! levels 1 and 3. The input spans five full 128 KiB blocks plus a 24-byte
 //! sixth block; the sixth block's first sequence is a repcode whose offset
 //! must be resolved against the previous block's rep history, not a reset
-//! `[1, 4, 8]`. Before the fix, rustdz reset `rep`/`next_to_update` and
+//! `RepHistory::new()`. Before the fix, rustdz reset `rep`/`next_to_update` and
 //! cleared the hash/chain tables per block in `plain_arm`, so the sixth
 //! block decoded 5 bytes incorrectly at offset 655363.
 

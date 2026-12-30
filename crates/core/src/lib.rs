@@ -116,6 +116,8 @@ pub const fn compress_bound(size: usize) -> Result<usize, Error> {
         })
 }
 
+pub use common::RepHistory;
+
 #[cfg(test)]
 mod test_util;
 

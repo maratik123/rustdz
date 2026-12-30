@@ -1,6 +1,6 @@
 use super::emit::{LdmStoreInput, ldm_store_for};
 use super::opt::{RunOptCtx, run_opt};
-use crate::common::{REP_START, RepStartType};
+use crate::common::RepHistory;
 use crate::compress::consts::HASH_READ_SIZE;
 use crate::compress::ldm::LdmOverrides;
 use crate::compress::ldm::{LdState, LdmParams, RawSeqStore, fill_dict_hash_table, window_update};
@@ -18,7 +18,7 @@ pub(crate) struct BtOptShared {
     pub(crate) finder: BtOptFinder,
     pub(crate) attach: bool,
     pub(crate) state: OptPriceState,
-    pub(crate) rep: RepStartType,
+    pub(crate) rep: RepHistory,
     pub(crate) ldm_state: LdState,
     /// Job-init seeding done (prefix tree fill + rep invalidation).
     pub(crate) seeded: bool,
@@ -49,7 +49,7 @@ impl BtOptShared {
             finder,
             attach,
             state: OptPriceState::new(true),
-            rep: REP_START,
+            rep: RepHistory::new(),
             // Window base = frame_start - ZSTD_WINDOW_START_INDEX; the frame slice
             // starts at frame_start, so base is -2 (window-relative offsets = raw + 2).
             ldm_state: LdState::new(-2, &LdmParams::with_overrides(params, ldm_overrides)),
@@ -116,7 +116,7 @@ impl BtOptShared {
         if self.attach {
             // AttachDict: main finder starts at the first content position
             // (window.dictLimit), dict finder holds the dictionary only.
-            self.rep = REP_START;
+            self.rep = RepHistory::new();
             self.finder
                 .set_next_to_update_c_referential(prefix_len_u32 + 2);
             self.finder.set_window_low_limit(prefix_len_u32 + 2);
@@ -136,7 +136,7 @@ impl BtOptShared {
             }
             return Ok(());
         }
-        self.rep = [0, 0, 0];
+        self.rep = RepHistory::zero();
         if prefix_len <= HASH_READ_SIZE {
             return Ok(());
         }

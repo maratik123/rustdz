@@ -1,5 +1,5 @@
 use super::emit::{EmitSeqCtx, emit_sequences};
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::ldm::{
     OptLdm, RawSeqStore, opt_get_next_match_and_update_seq_store, opt_ldm_process_match_candidate,
     opt_ldm_skip_raw_seq_store_bytes,
@@ -20,7 +20,7 @@ const OPT_NUM_U32: u32 = 1 << 12;
 
 /// Mirrors C `ZSTD_newRep` (`zstd_compress_internal.h`): returns the updated
 /// history (copy + update).
-const fn new_rep(mut rep: RepStartType, off_base: u32, ll0: u32) -> RepStartType {
+fn new_rep(mut rep: RepHistory, off_base: u32, ll0: bool) -> RepHistory {
     update_rep(&mut rep, off_base, ll0);
     rep
 }
@@ -57,7 +57,7 @@ fn fix_with_one_literal(ctx: &mut OptCtx<'_, '_>, cur: u32, inr: usize, last_pos
         let new_reps = new_rep(
             opt.stretch(prev as usize).rep,
             prev_match.off,
-            u32::from(prev_litlen == 0),
+            prev_litlen == 0,
         );
         let s = opt.stretch_mut((cur + 1) as usize);
         s.mlen = prev_match.mlen;
@@ -81,7 +81,7 @@ fn update_rep_for_confirmed_stretch(opt: &mut PriceTable, cur: u32) {
         let new_reps = new_rep(
             opt.stretch(prev as usize).rep,
             opt.stretch(cur as usize).off,
-            u32::from(prev_litlen == 0),
+            prev_litlen == 0,
         );
         opt.stretch_mut(cur as usize).rep = new_reps;
     }
@@ -146,7 +146,7 @@ const fn maybe_goto_last(
             off: matches_cur[matches_cur.len() - 1].off,
             mlen: longest_ml,
             litlen: 0,
-            rep: [0, 0, 0],
+            rep: RepHistory::zero(),
         };
         let goto_last_pos = cur + longest_ml;
         return Some((stretch, goto_last_pos));
@@ -231,7 +231,7 @@ struct OptCtx<'a, 'b> {
     opt: &'a mut PriceTable<'b>,
     state: &'a mut OptPriceState,
     finder: &'a mut BtOptFinder,
-    rep: &'a mut RepStartType,
+    rep: &'a mut RepHistory,
     opt_ldm: OptLdm<'a>,
     matches: &'a mut Vec<Match>,
     literals: &'a mut Vec<u8>,
@@ -327,14 +327,14 @@ impl OptCtx<'_, '_> {
             off: max_off_base,
             mlen: max_ml,
             litlen: 0,
-            rep: [0, 0, 0],
+            rep: RepHistory::zero(),
         };
         let cur = 0u32;
         let last_pos = max_ml;
         *self.rep = new_rep(
             self.opt.stretch(0).rep,
             last_stretch.off,
-            u32::from(self.opt.stretch(0).litlen == 0),
+            self.opt.stretch(0).litlen == 0,
         );
         self.emit_current_sequences(last_stretch, cur, last_pos)?;
         Ok(true)
@@ -364,14 +364,14 @@ impl OptCtx<'_, '_> {
                 off: 0,
                 mlen: 0,
                 litlen: 0,
-                rep: [0, 0, 0],
+                rep: RepHistory::zero(),
             });
             let last_pos = outcome.goto_last_pos;
             let cur = outcome.cur;
             *self.rep = new_rep(
                 self.opt.stretch(cur as usize).rep,
                 last_stretch.off,
-                u32::from(self.opt.stretch(cur as usize).litlen == 0),
+                self.opt.stretch(cur as usize).litlen == 0,
             );
             self.emit_current_sequences(last_stretch, cur, last_pos)?;
             return Ok(());
@@ -390,7 +390,7 @@ impl OptCtx<'_, '_> {
             *self.rep = new_rep(
                 self.opt.stretch(cur as usize).rep,
                 last_stretch.off,
-                u32::from(self.opt.stretch(cur as usize).litlen == 0),
+                self.opt.stretch(cur as usize).litlen == 0,
             );
         } else {
             *self.rep = last_stretch.rep;
@@ -434,7 +434,7 @@ pub(crate) struct RunOptCtx<'a, 'b> {
     pub(crate) opt: &'a mut PriceTable<'b>,
     pub(crate) state: &'a mut OptPriceState,
     pub(crate) finder: &'a mut BtOptFinder,
-    pub(crate) rep: &'a mut RepStartType,
+    pub(crate) rep: &'a mut RepHistory,
     pub(crate) ldm_store: &'a mut RawSeqStore,
     pub(crate) matches: &'a mut Vec<Match>,
     pub(crate) literals: &'a mut Vec<u8>,

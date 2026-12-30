@@ -148,6 +148,7 @@ pub(crate) fn greedy_row_sequences(
 #[cfg(test)]
 mod greedy_row_unit_tests {
     use super::*;
+    use crate::common::RepHistory;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::compress::strategy::row::FIRST_HASH_SALT;
@@ -159,7 +160,7 @@ mod greedy_row_unit_tests {
         // with the same salt (C advances the salt only on a CCtx reset).
         let frame: Vec<u8> = (0..512u32).map(|i| (i % 251) as u8).collect();
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let mut rep = [1u32, 4, 8];
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let mut hash_table = Vec::new();
         let mut tag_table = Vec::new();

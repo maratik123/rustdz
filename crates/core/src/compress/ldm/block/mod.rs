@@ -25,7 +25,7 @@ pub(crate) mod fill;
 #[cfg(test)]
 mod tests;
 
-use crate::common::{RepStartType, offset_to_offbase};
+use crate::common::{RepHistory, offset_to_offbase};
 use crate::compress::block::{DictMode, FrameShared};
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
 use crate::compress::params::CParams;
@@ -253,9 +253,7 @@ pub(crate) fn ldm_block_compress(ctx: LdmBlockCtx<'_>) -> Result<(), Error> {
         ip += sequence.lit_length as usize;
 
         // Rotate the wrapper rep (now holding the strategy write-back).
-        rep[2] = rep[1];
-        rep[1] = rep[0];
-        rep[0] = sequence.offset;
+        rep.put(sequence.offset);
 
         // Store the sequence: the trailing literal run of the segment, plus
         // the LDM match (wrapped as btopt-style offBase).
@@ -305,7 +303,7 @@ pub(crate) struct SegmentCtx<'a> {
     pub(crate) shared: &'a mut FrameShared,
     pub(crate) workspace: &'a mut CompressWorkspace,
     pub(crate) max_block_size: usize,
-    pub(crate) rep: &'a mut RepStartType,
+    pub(crate) rep: &'a mut RepHistory,
     pub(crate) next_to_update: &'a mut usize,
     pub(crate) hash_salt: &'a mut u64,
     pub(crate) hash_salt_entropy: &'a mut u32,

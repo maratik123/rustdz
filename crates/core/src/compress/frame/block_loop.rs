@@ -3,7 +3,7 @@
 use super::core::{BlockWork, FrameCoreInput, encode_blocks};
 use super::settings::{FrameSettings, ResolvedFrame};
 use crate::cancel::CancelCheck;
-use crate::common::REP_START;
+use crate::common::RepHistory;
 use crate::compress::block::{DictFlags, DictMode, FrameShared, encode_raw_block};
 use crate::compress::ldm::RawSeqStore;
 use crate::compress::params::resolve_row_match_finder;
@@ -22,7 +22,11 @@ pub(crate) fn init_frame_state(
     settings: &FrameSettings<'_>,
 ) -> FrameShared {
     let prefix_len = resolved.prefix_len;
-    let rep = if job_first { REP_START } else { [0, 0, 0] };
+    let rep = if job_first {
+        RepHistory::new()
+    } else {
+        RepHistory::zero()
+    };
     // C `ZSTD_reset_matchState` advances the row hash salt only when the
     // row matchfinder is used for this job, from the previous salt and
     // the accumulated entropy; the entropy itself is never cleared.

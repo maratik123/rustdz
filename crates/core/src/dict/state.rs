@@ -220,7 +220,7 @@ pub struct DictEntropy {
 ///
 /// Returns `Error::InvalidDictionary` when the entropy header is corrupt or truncated.
 pub fn build_dict_entropy(table: &[u8]) -> Result<DictEntropy, Error> {
-    use crate::common::RepStartType;
+    use crate::common::RepHistory;
     use crate::decompress::compressed::fse_decode::parse_huffman_tree;
     use crate::decompress::fse::FseDecoder;
     use crate::decompress::fse::parse_ncount_body;
@@ -273,14 +273,14 @@ pub fn build_dict_entropy(table: &[u8]) -> Result<DictEntropy, Error> {
     };
     let content_size = rest.len() - 12;
     let (chunks, _) = head.as_chunks::<4>();
-    let mut rep: RepStartType = [0; 3];
+    let mut rep = RepHistory::zero();
     for (i, arr4) in chunks.iter().enumerate() {
         let r = u32::from_le_bytes(*arr4);
         let rep_len = usize::try_from(r).map_err(|_| invalid_dictionary())?;
         if r == 0 || rep_len > content_size {
             return Err(invalid_dictionary());
         }
-        rep[i] = r;
+        rep.arr[i] = r;
     }
     Ok(DictEntropy {
         huf_weights: weights,
@@ -327,6 +327,7 @@ pub fn dict_prefix<'a>(dict: &'a DictState<'a>) -> &'a [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::RepHistory;
     use crate::dict::{DecoderDictionary, EncoderDictionary};
     use crate::test_util::fuz_dict_bytes;
     use std::assert_matches;
@@ -336,7 +337,7 @@ mod tests {
         let dict = fuz_dict_bytes();
         let entropy = build_dict_entropy(&dict[8..]).unwrap();
         assert_eq!(entropy.huf_weights, vec![1, 1]);
-        assert_eq!(entropy.tables.rep, [4, 4, 4]);
+        assert_eq!(entropy.tables.rep, RepHistory { arr: [4, 4, 4] });
     }
 
     #[test]

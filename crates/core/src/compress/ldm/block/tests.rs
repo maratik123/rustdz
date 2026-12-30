@@ -1,4 +1,4 @@
-use crate::common::REP_START;
+use crate::common::RepHistory;
 use crate::compress::block::{BlockPipelineCtx, FrameShared, build_sequences};
 use crate::compress::ldm::generate::{RawSeq, RawSeqStore};
 use crate::compress::params::CParams;
@@ -28,7 +28,7 @@ fn build_sequences_dispatches_greedy_with_external_seqs() {
     store.capacity = 1;
 
     let mut shared = FrameShared {
-        ldm_rep: REP_START,
+        ldm_rep: RepHistory::new(),
         ..FrameShared::default()
     };
 
@@ -72,7 +72,7 @@ fn ldm_w17_auto_dispatches_row_greedy_and_covers_segment() {
     store.capacity = 1;
 
     let mut shared = FrameShared {
-        ldm_rep: REP_START,
+        ldm_rep: RepHistory::new(),
         ..FrameShared::default()
     };
 
@@ -120,7 +120,7 @@ fn ldm_w17_auto_dispatches_row_lazy_and_covers_segment() {
     store.capacity = 1;
 
     let mut shared = FrameShared {
-        ldm_rep: REP_START,
+        ldm_rep: RepHistory::new(),
         ..FrameShared::default()
     };
 
@@ -166,7 +166,7 @@ fn ldm_w17_auto_dispatches_row_lazy2_and_covers_segment() {
     store.capacity = 1;
 
     let mut shared = FrameShared {
-        ldm_rep: REP_START,
+        ldm_rep: RepHistory::new(),
         ..FrameShared::default()
     };
 

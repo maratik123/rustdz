@@ -20,7 +20,7 @@ use super::common::{
     drain_repcodes, emit_sequence, gain, lazy_repcode_at, repcode_first_match, repcode_match_at,
     seed_prefix_tables, write_back,
 };
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::params::MinMatch;
 use crate::compress::params::MinMatch::{MinMatch4, MinMatch6};
 use crate::compress::sequences::CompressSeq;
@@ -39,7 +39,7 @@ pub(crate) struct SegmentInit<'a> {
     pub offset: [u32; 2],
     pub offset_saved1: u32,
     pub offset_saved2: u32,
-    pub rep: &'a mut RepStartType,
+    pub rep: &'a mut RepHistory,
     pub next_to_update: &'a mut usize,
     pub dict_mode: ColumnDictMode,
     pub prefix_len: usize,
@@ -107,7 +107,7 @@ pub(crate) fn init_segment(input: super::ColumnSegmentInput<'_>) -> SegmentInit<
     } else {
         start + 1
     };
-    let mut offset = [rep[0], rep[1]];
+    let mut offset = rep.arr_2();
 
     // C ZSTD_compressBlock_lazy_generic init clamp (noDict only): save the
     // pre-clamp offsets that fall outside the window, then null them out.
@@ -679,7 +679,7 @@ pub(crate) fn greedy_sequences(
 
 #[cfg(test)]
 mod tests {
-    use crate::common::REP_START;
+    use crate::common::RepHistory;
     use crate::test_util::{
         ColumnStrategy, assert_expected_literals, assert_literal_coverage, assert_seqs_match,
         assert_stored_literals, parse_fixture, run_column_segment,
@@ -699,7 +699,7 @@ mod tests {
 
         let parsed = parse_fixture(FIXTURE);
 
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Greedy,
@@ -722,7 +722,7 @@ mod tests {
         // A block smaller than the 8-byte ilimit window yields all literals
         // (mirrors the C reference's raw-fallback path).
         let data = b"abcdefghij";
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Greedy,
@@ -746,7 +746,7 @@ mod tests {
     fn greedy_prefix_seeding_fills_tables_for_prefix() {
         let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
         let prefix_len = 128usize;
-        let mut rep = [0, 0, 0];
+        let mut rep = RepHistory::zero();
         let mut next_to_update = prefix_len;
         let (_literals, _sequences, hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Greedy,
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn greedy_literal_accounting_covers_segment() {
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Greedy,
@@ -796,6 +796,7 @@ mod tests {
 /// `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_greedy_tests {
+    use crate::common::RepHistory;
     use crate::compress::consts::HASH_READ_SIZE;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
@@ -814,7 +815,7 @@ mod row_greedy_tests {
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
-        let mut rep = [1u32, 4u32, 8u32];
+        let mut rep = RepHistory::new();
         let mut next_to_update = prefix_len;
         let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;

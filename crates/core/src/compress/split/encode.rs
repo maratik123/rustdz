@@ -10,7 +10,7 @@ use super::estimate::{
     DeriveBlockSplitsInput, count_seq_store_literals_bytes, count_seq_store_match_bytes,
     derive_block_splits, literal_offsets, literals_slice,
 };
-use crate::common::{REP_START_LEN, RepStartType};
+use crate::common::RepHistory;
 use crate::error::Error;
 use crate::workspace::{BlockScratch, EntropyScratch, SequenceScratch};
 
@@ -112,25 +112,25 @@ pub(crate) struct PartitionState<'a> {
     pub(crate) out: &'a mut Vec<u8>,
     pub(crate) src_bytes_total: usize,
     pub(crate) partition_start: usize,
-    pub(crate) d_rep: RepStartType,
-    pub(crate) c_rep: RepStartType,
+    pub(crate) d_rep: RepHistory,
+    pub(crate) c_rep: RepHistory,
 }
 
 pub(crate) fn resolve_partition_repcodes(
     seqs: &mut [CompressSeq],
-    d_rep: &mut RepStartType,
-    c_rep: &mut RepStartType,
+    d_rep: &mut RepHistory,
+    c_rep: &mut RepHistory,
 ) {
     for seq in seqs.iter_mut() {
-        let ll0 = u32::from(seq.literals_length == 0);
+        let ll0 = seq.literals_length == 0;
         let off_base = seq.off_base;
-        if off_base == 0 || off_base > REP_START_LEN {
+        if off_base == 0 || off_base > RepHistory::LEN {
             // plain offset (or invalid); nothing to resolve
         } else {
             let d_raw = resolve_repcode_to_raw_offset(d_rep, off_base, ll0);
             let c_raw = resolve_repcode_to_raw_offset(c_rep, off_base, ll0);
             if d_raw != c_raw {
-                seq.off_base = c_raw + REP_START_LEN;
+                seq.off_base = c_raw + RepHistory::LEN;
             }
         }
         update_rep(d_rep, seq.off_base, ll0);
@@ -153,7 +153,7 @@ pub(crate) struct PartitionCtx<'a> {
     pub(crate) seq_scratch: &'a mut SequenceScratch,
 }
 
-pub(crate) fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepStartType, Error> {
+pub(crate) fn encode_partition(ctx: &mut PartitionCtx<'_>) -> Result<RepHistory, Error> {
     let boundary = ctx.boundary;
     let last_partition = ctx.last_partition;
     let input = ctx.input;

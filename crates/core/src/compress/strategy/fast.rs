@@ -5,7 +5,7 @@
 //! a chain table (chain size 0 for fast). It returns sequences carrying the raw
 //! C `offBase` values (1..3 for repcodes, `offset + 3` for plain offsets).
 
-use crate::common::{REP_START, REP_START_LEN, count_match, read_ne32};
+use crate::common::{RepHistory, count_match, read_ne32};
 use crate::compress::consts::HASH_READ_SIZE;
 use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::{CParams, MinMatch};
@@ -127,7 +127,7 @@ impl FastBlock<'_> {
         let lit_len_u32 = u32::try_from(lit_len).map_err(|_| Error::InvalidBlock)?;
         self.sequences.push(CompressSeq {
             literals_length: lit_len_u32,
-            off_base: raw_offset.saturating_add(REP_START_LEN), // OFFSET_TO_OFFBASE
+            off_base: raw_offset.saturating_add(RepHistory::LEN), // OFFSET_TO_OFFBASE
             match_length: total_u32,
         });
         self.anchor = ip0_e + total;
@@ -354,7 +354,8 @@ fn init_job_state(
         return Ok(());
     }
     if prefix_len == 0 {
-        state.rep_offset = [REP_START[0], REP_START[1]];
+        let [rep_start @ .., _] = RepHistory::new().arr;
+        state.rep_offset = rep_start;
     } else {
         // Seed the hash table with prefix positions (C fill loop,
         // `ip + 3 < iend + 2`, dtlm=fast → extras skipped). Prefix-end is
@@ -374,20 +375,13 @@ fn init_job_state(
 
 /// C `_cleanup`: restore possibly-invalid repcodes and save for next block.
 const fn cleanup_job_state(offset_saved: [u32; 2], rep_offset: [u32; 2]) -> [u32; 2] {
-    [
-        if rep_offset[0] != 0 {
-            rep_offset[0]
-        } else {
-            offset_saved[0]
-        },
-        if rep_offset[1] != 0 {
-            rep_offset[1]
-        } else if offset_saved[0] != 0 && rep_offset[0] != 0 {
-            offset_saved[0]
-        } else {
-            offset_saved[1]
-        },
-    ]
+    match (rep_offset, offset_saved) {
+        ([0, 0], offset_saved) => offset_saved,
+        ([0, r1], [s0, _]) => [s0, r1],
+        ([r0, 0], [0, s1]) => [r0, s1],
+        ([r0, 0], [s0, _]) => [r0, s0],
+        (rep_offset, _) => rep_offset,
+    }
 }
 
 /// Runs the fast matchfinder over `frame[block_start..block_end]` (absolute

@@ -11,7 +11,7 @@
 //! `litlen` (literals since the previous match), and `rep` (offset
 //! history). The repcode history is NOT updated here — repcodes and the
 //! rep-history-dependent price updates live in `btopt_sequences`. `rep` is kept
-//! for the layout but starts at `[1, 4, 8]` (`repStartValue`) and is never
+//! for the layout but starts at `RepHistory::new()` (`repStartValue`) and is never
 //! written by this module.
 //!
 //! `ZSTD_newRep` / repcode updates and the `_shortestPath` rewrite of the
@@ -19,7 +19,7 @@
 //! `ZSTD_optLdm_*` LDM helpers are not ported: they are no-ops on the
 //! noDict path.
 
-use crate::common::{REP_START, RepStartType, highbit32};
+use crate::common::{RepHistory, highbit32};
 use crate::compress::consts::{BLOCKSIZE_MAX, ZSTD_OPT_NUM};
 use crate::compress::histogram::histogram;
 use crate::compress::sequences::{llcode, mlcode};
@@ -353,7 +353,7 @@ pub(crate) struct Stretch {
     pub off: u32,
     pub mlen: u32,
     pub litlen: u32,
-    pub rep: RepStartType,
+    pub rep: RepHistory,
 }
 
 /// Mirrors `optStatePtr->priceTable` (`ZSTD_OPT_SIZE` entries; index = position
@@ -375,7 +375,7 @@ impl<'a> PriceTable<'a> {
                 off: 0,
                 mlen: 0,
                 litlen: 0,
-                rep: REP_START,
+                rep: RepHistory::new(),
             },
         );
         Self { stretches }
@@ -399,7 +399,7 @@ impl<'a> PriceTable<'a> {
         state: &OptPriceState,
         opt_level: i32,
         min_match: u32,
-        rep: RepStartType,
+        rep: RepHistory,
     ) {
         let s = &mut self.stretches[0];
         s.mlen = 0;

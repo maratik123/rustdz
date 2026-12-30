@@ -1,4 +1,4 @@
-use crate::common::REP_START;
+use crate::common::RepHistory;
 use crate::test_util::{
     ColumnStrategy, assert_expected_literals, assert_literal_coverage, assert_seqs_match,
     assert_stored_literals, parse_fixture, run_column_segment,
@@ -16,7 +16,7 @@ fn btlazy2_matches_c_reference_fixture() {
 
     let parsed = parse_fixture(FIXTURE);
 
-    let mut rep = REP_START;
+    let mut rep = RepHistory::new();
     let mut next_to_update = 0usize;
     let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
         ColumnStrategy::BtLazy2,
@@ -37,7 +37,7 @@ fn btlazy2_matches_c_reference_fixture() {
 #[test]
 fn btlazy2_tiny_block_returns_literals_only() {
     let data = b"abcdefghij";
-    let mut rep = REP_START;
+    let mut rep = RepHistory::new();
     let mut next_to_update = 0usize;
     let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
         ColumnStrategy::BtLazy2,
@@ -61,7 +61,7 @@ fn btlazy2_tiny_block_returns_literals_only() {
 fn btlazy2_prefix_seeding_fills_tables_for_prefix() {
     let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
     let prefix_len = 128usize;
-    let mut rep = [0, 0, 0];
+    let mut rep = RepHistory::zero();
     let mut next_to_update = prefix_len;
     let (_literals, _sequences, hash_table, _chain_table) = run_column_segment(
         ColumnStrategy::BtLazy2,
@@ -87,7 +87,7 @@ fn btlazy2_prefix_seeding_fills_tables_for_prefix() {
 #[test]
 fn btlazy2_literal_accounting_covers_segment() {
     let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
-    let mut rep = REP_START;
+    let mut rep = RepHistory::new();
     let mut next_to_update = 0usize;
     let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
         ColumnStrategy::BtLazy2,
@@ -109,7 +109,7 @@ fn btlazy2_literal_accounting_covers_segment() {
 fn btlazy2_ip_start_not_skipped_for_later_segment() {
     let data = crate::compress::parity_fixtures::fill_deterministic(4096);
     let prefix_len = 128usize;
-    let mut rep = REP_START;
+    let mut rep = RepHistory::new();
     let mut next_to_update = prefix_len;
     let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
         ColumnStrategy::BtLazy2,
@@ -131,7 +131,9 @@ fn btlazy2_ip_start_not_skipped_for_later_segment() {
 #[test]
 fn btlazy2_init_clamp_saves_offsets() {
     let data = crate::compress::parity_fixtures::fill_deterministic(64);
-    let mut rep = [10000, 10000, 8];
+    let mut rep = RepHistory {
+        arr: [10000, 10000, 8],
+    };
     let mut next_to_update = 0usize;
     let (_literals, _sequences, _hash_table, _chain_table) = run_column_segment(
         ColumnStrategy::BtLazy2,
@@ -143,11 +145,11 @@ fn btlazy2_init_clamp_saves_offsets() {
         &mut next_to_update,
     );
     assert_eq!(
-        rep[0], 10000,
+        rep.arr[0], 10000,
         "clamped offset_1 must be saved and written back"
     );
     assert_eq!(
-        rep[1], 10000,
+        rep.arr[1], 10000,
         "clamped offset_2 must be saved and written back"
     );
 }

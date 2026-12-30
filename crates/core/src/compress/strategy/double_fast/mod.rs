@@ -22,7 +22,7 @@ pub(crate) use match_search::DoubleFastState;
 pub(crate) use run::{DoubleFastInitInput, init_double_fast_state};
 pub(crate) use run::{clamp_rep_offsets, double_fast_sequences};
 
-use crate::common::{REP_START, RepStartType};
+use crate::common::RepHistory;
 use crate::compress::block::PrevHufTable;
 use crate::compress::params::CParams;
 use crate::compress::sequences::FseEntropy;
@@ -31,28 +31,18 @@ use crate::workspace::{EntropyScratch, SequenceScratch};
 /// Shared, frame-level double-fast state. The C reference keeps the hash
 /// tables and repcodes in the match state across blocks within a frame, so a
 /// match may point back into a previous block of the same frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DoubleFastShared {
-    pub(crate) offset: RepStartType,
+    pub(crate) offset: RepHistory,
     offset_saved: [u32; 2],
     pub(crate) initialized: bool,
-}
-
-impl Default for DoubleFastShared {
-    fn default() -> Self {
-        Self {
-            offset: REP_START,
-            offset_saved: [0, 0],
-            initialized: false,
-        }
-    }
 }
 
 impl DoubleFastShared {
     /// The rep history handed to the next block (raw offsets as stored by the matcher).
     #[cfg(test)]
     pub(crate) const fn rep_history(&self) -> [u32; 2] {
-        [self.offset[0], self.offset[1]]
+        self.offset.arr_2()
     }
 }
 

@@ -80,7 +80,7 @@ pub(crate) struct RunRowSegmentInput<'a> {
     pub segment: (&'a [u8], usize, usize),
     pub state: (
         &'a crate::compress::params::CParams,
-        &'a mut crate::common::RepStartType,
+        &'a mut crate::common::RepHistory,
         &'a mut usize,
     ),
     pub salt: (&'a mut u64, &'a mut u32),
@@ -93,7 +93,7 @@ impl<'a> RunRowSegmentInput<'a> {
         segment: (&'a [u8], usize, usize),
         state: (
             &'a crate::compress::params::CParams,
-            &'a mut crate::common::RepStartType,
+            &'a mut crate::common::RepHistory,
             &'a mut usize,
         ),
         salt: (&'a mut u64, &'a mut u32),
@@ -182,7 +182,7 @@ pub(crate) struct InitRowSegmentFreshInput<'a> {
     pub segment: (&'a [u8], usize, usize),
     pub state: (
         &'a crate::compress::params::CParams,
-        &'a mut crate::common::RepStartType,
+        &'a mut crate::common::RepHistory,
         &'a mut usize,
     ),
     pub salt: (&'a mut u64, &'a mut u32),
@@ -193,7 +193,7 @@ impl<'a> InitRowSegmentFreshInput<'a> {
         segment: (&'a [u8], usize, usize),
         state: (
             &'a crate::compress::params::CParams,
-            &'a mut crate::common::RepStartType,
+            &'a mut crate::common::RepHistory,
             &'a mut usize,
         ),
         salt: (&'a mut u64, &'a mut u32),
@@ -741,7 +741,7 @@ pub(crate) fn run_column_segment(
     start: usize,
     end: usize,
     prefix_len: usize,
-    rep: &mut crate::common::RepStartType,
+    rep: &mut crate::common::RepHistory,
     next_to_update: &mut usize,
 ) -> (Vec<u8>, Vec<CompressSeq>, Vec<u32>, Vec<u32>) {
     let params = crate::compress::params::CParams::new(

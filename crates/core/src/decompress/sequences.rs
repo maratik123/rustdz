@@ -1,6 +1,6 @@
 //! Sequences section decoding.
 
-use crate::common::{REP_START, RepStartType, repcode_value};
+use crate::common::{RepHistory, repcode_value};
 use crate::decompress::fse::{FseDecoder, parse_ncount_body};
 use crate::decompress::huffman::{BitReader, StreamBitReader};
 use crate::decompress::literals::Sequence;
@@ -170,7 +170,7 @@ pub struct RepeatTables {
     pub(crate) literals: FseDecoder,
     pub(crate) offsets: FseDecoder,
     pub(crate) match_: FseDecoder,
-    pub(crate) rep: RepStartType,
+    pub(crate) rep: RepHistory,
 }
 
 /// Builds the decoder for one symbol type: mode 3 (Repeat) reuses the previous
@@ -242,7 +242,7 @@ fn step(
     offsets_decoder: &FseDecoder,
     match_decoder: &FseDecoder,
     states: (u16, u16, u16),
-    prev_offset: &mut RepStartType,
+    prev_offset: &mut RepHistory,
     is_last_seq: bool,
 ) -> Result<(Sequence, (u16, u16, u16)), Error> {
     let (literals_state, offset_state, match_state) = states;
@@ -312,21 +312,19 @@ fn resolve_offset(
     of_base: u32,
     ll_base: u32,
     reader: &mut StreamBitReader<'_>,
-    prev_offset: &mut RepStartType,
+    prev_offset: &mut RepHistory,
 ) -> Result<u32, Error> {
     if of_bits > 1 {
         let value = of_base + reader.read_bits(of_bits).ok_or(Error::UnexpectedEof)?;
-        prev_offset[2] = prev_offset[1];
-        prev_offset[1] = prev_offset[0];
-        prev_offset[0] = value;
+        prev_offset.put(value);
         return Ok(value);
     }
     let ll0 = u32::from(ll_base == 0);
     if of_bits == 0 {
         // `offset = prevOffset[ll0]; prevOffset[1] = prevOffset[!ll0]; prevOffset[0] = offset;`
-        let value = prev_offset[usize::from(ll0 != 0)];
-        prev_offset[1] = prev_offset[usize::from(ll0 == 0)];
-        prev_offset[0] = value;
+        let value = prev_offset.arr[usize::from(ll0 != 0)];
+        prev_offset.arr[1] = prev_offset.arr[usize::from(ll0 == 0)];
+        prev_offset.arr[0] = value;
         return Ok(value);
     }
     // of_bits == 1
@@ -335,10 +333,10 @@ fn resolve_offset(
     // `temp -= !temp`: an invalid offset signals corruption.
     let temp = temp.wrapping_sub(u32::from(temp == 0));
     if internal != 1 {
-        prev_offset[2] = prev_offset[1];
+        prev_offset.arr[2] = prev_offset.arr[1];
     }
-    prev_offset[1] = prev_offset[0];
-    prev_offset[0] = temp;
+    prev_offset.arr[1] = prev_offset.arr[0];
+    prev_offset.arr[0] = temp;
     Ok(temp)
 }
 
@@ -361,7 +359,7 @@ pub fn decode_sequences<'a>(
     sequences_out: &mut Vec<Sequence>,
 ) -> Result<(RepeatTables, &'a [u8]), Error> {
     let mut rest = src;
-    let rep: RepStartType = prev.map_or(REP_START, |p| p.rep);
+    let rep: RepHistory = prev.map_or(RepHistory::new(), |p| p.rep);
     let (literals_decoder, offsets_decoder, match_decoder) =
         build_decoders(modes, &mut rest, prev)?;
 

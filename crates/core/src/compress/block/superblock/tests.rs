@@ -1,5 +1,5 @@
 use super::*;
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::histogram::histogram;
 use crate::compress::huffman::{HuffmanTable, build_table, optimal_huff_log, write_header};
 use crate::compress::sequences::{
@@ -107,7 +107,7 @@ fn encode_target_cblock_default(
         prev_huf: &HuffmanTable::default(),
         prev_huf_repeat_mode: RepeatMode::None,
         prev_fse: &FseEntropy::default(),
-        prev_rep: RepStartType::default(),
+        prev_rep: RepHistory::zero(),
         strategy: Strategy::Lazy,
         literals_compression_disabled: false,
         optimal_depth: false,
@@ -353,7 +353,7 @@ fn compress_sub_block_multi_emits_well_formed_blocks() {
     let mut scratch = EntropyScratch::default();
     let (tables, meta) = build_entropy_tables(&literals, &seqs, &mut scratch);
     let mut out = Vec::new();
-    let mut next_rep = RepStartType::default();
+    let mut next_rep = RepHistory::zero();
     let store = make_store(seqs.clone());
     let size = compress_sub_block_multi(SubBlockMultiInput {
         store: &store,
@@ -362,7 +362,7 @@ fn compress_sub_block_multi_emits_well_formed_blocks() {
         seqs: &seqs,
         entropy: &tables,
         meta: &meta,
-        prev_rep: RepStartType::default(),
+        prev_rep: RepHistory::zero(),
         last_block: true,
         target_cblock_size: TARGET_CBLOCK_SIZE_MIN.max(65_536),
         write_lit_entropy_init: true,

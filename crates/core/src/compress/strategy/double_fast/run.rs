@@ -1,7 +1,7 @@
 use super::hash::{HASH_READ_SIZE, dict_long_lookup, dict_small_lookup, hash_long, hash_small};
 use super::match_search::{DoubleFastState, MatchSearchCtx};
 use super::{DoubleFastSegmentFlags, DoubleFastSegmentInput, DoubleFastShared};
-use crate::common::{REP_START, REP_START_LEN, RepStartType};
+use crate::common::RepHistory;
 use crate::compress::block::{
     EncodeBodyCtx, PrevHufTable, RLE_MAX_LENGTH, encode_compressed_body, min_gain,
 };
@@ -25,7 +25,7 @@ pub(crate) const fn cleanup_offsets(state: &mut DoubleFastState<'_>) {
 /// Mutable access to the retained history fields of a `DoubleFastShared` —
 /// disjoint from the hash tables held by the matcher state.
 pub(crate) struct SharedUpdates<'a> {
-    pub(crate) offset: &'a mut RepStartType,
+    pub(crate) offset: &'a mut RepHistory,
     pub(crate) offset_saved: &'a mut [u32; 2],
 }
 
@@ -108,8 +108,7 @@ pub(crate) fn finish_block(
         Err(_) => false,
     };
     if compressed {
-        history.offset[0] = d_rep[0];
-        history.offset[1] = d_rep[1];
+        history.offset.set_arr_2(d_rep.arr_2());
         // rep[2] is never carried forward: C's single-block path never calls
         // `resolveOffCodes` and `_cleanup` never writes rep[2] (rep[0..1] only),
         // so the inherited rep[2] (repStartValue[2] = 8) is carried unchanged.
@@ -338,7 +337,7 @@ pub(crate) fn init_tables(input: TableInitInput<'_, '_>) -> (u8, u8) {
         ensure_table_size(dict_long_table, dict_hlog_long);
         ensure_table_size(dict_small_table, dict_hlog_small);
         if !shared.initialized {
-            shared.offset = REP_START;
+            shared.offset = RepHistory::new();
             // Build the dict tables (C `ZSTD_fillDoubleHashTableForCDict`,
             // dtlm_full: every position, tagged indices via
             // `ZSTD_writeTaggedIndex`).
@@ -369,7 +368,7 @@ pub(crate) fn init_tables(input: TableInitInput<'_, '_>) -> (u8, u8) {
         }
     } else if !shared.initialized {
         if prefix_len > 0 {
-            shared.offset = [0; REP_START_LEN as usize];
+            shared.offset = RepHistory::zero();
             // Seed the hash tables with prefix positions (C fill loop,
             // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
             // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
@@ -445,7 +444,7 @@ pub(crate) fn init_double_fast_state<'a>(
         hash_long: long_table,
         hash_small: small_table,
         anchor: block_start,
-        offset: [shared.offset[0], shared.offset[1]],
+        offset: shared.offset.arr_2(),
         offset_saved: [0, 0],
         hlog_long,
         hlog_small,

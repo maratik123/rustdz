@@ -3,7 +3,7 @@
 
 use super::state::invalid_dictionary;
 use super::stats::{MAX_LL, MAX_ML, MAX_OFFCODE, TrainingStats};
-use crate::common::REP_START;
+use crate::common::RepHistory;
 use crate::compress::fse::{normalize_count, write_ncount_body};
 use crate::compress::huffman::{build_table, write_header};
 use crate::error::Error;
@@ -97,7 +97,7 @@ pub(crate) fn write_entropy_tables(
     bytes.extend_from_slice(&ll_bytes);
 
     // --- Rep offsets: 12-byte repStartValue (C: repStartValue[0,1,2] = 1,4,8) ---
-    for v in REP_START {
+    for v in RepHistory::new().arr {
         bytes.extend_from_slice(&v.to_le_bytes());
     }
 

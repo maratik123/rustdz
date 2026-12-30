@@ -738,7 +738,7 @@ fn run_row_segment(
         &mut Vec<CompressSeq>,
     ) -> Result<(), Error>,
 ) -> (Vec<u8>, Vec<CompressSeq>) {
-    let mut rep = [1u32, 4, 8];
+    let mut rep = RepHistory::new();
     let mut lit = Vec::new();
     let mut seq = Vec::new();
     let mut hash_salt = FIRST_HASH_SALT;

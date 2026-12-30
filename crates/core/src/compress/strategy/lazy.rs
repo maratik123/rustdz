@@ -21,7 +21,7 @@ pub(crate) fn lazy_sequences(
 
 #[cfg(test)]
 mod tests {
-    use crate::common::REP_START;
+    use crate::common::RepHistory;
     use crate::test_util::{
         ColumnStrategy, assert_expected_literals, assert_literal_coverage, assert_seqs_match,
         assert_stored_literals, parse_fixture, run_column_segment,
@@ -40,7 +40,7 @@ mod tests {
 
         let parsed = parse_fixture(FIXTURE);
 
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Lazy,
@@ -67,7 +67,7 @@ mod tests {
     fn lazy_prefix_seeding_fills_tables_for_prefix() {
         let frame = crate::compress::parity_fixtures::fill_deterministic(128 + 200);
         let prefix_len = 128usize;
-        let mut rep = [0, 0, 0];
+        let mut rep = RepHistory::zero();
         let mut next_to_update = prefix_len;
         let (_literals, _sequences, hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Lazy,
@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn lazy_literal_accounting_covers_segment() {
         let data = crate::compress::parity_fixtures::fill_deterministic(131_072);
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Lazy,
@@ -114,7 +114,7 @@ mod tests {
     fn lazy_ip_start_not_skipped_for_later_segment() {
         let data = crate::compress::parity_fixtures::fill_deterministic(4096);
         let prefix_len = 128usize;
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = prefix_len;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Lazy,
@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn lazy_tiny_block_returns_literals_only() {
         let data = b"abcdefghij";
-        let mut rep = REP_START;
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let (literals, sequences, _hash_table, _chain_table) = run_column_segment(
             ColumnStrategy::Lazy,
@@ -155,6 +155,7 @@ mod tests {
 /// `relRow = (hash >> 8) << rowLog`, `ilimit = iend - HASH_READ_SIZE - 8`).
 #[cfg(test)]
 mod row_lazy_tests {
+    use crate::common::RepHistory;
     use crate::compress::consts::HASH_READ_SIZE;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
@@ -170,7 +171,7 @@ mod row_lazy_tests {
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Lazy);
         let mut literals = Vec::new();
         let mut sequences = Vec::new();
-        let mut rep = [1u32, 4u32, 8u32];
+        let mut rep = RepHistory::new();
         let mut next_to_update = prefix_len;
         let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;

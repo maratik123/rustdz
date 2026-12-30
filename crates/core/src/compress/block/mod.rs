@@ -5,7 +5,7 @@
 //! raw encoding). Compressed blocks delegate literals encoding and sequences
 //! encoding to `huffman.rs` and `sequences.rs`.
 
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::hash_table::HashTable;
 use crate::compress::huffman::HuffmanTable;
 use crate::compress::params::CParams;
@@ -130,7 +130,7 @@ pub(crate) struct FrameShared {
     /// Previous-block FSE entropy state (mirrors C `nextCBlock`/`prevCBlock`).
     pub(crate) fse: FseEntropy,
     /// Previous-block repcodes (mirrors C `nextCBlock`/`prevCBlock` rep).
-    pub(crate) prev_rep: RepStartType,
+    pub(crate) prev_rep: RepHistory,
     pub(crate) prefix_len: usize,
     pub(crate) btopt: Option<BtOptShared>,
     /// Dictionary mode (attach/copy are mutually exclusive).
@@ -143,12 +143,12 @@ pub(crate) struct FrameShared {
     /// Explicit LDM override (`None` = internal default heuristic).
     pub(crate) enable_ldm: Option<bool>,
     /// Wrapper-owned rep history for the non-opt LDM path (persisted across blocks).
-    pub(crate) ldm_rep: RepStartType,
+    pub(crate) ldm_rep: RepHistory,
     /// Wrapper-owned next-table-update position for the non-opt LDM path.
     pub(crate) ldm_next_to_update: usize,
     /// Wrapper-owned rep history for the plain row matchfinder (persisted across blocks;
     /// mirrors C `nextCBlock->rep`).
-    pub(crate) row_rep: RepStartType,
+    pub(crate) row_rep: RepHistory,
     /// Wrapper-owned next-table-update position for the plain row matchfinder
     /// (persisted across blocks; mirrors C `matchState.nextToUpdate`).
     pub(crate) row_next_to_update: usize,
@@ -161,7 +161,7 @@ pub(crate) struct FrameShared {
     pub(crate) row_hash_salt_entropy: u32,
     /// Wrapper-owned rep history for the plain column matchfinder
     /// (persisted across blocks; mirrors C `nextCBlock->rep`).
-    pub(crate) column_rep: RepStartType,
+    pub(crate) column_rep: RepHistory,
     /// Wrapper-owned next-table-update position for the plain column
     /// matchfinder (persisted across blocks; mirrors C `matchState.nextToUpdate`).
     pub(crate) column_next_to_update: usize,
@@ -187,20 +187,20 @@ impl Default for FrameShared {
             fallback_table: None,
             prev_huf: None,
             fse: FseEntropy::default(),
-            prev_rep: [0, 0, 0],
+            prev_rep: RepHistory::zero(),
             prefix_len: 0,
             btopt: None,
             dict_mode: DictMode::None,
             dict_params: None,
             dict_flags: DictFlags::default(),
             enable_ldm: None,
-            ldm_rep: [0, 0, 0],
+            ldm_rep: RepHistory::zero(),
             ldm_next_to_update: 0,
-            row_rep: [0, 0, 0],
+            row_rep: RepHistory::zero(),
             row_next_to_update: 0,
             row_hash_salt: FIRST_HASH_SALT,
             row_hash_salt_entropy: 0,
-            column_rep: [0, 0, 0],
+            column_rep: RepHistory::zero(),
             column_next_to_update: 0,
             fast: FastState::default(),
             dfast: DoubleFastShared::default(),

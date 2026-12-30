@@ -143,7 +143,7 @@ fn price_table_initial_match_prices() {
     let min_match = 5u32;
     let mut stretches = Vec::new();
     let mut table = PriceTable::new(&mut stretches);
-    table.init_first_stretch(0, &s, 0, min_match, REP_START);
+    table.init_first_stretch(0, &s, 0, min_match, RepHistory::new());
     let matches = [Match { off: 10, len: 5 }, Match { off: 12, len: 6 }];
     let last_pos = table.set_initial_match_prices(&matches, min_match, &s, 0);
     // opt[0].price = LL_PRICE(0) = 768
@@ -195,7 +195,7 @@ fn literal_step_improves_price() {
     let s = dynamic_state(&src, 0);
     let mut stretches = Vec::new();
     let mut table = PriceTable::new(&mut stretches);
-    table.init_first_stretch(0, &s, 0, 5, REP_START);
+    table.init_first_stretch(0, &s, 0, 5, RepHistory::new());
     table.stretch_mut(3).price = 4000;
     table.stretch_mut(3).litlen = 0;
     table.stretch_mut(3).mlen = 0;

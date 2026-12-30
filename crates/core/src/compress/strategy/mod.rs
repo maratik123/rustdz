@@ -12,7 +12,7 @@ pub(crate) mod lazy2;
 pub(crate) mod lazy_row;
 pub(crate) mod row;
 
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::params::CParams;
 
 /// Per-segment absolute positioning + wrapper-owned `rep/next_to_update` state
@@ -23,7 +23,7 @@ pub(crate) struct ColumnSegmentInput<'a> {
     pub start: usize,
     pub end: usize,
     pub prefix_len: usize,
-    pub rep: &'a mut RepStartType,
+    pub rep: &'a mut RepHistory,
     pub next_to_update: &'a mut usize,
     pub params: &'a CParams,
     pub hash_table: &'a mut Vec<u32>,

@@ -619,7 +619,7 @@ pub(crate) fn btlazy2_sequences(
     } else {
         start
     };
-    let mut offset = [rep[0], rep[1]];
+    let mut offset = rep.arr_2();
 
     // C init clamp (noDict): save the pre-clamp offsets that fall outside the
     // window, then null them out.

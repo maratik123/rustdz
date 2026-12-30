@@ -25,7 +25,7 @@ const MIN_CONTENT_SIZE: usize = 8;
 /// Finalizes a caller-supplied dictionary `content` against `samples`,
 ///
 /// mirroring C `ZDICT_finalizeDictionary`: magic + dictID + entropy tables
-/// (Huffman log 11 with flatLit fallback, FSE normalize x3, reps [1, 4, 8]),
+/// (Huffman log 11 with flatLit fallback, FSE normalize x3, reps `RepHistory::new()`),
 /// then the (head-kept, possibly shrunk) content zero-padded before it to at
 /// least 8 bytes.
 ///
@@ -184,6 +184,7 @@ pub fn gen_random_dict(dict_id: u32, seed: u32, dict_size: usize) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::RepHistory;
     use crate::dict::state::{ZSTD_MAGIC_DICTIONARY, build_dict_entropy, validate};
     use crate::dict::{DecoderDictionary, EncoderDictionary};
     use crate::error::Error;
@@ -288,7 +289,7 @@ mod tests {
         // No shrink/padding: stored content is the full input, after the header.
         assert_eq!(info.content_offset + content.len(), dict.len());
         assert_eq!(&dict[info.content_offset..], &content[..]);
-        // Last 12 bytes before content are reps [1, 4, 8].
+        // Last 12 bytes before content are reps RepHistory::new().
         let rep_bytes = &dict[info.content_offset - 12..info.content_offset];
         assert_eq!(
             u32::from_le_bytes([rep_bytes[0], rep_bytes[1], rep_bytes[2], rep_bytes[3]]),
@@ -303,7 +304,7 @@ mod tests {
             8
         );
         let entropy = build_dict_entropy(&dict[8..]).expect("entropy should parse");
-        assert_eq!(entropy.tables.rep, [1, 4, 8]);
+        assert_eq!(entropy.tables.rep, RepHistory::new());
         // Prepared-dictionary round-trip.
         let encoder = EncoderDictionary::try_copy(&dict, 3).expect("prepared should load");
         assert!(encoder.full_magic());

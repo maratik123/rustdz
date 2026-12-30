@@ -4,7 +4,7 @@
 //! entry loops stay in those modules.
 
 use super::common::{HASH_READ_SIZE, OFFSET_BASE_CANDIDATE, row_layout};
-use crate::common::{RepStartType, count_match, offset_to_offbase, read_le32, read_ne32};
+use crate::common::{RepHistory, count_match, offset_to_offbase, read_le32, read_ne32};
 use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::CParams;
 use crate::compress::params::MinMatch;
@@ -463,7 +463,7 @@ pub(crate) struct RowSegmentInput<'a> {
     pub start: usize,
     pub end: usize,
     pub prefix_len: usize,
-    pub rep: &'a mut RepStartType,
+    pub rep: &'a mut RepHistory,
     pub next_to_update: &'a mut usize,
     pub params: &'a CParams,
     pub hash_table: &'a mut Vec<u32>,
@@ -484,7 +484,7 @@ pub(crate) struct RowSegmentInput<'a> {
 /// sequence. Constructed from the shared `RowSegmentInput`.
 pub(crate) struct RowInit<'a> {
     pub frame: &'a [u8],
-    pub rep: &'a mut RepStartType,
+    pub rep: &'a mut RepHistory,
     pub next_to_update: &'a mut usize,
     pub hash_salt: &'a mut u64,
     pub hash_salt_entropy: &'a mut u32,
@@ -659,9 +659,9 @@ fn build_row_state<'a>(input: RowStateInput<'a, '_>) -> Result<RowCtx<'a>, Error
 const fn clamp_row_offsets(
     ip: usize,
     window_size: usize,
-    rep: &RepStartType,
+    rep: &RepHistory,
 ) -> ([u32; 2], u32, u32) {
-    let mut offset = [rep[0], rep[1]];
+    let mut offset = rep.arr_2();
     let mut offset_saved1 = 0u32;
     let mut offset_saved2 = 0u32;
     let window_low = ip.saturating_sub(window_size);
@@ -885,7 +885,7 @@ mod row_unit_tests {
     fn init_row_segment_uses_first_salt_not_zero() {
         let frame = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let mut rep = [1u32, 4, 8];
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
@@ -926,7 +926,7 @@ mod row_unit_tests {
         let frame: Vec<u8> = (0..256u32).map(|i| (i % 251) as u8).collect();
         let prefix_len = 128usize;
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let mut rep = [1u32, 4, 8];
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
@@ -965,7 +965,7 @@ mod row_unit_tests {
             1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
         ];
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let mut rep = [1u32, 4, 8];
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;
@@ -1009,7 +1009,7 @@ mod row_unit_tests {
 
     fn init_row_input_reversed<'a>(
         salt: (&'a mut u64, &'a mut u32),
-        state: (&'a CParams, &'a mut RepStartType, &'a mut usize),
+        state: (&'a CParams, &'a mut RepHistory, &'a mut usize),
         segment: (&'a [u8], usize, usize),
     ) -> crate::test_util::InitRowSegmentFreshInput<'a> {
         crate::test_util::InitRowSegmentFreshInput::new(segment, state, salt)
@@ -1021,7 +1021,7 @@ mod row_unit_tests {
             1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
         ];
         let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, Strategy::Greedy);
-        let mut rep = [1u32, 4, 8];
+        let mut rep = RepHistory::new();
         let mut next_to_update = 0usize;
         let mut hash_salt = FIRST_HASH_SALT;
         let mut hash_salt_entropy = 0u32;

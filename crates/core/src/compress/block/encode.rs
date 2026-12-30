@@ -8,6 +8,7 @@ use super::header::{
 };
 use super::literals::{EncodeBodyCtx, encode_compressed_body};
 use super::{EncodedLiteralSection, FrameShared, confirm_entropy_state};
+use crate::common::RepHistory;
 use crate::compress::ldm::RawSeqStore;
 use crate::compress::params::CParams;
 use crate::compress::sequences::{RepeatMode, demote_offcode_repeat_mode};
@@ -16,9 +17,9 @@ use crate::workspace::CompressWorkspace;
 
 fn restore_state(
     shared: &mut FrameShared,
-    saved_row_rep: [u32; 3],
+    saved_row_rep: RepHistory,
     saved_row_next_to_update: usize,
-    saved_column_rep: [u32; 3],
+    saved_column_rep: RepHistory,
     saved_column_next_to_update: usize,
 ) {
     shared.row_rep = saved_row_rep;
@@ -30,9 +31,9 @@ fn restore_state(
 
 fn raw_fallback(
     shared: &mut FrameShared,
-    saved_row_rep: [u32; 3],
+    saved_row_rep: RepHistory,
     saved_row_next_to_update: usize,
-    saved_column_rep: [u32; 3],
+    saved_column_rep: RepHistory,
     saved_column_next_to_update: usize,
     data: &[u8],
     last_block: bool,
@@ -181,9 +182,9 @@ struct FinishCtx<'a> {
     section: EncodedLiteralSection,
     first_block: bool,
     last_block: bool,
-    saved_row_rep: [u32; 3],
+    saved_row_rep: RepHistory,
     saved_next_to_update: usize,
-    saved_column_rep: [u32; 3],
+    saved_column_rep: RepHistory,
     saved_column_next_to_update: usize,
 }
 

@@ -91,18 +91,65 @@ pub(crate) const fn highbit32(val: u32) -> u32 {
     if val == 0 { 0 } else { val.ilog2() }
 }
 
-pub(crate) const REP_START_LEN: u32 = 3;
+const REP_HISTORY_ARRAY_LEN: u32 = 3;
 
-pub(crate) type RepStartType = [u32; REP_START_LEN as usize];
-/// Mirrors `repStartValue`.
-pub(crate) const REP_START: RepStartType = [1, 4, 8];
+type RepHistoryArray = [u32; REP_HISTORY_ARRAY_LEN as usize];
+
+/// Repcode history: the three most recent raw offsets, most recent first.
+/// The initial history is `[1, 4, 8]` (C `repStartValue`).
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct RepHistory {
+    /// The three raw offsets, most recent first.
+    pub arr: RepHistoryArray,
+}
+
+impl RepHistory {
+    /// Initial repcode history `[1, 4, 8]` (C `repStartValue`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { arr: [1, 4, 8] }
+    }
+
+    /// Invalidated repcode history `[0, 0, 0]`.
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self { arr: [0, 0, 0] }
+    }
+
+    /// Number of repcode history entries.
+    pub const LEN: u32 = REP_HISTORY_ARRAY_LEN;
+
+    /// Push `value` as the most recent offset, shifting the previous two.
+    pub const fn put(&mut self, value: u32) {
+        self.arr = [value, self.arr[0], self.arr[1]];
+    }
+
+    /// The first two history entries.
+    #[must_use]
+    pub const fn arr_2(&self) -> [u32; 2] {
+        [self.arr[0], self.arr[1]]
+    }
+
+    /// Replace the first two history entries, keeping the third.
+    pub const fn set_arr_2(&mut self, input: [u32; 2]) {
+        let [arr_2 @ .., _] = &mut self.arr;
+        *arr_2 = input;
+    }
+}
+
+// `Default` is the initial history, same as `new()`.
+impl Default for RepHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub(crate) const fn offset_to_offbase(offset: u32) -> u32 {
-    offset + REP_START_LEN
+    offset + RepHistory::LEN
 }
 pub(crate) const fn try_offbase_to_offset(offbase: u32) -> Option<u32> {
-    if offbase > REP_START_LEN {
-        Some(offbase - REP_START_LEN)
+    if offbase > RepHistory::LEN {
+        Some(offbase - RepHistory::LEN)
     } else {
         None
     }
@@ -110,18 +157,18 @@ pub(crate) const fn try_offbase_to_offset(offbase: u32) -> Option<u32> {
 
 /// Adjusted repcode index from `off_base`/`ll0` (C: `ZSTD_updateRep` /
 /// `ZSTD_resolveRepcodeToRawOffset`).
-pub(crate) const fn adjusted_repcode(off_base: u32, ll0: u32) -> u32 {
-    off_base - 1 + ll0
+pub(crate) fn adjusted_repcode(off_base: u32, ll0: bool) -> u32 {
+    off_base - 1 + u32::from(ll0)
 }
 
 /// Raw offset implied by a repcode index (C: `ZSTD_updateRep` /
 /// `ZSTD_resolveRepcodeToRawOffset` / `ZSTD_internalDecompress`).
-pub(crate) const fn repcode_value(rep: &RepStartType, rep_code: u32) -> u32 {
+pub(crate) const fn repcode_value(rep: &RepHistory, rep_code: u32) -> u32 {
     match rep_code {
-        0 => rep[0],
-        1 => rep[1],
-        REP_START_LEN => rep[0].wrapping_sub(1),
-        _ => rep[2],
+        0 => rep.arr[0],
+        1 => rep.arr[1],
+        RepHistory::LEN => rep.arr[0].wrapping_sub(1),
+        _ => rep.arr[2],
     }
 }
 

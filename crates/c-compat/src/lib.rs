@@ -28,8 +28,8 @@
 //!   `IncrementalCompressor` borrows settings for `'a` and a stored
 //!   settings field cannot be borrowed by an inner stored in the same
 //!   struct without `unsafe`.
-//! * `RepStartType` is the underlying `[u32; 3]` array (core keeps the
-//!   alias `pub(crate)`); the alias is defined here.
+//! * `RepHistory` is the public core repcode-history struct
+//!   (`[u32; 3]`); it is re-exported here.
 //! * Stable-output violations return `Error::InvalidArgument` (C
 //!   `stabilityCondition_notRespected`), checked by the wrapper before
 //!   delegating, so the core's `InvalidState` stable check is not
@@ -51,6 +51,7 @@ pub use rustdz::decompress::incremental::Stage;
 pub use rustdz::dict::state::DictState;
 pub use rustdz::parameters::{CParameter, DParameter};
 
+pub use rustdz::RepHistory;
 use rustdz::compress::incremental::{IncrementalCompressor, IncrementalCompressorConfig};
 use rustdz::compress::sequences::external;
 use rustdz::decompress::buffered::BufferedDecompressor;
@@ -63,9 +64,6 @@ use rustdz::stream::{
     set_c_parameter_stored,
 };
 use std::num::{NonZeroU8, NonZeroU32};
-
-/// Repcode history (`[1, 4, 8]` initially): the core `RepStartType` alias.
-pub type RepStartType = [u32; 3];
 
 fn check_stable_out(
     enabled: bool,
@@ -1025,10 +1023,10 @@ pub fn get1_block_summary(seqs: &[ExternalSequence]) -> Result<BlockSummary, Err
 pub fn convert_block_sequences(
     store: &mut SeqStore,
     in_seqs: &[ExternalSequence],
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
     repcode_resolution: bool,
     max_nb_seq: usize,
-) -> Result<RepStartType, Error> {
+) -> Result<RepHistory, Error> {
     external::convert_block_sequences(store, in_seqs, prev_rep, repcode_resolution, max_nb_seq)
 }
 

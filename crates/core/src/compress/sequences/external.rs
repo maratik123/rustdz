@@ -9,7 +9,7 @@ use super::{
     CompressSeq, FseEntropy, LongLengthType, RepeatMode, SeqStore, demote_offcode_repeat_mode,
     update_rep,
 };
-use crate::common::{REP_START_LEN, RepStartType};
+use crate::common::RepHistory;
 use crate::compress::block::{
     EncodeBodyCtx, PrevHufTable, block_header_bytes, encode_literals_body, max_block_size, min_gain,
 };
@@ -21,6 +21,7 @@ use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
 use crate::format::magic::MAGIC;
 use crate::workspace::{EntropyScratch, SequenceScratch};
+use std::hint::select_unpredictable;
 
 const MIN_CBLOCK_SIZE: usize = 2;
 const SMALL_BLOCK_THRESHOLD: usize = MIN_CBLOCK_SIZE + 3 + 1 + 1;
@@ -103,7 +104,7 @@ pub fn validate_sequence(
     } else {
         (pos_in_src as u64) + (dict_size as u64)
     };
-    if u64::from(off_base) > offset_bound + u64::from(REP_START_LEN) {
+    if u64::from(off_base) > offset_bound + u64::from(RepHistory::LEN) {
         return Err(invalid("external sequences invalid: offset too large"));
     }
     let lower_bound = if min_match == 3 || use_sequence_producer {
@@ -121,17 +122,20 @@ pub fn validate_sequence(
 
 /// Mirrors C `ZSTD_finalizeOffBase` (repcode IDs are the offBase values
 /// 1..=3, plain offsets are `offset + REP_START_LEN`).
-pub(crate) const fn finalize_off_base(raw_offset: u32, rep: &RepStartType, ll0: u32) -> u32 {
-    let mut off_base = raw_offset.wrapping_add(REP_START_LEN);
-    if ll0 == 0 && raw_offset == rep[0] {
-        off_base = 1;
-    } else if raw_offset == rep[1] {
-        off_base = 2 - ll0;
-    } else if raw_offset == rep[2] {
-        off_base = 3 - ll0;
-    } else if ll0 == 1 && raw_offset == rep[0].wrapping_sub(1) {
-        off_base = 3;
-    }
+pub(crate) fn finalize_off_base(raw_offset: u32, rep: RepHistory, ll0: bool) -> u32 {
+    let c1 = select_unpredictable(ll0, rep.arr[1], rep.arr[0]);
+    let c2 = select_unpredictable(ll0, rep.arr[2], rep.arr[1]);
+    let c3 = select_unpredictable(ll0, rep.arr[0].wrapping_sub(1), rep.arr[2]);
+
+    let off_base = raw_offset.wrapping_add(RepHistory::LEN);
+    let off_base = select_unpredictable(raw_offset == c3, 3, off_base);
+    let off_base = select_unpredictable(raw_offset == c2, 2, off_base);
+    select_unpredictable(raw_offset == c1, 1, off_base)
+}
+
+fn finalize_off_base_then_update(raw_offset: u32, rep: &mut RepHistory, ll0: bool) -> u32 {
+    let off_base = finalize_off_base(raw_offset, *rep, ll0);
+    update_rep(rep, off_base, ll0);
     off_base
 }
 
@@ -160,7 +164,7 @@ pub fn convert_sequences_no_repcodes(
         }
         let off_base = seq
             .offset
-            .checked_add(REP_START_LEN)
+            .checked_add(RepHistory::LEN)
             .ok_or_else(|| invalid("external sequences invalid: offset too large"))?;
         dst.sequences.push(CompressSeq {
             literals_length: seq.lit_length,
@@ -231,10 +235,10 @@ pub fn get1_block_summary(seqs: &[ExternalSequence]) -> Result<BlockSummary, Err
 pub fn convert_block_sequences(
     store: &mut SeqStore,
     in_seqs: &[ExternalSequence],
-    prev_rep: RepStartType,
+    mut rep: RepHistory,
     repcode_resolution: bool,
     max_nb_seq: usize,
-) -> Result<RepStartType, Error> {
+) -> Result<RepHistory, Error> {
     if in_seqs.is_empty() {
         return Err(invalid("external sequences invalid: empty block"));
     }
@@ -252,34 +256,32 @@ pub fn convert_block_sequences(
     if !repcode_resolution {
         convert_sequences_no_repcodes(store, &in_seqs[..in_seqs.len() - 1])?;
         if in_seqs.len() > 1 {
-            let mut rep = prev_rep;
+            // TODO: merge with similar code in `transfer_w_block_delim`
             let last_seq_idx = in_seqs.len() - 2;
             if last_seq_idx >= 2 {
-                rep[2] = in_seqs[last_seq_idx - 2].offset;
-                rep[1] = in_seqs[last_seq_idx - 1].offset;
+                rep.arr[2] = in_seqs[last_seq_idx - 2].offset;
+                rep.arr[1] = in_seqs[last_seq_idx - 1].offset;
             } else if last_seq_idx == 1 {
-                rep[2] = rep[0];
-                rep[1] = in_seqs[0].offset;
+                rep.arr[2] = rep.arr[0];
+                rep.arr[1] = in_seqs[0].offset;
             } else {
-                rep[2] = rep[1];
-                rep[1] = rep[0];
+                rep.arr[2] = rep.arr[1];
+                rep.arr[1] = rep.arr[0];
             }
-            rep[0] = in_seqs[last_seq_idx].offset;
+            rep.arr[0] = in_seqs[last_seq_idx].offset;
             return Ok(rep);
         }
-        return Ok(prev_rep);
+        return Ok(rep);
     }
     store.clear_keep_capacity();
-    let mut rep = prev_rep;
     for seq in &in_seqs[..in_seqs.len() - 1] {
-        let ll0 = u32::from(seq.lit_length == 0);
-        let off_base = finalize_off_base(seq.offset, &rep, ll0);
+        let ll0 = seq.lit_length == 0;
+        let off_base = finalize_off_base_then_update(seq.offset, &mut rep, ll0);
         store.sequences.push(CompressSeq {
             literals_length: seq.lit_length,
             off_base,
             match_length: seq.match_length,
         });
-        update_rep(&mut rep, off_base, ll0);
     }
     Ok(rep)
 }
@@ -302,7 +304,7 @@ struct TransferParams {
 
 struct TransferResult {
     consumed: usize,
-    next_rep: RepStartType,
+    next_rep: RepHistory,
     store: SeqStore,
     literals: Vec<u8>,
     position: SeqPosition,
@@ -326,7 +328,7 @@ fn transfer_w_block_delim(
     block: &[u8],
     block_size: usize,
     start: SeqPosition,
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
     params: &TransferParams,
 ) -> Result<TransferResult, Error> {
     let mut store = SeqStore::new();
@@ -338,14 +340,11 @@ fn transfer_w_block_delim(
     let mut idx = start.idx;
     while idx < seqs.len() && (seqs[idx].match_length != 0 || seqs[idx].offset != 0) {
         let seq = seqs[idx];
-        let ll0 = u32::from(seq.lit_length == 0);
         let off_base = if params.repcode_resolution {
-            let off_base = finalize_off_base(seq.offset, &rep, ll0);
-            update_rep(&mut rep, off_base, ll0);
-            off_base
+            finalize_off_base_then_update(seq.offset, &mut rep, seq.lit_length == 0)
         } else {
             seq.offset
-                .checked_add(REP_START_LEN)
+                .checked_add(RepHistory::LEN)
                 .ok_or_else(|| invalid("external sequences invalid: offset too large"))?
         };
         if params.validate {
@@ -382,18 +381,19 @@ fn transfer_w_block_delim(
         return Err(invalid("external sequences invalid: no block delimiter"));
     }
     if !params.repcode_resolution && idx != start_idx {
+        // TODO: merge with similar code in `convert_block_sequences`
         let last_seq_idx = idx - 1;
         if last_seq_idx >= start_idx + 2 {
-            rep[2] = seqs[last_seq_idx - 2].offset;
-            rep[1] = seqs[last_seq_idx - 1].offset;
+            rep.arr[2] = seqs[last_seq_idx - 2].offset;
+            rep.arr[1] = seqs[last_seq_idx - 1].offset;
         } else if last_seq_idx == start_idx + 1 {
-            rep[2] = rep[0];
-            rep[1] = seqs[last_seq_idx - 1].offset;
+            rep.arr[2] = rep.arr[0];
+            rep.arr[1] = seqs[last_seq_idx - 1].offset;
         } else {
-            rep[2] = rep[1];
-            rep[1] = rep[0];
+            rep.arr[2] = rep.arr[1];
+            rep.arr[1] = rep.arr[0];
         }
-        rep[0] = seqs[last_seq_idx].offset;
+        rep.arr[0] = seqs[last_seq_idx].offset;
     }
     let delimiter = seqs[idx];
     if delimiter.lit_length != 0 {
@@ -488,7 +488,7 @@ fn transfer_no_delim(
     block: &[u8],
     block_size: usize,
     start: SeqPosition,
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
     params: &TransferParams,
 ) -> Result<TransferResult, Error> {
     let mut store = SeqStore::new();
@@ -516,9 +516,7 @@ fn transfer_no_delim(
         else {
             break;
         };
-        let ll0 = u32::from(lit_length == 0);
-        let off_base = finalize_off_base(curr.offset, &rep, ll0);
-        update_rep(&mut rep, off_base, ll0);
+        let off_base = finalize_off_base_then_update(curr.offset, &mut rep, lit_length == 0);
         if params.validate {
             pos_in_src = pos_in_src
                 .checked_add((lit_length + match_length) as usize)
@@ -822,7 +820,7 @@ struct BlockWork<'a> {
     block: Option<&'a [u8]>,
     block_size: usize,
     last_block: bool,
-    next_rep: RepStartType,
+    next_rep: RepHistory,
 }
 
 struct BlockLoopState {
@@ -830,7 +828,7 @@ struct BlockLoopState {
     seq_scratch: SequenceScratch,
     prev_huf: Option<PrevHufTable>,
     prev_fse: FseEntropy,
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
     first_block: bool,
 }
 
@@ -920,7 +918,7 @@ struct StrictBlockInput<'d, 's> {
     block_size_max: usize,
     state: &'s mut BlockLoopState,
     last_block: bool,
-    next_rep: RepStartType,
+    next_rep: RepHistory,
 }
 
 fn write_strict_block(
@@ -1070,7 +1068,7 @@ fn write_blocks_into<'a, D, F>(
     next_block: &mut F,
 ) -> Result<usize, Error>
 where
-    F: FnMut(RepStartType, &mut D) -> Result<Option<BlockWork<'a>>, Error>,
+    F: FnMut(RepHistory, &mut D) -> Result<Option<BlockWork<'a>>, Error>,
 {
     let BlockLoopInput {
         dst,
@@ -1085,7 +1083,7 @@ where
         seq_scratch: SequenceScratch::default(),
         prev_huf: None,
         prev_fse: FseEntropy::default(),
-        prev_rep: crate::common::REP_START,
+        prev_rep: RepHistory::new(),
         first_block: true,
     };
     while let Some(work) = next_block(loop_state.prev_rep, state)? {
@@ -1120,7 +1118,7 @@ fn next_seq_block<'a>(
     options: &ExternalCompressParams,
     block_size_max: usize,
     transfer_params: &TransferParams,
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
 ) -> Result<Option<BlockWork<'a>>, Error> {
     if state.remaining == 0 {
         return Ok(None);
@@ -1179,7 +1177,7 @@ fn next_literals_block<'a>(
     literals: &'a [u8],
     options: &ExternalCompressParams,
     block_size_max: usize,
-    prev_rep: RepStartType,
+    prev_rep: RepHistory,
 ) -> Result<Option<BlockWork<'a>>, Error> {
     if state.seq_offset >= seqs.len() {
         return Ok(None);
@@ -1614,20 +1612,23 @@ mod tests {
             ext(40, 1, 3),
             ext(0, 0, 0),
         ];
-        let next_rep = convert_block_sequences(&mut store, &seqs, [1, 4, 8], false, 1024).unwrap();
+        let next_rep =
+            convert_block_sequences(&mut store, &seqs, RepHistory::new(), false, 1024).unwrap();
         assert_eq!(store.nb_seq(), 4);
         assert_eq!(store.sequences[0].off_base, 13);
-        assert_eq!(next_rep, [40, 30, 20]);
+        assert_eq!(next_rep, RepHistory { arr: [40, 30, 20] });
     }
 
     #[test]
     fn convert_block_sequences_repcode_resolution() {
         let mut store = SeqStore::new();
         let seqs = vec![ext(5, 1, 3), ext(0, 0, 0)];
-        let next_rep = convert_block_sequences(&mut store, &seqs, [5, 4, 8], true, 1024).unwrap();
+        let next_rep =
+            convert_block_sequences(&mut store, &seqs, RepHistory { arr: [5, 4, 8] }, true, 1024)
+                .unwrap();
         assert_eq!(store.sequences[0].off_base, 1);
         // Repcode 1 with litLength != 0 refers to rep[0] itself: history unchanged.
-        assert_eq!(next_rep, [5, 4, 8]);
+        assert_eq!(next_rep, RepHistory { arr: [5, 4, 8] });
     }
 
     #[test]
@@ -1635,7 +1636,7 @@ mod tests {
         let mut store = SeqStore::new();
         let seqs = vec![ext(1, 1, 3), ext(1, 1, 3)];
         assert_matches!(
-            convert_block_sequences(&mut store, &seqs, [1, 4, 8], false, 1024),
+            convert_block_sequences(&mut store, &seqs, RepHistory::new(), false, 1024),
             Err(e) if matches!(e, Error::InvalidArgument(_))
                 && e.to_string()
                     == "invalid argument: external sequences invalid: last sequence is not a block delimiter"
@@ -1647,7 +1648,7 @@ mod tests {
         let mut store = SeqStore::new();
         let seqs = vec![ext(1, 1, 3), ext(0, 0, 0)];
         assert_matches!(
-            convert_block_sequences(&mut store, &seqs, [1, 4, 8], false, 2),
+            convert_block_sequences(&mut store, &seqs, RepHistory::new(), false, 2),
             Err(e) if matches!(e, Error::InvalidArgument(_))
                 && e.to_string()
                     == "invalid argument: external sequences invalid: not enough memory allocated"

@@ -1,5 +1,6 @@
 use super::*;
 use crate::cancel::CancelFlag;
+use crate::common::RepHistory;
 use crate::dict::DecoderDictionary;
 use crate::test_util::{
     block_header, direct_tree, encode_stream, frame_with_dict_id1, fuz_dict_bytes,
@@ -727,7 +728,7 @@ fn seed_dict_entropy_prepared_seeds_weights_and_tables() {
     assert_eq!(workspace.huf_weights, vec![1, 1]);
     assert!(last.is_some());
     let tables = last.unwrap();
-    assert_eq!(tables.rep, [4, 4, 4]);
+    assert_eq!(tables.rep, RepHistory { arr: [4, 4, 4] });
 }
 
 fn corrupt_prepared_dict() -> DecoderDictionary<'static> {

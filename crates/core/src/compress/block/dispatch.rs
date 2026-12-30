@@ -4,7 +4,7 @@
 
 use super::match_finding::longest_match;
 use super::{DictMode, FrameShared};
-use crate::common::RepStartType;
+use crate::common::RepHistory;
 use crate::compress::hash_table::{HashTable, hash_ptr};
 use crate::compress::ldm::RawSeqStore;
 use crate::compress::params::CParams;
@@ -255,7 +255,7 @@ pub(crate) struct RowSegmentDispatch<'a> {
     pub end: usize,
     pub prefix_len: usize,
     pub params: &'a CParams,
-    pub rep: &'a mut RepStartType,
+    pub rep: &'a mut RepHistory,
     pub next_to_update: &'a mut usize,
     pub hash_table: &'a mut Vec<u32>,
     pub tag_table: &'a mut Vec<u8>,
@@ -328,7 +328,7 @@ pub(crate) struct ColumnSegmentDispatch<'a> {
     pub end: usize,
     pub prefix_len: usize,
     pub params: &'a CParams,
-    pub rep: &'a mut RepStartType,
+    pub rep: &'a mut RepHistory,
     pub next_to_update: &'a mut usize,
     pub hash_table: &'a mut Vec<u32>,
     pub chain_table: &'a mut Vec<u32>,
@@ -411,7 +411,7 @@ struct ColumnDispatchInput<'a> {
     block_start: usize,
     block_end: usize,
     next_to_update: &'a mut usize,
-    rep: &'a mut [u32; 3],
+    rep: &'a mut RepHistory,
     dict_params: Option<&'a CParams>,
     dict_copy: bool,
 }

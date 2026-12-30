@@ -9,7 +9,7 @@ use super::estimate::{
     estimate_literals_section, estimate_sequences, literal_offsets, nb_seq_header_bytes,
     splitter_enabled,
 };
-use crate::common::{REP_START, REP_START_LEN};
+use crate::common::RepHistory;
 use crate::compress::block::{FrameShared, PrevHufTable};
 use crate::compress::consts::MAX_NB_BLOCK_SPLITS;
 use crate::compress::histogram::histogram;
@@ -343,23 +343,23 @@ fn derive_block_splits_helper_splits_when_halves_cheaper() {
 
 #[test]
 fn resolve_partition_repcodes_rewrites_mismatched_repcodes() {
-    let mut d = REP_START;
-    let mut c = [2, 3, 4];
+    let mut d = RepHistory::new();
+    let mut c = RepHistory { arr: [2, 3, 4] };
     let mut seqs = vec![CompressSeq {
         literals_length: 1,
-        off_base: REP_START_LEN,
+        off_base: RepHistory::LEN,
         match_length: 4,
     }];
     resolve_partition_repcodes(&mut seqs, &mut d, &mut c);
     // ll0 = 0; adjusted = 2; d_raw = repcode_value([1,4,8], 2) = 8;
     // c_raw = repcode_value([2,3,4], 2) = 4; rewrite to c_raw + REP_START_LEN.
-    assert_eq!(seqs[0].off_base, 4 + REP_START_LEN);
+    assert_eq!(seqs[0].off_base, 4 + RepHistory::LEN);
 }
 
 #[test]
 fn resolve_partition_repcodes_leaves_plain_offsets_alone() {
-    let mut d = REP_START;
-    let mut c = REP_START;
+    let mut d = RepHistory::new();
+    let mut c = RepHistory::new();
     let mut seqs = vec![CompressSeq {
         literals_length: 2,
         off_base: 10,
@@ -440,7 +440,7 @@ fn encode_partition_resolves_repcode_when_d_and_c_diverge() {
     shared.matcher.literals_buf = vec![0u8];
     shared.matcher.seqs = vec![CompressSeq {
         literals_length: 1,
-        off_base: REP_START_LEN,
+        off_base: RepHistory::LEN,
         match_length: 4,
     }];
     let mut block = BlockScratch::default();
@@ -449,17 +449,17 @@ fn encode_partition_resolves_repcode_when_d_and_c_diverge() {
         out: &mut out,
         src_bytes_total: 0,
         partition_start: 0,
-        d_rep: [1, 4, 8],
-        c_rep: [2, 3, 4],
+        d_rep: RepHistory::new(),
+        c_rep: RepHistory { arr: [2, 3, 4] },
     };
     let mut ctx = partition_ctx(&input, &mut state, 1, true, &mut shared, &mut block);
     encode_partition(&mut ctx).unwrap();
     // ll0 = 0; adjusted = 2; d_raw = repcode_value([1,4,8], 2) = 8;
     // c_raw = repcode_value([2,3,4], 2) = 4; rewrite to 4 + REP_START_LEN.
-    assert_eq!(ctx.block.repaired_seqs[0].off_base, 4 + REP_START_LEN);
+    assert_eq!(ctx.block.repaired_seqs[0].off_base, 4 + RepHistory::LEN);
     // The 5-byte partition falls back to raw (minGain), resetting dRep
     // to its original value, as on a raw block.
-    assert_eq!(ctx.state.d_rep, [1, 4, 8]);
+    assert_eq!(ctx.state.d_rep, RepHistory::new());
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
     )
     .unwrap();
     let mut shared = FrameShared {
-        row_rep: [1, 4, 8],
+        row_rep: RepHistory::new(),
         ..Default::default()
     };
     shared.matcher.literals_buf = vec![0u8; lit_len];
@@ -515,7 +515,11 @@ fn encode_split_block_carries_partition_d_rep_across_calls() {
         "split path must be taken"
     );
     let first_d_rep = shared.row_rep;
-    assert_ne!(first_d_rep, [1, 4, 8], "final dRep must be written back");
+    assert_ne!(
+        first_d_rep,
+        RepHistory::new(),
+        "final dRep must be written back"
+    );
     let second_input = split_block_input_params(&data, true, false, params);
     let out = encode_split_block(
         &second_input,
@@ -658,8 +662,8 @@ fn encode_partition_test(
         out: &mut out,
         src_bytes_total: 0,
         partition_start: 0,
-        d_rep: [0, 0, 0],
-        c_rep: [0, 0, 0],
+        d_rep: RepHistory::zero(),
+        c_rep: RepHistory::zero(),
     };
     let mut ctx = partition_ctx(&input, &mut state, 1, true, &mut shared, &mut block);
     encode_partition(&mut ctx).unwrap();
@@ -765,8 +769,8 @@ fn encode_partition_many_identical_sequences_stay_compressed_not_rle() {
         out: &mut out,
         src_bytes_total: 0,
         partition_start: 0,
-        d_rep: [0, 0, 0],
-        c_rep: [0, 0, 0],
+        d_rep: RepHistory::zero(),
+        c_rep: RepHistory::zero(),
     };
     let mut ctx = partition_ctx(&input, &mut state, n, true, &mut shared, &mut block);
     encode_partition(&mut ctx).unwrap();

@@ -2,7 +2,7 @@
 //! plus `DictAwareStats` (C `ZDICT_countEStats`) which compresses each
 //! sample against the dictionary content with the CDict-derived params.
 
-use crate::common::REP_START;
+use crate::common::RepHistory;
 use crate::compress::block::match_finding::longest_match;
 use crate::compress::block::{
     BlockPipelineCtx, DictFlags, DictMode, EncodeBodyCtx, FrameShared, MIN_PRESKIP_SIZE,
@@ -23,7 +23,6 @@ pub(crate) const MAX_LL: usize = 35;
 pub(crate) const MAX_ML: usize = 52;
 pub(crate) const MAX_OFFCODE: usize = 30;
 const MAX_REPOFFSET: usize = 1024;
-const REP_NUM: u32 = 3;
 const MIN_MATCH: usize = 3;
 const TRAIN_WINDOW_LOG: u8 = 21;
 
@@ -80,7 +79,7 @@ impl TrainingStats {
             }
             if let Some(m) = match_ {
                 let ll = u32::try_from(pos - lit_start).unwrap_or(u32::MAX);
-                let off_base = m.offset + REP_NUM;
+                let off_base = m.offset + RepHistory::LEN;
                 sequences.push((ll, off_base, m.length));
                 let h = histogram(&data[lit_start..pos]);
                 for (c, &ch) in self.count_lit.iter_mut().zip(h.iter()) {
@@ -118,8 +117,8 @@ impl TrainingStats {
 
         if sequences.len() >= 2 {
             let max_rep = u32::try_from(MAX_REPOFFSET).unwrap_or(u32::MAX);
-            let offset1 = sequences[0].1.saturating_sub(REP_NUM);
-            let offset2 = sequences[1].1.saturating_sub(REP_NUM);
+            let offset1 = sequences[0].1.saturating_sub(RepHistory::LEN);
+            let offset2 = sequences[1].1.saturating_sub(RepHistory::LEN);
             let offset1 = if offset1 >= max_rep { 0 } else { offset1 };
             let offset2 = if offset2 >= max_rep { 0 } else { offset2 };
             self.rep_offset[usize::try_from(offset1).unwrap_or(0)] += 3;
@@ -199,10 +198,10 @@ impl DictAwareStats {
             },
             dict_mode: DictMode::Attach,
             dict_params: Some(params),
-            prev_rep: REP_START,
-            ldm_rep: REP_START,
-            row_rep: REP_START,
-            column_rep: REP_START,
+            prev_rep: RepHistory::new(),
+            ldm_rep: RepHistory::new(),
+            row_rep: RepHistory::new(),
+            column_rep: RepHistory::new(),
             ldm_next_to_update: content.len(),
             row_next_to_update: content.len(),
             column_next_to_update: content.len(),
@@ -244,7 +243,7 @@ impl DictAwareStats {
         if store.sequences.len() >= 2 {
             let max_rep = u32::try_from(MAX_REPOFFSET).unwrap_or(u32::MAX);
             let clamp = |off_base: u32| {
-                let offset = off_base.saturating_sub(REP_NUM);
+                let offset = off_base.saturating_sub(RepHistory::LEN);
                 if offset >= max_rep { 0 } else { offset }
             };
             self.stats.rep_offset

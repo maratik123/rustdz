@@ -1,5 +1,4 @@
 use super::*;
-use crate::common::REP_START;
 use crate::compress::params::MinMatch::MinMatch5;
 use crate::compress::parity_fixtures::fill_deterministic;
 use crate::parameters::Strategy;
@@ -15,7 +14,7 @@ const FIXTURE: &str = include_str!(concat!(
 struct ExpectedBlock {
     pos: usize,
     ll0: u32,
-    rep: RepStartType,
+    rep: RepHistory,
     length_to_beat: u32,
     matches: Vec<(u32, u32)>,
     next_to_update: u32,
@@ -40,7 +39,7 @@ fn parse_fixture() -> Vec<ExpectedBlock> {
             current = Some(ExpectedBlock {
                 pos: rest.parse().expect("fixture pos parses"),
                 ll0: 0,
-                rep: REP_START,
+                rep: RepHistory::new(),
                 length_to_beat: 4,
                 matches: Vec::new(),
                 next_to_update: 0,
@@ -56,7 +55,7 @@ fn parse_fixture() -> Vec<ExpectedBlock> {
             let parts: Vec<&str> = rest.split(',').collect();
             assert_eq!(parts.len(), 3, "fixture rep has 3 values");
             for (i, parts_i) in parts.into_iter().enumerate() {
-                blk.rep[i] = parts_i.parse().expect("fixture rep value parses");
+                blk.rep.arr[i] = parts_i.parse().expect("fixture rep value parses");
             }
         } else if let Some(rest) = line.strip_prefix("len=") {
             blk.length_to_beat = rest.parse().expect("fixture lengthToBeat parses");

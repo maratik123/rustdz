@@ -33,7 +33,7 @@ fn fast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
     let seg_end = *seg_end;
     let prefix_len = *prefix_len;
     let params = *params;
-    shared.fast.rep_offset = [rep[0], rep[1]];
+    shared.fast.rep_offset = rep.arr_2();
     fast_sequences(
         crate::compress::strategy::fast::FastSegmentInput {
             frame,
@@ -49,8 +49,7 @@ fn fast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(), Error> {
         &mut shared.matcher.literals_buf,
         &mut shared.matcher.seqs,
     )?;
-    rep[0] = shared.fast.rep_offset[0];
-    rep[1] = shared.fast.rep_offset[1];
+    rep.set_arr_2(shared.fast.rep_offset);
     Ok(())
 }
 
@@ -74,7 +73,7 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
     let seg_end = *seg_end;
     let prefix_len = *prefix_len;
     let max_block_size = *max_block_size;
-    shared.dfast.offset = [rep[0], rep[1], rep[2]];
+    shared.dfast.offset = **rep;
     let mut temp_literals = Vec::new();
     let mut temp_seqs = Vec::new();
     double_fast_sequences(
@@ -111,8 +110,7 @@ fn dfast_arm(ctx: &mut SegmentCtx<'_>) -> Result<(usize, usize), Error> {
         .matcher
         .literals_buf
         .extend_from_slice(&temp_literals);
-    rep[0] = shared.dfast.offset[0];
-    rep[1] = shared.dfast.offset[1];
+    rep.set_arr_2(shared.dfast.offset.arr_2());
     shared.matcher.seqs.extend(temp_seqs);
     Ok((temp_literals.len(), internal_literal_sum))
 }

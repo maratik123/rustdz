@@ -1,7 +1,7 @@
 //! Shared helpers for the greedy/lazy chain strategies.
 
 use crate::common::{
-    RepStartType, count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset,
+    RepHistory, count_match, highbit32, offset_to_offbase, read_ne32, try_offbase_to_offset,
 };
 use crate::compress::hash_table::{ensure_table_size, hash_ptr};
 use crate::compress::params::{CParams, MinMatch};
@@ -670,7 +670,7 @@ impl<'a> ColumnState<'a> {
 /// Write back the wrapper-owned state: save reps for next block and rotate the
 /// saved offsets when `offset_1` became valid again.
 pub(crate) const fn write_back(
-    rep: &mut RepStartType,
+    rep: &mut RepHistory,
     next_to_update: &mut usize,
     next_to_update_local: usize,
     offset: [u32; 2],
@@ -683,12 +683,12 @@ pub(crate) const fn write_back(
     } else {
         offset_saved2
     };
-    rep[0] = if offset[0] != 0 {
+    rep.arr[0] = if offset[0] != 0 {
         offset[0]
     } else {
         offset_saved1
     };
-    rep[1] = if offset[1] != 0 {
+    rep.arr[1] = if offset[1] != 0 {
         offset[1]
     } else {
         offset_saved2

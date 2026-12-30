@@ -15,7 +15,7 @@
 //! Scope: noDict only (no dictionary). HC3 match finder enabled for mls == 3.
 //! `mls` = clamp(minMatch, 3, 6).
 
-use crate::common::{REP_START_LEN, RepStartType, count_match, offset_to_offbase, read_ne32};
+use crate::common::{RepHistory, count_match, offset_to_offbase, read_ne32};
 use crate::compress::consts::{WINDOW_START_INDEX, ZSTD_OPT_NUM};
 use crate::compress::hash_table::hash_ptr;
 use crate::compress::params::MinMatch::MinMatch3;
@@ -157,7 +157,7 @@ pub(crate) struct MatchSearchCtx<'a> {
     data: &'a [u8],
     ip_idx: usize,
     i_limit: usize,
-    rep: [u32; REP_START_LEN as usize],
+    rep: RepHistory,
     ll0: u32,
     length_to_beat: u32,
     mls: MinMatch,
@@ -191,7 +191,7 @@ pub(crate) struct MatchSearchInput<'a> {
     pub data: &'a [u8],
     pub ip_idx: usize,
     pub i_limit: usize,
-    pub rep: RepStartType,
+    pub rep: RepHistory,
     pub ll0: u32,
     pub length_to_beat: u32,
     pub mls: MinMatch,
@@ -499,13 +499,13 @@ impl BtOptFinder {
     /// Returns `true` when an early return is required by C (sufficient length
     /// or match reaching `i_limit`); otherwise `false`.
     fn repcode_check(&self, ctx: &mut MatchSearchCtx<'_>) -> Result<bool, Error> {
-        let last_r = REP_START_LEN as usize + ctx.ll0 as usize;
+        let last_r = RepHistory::LEN as usize + ctx.ll0 as usize;
         let mut rep_code = ctx.ll0 as usize;
         while rep_code < last_r {
-            let rep_offset = if rep_code == REP_START_LEN as usize {
-                ctx.rep[0].saturating_sub(1)
+            let rep_offset = if rep_code == RepHistory::LEN as usize {
+                ctx.rep.arr[0].saturating_sub(1)
             } else {
-                ctx.rep[rep_code]
+                ctx.rep.arr[rep_code]
             };
             let rep_index = ctx.curr.saturating_sub(rep_offset);
             // intentional unsigned semantics: repOffset-1 < curr-dictLimit

@@ -246,6 +246,7 @@ pub(crate) fn lazy2_row_sequences(
 #[cfg(test)]
 mod lazy_row_lazy_skipping_tests {
     use super::*;
+    use crate::common::RepHistory;
     use crate::compress::params::CParams;
     use crate::compress::params::MinMatch::MinMatch5;
     use crate::compress::strategy::row::RowSegmentInput;
@@ -300,7 +301,7 @@ mod lazy_row_lazy_skipping_tests {
             let params = CParams::new(17, 15, 16, 2, MinMatch5, 0, strategy);
             let mut literals = Vec::new();
             let mut sequences = Vec::new();
-            let mut rep = [1u32, 4u32, 8u32];
+            let mut rep = RepHistory::new();
             let mut next_to_update = 0usize;
             let mut hash_salt = crate::compress::strategy::row::FIRST_HASH_SALT;
             let mut hash_salt_entropy = 0u32;

@@ -1,7 +1,17 @@
+use super::{DoubleFastInitInput, dict_long_lookup, dict_small_lookup, init_double_fast_state};
 use super::{
     DoubleFastSegmentFlags, DoubleFastSegmentInput, DoubleFastShared, double_fast_sequences,
 };
+use crate::common::RepHistory;
+use crate::compress::block::{EncodeBodyCtx, PrevHufTable, encode_compressed_body, max_block_size};
+use crate::compress::hash_table::hash_ptr;
+use crate::compress::params::{CParams, MinMatch, ParamOverrides, params_for_level_and_size};
+use crate::compress::sequences::{CompressSeq, FseEntropy, RepeatMode, demote_offcode_repeat_mode};
+use crate::compress::split_plan::optimal_block_size;
+use crate::parameters::Strategy;
+use crate::test_util::text_data;
 use crate::workspace::{EntropyScratch, SequenceScratch};
+use std::num::NonZeroU8;
 
 struct RunBlockExplicitInput<'a> {
     data: &'a [u8],
@@ -90,17 +100,6 @@ fn run_block(
     })
 }
 
-use super::{DoubleFastInitInput, dict_long_lookup, dict_small_lookup, init_double_fast_state};
-use crate::common::{REP_START, RepStartType};
-use crate::compress::block::{EncodeBodyCtx, PrevHufTable, encode_compressed_body, max_block_size};
-use crate::compress::hash_table::hash_ptr;
-use crate::compress::params::{CParams, MinMatch, ParamOverrides, params_for_level_and_size};
-use crate::compress::sequences::{CompressSeq, FseEntropy, RepeatMode, demote_offcode_repeat_mode};
-use crate::compress::split_plan::optimal_block_size;
-use crate::parameters::Strategy;
-use crate::test_util::text_data;
-use std::num::NonZeroU8;
-
 /// Repeats a short plain-text signature so the matcher finds a plain
 /// match during the block.
 fn repeat_data(n: usize) -> Vec<u8> {
@@ -160,8 +159,7 @@ fn carried_tables(
 /// Block: single block starting at 0.
 fn clamped_shared(offset: [u32; 2]) -> DoubleFastShared {
     let mut shared = DoubleFastShared::default();
-    shared.offset[0] = offset[0];
-    shared.offset[1] = offset[1];
+    shared.offset.set_arr_2(offset);
     shared
 }
 
@@ -220,8 +218,7 @@ fn saved_offsets_do_not_leak_across_blocks() {
     );
     // Block 2: genuine continuation (block_start=4096) with offsets 0 at init —
     // no clamp, no matches from the next 4096 bytes.
-    shared.offset[0] = 0;
-    shared.offset[1] = 0;
+    shared.offset.set_arr_2([0, 0]);
     let mut block2_shared = shared;
     let (_out_literals, _out_sequences) =
         run_block(&data, 4096, 8192, &params, 131_072usize, &mut block2_shared);
@@ -260,8 +257,8 @@ fn probe_does_not_advance_history_on_rle_block() {
         "RLE fixture must emit a sequence that would advance dRep if compressed"
     );
     assert_eq!(
-        shared.offset[..2],
-        before[..2],
+        shared.offset.arr_2(),
+        before.arr_2(),
         "RLE block must reset dRep to its original value, not advance it"
     );
 }
@@ -301,8 +298,8 @@ fn probe_does_not_advance_history_on_raw_block() {
         "raw fixture must emit a sequence that would advance dRep if compressed"
     );
     assert_eq!(
-        shared.offset[..2],
-        REP_START[..2],
+        shared.offset.arr_2(),
+        RepHistory::new().arr_2(),
         "raw block must reset dRep to its original value, not advance it"
     );
 }
@@ -346,8 +343,8 @@ fn probe_treats_later_segment_of_first_block_as_first() {
         "first-block segment fixture must emit a sequence that would advance dRep if compressed"
     );
     assert_ne!(
-        shared.offset[..2],
-        before[..2],
+        shared.offset.arr_2(),
+        before.arr_2(),
         "later segment of the first block must be first_block: RLE suppression applies, so history advances"
     );
 }
@@ -425,8 +422,8 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
         "fixture must emit a plain match that would advance dRep if compressed"
     );
     assert_eq!(
-        default_shared.offset[..2],
-        before[..2],
+        default_shared.offset.arr_2(),
+        before.arr_2(),
         "with None/default tables the probe must classify the block as raw and keep history"
     );
 
@@ -448,12 +445,12 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
         "fixture must emit a plain match that would advance dRep if compressed"
     );
     assert_ne!(
-        real_shared.offset[..2],
-        before[..2],
+        real_shared.offset.arr_2(),
+        before.arr_2(),
         "with the carried tables the probe must classify the block as compressed and advance history"
     );
     assert_eq!(
-        real_shared.offset[0], 400,
+        real_shared.offset.arr[0], 400,
         "compressed block must advance dRep to the plain match offset"
     );
 }
@@ -463,13 +460,9 @@ fn probe_uses_carried_entropy_tables_to_advance_history() {
 /// decode-simulated rep history the decoder would reconstruct at the end
 /// of the block. This is what `ZSTD_seqStore_resolveOffCodes` does
 /// before handing the history to the next block.
-fn simulate_decode_history(sequences: &[CompressSeq], p: &mut RepStartType) {
+fn simulate_decode_history(sequences: &[CompressSeq], p: &mut RepHistory) {
     for seq in sequences {
-        crate::compress::sequences::update_rep(
-            p,
-            seq.off_base,
-            u32::from(seq.literals_length == 0),
-        );
+        crate::compress::sequences::update_rep(p, seq.off_base, seq.literals_length == 0);
     }
 }
 
@@ -535,7 +528,7 @@ fn run_savings_scenario() -> Vec<ScenarioBlock> {
     let block_size_max = max_block_size(&params, 131_072usize);
 
     let mut shared = DoubleFastShared::default();
-    let mut rep_dec = REP_START;
+    let mut rep_dec = RepHistory::new();
     let mut savings = 0isize;
     let mut base = 0usize;
     let mut block_index = 0usize;
@@ -569,7 +562,7 @@ fn run_savings_scenario() -> Vec<ScenarioBlock> {
             repcodes,
             plain,
             shared: shared.rep_history(),
-            decode_sim: [rep_dec[0], rep_dec[1]],
+            decode_sim: rep_dec.arr_2(),
         });
         base = block_end;
         block_index += 1;
@@ -694,9 +687,9 @@ fn rep2_remains_inherited_across_blocks() {
         )
         .is_ok();
         assert_eq!(
-            shared.offset[2], 8,
+            shared.offset.arr[2], 8,
             "block {block_index} (compressed={compressed}): rep[2] must stay the inherited 8, got {}",
-            shared.offset[2]
+            shared.offset.arr[2]
         );
         let savings_delta = if compressed {
             block_size.cast_signed() - (body.len().cast_signed() + 3)
@@ -890,7 +883,7 @@ fn attach_repcode_target_in_dict_tail_is_rejected() {
     )
     .unwrap();
     let mut shared = DoubleFastShared {
-        offset: [3, 1, 8],
+        offset: RepHistory { arr: [3, 1, 8] },
         offset_saved: [0, 0],
         initialized: true,
     };
@@ -974,7 +967,7 @@ fn attach_repcode_target_at_dict_end_minus_four_is_accepted() {
     )
     .unwrap();
     let mut shared = DoubleFastShared {
-        offset: [5, 1, 8],
+        offset: RepHistory { arr: [5, 1, 8] },
         offset_saved: [0, 0],
         initialized: true,
     };

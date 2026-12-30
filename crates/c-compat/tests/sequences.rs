@@ -12,7 +12,7 @@ use std::assert_matches;
 use rustdz::Error;
 use rustdz::compress::{CParams, ParamOverrides, params_for_level_and_size};
 use zstd_c_compat::{
-    BlockSummary, ExternalCompressParams, ExternalSequence, SeqStore, SequenceFlags,
+    BlockSummary, ExternalCompressParams, ExternalSequence, RepHistory, SeqStore, SequenceFlags,
     compress_sequences, compress_sequences_and_literals, convert_block_sequences,
     get1_block_summary,
 };
@@ -112,12 +112,13 @@ fn convert_block_sequences_rebuilds_rep_history() {
         ext(40, 1, 3),
         ext(0, 0, 0),
     ];
-    let next_rep = convert_block_sequences(&mut store, &seqs, [1, 4, 8], false, 1024).unwrap();
+    let next_rep =
+        convert_block_sequences(&mut store, &seqs, RepHistory::new(), false, 1024).unwrap();
     assert_eq!(store.nb_seq(), 4);
     assert_eq!(store.sequences[0].off_base, 13);
-    assert_eq!(next_rep, [40, 30, 20]);
+    assert_eq!(next_rep, RepHistory { arr: [40, 30, 20] });
     assert_matches!(
-        convert_block_sequences(&mut store, &[ext(1, 1, 3), ext(1, 1, 3)], [1, 4, 8], false, 1024),
+        convert_block_sequences(&mut store, &[ext(1, 1, 3), ext(1, 1, 3)], RepHistory::new(), false, 1024),
         Err(e) if matches!(e, Error::InvalidArgument(_))
             && e.to_string()
                 == "invalid argument: external sequences invalid: last sequence is not a block delimiter"

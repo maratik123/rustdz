@@ -292,20 +292,31 @@ fn lazy_search(
 /// The only `depth` differences are: depth 0 stores a repcode match
 /// immediately (no catch-up), depths >= 1 seed it and run the lazy loop,
 /// and depth 2 adds the extra step inside that loop.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the drain_repcodes/dms_drain_repcodes signatures"
-)]
-fn drain_repcodes_for_mode(
-    frame: &[u8],
+/// Inputs for [`drain_repcodes_for_mode`]: the drain range, rep offsets
+/// and sequence output, plus the mode deciding between the plain and
+/// `dictMatchState`/`extDict` drains.
+struct RepcodeDrainInput<'a> {
+    frame: &'a [u8],
     ilimit: usize,
     iend: usize,
     ip: usize,
-    offset: &mut [u32; 2],
+    offset: &'a mut [u32; 2],
     prefix_len: usize,
-    sequences: &mut Vec<CompressSeq>,
+    sequences: &'a mut Vec<CompressSeq>,
     dict_mode: ColumnDictMode,
-) -> Result<usize, Error> {
+}
+
+fn drain_repcodes_for_mode(input: RepcodeDrainInput<'_>) -> Result<usize, Error> {
+    let RepcodeDrainInput {
+        frame,
+        ilimit,
+        iend,
+        ip,
+        offset,
+        prefix_len,
+        sequences,
+        dict_mode,
+    } = input;
     match dict_mode {
         ColumnDictMode::NoDict => drain_repcodes(frame, ilimit, iend, ip, offset, sequences),
         ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
@@ -356,16 +367,16 @@ pub(crate) fn column_lazy_sequences(
             if state.lazy_skipping {
                 state.lazy_skipping = false;
             }
-            ip = drain_repcodes_for_mode(
+            ip = drain_repcodes_for_mode(RepcodeDrainInput {
                 frame,
                 ilimit,
                 iend,
                 ip,
-                &mut offset,
+                offset: &mut offset,
                 prefix_len,
                 sequences,
                 dict_mode,
-            )?;
+            })?;
             anchor = ip;
             continue;
         }
@@ -448,16 +459,16 @@ pub(crate) fn column_lazy_sequences(
         }
 
         // immediate repcode drain (`noDict` plain, others guarded)
-        ip = drain_repcodes_for_mode(
+        ip = drain_repcodes_for_mode(RepcodeDrainInput {
             frame,
             ilimit,
             iend,
             ip,
-            &mut offset,
+            offset: &mut offset,
             prefix_len,
             sequences,
             dict_mode,
-        )?;
+        })?;
         anchor = ip;
     }
 

@@ -121,7 +121,7 @@ fn feed_all_dstream(
 #[test]
 fn cctx_roundtrip_via_dctx_and_bulk() {
     let data = kind0(5000);
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     let frame = run_cc_stream(
         &mut cc,
         &[
@@ -204,7 +204,7 @@ fn compress_stream2_byte_identical_vs_incremental_compressor() {
         direct_out.extend_from_slice(&dst[..r.produced]);
         off += len;
     }
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     let via_cc = run_cc_stream(
         &mut cc,
         &[
@@ -223,7 +223,7 @@ fn compress_stream2_byte_identical_vs_incremental_compressor() {
 
 #[test]
 fn cctx_get_set_parameter_round_trip() {
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     assert_eq!(
         cc.get_parameter(CParameter::StableInBuffer(false)).unwrap(),
         0
@@ -322,7 +322,7 @@ fn estimate_dstream_size_from_frame_uses_header_window() {
 
 #[test]
 fn sizeof_cctx_and_dctx_positive_and_grow() {
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     let before_cc = cc.sizeof_cctx();
     assert!(before_cc > 0);
     let data = kind0(1000);

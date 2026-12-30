@@ -380,31 +380,79 @@ pub struct CCtx<'a, C: CancelCheck + Clone> {
     dirty: bool,
 }
 
-impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
-    /// Creates a compressor; parameters are applied lazily on the first call.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "plan's exact CCtx::new signature"
-    )]
-    pub const fn new(
-        level: i32,
-        window_log: Option<NonZeroU8>,
-        dictionary: Option<&'a DictState<'a>>,
-        pledged: Option<u64>,
-        src_size_hint: u32,
-        include_contentsize: bool,
-        with_checksum: bool,
-        cancel: C,
-    ) -> Self {
-        Self {
-            level,
+/// Builder for [`CCtx`]; see [`CCtx::builder`].
+pub struct CCtxBuilder<'a> {
+    level: i32,
+    window_log: Option<NonZeroU8>,
+    dictionary: Option<&'a DictState<'a>>,
+    pledged: Option<u64>,
+    src_size_hint: u32,
+    include_contentsize: bool,
+    with_checksum: bool,
+}
+
+impl<'a> CCtxBuilder<'a> {
+    /// Sets the compression level.
+    #[must_use]
+    pub const fn level(mut self, level: i32) -> Self {
+        self.level = level;
+        self
+    }
+
+    /// Sets the window log.
+    #[must_use]
+    pub const fn window_log(mut self, window_log: Option<NonZeroU8>) -> Self {
+        self.window_log = window_log;
+        self
+    }
+
+    /// Sets the dictionary.
+    #[must_use]
+    pub const fn dictionary(mut self, dictionary: Option<&'a DictState<'a>>) -> Self {
+        self.dictionary = dictionary;
+        self
+    }
+
+    /// Sets the pledged input size.
+    #[must_use]
+    pub const fn pledged(mut self, pledged: Option<u64>) -> Self {
+        self.pledged = pledged;
+        self
+    }
+
+    /// Sets the source size hint.
+    #[must_use]
+    pub const fn src_size_hint(mut self, src_size_hint: u32) -> Self {
+        self.src_size_hint = src_size_hint;
+        self
+    }
+
+    /// Sets whether frames include the content size.
+    #[must_use]
+    pub const fn include_contentsize(mut self, include_contentsize: bool) -> Self {
+        self.include_contentsize = include_contentsize;
+        self
+    }
+
+    /// Sets whether frames include a checksum.
+    #[must_use]
+    pub const fn with_checksum(mut self, with_checksum: bool) -> Self {
+        self.with_checksum = with_checksum;
+        self
+    }
+
+    /// Builds a compressor; parameters are applied lazily on the first call.
+    #[must_use]
+    pub const fn build<C: CancelCheck + Clone>(self, cancel: C) -> CCtx<'a, C> {
+        CCtx {
+            level: self.level,
             toggles: FrameToggles {
-                checksum: with_checksum,
+                checksum: self.with_checksum,
                 magicbytes: true,
-                include_contentsize,
+                include_contentsize: self.include_contentsize,
                 include_dictid: true,
             },
-            window_log,
+            window_log: self.window_log,
             enable_ldm: None,
             target_cblock_size: None,
             strategy: None,
@@ -421,13 +469,29 @@ impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
             overlap_log: None,
             stable_in_buffer: false,
             stable_out_buffer: false,
-            src_size_hint,
+            src_size_hint: self.src_size_hint,
             max_block_size: 0,
-            dictionary,
-            pledged,
+            dictionary: self.dictionary,
+            pledged: self.pledged,
             cancel,
             inner: None,
             dirty: false,
+        }
+    }
+}
+
+impl<'a, C: CancelCheck + Clone> CCtx<'a, C> {
+    /// Creates a builder for a compressor with default settings.
+    #[must_use]
+    pub const fn builder() -> CCtxBuilder<'a> {
+        CCtxBuilder {
+            level: rustdz::DEFAULT_COMPRESSION_LEVEL,
+            window_log: None,
+            dictionary: None,
+            pledged: None,
+            src_size_hint: 0,
+            include_contentsize: true,
+            with_checksum: false,
         }
     }
 

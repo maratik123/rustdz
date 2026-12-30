@@ -25,16 +25,10 @@ fn make_prepared(content: &[u8], dict_id: u32) -> (Vec<u8>, EncoderDictionary<'s
 }
 
 fn encode_with_dict(state: &DictState<'_>, data: &[u8]) -> Vec<u8> {
-    let mut cc = CCtx::new(
-        3,
-        None,
-        Some(state),
-        Some(data.len() as u64),
-        0,
-        true,
-        false,
-        NeverCancelled,
-    );
+    let mut cc = CCtx::<'_, NeverCancelled>::builder()
+        .dictionary(Some(state))
+        .pledged(Some(data.len() as u64))
+        .build(NeverCancelled);
     let mut dst = vec![0u8; 1 << 20];
     let r = cc
         .compress_stream2(data, &mut dst, EndDirective::End)

@@ -58,8 +58,8 @@ pub use rustdz::{
     CancelFlag, DEFAULT_COMPRESSION_LEVEL, Error, compress_bound, compression_level_range,
 };
 pub use zstd_c_compat::{
-    BlockSummary, BufferedFeed, CCtx, CParameter, CancelCheck, DCtx, DParameter, DStream,
-    DictState, EndDirective, ExternalCompressParams, ExternalSequence, IncrementalResult,
+    BlockSummary, BufferedFeed, CCtx, CCtxBuilder, CParameter, CancelCheck, DCtx, DParameter,
+    DStream, DictState, EndDirective, ExternalCompressParams, ExternalSequence, IncrementalResult,
     NeverCancelled, RepStartType, SeqStore, Stage, compress_sequences,
     compress_sequences_and_literals, convert_block_sequences, cstream_in_size, cstream_out_size,
     dstream_in_size, dstream_out_size, estimate_cctx_size, estimate_cstream_size,

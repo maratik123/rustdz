@@ -65,7 +65,7 @@ fn run_stream(
 #[test]
 fn golden_cont1000_unknown() {
     let data = kind0(5000);
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     let steps = [
         (1000, EndDirective::Continue),
         (1000, EndDirective::Continue),
@@ -82,7 +82,9 @@ fn golden_cont1000_unknown() {
 #[test]
 fn golden_flush1000_pledged() {
     let data = kind0(5000);
-    let mut cc = CCtx::new(3, None, None, Some(5000), 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder()
+        .pledged(Some(5000))
+        .build(NeverCancelled);
     let steps = [
         (1000, EndDirective::Flush),
         (1000, EndDirective::Continue),
@@ -99,7 +101,10 @@ fn golden_flush1000_pledged() {
 #[test]
 fn golden_checksum_flush1000() {
     let data = kind0(5000);
-    let mut cc = CCtx::new(3, None, None, Some(5000), 0, true, true, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder()
+        .pledged(Some(5000))
+        .with_checksum(true)
+        .build(NeverCancelled);
     let steps = [
         (1000, EndDirective::Flush),
         (1000, EndDirective::Continue),
@@ -116,7 +121,9 @@ fn golden_checksum_flush1000() {
 #[test]
 fn golden_maxblock4096_via_set_parameter() {
     let data = kind0(20000);
-    let mut cc = CCtx::new(3, None, None, Some(20000), 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder()
+        .pledged(Some(20000))
+        .build(NeverCancelled);
     assert_eq!(
         cc.set_parameter(CParameter::MaxBlockSize(4096)).unwrap(),
         4096
@@ -137,7 +144,9 @@ fn golden_maxblock4096_via_set_parameter() {
 #[test]
 fn golden_cont50k_hint200000() {
     let data = kind2(200_000);
-    let mut cc = CCtx::new(3, None, None, None, 200_000, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder()
+        .src_size_hint(200_000)
+        .build(NeverCancelled);
     let steps = [
         (50_000, EndDirective::Continue),
         (50_000, EndDirective::Continue),
@@ -152,7 +161,7 @@ fn golden_cont50k_hint200000() {
 
 #[test]
 fn stored_parameter_round_trip() {
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     assert_eq!(
         cc.get_parameter(CParameter::StableInBuffer(false)).unwrap(),
         0
@@ -188,7 +197,7 @@ fn stored_parameter_round_trip() {
 
 #[test]
 fn general_parameter_round_trip_and_rebuild() {
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     assert_eq!(
         cc.set_parameter(CParameter::CompressionLevel(5)).unwrap(),
         5
@@ -221,7 +230,9 @@ fn general_parameter_round_trip_and_rebuild() {
 #[test]
 fn pledged_mismatch_at_end_errors() {
     let data = kind0(2000);
-    let mut cc = CCtx::new(3, None, None, Some(5000), 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder()
+        .pledged(Some(5000))
+        .build(NeverCancelled);
     let mut dst = vec![0u8; 64];
     cc.compress_stream2(&data[..1000], &mut dst, EndDirective::Continue)
         .unwrap();
@@ -234,7 +245,7 @@ fn pledged_mismatch_at_end_errors() {
 
 #[test]
 fn sizeof_cctx_before_and_after() {
-    let mut cc = CCtx::new(3, None, None, None, 0, true, false, NeverCancelled);
+    let mut cc = CCtx::<'_, NeverCancelled>::builder().build(NeverCancelled);
     let before = cc.sizeof_cctx();
     assert!(before > 0);
     let data = kind0(1000);

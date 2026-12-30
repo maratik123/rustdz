@@ -783,14 +783,14 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
 
     // Tag rejection: flipping the low tag bit of a stored entry must
     // make the lookup for its position return 0.
-    let mut flipped_long = dict_long_table.clone();
+    let mut flipped_long = dict_long_table;
     let first_long = flipped_long.iter().position(|&entry| entry != 0).unwrap();
     let position = (flipped_long[first_long] >> 8) as usize;
     flipped_long[first_long] ^= 1;
     let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
     assert_eq!(dict_long_lookup(&flipped_long, u64_le, hlog_long), 0);
 
-    let mut flipped_small = dict_small_table.clone();
+    let mut flipped_small = dict_small_table;
     let first_small = flipped_small.iter().position(|&entry| entry != 0).unwrap();
     let position = (flipped_small[first_small] >> 8) as usize;
     flipped_small[first_small] ^= 1;

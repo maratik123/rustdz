@@ -293,8 +293,12 @@ pub(crate) struct DoubleFastInitInput<'a, 'b> {
 
 /// Job-level table initialization (once per job) plus per-block state
 /// construction. Returns `(state, ip, prefix_start, hlog_long, iend)`.
-pub(crate) fn init_double_fast_state<'a, 'b>(
-    input: DoubleFastInitInput<'a, 'b>,
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the C DoubleFast per-segment init (dict table fill, prefix seeding, state construction)"
+)]
+pub(crate) fn init_double_fast_state<'a>(
+    input: DoubleFastInitInput<'a, '_>,
 ) -> Result<(DoubleFastState<'a>, usize, usize, u8, usize), Error> {
     let DoubleFastInitInput {
         data,

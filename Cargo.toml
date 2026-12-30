@@ -49,3 +49,14 @@ missing_const_for_fn = "deny"
 option_if_let_else = "allow"
 significant_drop_tightening = "allow"
 redundant_pub_crate = "allow"
+
+[profile.dev.package."*"]
+# Optimize all dependencies even in debug builds (does not affect workspace packages):
+opt-level = 2
+
+[profile.dev]
+split-debuginfo = "unpacked" # faster debug builds on Mac
+opt-level = 1                # Make debug builds run faster
+
+[profile.bench]
+debug = "line-tables-only"

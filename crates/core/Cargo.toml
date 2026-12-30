@@ -37,17 +37,6 @@ sha2 = "0.11"
 tempfile = "3"
 criterion = "0.8"
 
-[profile.dev.package."*"]
-# Optimize all dependencies even in debug builds (does not affect workspace packages):
-opt-level = 2
-
-[profile.dev]
-split-debuginfo = "unpacked" # faster debug builds on Mac
-opt-level = 1                # Make debug builds run faster
-
-[profile.bench]
-debug = "line-tables-only"
-
 [package.metadata.cargo-machete]
 # Optional deps for Phase 6 subtasks; not yet referenced in code.
 ignored = ["atomic-waker", "futures-io", "pin-project-lite", "rayon"]

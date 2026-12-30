@@ -11,7 +11,7 @@ use crate::compress::sequences::{CompressSeq, FseEntropy, resolve_off_codes};
 use crate::error::Error;
 use crate::workspace::{EntropyScratch, SequenceScratch};
 
-const K_STEP_INCR: usize = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
+const K_STEP_INCR: u32 = 1 << 8; // 1 << kSearchStrength (kSearchStrength = 8)
 
 /// C `_cleanup` rotation on offsets (saved offsets move forward).
 pub(crate) const fn cleanup_offsets(state: &mut DoubleFastState<'_>) {
@@ -33,10 +33,10 @@ pub(crate) struct SharedUpdates<'a> {
 /// the mutable literal/sequence outputs.
 pub(crate) struct BlockEncodingCtx<'a> {
     pub(crate) data: &'a [u8],
-    pub(crate) block_start: usize,
-    pub(crate) block_end: usize,
+    pub(crate) block_start: u32,
+    pub(crate) block_end: u32,
     pub(crate) params: CParams,
-    pub(crate) iend: usize,
+    pub(crate) iend: u32,
     pub(crate) max_block_size: usize,
     pub(crate) literals: &'a mut Vec<u8>,
     pub(crate) sequences: &'a mut [CompressSeq],
@@ -58,7 +58,7 @@ pub(crate) fn finish_block(
     ctx.probe_body.clear();
     if state.anchor < ctx.iend {
         ctx.literals
-            .extend_from_slice(&ctx.data[state.anchor..ctx.iend]);
+            .extend_from_slice(&ctx.data[state.anchor as usize..ctx.iend as usize]);
     }
     // Decode simulation + repcode repair pass (C `ZSTD_seqStore_resolveOffCodes`):
     // replaces invalid repcodes in the seqStore with the compression-resolved
@@ -75,7 +75,7 @@ pub(crate) fn finish_block(
     // tables and per-block `first_block` as `finish_compressed` — a repeat
     // table changes `section.size`/`probe_body.len()` (mintc, Huffman/FSE
     // reuse), so `None`/`default` can flip the compressed/raw/RLE decision.
-    let block_data = &ctx.data[ctx.block_start..ctx.block_end];
+    let block_data = &ctx.data[ctx.block_start as usize..ctx.block_end as usize];
     let first_block = ctx.first_block;
     let body_ctx = EncodeBodyCtx {
         params: ctx.params,
@@ -148,19 +148,15 @@ pub(crate) fn clamp_rep_offsets(
 /// The outer double-fast match loop (C `ZSTD_compressBlock_doubleFast_noDict_generic`).
 pub(crate) fn run_outer(
     state: &mut DoubleFastState<'_>,
-    ip: &mut usize,
+    ip: &mut u32,
     literals: &mut Vec<u8>,
     sequences: &mut Vec<CompressSeq>,
     data: &[u8],
     hlog_long: u8,
-    prefix_start: usize,
+    prefix_start: u32,
 ) -> Result<(), Error> {
-    // Hoist the u32 range check: any stored position is <= iend, so
-    // `curr as u32` below never truncates.
-    let _max_u32 = u32::try_from(state.iend).map_err(|_| Error::InvalidBlock)?;
-
     'outer: loop {
-        let mut step = 1usize;
+        let mut step = 1u32;
         let mut next_step = *ip + K_STEP_INCR;
         let mut ip1 = *ip + step;
         if ip1 > state.ilimit {
@@ -173,7 +169,8 @@ pub(crate) fn run_outer(
         loop {
             // One 8-byte load for the current position — reused for the long hash,
             // the small hash (LE views) and the native-endian comparisons.
-            let Some(&cur_bytes) = data.get(*ip..).and_then(|s| s.first_chunk::<8>()) else {
+            let Some(&cur_bytes) = data.get(*ip as usize..).and_then(|s| s.first_chunk::<8>())
+            else {
                 break 'outer;
             };
             let cur64 = u64::from_ne_bytes(cur_bytes);
@@ -182,10 +179,10 @@ pub(crate) fn run_outer(
             let u32_le = u32::from_le_bytes(*cur_bytes.first_chunk::<4>().unwrap_or(&[0; 4]));
 
             let hl0 = hash_value_from_le(cur_le, 0, MinMatch::MinMatch8, hlog_long) as usize;
-            let long_idx0 = state.hash_long[hl0 & long_mask] as usize;
+            let long_idx0 = state.hash_long[hl0 & long_mask];
             let dict_long_idx0 = dict_long_lookup(state.dict_long, cur_le, state.dict_hlog_long);
             let hs0 = hash_value_from_le(cur_le, u32_le, state.mls, state.hlog_small) as usize;
-            let small_idx0 = state.hash_small[hs0 & small_mask] as usize;
+            let small_idx0 = state.hash_small[hs0 & small_mask];
             let dict_small_idx0 = dict_small_lookup(
                 state.dict_small,
                 cur_le,
@@ -194,20 +191,15 @@ pub(crate) fn run_outer(
                 state.dict_hlog_small,
             );
             let curr = *ip;
-            // curr <= ilimit <= iend < u32::MAX (checked above).
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "curr <= ilimit <= iend <= data.len() < u32::MAX"
-            )]
-            let curr_u32 = curr as u32;
-            state.hash_long[hl0 & long_mask] = curr_u32;
-            state.hash_small[hs0 & small_mask] = curr_u32;
+            state.hash_long[hl0 & long_mask] = curr;
+            state.hash_small[hs0 & small_mask] = curr;
 
             if state.check_repcode(sequences, literals, data, ip, curr)? {
                 continue 'outer;
             }
 
-            let Some(&ip1_bytes) = data.get(ip1..).and_then(|s| s.first_chunk::<8>()) else {
+            let Some(&ip1_bytes) = data.get(ip1 as usize..).and_then(|s| s.first_chunk::<8>())
+            else {
                 break;
             };
             let hl1 = hash_value_from_le(
@@ -236,7 +228,7 @@ pub(crate) fn run_outer(
                 continue 'outer;
             }
 
-            let idx_l1 = state.hash_long[hl1 & long_mask] as usize;
+            let idx_l1 = state.hash_long[hl1 & long_mask];
             let dict_idx_l1 = dict_long_lookup(
                 state.dict_long,
                 u64::from_le_bytes(ip1_bytes),
@@ -276,9 +268,9 @@ pub(crate) fn run_outer(
 /// data/tables `'a` (the state borrows the tables for `'a`).
 pub(crate) struct DoubleFastInitInput<'a, 'b> {
     pub(crate) data: &'a [u8],
-    pub(crate) block_start: usize,
-    pub(crate) block_end: usize,
-    pub(crate) prefix_len: usize,
+    pub(crate) block_start: u32,
+    pub(crate) block_end: u32,
+    pub(crate) prefix_len: u32,
     pub(crate) dict_prefix: bool,
     pub(crate) params: &'b CParams,
     pub(crate) long_table: &'a mut Vec<u32>,
@@ -299,7 +291,7 @@ pub(crate) struct DoubleFastInitInput<'a, 'b> {
 )]
 pub(crate) fn init_double_fast_state<'a>(
     input: DoubleFastInitInput<'a, '_>,
-) -> Result<(DoubleFastState<'a>, usize, usize, u8, usize), Error> {
+) -> Result<(DoubleFastState<'a>, u32, u32, u8, u32), Error> {
     let DoubleFastInitInput {
         data,
         block_start,
@@ -319,7 +311,10 @@ pub(crate) fn init_double_fast_state<'a>(
     let hlog_long = params.hash_log.get();
     let hlog_small = params.chain_log.get();
     let mls = params.min_match;
-    let window_size = 1usize << params.window_log.get();
+    // window_log <= 31, so the shift fits u32.
+    let window_size =
+        u32::try_from(1usize << params.window_log.get()).map_err(|_| Error::InvalidBlock)?;
+    let hash_read_size_u32 = u32::try_from(HASH_READ_SIZE).map_err(|_| Error::InvalidBlock)?;
 
     // Job-level initialization (once per job). Non-first MT jobs (prefix loaded)
     // mirror the C reference worker path: rep=[0,0,0] (`ZSTD_invalidateRepCodes`),
@@ -339,25 +334,25 @@ pub(crate) fn init_double_fast_state<'a>(
             shared.offset = REP_START;
             // Build the dict tables (C `ZSTD_fillDoubleHashTableForCDict`,
             // dtlm_full: every position, tagged indices via `ZSTD_writeTaggedIndex`).
-            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-            let mut ip = 0usize;
+            let fi_end = prefix_len.saturating_sub(hash_read_size_u32);
+            let mut ip = 0u32;
             while ip + 2 <= fi_end {
-                for i in 0..3 {
-                    let lg_full =
-                        hash_ptr(&data[ip + i..], dict_hlog_long + 8, MinMatch::MinMatch8);
+                for i in 0..3u32 {
+                    let ip_i = ip + i;
+                    let lg_full = hash_ptr(
+                        &data[ip_i as usize..],
+                        dict_hlog_long + 8,
+                        MinMatch::MinMatch8,
+                    );
                     let lg_bucket = (lg_full >> 8) as usize;
                     if i == 0 {
-                        let sm_full = hash_ptr(&data[ip + i..], dict_hlog_small + 8, mls);
-                        dict_small_table[(sm_full >> 8) as usize] = u32::try_from(ip + i)
-                            .map_err(|_| Error::InvalidBlock)?
-                            .checked_shl(8)
-                            .map_or(0, |v| v | (sm_full & 255));
+                        let sm_full = hash_ptr(&data[ip_i as usize..], dict_hlog_small + 8, mls);
+                        dict_small_table[(sm_full >> 8) as usize] =
+                            ip_i.checked_shl(8).map_or(0, |v| v | (sm_full & 255));
                     }
                     if i == 0 || dict_long_table[lg_bucket] == 0 {
-                        dict_long_table[lg_bucket] = u32::try_from(ip + i)
-                            .map_err(|_| Error::InvalidBlock)?
-                            .checked_shl(8)
-                            .map_or(0, |v| v | (lg_full & 255));
+                        dict_long_table[lg_bucket] =
+                            ip_i.checked_shl(8).map_or(0, |v| v | (lg_full & 255));
                     }
                 }
                 ip += 3;
@@ -370,13 +365,13 @@ pub(crate) fn init_double_fast_state<'a>(
             // Seed the hash tables with prefix positions (C fill loop,
             // `ip + 2 <= iend`, dtlm=fast → extras skipped; iend =
             // prefix_len - HASH_READ_SIZE as `end - HASH_READ_SIZE`).
-            let fi_end = prefix_len.saturating_sub(HASH_READ_SIZE);
-            let mut ip = 0usize;
+            let fi_end = prefix_len.saturating_sub(hash_read_size_u32);
+            let mut ip = 0u32;
             while ip + 2 <= fi_end {
-                let lg = hash_long(&data[ip..], hlog_long);
-                let ls = hash_small(&data[ip..], hlog_small, mls);
-                long_table[lg] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
-                small_table[ls] = u32::try_from(ip).map_err(|_| Error::InvalidBlock)?;
+                let lg = hash_long(&data[ip as usize..], hlog_long);
+                let ls = hash_small(&data[ip as usize..], hlog_small, mls);
+                long_table[lg] = ip;
+                small_table[ls] = ip;
                 ip += 3;
             }
         }
@@ -384,7 +379,7 @@ pub(crate) fn init_double_fast_state<'a>(
     }
 
     let iend = block_end;
-    let ilimit = iend.saturating_sub(HASH_READ_SIZE);
+    let ilimit = iend.saturating_sub(hash_read_size_u32);
     let prefix_start = iend.saturating_sub(window_size);
     // Dictionary still within the window (C `loadedDictEnd` not yet
     // invalidated): extDict bounds apply, not the noDict window bound.
@@ -413,21 +408,27 @@ pub(crate) fn init_double_fast_state<'a>(
     let ip = if dict_valid {
         block_start
     } else {
-        block_start + usize::from(block_start == prefix_start)
+        block_start + u32::from(block_start == prefix_start)
     };
     // Dict-valid rep clamp uses low bound 0 (max_rep = ip). A buffered
     // `inBuff` wrap makes the segment non-contiguous: C `dictLimit` jumps to
     // the previous segment end, so the low bound is `block_start`
     // (max_rep = ip - block_start). Otherwise the low bound is the window
     // floor (`ip - window_size`, C `dictLimit` after `enforceMaxDist`).
+    // `clamp_rep_offsets` is shared with `fast` (usize); convert losslessly.
     let clamp_window = if dict_valid {
-        ip
+        ip as usize
     } else if input_wrap {
-        ip.saturating_sub(block_start)
+        (ip as usize).saturating_sub(block_start as usize)
     } else {
-        window_size
+        window_size as usize
     };
-    clamp_rep_offsets(&mut state.offset, &mut state.offset_saved, ip, clamp_window)?;
+    clamp_rep_offsets(
+        &mut state.offset,
+        &mut state.offset_saved,
+        ip as usize,
+        clamp_window,
+    )?;
     Ok((state, ip, prefix_start, hlog_long, iend))
 }
 
@@ -464,12 +465,19 @@ pub(crate) fn double_fast_sequences(
         return Ok(());
     }
 
+    // Entry conversion: absolute positions feed `u32` tables, so convert
+    // once here (checked; absolute frame positions are not bounded by
+    // BLOCKSIZE_MAX, only by the frame length).
+    let block_start_u32 = u32::try_from(block_start).map_err(|_| Error::InvalidBlock)?;
+    let block_end_u32 = u32::try_from(block_end).map_err(|_| Error::InvalidBlock)?;
+    let prefix_len_u32 = u32::try_from(prefix_len).map_err(|_| Error::InvalidBlock)?;
+
     let (mut state, mut ip, prefix_start, hlog_long, iend) =
         init_double_fast_state(DoubleFastInitInput {
             data,
-            block_start,
-            block_end,
-            prefix_len,
+            block_start: block_start_u32,
+            block_end: block_end_u32,
+            prefix_len: prefix_len_u32,
             dict_prefix,
             params,
             long_table,
@@ -504,8 +512,8 @@ pub(crate) fn double_fast_sequences(
         &mut history,
         &mut BlockEncodingCtx {
             data,
-            block_start,
-            block_end,
+            block_start: block_start_u32,
+            block_end: block_end_u32,
             params: *params,
             iend,
             max_block_size,

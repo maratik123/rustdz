@@ -736,9 +736,9 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
     let mut shared = DoubleFastShared::default();
     init_double_fast_state(DoubleFastInitInput {
         data: &data,
-        block_start: prefix_len,
-        block_end: data.len(),
-        prefix_len,
+        block_start: u32::try_from(prefix_len).unwrap(),
+        block_end: u32::try_from(data.len()).unwrap(),
+        prefix_len: u32::try_from(prefix_len).unwrap(),
         dict_prefix: true,
         params: &params,
         long_table: &mut long_table,
@@ -761,12 +761,13 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
         if entry == 0 {
             continue;
         }
-        let position = (entry >> 8) as usize;
-        assert!(position < prefix_len);
-        let full = hash_ptr(&data[position..], hlog_long + 8, MinMatch::MinMatch8);
+        let position = entry >> 8;
+        let pos = position as usize;
+        assert!(pos < prefix_len);
+        let full = hash_ptr(&data[pos..], hlog_long + 8, MinMatch::MinMatch8);
         assert_eq!((full >> 8) as usize, bucket);
         assert_eq!(full & 255, entry & 255);
-        let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
+        let u64_le = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
         assert_eq!(
             dict_long_lookup(&dict_long_table, u64_le, hlog_long),
             position
@@ -776,14 +777,15 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
         if entry == 0 {
             continue;
         }
-        let position = (entry >> 8) as usize;
-        assert!(position < prefix_len);
+        let position = entry >> 8;
+        let pos = position as usize;
+        assert!(pos < prefix_len);
         assert_eq!(position % 3, 0);
-        let full = hash_ptr(&data[position..], hlog_small + 8, mls);
+        let full = hash_ptr(&data[pos..], hlog_small + 8, mls);
         assert_eq!((full >> 8) as usize, bucket);
         assert_eq!(full & 255, entry & 255);
-        let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
-        let u32_le = u32::from_le_bytes(data[position..position + 4].try_into().unwrap());
+        let u64_le = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
+        let u32_le = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
         assert_eq!(
             dict_small_lookup(&dict_small_table, u64_le, u32_le, mls, hlog_small),
             position
@@ -794,17 +796,19 @@ fn attach_dict_fill_uses_tagged_encoding_and_lookup_round_trips() {
     // make the lookup for its position return 0.
     let mut flipped_long = dict_long_table;
     let first_long = flipped_long.iter().position(|&entry| entry != 0).unwrap();
-    let position = (flipped_long[first_long] >> 8) as usize;
+    let position = flipped_long[first_long] >> 8;
     flipped_long[first_long] ^= 1;
-    let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
+    let pos = position as usize;
+    let u64_le = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
     assert_eq!(dict_long_lookup(&flipped_long, u64_le, hlog_long), 0);
 
     let mut flipped_small = dict_small_table;
     let first_small = flipped_small.iter().position(|&entry| entry != 0).unwrap();
-    let position = (flipped_small[first_small] >> 8) as usize;
+    let position = flipped_small[first_small] >> 8;
     flipped_small[first_small] ^= 1;
-    let u64_le = u64::from_le_bytes(data[position..position + 8].try_into().unwrap());
-    let u32_le = u32::from_le_bytes(data[position..position + 4].try_into().unwrap());
+    let pos = position as usize;
+    let u64_le = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
+    let u32_le = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
     assert_eq!(
         dict_small_lookup(&flipped_small, u64_le, u32_le, mls, hlog_small),
         0

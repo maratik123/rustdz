@@ -19,7 +19,7 @@ pub(crate) fn hash_small(data: &[u8], hlog: u8, mls: MinMatch) -> usize {
 /// Tagged dict-table lookup (C `ZSTD_SHORT_CACHE_TAG_BITS`): bucket is the
 /// top `hlog` bits of the `hlog + 8` hash, tag is its low 8 bits. Returns 0
 /// when the stored tag does not match, mirroring `dictTagsMatch*` checks.
-pub(crate) fn dict_long_lookup(table: &[u32], u64_le: u64, dict_hlog: u8) -> usize {
+pub(crate) fn dict_long_lookup(table: &[u32], u64_le: u64, dict_hlog: u8) -> u32 {
     let full = hash_value_from_le(u64_le, 0, MinMatch::MinMatch8, dict_hlog + 8) as usize;
     let bucket = full >> 8;
     let entry = table
@@ -29,7 +29,7 @@ pub(crate) fn dict_long_lookup(table: &[u32], u64_le: u64, dict_hlog: u8) -> usi
     if (entry as usize & 255) != (full & 255) {
         return 0;
     }
-    (entry >> 8) as usize
+    entry >> 8
 }
 
 pub(crate) fn dict_small_lookup(
@@ -38,7 +38,7 @@ pub(crate) fn dict_small_lookup(
     u32_le: u32,
     mls: MinMatch,
     dict_hlog: u8,
-) -> usize {
+) -> u32 {
     let full = hash_value_from_le(u64_le, u32_le, mls, dict_hlog + 8) as usize;
     let bucket = full >> 8;
     let entry = table
@@ -48,5 +48,5 @@ pub(crate) fn dict_small_lookup(
     if (entry as usize & 255) != (full & 255) {
         return 0;
     }
-    (entry >> 8) as usize
+    entry >> 8
 }

@@ -26,6 +26,7 @@ use crate::workspace::CompressWorkspace;
 use super::dispatch::accumulate_chunk;
 #[cfg(not(feature = "parallel"))]
 use super::dispatch::encoding_chunk_sync;
+#[cfg(feature = "parallel")]
 use super::dispatch::release_slot;
 #[cfg(feature = "parallel")]
 use super::dispatch::{dispatch_chunk, drain_ready_slots};
@@ -324,6 +325,7 @@ pub(super) fn poll_write_slice<W: AsyncWrite>(
 /// A `Pending` result may already have written some bytes, so the pending
 /// buffer is advanced by `written` before retrying; otherwise the written
 /// prefix would be sent again.
+#[cfg(feature = "parallel")]
 pub(super) fn drain_pending<W: AsyncWrite>(
     inner: Pin<&mut W>,
     state: &mut EncoderState,
@@ -349,10 +351,36 @@ pub(super) fn drain_pending<W: AsyncWrite>(
     }
 }
 
+/// Single-thread counterpart of `drain_pending`: no queue, so a drained
+/// slot is simply dropped (none is ever recorded without `parallel`).
+#[cfg(not(feature = "parallel"))]
+pub(super) fn drain_pending<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    if state.output_pending.is_empty() {
+        return Poll::Ready(Ok(()));
+    }
+    match poll_write_slice(inner, state.output_pending.as_slice(), cx) {
+        PollWriteSlice::Pending { written } => {
+            state.output_pending.drain(..written);
+            Poll::Pending
+        }
+        PollWriteSlice::Done(Err(e)) => Poll::Ready(Err(e)),
+        PollWriteSlice::Done(Ok(())) => {
+            state.output_pending.clear();
+            state.out_slot = None;
+            Poll::Ready(Ok(()))
+        }
+    }
+}
+
 const fn to_poll_err<T>(e: io::Error) -> Poll<io::Result<T>> {
     Poll::Ready(Err(e))
 }
 
+#[cfg(feature = "parallel")]
 fn drain_pending_or_return<W: AsyncWrite, T, F>(
     inner: Pin<&mut W>,
     state: &mut EncoderState,
@@ -370,6 +398,23 @@ where
     }
 }
 
+#[cfg(not(feature = "parallel"))]
+fn drain_pending_or_return<W: AsyncWrite, T, F>(
+    inner: Pin<&mut W>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+    to_result: F,
+) -> Option<Poll<io::Result<T>>>
+where
+    F: FnOnce(io::Error) -> Poll<io::Result<T>>,
+{
+    match drain_pending(inner, state, cx) {
+        Poll::Pending => Some(Poll::Pending),
+        Poll::Ready(Ok(())) => None,
+        Poll::Ready(Err(e)) => Some(to_result(e)),
+    }
+}
+
 impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -380,20 +425,33 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         let state = &mut *p.state;
 
         // Phase 1: drain output bytes taken earlier.
+        #[cfg(feature = "parallel")]
         if let Some(r) = drain_pending_or_return(p.inner.as_mut(), state, p.queue, cx, to_poll_err)
         {
             return r;
         }
+        #[cfg(not(feature = "parallel"))]
+        if let Some(r) = drain_pending_or_return(p.inner.as_mut(), state, cx, to_poll_err) {
+            return r;
+        }
 
         // Phase 2: accumulate buf into the current chunk.
-        accumulate_chunk(p.inner.as_mut(), p.queue, p.cancel, state, cx, buf)
+        #[cfg(feature = "parallel")]
+        return accumulate_chunk(p.inner.as_mut(), p.queue, p.cancel, state, cx, buf);
+        #[cfg(not(feature = "parallel"))]
+        return accumulate_chunk(p.inner.as_mut(), p.cancel, state, cx, buf);
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut p = self.project();
+        #[cfg(feature = "parallel")]
         if let Some(r) =
             drain_pending_or_return(p.inner.as_mut(), &mut *p.state, p.queue, cx, to_poll_err)
         {
+            return r;
+        }
+        #[cfg(not(feature = "parallel"))]
+        if let Some(r) = drain_pending_or_return(p.inner.as_mut(), &mut *p.state, cx, to_poll_err) {
             return r;
         }
         p.inner.as_mut().poll_flush(cx)
@@ -407,8 +465,13 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
         }
         // Drain any previously dispatched output before dispatching the
         // remaining chunk, so it is not overwritten.
+        #[cfg(feature = "parallel")]
         if let Some(r) = drain_pending_or_return(p.inner.as_mut(), state, p.queue, cx, to_poll_err)
         {
+            return r;
+        }
+        #[cfg(not(feature = "parallel"))]
+        if let Some(r) = drain_pending_or_return(p.inner.as_mut(), state, cx, to_poll_err) {
             return r;
         }
         // Dispatch the remaining buffered bytes as the final chunk.
@@ -430,14 +493,19 @@ impl<W: AsyncWrite> AsyncWrite for AsyncEncoder<W> {
             dispatch_chunk(p.queue, p.cancel, state, idx);
         }
         #[cfg(not(feature = "parallel"))]
-        if !state.buffered.is_empty() {
-            if let Err(e) = encoding_chunk_sync(&p.cancel, state) {
-                return Poll::Ready(Err(e.into()));
-            }
+        if !state.buffered.is_empty()
+            && let Err(e) = encoding_chunk_sync(p.cancel, state)
+        {
+            return Poll::Ready(Err(e.into()));
         }
         // Write output bytes taken earlier.
+        #[cfg(feature = "parallel")]
         if let Some(r) = drain_pending_or_return(p.inner.as_mut(), state, p.queue, cx, to_poll_err)
         {
+            return r;
+        }
+        #[cfg(not(feature = "parallel"))]
+        if let Some(r) = drain_pending_or_return(p.inner.as_mut(), state, cx, to_poll_err) {
             return r;
         }
         // Drain all dispatched slots.

@@ -10,6 +10,7 @@ use crate::cancel::CancelFlag;
 use crate::error::Error;
 
 use super::JOB_SIZE;
+#[cfg(feature = "parallel")]
 use super::QueueType;
 use super::encoder::{EncoderState, drain_pending};
 #[cfg(feature = "parallel")]
@@ -184,6 +185,7 @@ pub(super) fn encoding_chunk_sync(
 /// the inner writer. Returns `Poll::Pending` when the writer wants to wait
 /// (the caller decides whether to return `Pending` or report partial progress),
 /// `Ready(Err)` on failure, `Ready(Ok)` on success.
+#[cfg(feature = "parallel")]
 fn fallback_drain<W: AsyncWrite>(
     inner: Pin<&mut W>,
     state: &mut EncoderState,
@@ -191,6 +193,15 @@ fn fallback_drain<W: AsyncWrite>(
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
     drain_pending(inner, state, queue, cx)
+}
+
+#[cfg(not(feature = "parallel"))]
+fn fallback_drain<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    drain_pending(inner, state, cx)
 }
 
 /// Fill the remaining room with bytes from `buf` and dispatch the full chunk
@@ -247,9 +258,10 @@ pub(super) fn dispatch_full_chunk_sync<W: AsyncWrite>(
 }
 
 /// Accumulates `buf` into the current chunk, dispatching full chunks through
-/// the queue (parallel) or encoding them synchronously (non-parallel).
-/// Returns `Ready(Ok(consumed))` on success, `Ready(Err(e))` on failure, or
-/// `Pending` when the writer wants to wait and nothing could be consumed yet.
+/// the queue. Returns `Ready(Ok(consumed))` on success, `Ready(Err(e))` on
+/// failure, or `Pending` when the writer wants to wait and nothing could be
+/// consumed yet.
+#[cfg(feature = "parallel")]
 pub(super) fn accumulate_chunk<W: AsyncWrite>(
     mut inner: Pin<&mut W>,
     queue: &QueueType,
@@ -277,10 +289,57 @@ pub(super) fn accumulate_chunk<W: AsyncWrite>(
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
             Poll::Ready(Ok(())) => {}
         }
-        #[cfg(feature = "parallel")]
         let dispatch_result =
             dispatch_full_chunk(inner.as_mut(), queue, cancel, state, room, buf, cx);
-        #[cfg(not(feature = "parallel"))]
+        match dispatch_result {
+            Poll::Pending => {
+                return if consumed == 0 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(consumed))
+                };
+            }
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(Ok(room)) => {
+                consumed += room;
+                buf = &buf[room..];
+                if buf.is_empty() {
+                    return Poll::Ready(Ok(consumed));
+                }
+            }
+        }
+    }
+}
+
+/// Single-thread counterpart of `accumulate_chunk`: full chunks are encoded
+/// synchronously instead of dispatched through a queue.
+#[cfg(not(feature = "parallel"))]
+pub(super) fn accumulate_chunk<W: AsyncWrite>(
+    mut inner: Pin<&mut W>,
+    cancel: &Arc<CancelFlag>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+    buf: &[u8],
+) -> Poll<io::Result<usize>> {
+    let mut consumed = 0usize;
+    let mut buf = buf;
+    loop {
+        let room = JOB_SIZE - state.buffered.len();
+        if buf.len() <= room {
+            state.buffered.extend_from_slice(buf);
+            return Poll::Ready(Ok(consumed + buf.len()));
+        }
+        match fallback_drain(inner.as_mut(), state, cx) {
+            Poll::Pending => {
+                return if consumed == 0 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(consumed))
+                };
+            }
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) => {}
+        }
         let dispatch_result = dispatch_full_chunk_sync(inner.as_mut(), cancel, state, room, buf);
         match dispatch_result {
             Poll::Pending => {
@@ -309,8 +368,3 @@ pub(super) fn release_slot(queue: &QueueType, idx: usize, state: &mut EncoderSta
         state.dispatched.pop_front();
     }
 }
-
-// `QueueType` is `()` without `parallel`, so the real impl cannot compile
-// there; this no-op keeps the shared `drain_pending` call site uniform.
-#[cfg(not(feature = "parallel"))]
-pub(super) const fn release_slot(_queue: &QueueType, _idx: usize, _state: &mut EncoderState) {}

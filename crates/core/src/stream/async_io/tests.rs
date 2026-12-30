@@ -217,23 +217,39 @@ fn cx() -> Context<'static> {
     Context::from_waker(Waker::noop())
 }
 
-#[cfg(not(feature = "parallel"))]
-fn test_queue() -> () {
-    ()
-}
-
 #[cfg(feature = "parallel")]
 fn test_queue() -> RingBuffer {
     RingBuffer::with_cancel_flag(Arc::new(SequentialExecutor), Arc::default())
 }
 
+/// Drains pending output for a test: with `parallel` a fresh queue is
+/// supplied (drain only releases a recorded slot), without it there is no
+/// queue to pass.
+#[cfg(feature = "parallel")]
+fn test_drain_pending<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    let queue = test_queue();
+    drain_pending(inner, state, &queue, cx)
+}
+
+#[cfg(not(feature = "parallel"))]
+fn test_drain_pending<W: AsyncWrite>(
+    inner: Pin<&mut W>,
+    state: &mut EncoderState,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    drain_pending(inner, state, cx)
+}
+
 #[test]
 fn drain_pending_err_returned() {
-    let queue = test_queue();
     let mut writer = TestWriter::error("writer boom");
     let mut state = EncoderState::new(0, None);
     state.output_pending = vec![1, 2, 3];
-    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let r = test_drain_pending(Pin::new(&mut writer), &mut state, &mut cx());
     let Poll::Ready(Err(e)) = r else {
         panic!("expected Ready(Err)")
     };
@@ -243,11 +259,10 @@ fn drain_pending_err_returned() {
 
 #[test]
 fn drain_pending_zero_bytes_is_write_zero() {
-    let queue = test_queue();
     let mut writer = TestWriter::zero();
     let mut state = EncoderState::new(0, None);
     state.output_pending = vec![1, 2, 3];
-    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let r = test_drain_pending(Pin::new(&mut writer), &mut state, &mut cx());
     let Poll::Ready(Err(e)) = r else {
         panic!("expected Ready(Err)")
     };
@@ -257,18 +272,17 @@ fn drain_pending_zero_bytes_is_write_zero() {
 
 #[test]
 fn drain_pending_partial_write_then_pending_advances() {
-    let queue = test_queue();
     let mut writer = PartialPendingWriter {
         calls: 0,
         recorded: Vec::new(),
     };
     let mut state = EncoderState::new(0, None);
     state.output_pending = vec![1, 2, 3];
-    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let r = test_drain_pending(Pin::new(&mut writer), &mut state, &mut cx());
     assert!(matches!(r, Poll::Pending));
     assert_eq!(state.output_pending, vec![2, 3]);
     assert_eq!(writer.recorded, vec![1]);
-    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let r = test_drain_pending(Pin::new(&mut writer), &mut state, &mut cx());
     let Poll::Ready(Ok(())) = r else {
         panic!("expected Ready(Ok)")
     };
@@ -278,11 +292,10 @@ fn drain_pending_partial_write_then_pending_advances() {
 
 #[test]
 fn drain_pending_pending_returns_pending() {
-    let queue = test_queue();
     let mut writer = TestWriter::pending();
     let mut state = EncoderState::new(0, None);
     state.output_pending = vec![1, 2, 3];
-    let r = drain_pending(Pin::new(&mut writer), &mut state, &queue, &mut cx());
+    let r = test_drain_pending(Pin::new(&mut writer), &mut state, &mut cx());
     assert!(matches!(r, Poll::Pending));
 }
 
@@ -646,13 +659,12 @@ fn drain_ready_slots_pending_job_defers() {
 
 #[test]
 fn poll_write_drain_pending_error_breaks() {
-    let queue = test_queue();
     let mut state = EncoderState::new(0, None);
     state.output_pending = vec![1, 2, 3];
     let mut state = EncoderState::new(0, None);
     state.output_pending = vec![1, 2, 3];
     let mut inner = TestWriter::error("writer boom");
-    let r = drain_pending(Pin::new(&mut inner), &mut state, &queue, &mut cx());
+    let r = test_drain_pending(Pin::new(&mut inner), &mut state, &mut cx());
     assert!(matches!(r, Poll::Ready(Err(_))));
 }
 

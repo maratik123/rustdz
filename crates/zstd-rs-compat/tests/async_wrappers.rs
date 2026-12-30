@@ -336,13 +336,26 @@ impl tokio::io::AsyncWrite for TokioBufWriter {
     }
 }
 
+/// Deterministic, barely compressible data (~2 MiB): encoding takes
+/// long enough that the runtime has many scheduling opportunities.
+#[cfg(feature = "rayon")]
+fn incompressible_input() -> Vec<u8> {
+    let mut state: u32 = 0x1234_5678;
+    let mut out = Vec::with_capacity(2 * 1024 * 1024);
+    for _ in 0..2 * 1024 * 1024 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        out.push(state.to_le_bytes()[0]);
+    }
+    out
+}
+
 #[cfg(feature = "rayon")]
 #[cfg_attr(miri, ignore = "rayon threadpool is slow/unsupported under miri")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tokio_compat_encoder_runs_on_runtime() {
     use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
-    let data = input();
+    let data = incompressible_input();
     let out = Arc::new(Mutex::new(Vec::new()));
     let writer = TokioBufWriter {
         bytes: Arc::clone(&out),
@@ -355,9 +368,18 @@ async fn tokio_compat_encoder_runs_on_runtime() {
     let progress_task = tokio::spawn(async move {
         loop {
             progress_clone.fetch_add(1, Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
         }
     });
+
+    // Wait for the first tick before encoding, so the assertion measures
+    // responsiveness *during* encoding, not initial task scheduling.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while progress.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < deadline, "progress task did not start");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let baseline = progress.load(Ordering::Relaxed);
 
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut pinned = std::pin::pin!(enc);
@@ -377,7 +399,7 @@ async fn tokio_compat_encoder_runs_on_runtime() {
 
     progress_task.abort();
     assert!(
-        progress.load(Ordering::Relaxed) > 0,
+        progress.load(Ordering::Relaxed) > baseline,
         "runtime must stay responsive while encoding"
     );
 

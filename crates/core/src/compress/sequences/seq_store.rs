@@ -60,19 +60,17 @@ const ML_CODE: [u8; 128] = [
 ];
 
 /// Index of the highest set bit, as `u8` (at most 31 for a `u32`).
-const fn highbit_u8(val: u32) -> u8 {
-    let mut result = 0u8;
-    let mut shifted = val;
-    while shifted > 1 {
-        shifted >>= 1;
-        result += 1;
+fn highbit_u8(val: u32) -> u8 {
+    // `ilog2` panics on 0; the `try_from` bound (max 31) never fails.
+    if val == 0 {
+        return 0;
     }
-    result
+    u8::try_from(val.ilog2()).unwrap_or(0)
 }
 
 /// Mirrors C `ZSTD_LLcode` (litLength > 63 → highbit32 + 19).
 #[must_use]
-pub const fn llcode(lit_length: u32) -> u8 {
+pub fn llcode(lit_length: u32) -> u8 {
     if lit_length > 63 {
         highbit_u8(lit_length) + 19
     } else {
@@ -82,7 +80,7 @@ pub const fn llcode(lit_length: u32) -> u8 {
 
 /// Mirrors C `ZSTD_MLcode` (mlBase > 127 → highbit32 + 36).
 #[must_use]
-pub const fn mlcode(ml_base: u32) -> u8 {
+pub fn mlcode(ml_base: u32) -> u8 {
     if ml_base > 127 {
         highbit_u8(ml_base) + 36
     } else {
@@ -93,7 +91,7 @@ pub const fn mlcode(ml_base: u32) -> u8 {
 /// Compressed offset code (`MEM_64bits`, no longOffsets): the FSE code IS the
 /// bit count. Mirrors C `ZSTD_highbit32(offBase)`.
 #[must_use]
-pub const fn ofcode(off_base: u32) -> u8 {
+pub fn ofcode(off_base: u32) -> u8 {
     highbit_u8(off_base)
 }
 

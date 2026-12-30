@@ -14,10 +14,10 @@
 //! for plain offsets).
 
 use super::common::{
-    ColumnDictMode, ColumnState, ColumnStateInput, K_LAZY_SKIPPING_STEP, K_SEARCH_STRENGTH,
-    OFFSET_BASE_CANDIDATE, backtrack_dms, backtrack_offset_match, dms_drain_repcodes,
-    dms_lazy_repcode_at, dms_repcode_first_match, dms_repcode_match_at, drain_repcodes,
-    emit_sequence, gain, lazy_repcode_at, repcode_first_match, repcode_match_at,
+    ColumnDictMode, ColumnState, ColumnStateInput, DmsLazyRepcodeInput, K_LAZY_SKIPPING_STEP,
+    K_SEARCH_STRENGTH, OFFSET_BASE_CANDIDATE, backtrack_dms, backtrack_offset_match,
+    dms_drain_repcodes, dms_lazy_repcode_at, dms_repcode_first_match, dms_repcode_match_at,
+    drain_repcodes, emit_sequence, gain, lazy_repcode_at, repcode_first_match, repcode_match_at,
     seed_prefix_tables, write_back,
 };
 use crate::common::RepStartType;
@@ -203,16 +203,18 @@ fn lazy_search(
                 &mut offbase,
                 &mut start,
             )?,
-            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => dms_lazy_repcode_at(
-                ctx.frame,
-                *ip,
-                ctx.offset_1,
-                ctx.iend,
-                ctx.prefix_len,
-                &mut match_length,
-                &mut offbase,
-                &mut start,
-            )?,
+            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+                dms_lazy_repcode_at(DmsLazyRepcodeInput {
+                    data: ctx.frame,
+                    ip: *ip,
+                    offset_1: ctx.offset_1,
+                    iend: ctx.iend,
+                    prefix_len: ctx.prefix_len,
+                    match_length: &mut match_length,
+                    offbase: &mut offbase,
+                    start: &mut start,
+                })?;
+            }
         }
         let (ml2, ofb_candidate) = state.hc_find_best_match(*ip, ctx.iend, 3, ctx.mls);
         let gain2 = gain(

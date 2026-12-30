@@ -227,21 +227,32 @@ fn improve_repcode(
     Ok(())
 }
 
+/// Inputs for the `dictMatchState` lazy repcode check at `ip` (depth-1
+/// loop): the frame and rep offset, the dict `prefix_len` guard, and the
+/// best-match state to improve.
+pub(crate) struct DmsLazyRepcodeInput<'a> {
+    pub data: &'a [u8],
+    pub ip: usize,
+    pub offset_1: u32,
+    pub iend: usize,
+    pub prefix_len: usize,
+    pub match_length: &'a mut usize,
+    pub offbase: &'a mut u32,
+    pub start: &'a mut usize,
+}
+
 /// `dictMatchState` version of `lazy_repcode_at` (depth-1 loop).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the lazy_repcode_at signature plus the dict prefix_len guard"
-)]
-pub(crate) fn dms_lazy_repcode_at(
-    data: &[u8],
-    ip: usize,
-    offset_1: u32,
-    iend: usize,
-    prefix_len: usize,
-    match_length: &mut usize,
-    offbase: &mut u32,
-    start: &mut usize,
-) -> Result<(), Error> {
+pub(crate) fn dms_lazy_repcode_at(input: DmsLazyRepcodeInput<'_>) -> Result<(), Error> {
+    let DmsLazyRepcodeInput {
+        data,
+        ip,
+        offset_1,
+        iend,
+        prefix_len,
+        match_length,
+        offbase,
+        start,
+    } = input;
     improve_repcode(
         dms_repcode_match_at(data, ip, offset_1, iend, prefix_len),
         match_length,

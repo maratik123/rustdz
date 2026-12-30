@@ -721,23 +721,37 @@ struct EntropyOutcome {
     section: crate::compress::block::EncodedLiteralSection,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors C ZSTD_entropyCompressSeqStore_internal inputs (store, literals, params, prev state, scratch, cap)"
-)]
-fn entropy_compress_block(
-    dst: &mut [u8],
+/// Inputs for one entropy-compressed block: destination slice and body
+/// capacity, the converted sequences and literals, compression params,
+/// previous entropy state, and the reusable scratch buffers.
+struct EntropyCompressInput<'a> {
+    dst: &'a mut [u8],
     pos: usize,
     cap: usize,
-    store: &SeqStore,
-    literals: &[u8],
-    params: &ExternalCompressParams,
-    prev_huf: Option<&PrevHufTable>,
-    prev_fse: &FseEntropy,
-    entropy: &mut EntropyScratch,
-    seq_scratch: &mut SequenceScratch,
+    store: &'a SeqStore,
+    literals: &'a [u8],
+    params: &'a ExternalCompressParams,
+    prev_huf: Option<&'a PrevHufTable>,
+    prev_fse: &'a FseEntropy,
+    entropy: &'a mut EntropyScratch,
+    seq_scratch: &'a mut SequenceScratch,
     max_block_size: usize,
-) -> Result<EntropyOutcome, Error> {
+}
+
+fn entropy_compress_block(input: EntropyCompressInput<'_>) -> Result<EntropyOutcome, Error> {
+    let EntropyCompressInput {
+        dst,
+        pos,
+        cap,
+        store,
+        literals,
+        params,
+        prev_huf,
+        prev_fse,
+        entropy,
+        seq_scratch,
+        max_block_size,
+    } = input;
     // `encode_literals_body` is a shared Vec-based path; its result is
     // checked against the body capacity before copying into `dst`, so
     // `dst` is never written past `cap`.
@@ -886,19 +900,19 @@ pub fn compress_sequences(
             return Err(Error::DestinationTooSmall);
         }
         let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
-        let entropy_result = entropy_compress_block(
-            dst,
-            pos + BLOCK_HEADER_SIZE,
-            body_cap,
-            &transfer.store,
-            &transfer.literals,
-            &options,
-            prev_huf.as_ref(),
-            &prev_fse,
-            &mut entropy,
-            &mut seq_scratch,
-            block_size_max,
-        );
+        let entropy_result = entropy_compress_block(EntropyCompressInput {
+            dst: &mut *dst,
+            pos: pos + BLOCK_HEADER_SIZE,
+            cap: body_cap,
+            store: &transfer.store,
+            literals: &transfer.literals,
+            params: &options,
+            prev_huf: prev_huf.as_ref(),
+            prev_fse: &prev_fse,
+            entropy: &mut entropy,
+            seq_scratch: &mut seq_scratch,
+            max_block_size: block_size_max,
+        });
         // C `ZSTD_entropyCompressSeqStore_wExtLitBuffer`: a too-small
         // entropy body falls back to a raw block when the raw block fits.
         let entropy_outcome = match entropy_result {
@@ -1057,19 +1071,19 @@ pub fn compress_sequences_and_literals(
             return Err(Error::DestinationTooSmall);
         }
         let body_cap = effective_cap(dst, cap) - pos - BLOCK_HEADER_SIZE;
-        let outcome = entropy_compress_block(
-            dst,
-            pos + BLOCK_HEADER_SIZE,
-            body_cap,
-            &store,
-            block_literals,
-            &options,
-            prev_huf.as_ref(),
-            &prev_fse,
-            &mut entropy,
-            &mut seq_scratch,
-            usize::MAX,
-        )?;
+        let outcome = entropy_compress_block(EntropyCompressInput {
+            dst: &mut *dst,
+            pos: pos + BLOCK_HEADER_SIZE,
+            cap: body_cap,
+            store: &store,
+            literals: block_literals,
+            params: &options,
+            prev_huf: prev_huf.as_ref(),
+            prev_fse: &prev_fse,
+            entropy: &mut entropy,
+            seq_scratch: &mut seq_scratch,
+            max_block_size: usize::MAX,
+        })?;
         if outcome.section.declined
             || outcome.section.size > block_size_max
             || outcome.section.size <= 1

@@ -35,6 +35,7 @@ use std::io::Write;
 use zstd::Error;
 use zstd::bulk::{Compressor, Decompressor};
 use zstd::parameters::CParameter;
+use zstd::stream::EncoderParamsView;
 
 const CONTENTSIZE_UNKNOWN: u64 = u64::MAX;
 const CONTENTSIZE_ERROR: u64 = u64::MAX - 1;

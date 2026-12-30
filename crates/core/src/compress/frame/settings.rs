@@ -92,16 +92,28 @@ impl Default for FrameSettings<'_> {
 
 impl FrameSettings<'_> {
     pub(crate) const fn overrides(&self) -> crate::compress::params::ParamOverrides {
+        let Self {
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            ..
+        } = *self;
         crate::compress::params::ParamOverrides {
-            hash_log: self.hash_log,
-            chain_log: self.chain_log,
-            search_log: self.search_log,
-            min_match: self.min_match,
-            target_length: self.target_length,
-            ldm_hash_log: self.ldm_hash_log,
-            ldm_bucket_size_log: self.ldm_bucket_size_log,
-            ldm_min_match: self.ldm_min_match,
-            ldm_hash_rate_log: self.ldm_hash_rate_log,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
         }
     }
 }

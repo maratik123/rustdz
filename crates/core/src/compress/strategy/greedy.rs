@@ -292,6 +292,28 @@ fn lazy_search(
 /// immediately (no catch-up), depths >= 1 seed it and run the lazy loop,
 /// and depth 2 adds the extra step inside that loop.
 #[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the drain_repcodes/dms_drain_repcodes signatures"
+)]
+fn drain_repcodes_for_mode(
+    frame: &[u8],
+    ilimit: usize,
+    iend: usize,
+    ip: usize,
+    offset: &mut [u32; 2],
+    prefix_len: usize,
+    sequences: &mut Vec<CompressSeq>,
+    dict_mode: ColumnDictMode,
+) -> Result<usize, Error> {
+    match dict_mode {
+        ColumnDictMode::NoDict => drain_repcodes(frame, ilimit, iend, ip, offset, sequences),
+        ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
+            dms_drain_repcodes(frame, ilimit, iend, ip, offset, prefix_len, sequences)
+        }
+    }
+}
+
+#[expect(
     clippy::too_many_lines,
     reason = "mirrors the single C compressBlock_lazy_generic match loop with its depth branches"
 )]
@@ -333,22 +355,16 @@ pub(crate) fn column_lazy_sequences(
             if state.lazy_skipping {
                 state.lazy_skipping = false;
             }
-            match dict_mode {
-                ColumnDictMode::NoDict => {
-                    ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
-                }
-                ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
-                    ip = dms_drain_repcodes(
-                        frame,
-                        ilimit,
-                        iend,
-                        ip,
-                        &mut offset,
-                        prefix_len,
-                        sequences,
-                    )?;
-                }
-            }
+            ip = drain_repcodes_for_mode(
+                frame,
+                ilimit,
+                iend,
+                ip,
+                &mut offset,
+                prefix_len,
+                sequences,
+                dict_mode,
+            )?;
             anchor = ip;
             continue;
         }
@@ -431,22 +447,16 @@ pub(crate) fn column_lazy_sequences(
         }
 
         // immediate repcode drain (`noDict` plain, others guarded)
-        match dict_mode {
-            ColumnDictMode::NoDict => {
-                ip = drain_repcodes(frame, ilimit, iend, ip, &mut offset, sequences)?;
-            }
-            ColumnDictMode::DictMatchState | ColumnDictMode::ExtDict => {
-                ip = dms_drain_repcodes(
-                    frame,
-                    ilimit,
-                    iend,
-                    ip,
-                    &mut offset,
-                    prefix_len,
-                    sequences,
-                )?;
-            }
-        }
+        ip = drain_repcodes_for_mode(
+            frame,
+            ilimit,
+            iend,
+            ip,
+            &mut offset,
+            prefix_len,
+            sequences,
+            dict_mode,
+        )?;
         anchor = ip;
     }
 

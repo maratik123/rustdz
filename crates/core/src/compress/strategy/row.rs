@@ -201,6 +201,23 @@ pub(crate) struct RowCtx<'a> {
     pub dict: Option<DictRowCtx<'a>>,
 }
 
+fn improve_best_row(
+    ml: &mut usize,
+    offbase_found: &mut u32,
+    curr: usize,
+    match_index: usize,
+    ip: usize,
+    current_ml: usize,
+    i_limit: usize,
+) -> bool {
+    if current_ml > *ml {
+        *ml = current_ml;
+        *offbase_found = offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(0));
+        return ip + current_ml == i_limit;
+    }
+    false
+}
+
 impl RowCtx<'_> {
     pub(crate) fn compute_hash(&self, pos: usize) -> u32 {
         hash_ptr_salted(
@@ -364,12 +381,16 @@ impl RowCtx<'_> {
             } else {
                 0usize
             };
-            if current_ml > ml {
-                ml = current_ml;
-                offbase_found = offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(0));
-                if ip + current_ml == i_limit {
-                    break; // best possible, avoids read overflow
-                }
+            if improve_best_row(
+                &mut ml,
+                &mut offbase_found,
+                curr,
+                match_index,
+                ip,
+                current_ml,
+                i_limit,
+            ) {
+                break; // best possible, avoids read overflow
             }
             curr_match += 1;
         }
@@ -413,16 +434,21 @@ impl RowCtx<'_> {
             let mut dict_match = 0usize;
             while dict_match < dict_num {
                 let match_index = dict_buffer[dict_match] as usize;
-                if read_ne32(self.data, match_index) == read_ne32(self.data, ip) {
-                    let current_ml = count_match(self.data, ip, match_index, i_limit);
-                    if current_ml > ml {
-                        ml = current_ml;
-                        offbase_found =
-                            offset_to_offbase(u32::try_from(curr - match_index).unwrap_or(0));
-                        if ip + current_ml == i_limit {
-                            break;
-                        }
-                    }
+                let current_ml = if read_ne32(self.data, match_index) == read_ne32(self.data, ip) {
+                    count_match(self.data, ip, match_index, i_limit)
+                } else {
+                    0
+                };
+                if improve_best_row(
+                    &mut ml,
+                    &mut offbase_found,
+                    curr,
+                    match_index,
+                    ip,
+                    current_ml,
+                    i_limit,
+                ) {
+                    break;
                 }
                 dict_match += 1;
             }

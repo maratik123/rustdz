@@ -208,6 +208,56 @@ impl<'a> Compressor<'a> {
         Ok(())
     }
 
+    const fn params_view(&mut self) -> crate::stream::EncoderParams<'_> {
+        let Self {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            job_size,
+            overlap_log,
+            stable_in_buffer,
+            stable_out_buffer,
+            src_size_hint,
+            max_block_size,
+            ..
+        } = &mut *self;
+        crate::stream::EncoderParams {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            job_size,
+            overlap_log,
+            stable_in_buffer,
+            stable_out_buffer,
+            src_size_hint,
+            max_block_size,
+        }
+    }
+
     /// Sets a compression parameter for this compressor.
     ///
     /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
@@ -222,32 +272,7 @@ impl<'a> Compressor<'a> {
     ///
     /// Returns an error if the parameter is out of range or not implemented.
     pub fn set_parameter(&mut self, parameter: crate::parameters::CParameter) -> Result<(), Error> {
-        crate::stream::apply_cparam(
-            &mut crate::stream::EncoderParams {
-                level: &mut self.level,
-                toggles: &mut self.toggles,
-                window_log: &mut self.window_log,
-                enable_ldm: &mut self.enable_ldm,
-                target_cblock_size: &mut self.target_cblock_size,
-                strategy: &mut self.strategy,
-                hash_log: &mut self.hash_log,
-                chain_log: &mut self.chain_log,
-                search_log: &mut self.search_log,
-                min_match: &mut self.min_match,
-                target_length: &mut self.target_length,
-                ldm_hash_log: &mut self.ldm_hash_log,
-                ldm_bucket_size_log: &mut self.ldm_bucket_size_log,
-                ldm_min_match: &mut self.ldm_min_match,
-                ldm_hash_rate_log: &mut self.ldm_hash_rate_log,
-                job_size: &mut self.job_size,
-                overlap_log: &mut self.overlap_log,
-                stable_in_buffer: &mut self.stable_in_buffer,
-                stable_out_buffer: &mut self.stable_out_buffer,
-                src_size_hint: &mut self.src_size_hint,
-                max_block_size: &mut self.max_block_size,
-            },
-            parameter,
-        )
+        crate::stream::apply_cparam(&mut self.params_view(), parameter)
     }
 
     /// Sets the expected size of the input.

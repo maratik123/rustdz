@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::cancel::CancelCheck;
 use crate::compress::frame::{JobBlocksInput, encode_job_blocks_into_out};
-use crate::compress::params::{MinMatch, ParamOverrides, params_for_level_and_size};
+use crate::compress::params::{MinMatch, params_for_level_and_size};
 use crate::error::Error;
 use crate::format::header::FrameHeader;
 use crate::format::header::write::write_header;
@@ -69,17 +69,7 @@ pub(super) fn build_mt_jobs<'a>(
         opts.window_log,
         opts.strategy,
         0,
-        ParamOverrides {
-            hash_log: opts.hash_log,
-            chain_log: opts.chain_log,
-            search_log: opts.search_log,
-            min_match: opts.min_match,
-            target_length: opts.target_length,
-            ldm_hash_log: opts.ldm_hash_log,
-            ldm_bucket_size_log: opts.ldm_bucket_size_log,
-            ldm_min_match: opts.ldm_min_match,
-            ldm_hash_rate_log: opts.ldm_hash_rate_log,
-        },
+        opts.overrides(),
     )?;
     let strategy = params.strategy;
     let window_log_eff = params.window_log;

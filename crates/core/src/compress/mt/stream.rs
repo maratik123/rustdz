@@ -23,7 +23,9 @@ use crate::compress::frame::{
     FrameSettings, JobBlocksInput, dict_content_size, encode_job_blocks_into_out,
     resolve_header_init, write_frame_header_once,
 };
-use crate::compress::incremental::{EndDirective, IncrementalResult};
+use crate::compress::incremental::{
+    EndDirective, IncrementalResult, flush_vec_out, pledged_mismatch,
+};
 use crate::compress::ldm::{
     LdState, LdmOverrides, LdmParams, RawSeqStore, fill_dict_hash_table, generate_sequences,
     resolve_enable_ldm, window_update,
@@ -36,6 +38,7 @@ use crate::parallel::queue::RingBuffer;
 use xxhash_rust::xxh64::Xxh64;
 
 use super::SUB_CHUNK_SIZE;
+use super::dispatch::join_and_release;
 use super::encode::MtSaltPool;
 use super::options::{mt_overlap_size, target_job_log};
 
@@ -298,21 +301,9 @@ impl<'a> IncrementalMtState<'a> {
     /// Joins every dispatched job to `Ready` in order, releasing its slot and
     /// discarding its output. Returns the first non-`Cancelled` job error.
     fn wait_for_pending_jobs(&mut self) -> Option<Error> {
-        let mut first_non_cancel: Option<Error> = None;
-        while let Some(pending) = self.pending.first().copied() {
-            self.pending.remove(0);
-            match self.ring.wait_ready_join(pending.handle) {
-                Ok(bytes) => drop(bytes),
-                Err(Error::Cancelled) => {}
-                Err(e) => {
-                    if first_non_cancel.is_none() {
-                        first_non_cancel = Some(e);
-                    }
-                }
-            }
-            self.ring.release_slot(pending.handle);
-        }
-        first_non_cancel
+        let handles: Vec<usize> = self.pending.iter().map(|pending| pending.handle).collect();
+        self.pending.clear();
+        join_and_release(&self.ring, &handles)
     }
 
     /// Mirrors `ZSTDMT_releaseAllJobResources`: release every remaining job
@@ -658,12 +649,7 @@ impl<'a> IncrementalMtState<'a> {
     }
 
     fn flush_out(&mut self, dst: &mut [u8]) -> usize {
-        let produced = self.out_buff.len().min(dst.len());
-        if produced > 0 {
-            dst[..produced].copy_from_slice(&self.out_buff[..produced]);
-            self.out_buff.drain(..produced);
-        }
-        produced
+        flush_vec_out(&mut self.out_buff, dst)
     }
 
     /// Compresses `src` into `dst` under `directive`, dispatching jobs
@@ -715,10 +701,7 @@ impl<'a> IncrementalMtState<'a> {
             .map_err(Error::OutOfMemory)?;
         self.in_buff.extend_from_slice(src);
         self.fed += src.len();
-        if let Some(pledged) = self.frame_pledged
-            && (self.fed as u64 > pledged
-                || (directive == EndDirective::End && (self.fed as u64) != pledged))
-        {
+        if pledged_mismatch(self.frame_pledged, self.fed, directive) {
             return Err(Error::InvalidArgument(
                 "pledged size does not match actual input size",
             ));

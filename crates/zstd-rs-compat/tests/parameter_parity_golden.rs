@@ -15,6 +15,7 @@ use std::io::Write as _;
 use zstd::bulk::{Compressor, decompress};
 use zstd::parameters::CParameter;
 use zstd::stream::Encoder;
+use zstd::stream::EncoderParamsView;
 
 fn sample_data() -> Vec<u8> {
     // ~48 KiB deterministic pseudo-random payload (no external fixture).

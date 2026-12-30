@@ -28,6 +28,7 @@ fn stream_mt_second_frame_nb_workers_1_byte_exact() {
     use zstd::bulk::decompress;
     use zstd::parameters::{CParameter, Strategy};
     use zstd::stream::Encoder;
+    use zstd::stream::EncoderParamsView;
 
     fn fill_deterministic(rng: &mut SplitMix64, n: usize) -> Vec<u8> {
         let mut block = [0u8; 4096];

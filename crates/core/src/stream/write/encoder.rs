@@ -9,10 +9,11 @@ use crate::error::Error;
 use crate::frame_toggles::FrameToggles;
 #[cfg(feature = "parallel")]
 use crate::parallel::BlockExecutor;
+use crate::stream::FrameSettingsSource;
 #[cfg(feature = "parallel")]
 use crate::stream::sync_parallel::ParallelState;
 #[cfg(not(feature = "parallel"))]
-use crate::stream::{FrameSettingsInput, check_pledged_size, make_frame_settings};
+use crate::stream::{check_pledged_size, make_frame_settings};
 use crate::workspace::CompressWorkspace;
 use std::io::{self, Write};
 use std::num::NonZeroU8;
@@ -161,8 +162,6 @@ impl<W: Write> Encoder<'_, W> {
         128 * 1024
     }
 
-    crate::stream::encoder_set_parameter_method!();
-
     /// Sets the expected size of the input.
     ///
     /// The pledged size is validated at flush/finish time: an input whose
@@ -260,30 +259,7 @@ impl<W: Write> Encoder<'_, W> {
             }
             Ok(())
         } else {
-            let settings = make_frame_settings(FrameSettingsInput {
-                toggles: self.toggles,
-                pledged: self.pledged_src_size,
-                len: data.len(),
-                dictionary: self
-                    .dictionary
-                    .as_ref()
-                    .map(crate::stream::logical_dictionary_state),
-                enable_ldm: self.enable_ldm,
-                target_cblock_size: self.target_cblock_size,
-                strategy: self.strategy,
-                overrides: crate::compress::params::ParamOverrides {
-                    hash_log: self.hash_log,
-                    chain_log: self.chain_log,
-                    search_log: self.search_log,
-                    min_match: self.min_match,
-                    target_length: self.target_length,
-                    ldm_hash_log: self.ldm_hash_log,
-                    ldm_bucket_size_log: self.ldm_bucket_size_log,
-                    ldm_min_match: self.ldm_min_match,
-                    ldm_hash_rate_log: self.ldm_hash_rate_log,
-                },
-                max_block_size: self.max_block_size,
-            });
+            let settings = make_frame_settings(self.frame_settings_input(data.len()));
             match &mut self.mode {
                 Mode::Single {
                     pending,
@@ -363,6 +339,95 @@ impl<W: Write> Encoder<'_, W> {
             }
         }
         Ok(())
+    }
+}
+
+impl<'a, W: Write> FrameSettingsSource<'a> for Encoder<'a, W> {
+    fn toggles(&self) -> FrameToggles {
+        self.toggles
+    }
+    fn pledged(&self) -> Option<u64> {
+        self.pledged_src_size
+    }
+    fn dictionary(&self) -> Option<DictState<'a>> {
+        self.dictionary.clone()
+    }
+    fn enable_ldm(&self) -> Option<bool> {
+        self.enable_ldm
+    }
+    fn target_cblock_size(&self) -> Option<NonZeroU32> {
+        self.target_cblock_size
+    }
+    fn strategy(&self) -> Option<crate::parameters::Strategy> {
+        self.strategy
+    }
+    fn overrides(&self) -> crate::compress::params::ParamOverrides {
+        crate::compress::params::ParamOverrides {
+            hash_log: self.hash_log,
+            chain_log: self.chain_log,
+            search_log: self.search_log,
+            min_match: self.min_match,
+            target_length: self.target_length,
+            ldm_hash_log: self.ldm_hash_log,
+            ldm_bucket_size_log: self.ldm_bucket_size_log,
+            ldm_min_match: self.ldm_min_match,
+            ldm_hash_rate_log: self.ldm_hash_rate_log,
+        }
+    }
+    fn max_block_size(&self) -> u32 {
+        self.max_block_size
+    }
+}
+
+impl<W: Write> crate::stream::EncoderParamsView for Encoder<'_, W> {
+    fn params_view(&mut self) -> crate::stream::EncoderParams<'_> {
+        let Self {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            job_size,
+            overlap_log,
+            stable_in_buffer,
+            stable_out_buffer,
+            src_size_hint,
+            max_block_size,
+            ..
+        } = &mut *self;
+        crate::stream::EncoderParams {
+            level,
+            toggles,
+            window_log,
+            enable_ldm,
+            target_cblock_size,
+            strategy,
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            job_size,
+            overlap_log,
+            stable_in_buffer,
+            stable_out_buffer,
+            src_size_hint,
+            max_block_size,
+        }
     }
 }
 

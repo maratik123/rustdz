@@ -194,6 +194,33 @@ pub(crate) struct MTOptions {
     /// documented default, and jobs resolve it once in `BuiltJobs`.
     pub(crate) max_block_size: u32,
 }
+impl MTOptions {
+    pub(crate) const fn overrides(&self) -> crate::compress::params::ParamOverrides {
+        let Self {
+            hash_log,
+            chain_log,
+            search_log,
+            min_match,
+            target_length,
+            ldm_hash_log,
+            ldm_bucket_size_log,
+            ldm_min_match,
+            ldm_hash_rate_log,
+            ..
+        } = self;
+        crate::compress::params::ParamOverrides {
+            hash_log: *hash_log,
+            chain_log: *chain_log,
+            search_log: *search_log,
+            min_match: *min_match,
+            target_length: *target_length,
+            ldm_hash_log: *ldm_hash_log,
+            ldm_bucket_size_log: *ldm_bucket_size_log,
+            ldm_min_match: *ldm_min_match,
+            ldm_hash_rate_log: *ldm_hash_rate_log,
+        }
+    }
+}
 
 /// job floor (`<= JOBSIZE_MIN`) this delegates verbatim to the plain single-thread
 /// path (as in the C reference: nbWorkers is set to 0 and MT never engages).

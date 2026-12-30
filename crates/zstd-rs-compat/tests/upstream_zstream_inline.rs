@@ -42,6 +42,7 @@ use zstd::bulk::{Compressor, Decompressor};
 use zstd::dict::{DecoderDictionary, EncoderDictionary};
 use zstd::format::header::parse::parse_header;
 use zstd::parameters::{CParameter, DParameter, FrameFormat, Strategy};
+use zstd::stream::EncoderParamsView;
 use zstd::stream::read::Decoder as ReadDecoder;
 use zstd::stream::write::{Decoder as WriteDecoder, Encoder};
 

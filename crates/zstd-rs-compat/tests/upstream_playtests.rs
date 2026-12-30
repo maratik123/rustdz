@@ -54,6 +54,7 @@ mod datagen;
 use std::io::Write;
 use zstd::bulk::{Compressor, Decompressor};
 use zstd::parameters::{CParameter, Strategy};
+use zstd::stream::EncoderParamsView;
 use zstd::stream::write::{Decoder as WriteDecoder, Encoder};
 
 fn kb(n: usize) -> usize {

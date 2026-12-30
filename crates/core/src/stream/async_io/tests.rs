@@ -66,6 +66,10 @@ impl TestWriter {
     }
 }
 
+fn ready_ok() -> Poll<io::Result<()>> {
+    Poll::Ready(Ok(()))
+}
+
 impl AsyncWrite for TestWriter {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -91,7 +95,7 @@ impl AsyncWrite for TestWriter {
     }
 
     fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+        ready_ok()
     }
 }
 
@@ -159,11 +163,11 @@ impl AsyncWrite for PartialPendingWriter {
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+        ready_ok()
     }
 
     fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+        ready_ok()
     }
 }
 
@@ -188,7 +192,7 @@ impl AsyncWrite for CloseWriter {
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+        ready_ok()
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

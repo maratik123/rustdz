@@ -522,35 +522,15 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
                 'z' => options.operation = Operation::Compress,
                 'C' => options.checksum = true,
                 'o' => {
-                    let value = if pos < chars.len() {
-                        chars[pos..].iter().collect::<String>()
-                    } else {
-                        match args.get(index) {
-                            Some(value) => {
-                                index += 1;
-                                value.clone()
-                            }
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
+                    let Some(value) = take_inline_value(args, &mut index, pos, &chars) else {
+                        return Err(bad_usage(program, argument, options.display_level));
                     };
                     options.output = Some(value);
                     break;
                 }
                 'T' => {
-                    let value = if pos < chars.len() {
-                        chars[pos..].iter().collect::<String>()
-                    } else {
-                        match args.get(index) {
-                            Some(value) => {
-                                index += 1;
-                                value.clone()
-                            }
-                            None => {
-                                return Err(bad_usage(program, argument, options.display_level));
-                            }
-                        }
+                    let Some(value) = take_inline_value(args, &mut index, pos, &chars) else {
+                        return Err(bad_usage(program, argument, options.display_level));
                     };
                     match parse_u32_value(&value) {
                         Some(n) => options.threads = Some(n),
@@ -658,6 +638,38 @@ fn check_same_file(input: &str, dest: &Dest) -> Result<(), CliError> {
         return Err(CliError::Usage(format!(
             "input and output are the same file: {input}"
         )));
+    }
+    Ok(())
+}
+
+fn take_inline_value(
+    args: &[String],
+    index: &mut usize,
+    pos: usize,
+    chars: &[char],
+) -> Option<String> {
+    if pos < chars.len() {
+        Some(chars[pos..].iter().collect())
+    } else {
+        args.get(*index).map(|value| {
+            *index += 1;
+            value.clone()
+        })
+    }
+}
+
+fn drain_remaining(
+    mut result: rustdz::compress::incremental::IncrementalResult,
+    compressor: &mut IncrementalCompressor<'_, NeverCancelled>,
+    dst: &mut [u8],
+    directive: EndDirective,
+    writer: &mut impl Write,
+) -> Result<(), CliError> {
+    while result.remaining > 0 {
+        result = compressor.compress(&[], dst, directive)?;
+        writer
+            .write_all(&dst[..result.produced])
+            .map_err(CliError::Io)?;
     }
     Ok(())
 }
@@ -784,28 +796,30 @@ fn incremental_compress<R: Read, W: Write>(
     loop {
         let read = reader.read(&mut buffer).map_err(CliError::Io)?;
         if read == 0 {
-            let mut result = compressor.compress(&[], &mut dst, EndDirective::End)?;
+            let result = compressor.compress(&[], &mut dst, EndDirective::End)?;
             writer
                 .write_all(&dst[..result.produced])
                 .map_err(CliError::Io)?;
-            while result.remaining > 0 {
-                result = compressor.compress(&[], &mut dst, EndDirective::End)?;
-                writer
-                    .write_all(&dst[..result.produced])
-                    .map_err(CliError::Io)?;
-            }
+            drain_remaining(
+                result,
+                &mut compressor,
+                &mut dst,
+                EndDirective::End,
+                &mut writer,
+            )?;
             break;
         }
-        let mut result = compressor.compress(&buffer[..read], &mut dst, EndDirective::Continue)?;
+        let result = compressor.compress(&buffer[..read], &mut dst, EndDirective::Continue)?;
         writer
             .write_all(&dst[..result.produced])
             .map_err(CliError::Io)?;
-        while result.remaining > 0 {
-            result = compressor.compress(&[], &mut dst, EndDirective::Continue)?;
-            writer
-                .write_all(&dst[..result.produced])
-                .map_err(CliError::Io)?;
-        }
+        drain_remaining(
+            result,
+            &mut compressor,
+            &mut dst,
+            EndDirective::Continue,
+            &mut writer,
+        )?;
     }
     writer.flush().map_err(CliError::Io)?;
     Ok(())

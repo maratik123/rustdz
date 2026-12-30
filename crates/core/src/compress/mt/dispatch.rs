@@ -116,7 +116,7 @@ pub(super) fn compress_mt_parallel(
 /// closures stay Ok-only, so a job that finished before the signal may
 /// store — race-dependent, as in C.
 #[cfg(feature = "parallel")]
-pub(crate) fn abandon_dispatched(ring: &RingBuffer, handles: &[usize]) -> Error {
+pub(crate) fn join_and_release(ring: &RingBuffer, handles: &[usize]) -> Option<Error> {
     let mut first_non_cancel: Option<Error> = None;
     for &handle in handles {
         match ring.wait_ready_join(handle) {
@@ -130,7 +130,12 @@ pub(crate) fn abandon_dispatched(ring: &RingBuffer, handles: &[usize]) -> Error 
         }
         ring.release_slot(handle);
     }
-    first_non_cancel.unwrap_or(Error::Cancelled)
+    first_non_cancel
+}
+
+#[cfg(feature = "parallel")]
+pub(crate) fn abandon_dispatched(ring: &RingBuffer, handles: &[usize]) -> Error {
+    join_and_release(ring, handles).unwrap_or(Error::Cancelled)
 }
 
 /// Dispatches one MT job on a claimed ring slot. Custom executors may run

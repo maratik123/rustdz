@@ -24,6 +24,7 @@ use crate::parameters;
 use crate::parameters::{CParameter, DParameter, FrameFormat, Strategy};
 #[cfg(any(feature = "parallel", feature = "async"))]
 use crate::workspace::CompressWorkspace;
+#[cfg(any(feature = "parallel", feature = "async"))]
 use std::borrow::Cow;
 use std::num::NonZeroU8;
 use std::num::NonZeroU32;
@@ -364,17 +365,6 @@ pub(crate) fn get_d_parameter(
     }
 }
 
-/// Borrow the dictionary for `make_frame_settings`: an owned `Raw` state is
-/// re-borrowed as a shared slice so the temporary owning value is not moved.
-pub(crate) fn logical_dictionary_state<'a>(state: &'a DictState<'a>) -> DictState<'a> {
-    match state {
-        DictState::Raw(Cow::Owned(b)) => DictState::Raw(Cow::Borrowed(b)),
-        DictState::Raw(Cow::Borrowed(b)) => DictState::Raw(Cow::Borrowed(b)),
-        DictState::Prepared(pp) => DictState::Prepared(pp),
-        DictState::DecoderPrepared(pp) => DictState::DecoderPrepared(pp),
-    }
-}
-
 /// Sets the maximum back-reference distance bound; rejects
 /// `log > WINDOWLOG_MAX` (31 on 64-bit, 30 on 32-bit).
 pub(crate) const fn set_window_log_max(
@@ -438,6 +428,30 @@ pub struct FrameSettingsInput<'a> {
     /// `MIN(config, window)` as in C `ZSTD_resolveMaxBlockSize`.
     /// Maximum block size; `0` selects the default.
     pub max_block_size: u32,
+}
+
+pub(crate) trait FrameSettingsSource<'a> {
+    fn toggles(&self) -> FrameToggles;
+    fn pledged(&self) -> Option<u64>;
+    fn dictionary(&self) -> Option<DictState<'a>>;
+    fn enable_ldm(&self) -> Option<bool>;
+    fn target_cblock_size(&self) -> Option<NonZeroU32>;
+    fn strategy(&self) -> Option<Strategy>;
+    fn overrides(&self) -> ParamOverrides;
+    fn max_block_size(&self) -> u32;
+    fn frame_settings_input(&self, len: usize) -> FrameSettingsInput<'a> {
+        FrameSettingsInput {
+            toggles: self.toggles(),
+            pledged: self.pledged(),
+            len,
+            dictionary: self.dictionary(),
+            enable_ldm: self.enable_ldm(),
+            target_cblock_size: self.target_cblock_size(),
+            strategy: self.strategy(),
+            overrides: self.overrides(),
+            max_block_size: self.max_block_size(),
+        }
+    }
 }
 
 /// Shared frame-settings constructor: computes the content size from the
@@ -689,60 +703,34 @@ pub(crate) fn write_frame<W: std::io::Write>(
     Ok(())
 }
 
-macro_rules! encoder_set_parameter_method {
-    () => {
-        /// Sets the given zstd compression parameter.
-        ///
-        /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
-        /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
-        /// `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
-        /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
-        /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog`, `LdmHashRateLog`,
-        /// `JobSize` and `OverlapSizeLog` (MT-only; silently ignored in the
-        /// single-thread path), `StableInBuffer`, `StableOutBuffer`,
-        /// `SrcSizeHint` (stored only; no effect on the whole-frame path)
-        /// and `MaxBlockSize` (caps blocks via `make_frame_settings` and
-        /// via MT jobs). Multithreading is not a
-        /// `CParameter`; use `multithread()` (the single public MT-toggle).
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the parameter is out of range or not implemented.
-        pub fn set_parameter(
-            &mut self,
-            parameter: crate::parameters::CParameter,
-        ) -> Result<(), Error> {
-            crate::stream::apply_cparam(
-                &mut crate::stream::EncoderParams {
-                    level: &mut self.level,
-                    toggles: &mut self.toggles,
-                    window_log: &mut self.window_log,
-                    enable_ldm: &mut self.enable_ldm,
-                    target_cblock_size: &mut self.target_cblock_size,
-                    strategy: &mut self.strategy,
-                    hash_log: &mut self.hash_log,
-                    chain_log: &mut self.chain_log,
-                    search_log: &mut self.search_log,
-                    min_match: &mut self.min_match,
-                    target_length: &mut self.target_length,
-                    ldm_hash_log: &mut self.ldm_hash_log,
-                    ldm_bucket_size_log: &mut self.ldm_bucket_size_log,
-                    ldm_min_match: &mut self.ldm_min_match,
-                    ldm_hash_rate_log: &mut self.ldm_hash_rate_log,
-                    job_size: &mut self.job_size,
-                    overlap_log: &mut self.overlap_log,
-                    stable_in_buffer: &mut self.stable_in_buffer,
-                    stable_out_buffer: &mut self.stable_out_buffer,
-                    src_size_hint: &mut self.src_size_hint,
-                    max_block_size: &mut self.max_block_size,
-                },
-                parameter,
-            )
-        }
-    };
-}
+/// Mutable parameter view for stream encoders: builds an [`EncoderParams`]
+/// from the encoder's parameter fields, and applies a [`CParameter`]
+/// through [`apply_cparam`].
+pub trait EncoderParamsView {
+    /// Builds the parameter view over this encoder's parameter fields.
+    fn params_view(&mut self) -> EncoderParams<'_>;
 
-pub(crate) use encoder_set_parameter_method;
+    /// Sets the given zstd compression parameter.
+    ///
+    /// Applied parameters: `CompressionLevel`, `WindowLog`, `ChecksumFlag`,
+    /// `ContentSizeFlag`, `Format` (magicbytes), `DictIdFlag`,
+    /// `EnableLongDistanceMatching`, `TargetCBlockSize`, `Strategy`,
+    /// `HashLog`, `ChainLog`, `SearchLog`, `MinMatch`, `TargetLength`,
+    /// `LdmHashLog`, `LdmMinMatch`, `LdmBucketSizeLog`, `LdmHashRateLog`,
+    /// `JobSize` and `OverlapSizeLog` (MT-only; silently ignored in the
+    /// single-thread path), `StableInBuffer`, `StableOutBuffer`,
+    /// `SrcSizeHint` (stored only; no effect on the whole-frame path)
+    /// and `MaxBlockSize` (caps blocks via `make_frame_settings` and
+    /// via MT jobs). Multithreading is not a
+    /// `CParameter`; use `multithread()` (the single public MT-toggle).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parameter is out of range or not implemented.
+    fn set_parameter(&mut self, parameter: CParameter) -> Result<(), Error> {
+        apply_cparam(&mut self.params_view(), parameter)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -831,55 +819,114 @@ mod tests {
         assert_eq!(slot, None);
     }
 
+    struct LocalParams {
+        level: i32,
+        toggles: FrameToggles,
+        window_log: Option<NonZeroU8>,
+        enable_ldm: Option<bool>,
+        target_cblock_size: Option<NonZeroU32>,
+        strategy: Option<Strategy>,
+        hash_log: Option<NonZeroU8>,
+        chain_log: Option<NonZeroU8>,
+        search_log: Option<NonZeroU8>,
+        min_match: Option<MinMatch>,
+        target_length: Option<u32>,
+        ldm_hash_log: Option<NonZeroU8>,
+        ldm_bucket_size_log: Option<NonZeroU8>,
+        ldm_min_match: Option<u32>,
+        ldm_hash_rate_log: Option<NonZeroU8>,
+        job_size: Option<usize>,
+        overlap_log: Option<i32>,
+        stable_in_buffer: bool,
+        stable_out_buffer: bool,
+        src_size_hint: u32,
+        max_block_size: u32,
+    }
+
+    impl LocalParams {
+        fn defaults() -> Self {
+            Self {
+                level: 3,
+                toggles: FrameToggles::default(),
+                window_log: None,
+                enable_ldm: None,
+                target_cblock_size: None,
+                strategy: None,
+                hash_log: None,
+                chain_log: None,
+                search_log: None,
+                min_match: None,
+                target_length: None,
+                ldm_hash_log: None,
+                ldm_bucket_size_log: None,
+                ldm_min_match: None,
+                ldm_hash_rate_log: None,
+                job_size: None,
+                overlap_log: None,
+                stable_in_buffer: false,
+                stable_out_buffer: false,
+                src_size_hint: 0,
+                max_block_size: 0,
+            }
+        }
+
+        fn view(&mut self) -> EncoderParams<'_> {
+            let Self {
+                level,
+                toggles,
+                window_log,
+                enable_ldm,
+                target_cblock_size,
+                strategy,
+                hash_log,
+                chain_log,
+                search_log,
+                min_match,
+                target_length,
+                ldm_hash_log,
+                ldm_bucket_size_log,
+                ldm_min_match,
+                ldm_hash_rate_log,
+                job_size,
+                overlap_log,
+                stable_in_buffer,
+                stable_out_buffer,
+                src_size_hint,
+                max_block_size,
+            } = &mut *self;
+            EncoderParams {
+                level,
+                toggles,
+                window_log,
+                enable_ldm,
+                target_cblock_size,
+                strategy,
+                hash_log,
+                chain_log,
+                search_log,
+                min_match,
+                target_length,
+                ldm_hash_log,
+                ldm_bucket_size_log,
+                ldm_min_match,
+                ldm_hash_rate_log,
+                job_size,
+                overlap_log,
+                stable_in_buffer,
+                stable_out_buffer,
+                src_size_hint,
+                max_block_size,
+            }
+        }
+    }
+
     fn window_log_after(log: u32) -> Result<Option<NonZeroU8>, Error> {
-        let mut level = 3i32;
-        let mut toggles = FrameToggles::default();
-        let mut window_log = None;
-        let mut enable_ldm = None;
-        let mut target_cblock_size = None;
-        let mut strategy = None;
-        let mut hash_log = None;
-        let mut chain_log = None;
-        let mut search_log = None;
-        let mut min_match = None;
-        let mut target_length = None;
-        let mut ldm_hash_log = None;
-        let mut ldm_bucket_size_log = None;
-        let mut ldm_min_match = None;
-        let mut ldm_hash_rate_log = None;
-        let mut job_size = None;
-        let mut overlap_log = None;
-        let mut stable_in_buffer = false;
-        let mut stable_out_buffer = false;
-        let mut src_size_hint = 0u32;
-        let mut max_block_size = 0u32;
+        let mut local = LocalParams::defaults();
         let result = {
-            let mut params = EncoderParams {
-                level: &mut level,
-                toggles: &mut toggles,
-                window_log: &mut window_log,
-                enable_ldm: &mut enable_ldm,
-                target_cblock_size: &mut target_cblock_size,
-                strategy: &mut strategy,
-                hash_log: &mut hash_log,
-                chain_log: &mut chain_log,
-                search_log: &mut search_log,
-                min_match: &mut min_match,
-                target_length: &mut target_length,
-                ldm_hash_log: &mut ldm_hash_log,
-                ldm_bucket_size_log: &mut ldm_bucket_size_log,
-                ldm_min_match: &mut ldm_min_match,
-                ldm_hash_rate_log: &mut ldm_hash_rate_log,
-                job_size: &mut job_size,
-                overlap_log: &mut overlap_log,
-                stable_in_buffer: &mut stable_in_buffer,
-                stable_out_buffer: &mut stable_out_buffer,
-                src_size_hint: &mut src_size_hint,
-                max_block_size: &mut max_block_size,
-            };
+            let mut params = local.view();
             apply_cparam(&mut params, CParameter::WindowLog(log))
         };
-        result.map(|()| window_log)
+        result.map(|()| local.window_log)
     }
 
     #[test]
@@ -898,56 +945,10 @@ mod tests {
 
     // B.3.2b: internal stored-value set/get for stable buffers, SrcSizeHint
     // and MaxBlockSize. Defaults are 0; set returns the stored value.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "round-trip covers all four stored parameters in one params view"
-    )]
     #[test]
     fn cparam_stored_set_get_round_trip() {
-        let mut level = 3i32;
-        let mut toggles = FrameToggles::default();
-        let mut window_log = None;
-        let mut enable_ldm = None;
-        let mut target_cblock_size = None;
-        let mut strategy = None;
-        let mut hash_log = None;
-        let mut chain_log = None;
-        let mut search_log = None;
-        let mut min_match = None;
-        let mut target_length = None;
-        let mut ldm_hash_log = None;
-        let mut ldm_bucket_size_log = None;
-        let mut ldm_min_match = None;
-        let mut ldm_hash_rate_log = None;
-        let mut job_size = None;
-        let mut overlap_log = None;
-        let mut stable_in_buffer = false;
-        let mut stable_out_buffer = false;
-        let mut src_size_hint = 0u32;
-        let mut max_block_size = 0u32;
-        let mut params = EncoderParams {
-            level: &mut level,
-            toggles: &mut toggles,
-            window_log: &mut window_log,
-            enable_ldm: &mut enable_ldm,
-            target_cblock_size: &mut target_cblock_size,
-            strategy: &mut strategy,
-            hash_log: &mut hash_log,
-            chain_log: &mut chain_log,
-            search_log: &mut search_log,
-            min_match: &mut min_match,
-            target_length: &mut target_length,
-            ldm_hash_log: &mut ldm_hash_log,
-            ldm_bucket_size_log: &mut ldm_bucket_size_log,
-            ldm_min_match: &mut ldm_min_match,
-            ldm_hash_rate_log: &mut ldm_hash_rate_log,
-            job_size: &mut job_size,
-            overlap_log: &mut overlap_log,
-            stable_in_buffer: &mut stable_in_buffer,
-            stable_out_buffer: &mut stable_out_buffer,
-            src_size_hint: &mut src_size_hint,
-            max_block_size: &mut max_block_size,
-        };
+        let mut local = LocalParams::defaults();
+        let mut params = local.view();
         assert_eq!(
             get_c_parameter(&params, CParameter::StableInBuffer(false)).unwrap(),
             0

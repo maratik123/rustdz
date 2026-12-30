@@ -227,83 +227,61 @@ impl DoubleFastState<'_> {
     }
 
     /// First matchFound: long-hash match (using a dummy address if idx < `prefix_start`).
+    fn try_long_match(
+        &mut self,
+        ctx: &mut MatchSearchCtx<'_>,
+        match_pos: usize,
+    ) -> Result<bool, Error> {
+        let data = self.data;
+        if read_ne64(data, match_pos) != ctx.cur64 {
+            return Ok(false);
+        }
+        let mut m_length = count_match(data, *ctx.ip + 8, match_pos + 8, self.iend) + 8;
+        let offset = u32::try_from(*ctx.ip - match_pos).map_err(|_| Error::InvalidBlock)?;
+        let (new_ip_e, new_m_length) = Self::extend_backward(
+            data,
+            *ctx.ip,
+            match_pos,
+            m_length,
+            self.anchor,
+            self.backward_bound(match_pos, ctx.prefix_start),
+        );
+        *ctx.ip = new_ip_e;
+        m_length = new_m_length;
+        self.store_seq(
+            ctx.sequences,
+            ctx.literals,
+            *ctx.ip,
+            offset.saturating_add(3),
+            m_length,
+        )?; // OFFSET_TO_OFFBASE
+        self.offset[1] = self.offset[0];
+        self.offset[0] = offset;
+        if ctx.step < 4 && !self.attach {
+            self.hash_long[ctx.hl1] = u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
+        }
+        self.anchor = *ctx.ip + m_length;
+        *ctx.ip = self.anchor;
+        self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
+        *ctx.ip = self.anchor;
+        Ok(true)
+    }
+
     pub(crate) fn check_long_match(
         &mut self,
         ctx: &mut MatchSearchCtx<'_>,
         long_idx0: usize,
         dict_idx0: usize,
     ) -> Result<bool, Error> {
-        let data = self.data;
         let main_ok = if self.attach {
             long_idx0 >= self.prefix_len
         } else {
             self.dict_valid || long_idx0 > ctx.prefix_start
         };
-        if main_ok && read_ne64(data, long_idx0) == ctx.cur64 {
-            let mut m_length = count_match(data, *ctx.ip + 8, long_idx0 + 8, self.iend) + 8;
-            let offset = u32::try_from(*ctx.ip - long_idx0).map_err(|_| Error::InvalidBlock)?;
-            let match_pos = long_idx0;
-            let mut ip_e = *ctx.ip;
-            let (new_ip_e, new_m_length) = Self::extend_backward(
-                data,
-                ip_e,
-                match_pos,
-                m_length,
-                self.anchor,
-                self.backward_bound(match_pos, ctx.prefix_start),
-            );
-            ip_e = new_ip_e;
-            m_length = new_m_length;
-            *ctx.ip = ip_e;
-            self.store_seq(
-                ctx.sequences,
-                ctx.literals,
-                *ctx.ip,
-                offset.saturating_add(3),
-                m_length,
-            )?; // OFFSET_TO_OFFBASE
-            self.offset[1] = self.offset[0];
-            self.offset[0] = offset;
-            if ctx.step < 4 && !self.attach {
-                self.hash_long[ctx.hl1] =
-                    u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
-            }
-            self.anchor = *ctx.ip + m_length;
-            *ctx.ip = self.anchor;
-            self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
-            *ctx.ip = self.anchor;
+        if main_ok && self.try_long_match(ctx, long_idx0)? {
             return Ok(true);
         }
-        if self.attach && dict_idx0 > 0 && read_ne64(data, dict_idx0) == ctx.cur64 {
-            let mut m_length = count_match(data, *ctx.ip + 8, dict_idx0 + 8, self.iend) + 8;
-            let offset = u32::try_from(*ctx.ip - dict_idx0).map_err(|_| Error::InvalidBlock)?;
-            let (new_ip_e, new_m_length) = Self::extend_backward(
-                data,
-                *ctx.ip,
-                dict_idx0,
-                m_length,
-                self.anchor,
-                self.backward_bound(dict_idx0, ctx.prefix_start),
-            );
-            *ctx.ip = new_ip_e;
-            m_length = new_m_length;
-            self.store_seq(
-                ctx.sequences,
-                ctx.literals,
-                *ctx.ip,
-                offset.saturating_add(3),
-                m_length,
-            )?;
-            self.offset[1] = self.offset[0];
-            self.offset[0] = offset;
-            if ctx.step < 4 && !self.attach {
-                self.hash_long[ctx.hl1] =
-                    u32::try_from(ctx.ip1).map_err(|_| Error::InvalidBlock)?;
-            }
-            self.anchor = *ctx.ip + m_length;
-            *ctx.ip = self.anchor;
-            self.finish_match(ctx.sequences, ctx.curr, *ctx.ip)?;
-            *ctx.ip = self.anchor;
+        if self.attach && dict_idx0 > 0 && self.try_long_match(ctx, dict_idx0)? {
             return Ok(true);
         }
         Ok(false)

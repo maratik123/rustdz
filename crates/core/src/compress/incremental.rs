@@ -39,6 +39,19 @@ pub struct IncrementalResult {
     pub remaining: usize,
 }
 
+pub(crate) fn flush_vec_out(out_buff: &mut Vec<u8>, dst: &mut [u8]) -> usize {
+    let produced = out_buff.len().min(dst.len());
+    if produced > 0 {
+        dst[..produced].copy_from_slice(&out_buff[..produced]);
+        out_buff.drain(..produced);
+    }
+    produced
+}
+
+pub(crate) fn pledged_mismatch(pledged: Option<u64>, fed: usize, directive: EndDirective) -> bool {
+    pledged.is_some_and(|p| fed as u64 > p || (directive == EndDirective::End && fed as u64 != p))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Uninitialized,
@@ -225,12 +238,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
     }
 
     fn flush_out(&mut self, dst: &mut [u8]) -> usize {
-        let produced = self.out_buff.len().min(dst.len());
-        if produced > 0 {
-            dst[..produced].copy_from_slice(&self.out_buff[..produced]);
-            self.out_buff.drain(..produced);
-        }
-        produced
+        flush_vec_out(&mut self.out_buff, dst)
     }
 
     fn ensure_header(&mut self) -> Result<(), Error> {
@@ -364,10 +372,7 @@ impl<'a, C: CancelCheck> IncrementalCompressor<'a, C> {
             .map_err(Error::OutOfMemory)?;
         self.in_buff.extend_from_slice(src);
         self.fed += src.len();
-        if let Some(pledged) = self.frame_pledged
-            && (self.fed as u64 > pledged
-                || (directive == EndDirective::End && (self.fed as u64) != pledged))
-        {
+        if pledged_mismatch(self.frame_pledged, self.fed, directive) {
             return Err(Error::InvalidArgument(
                 "pledged size does not match actual input size",
             ));

@@ -8,6 +8,7 @@ mod parallel;
 mod tests;
 mod wrappers;
 
+pub use crate::stream::EncoderParamsView;
 pub use decoder::Decoder;
 pub use encoder::Encoder;
 pub use wrappers::{AutoFinishEncoder, AutoFlushDecoder, FinishError};

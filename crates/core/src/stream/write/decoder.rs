@@ -100,11 +100,18 @@ impl<'a, W: Write> Decoder<'a, W> {
     ///
     /// Returns an error if the parameter is out of range.
     pub const fn set_parameter(&mut self, parameter: DParameter) -> Result<(), Error> {
+        let Self {
+            window_log_max,
+            magicbytes,
+            stable_out_buffer,
+            max_block_size,
+            ..
+        } = &mut *self;
         crate::stream::apply_dparam_to(
-            &mut self.window_log_max,
-            &mut self.magicbytes,
-            &mut self.stable_out_buffer,
-            &mut self.max_block_size,
+            window_log_max,
+            magicbytes,
+            stable_out_buffer,
+            max_block_size,
             parameter,
         )
     }

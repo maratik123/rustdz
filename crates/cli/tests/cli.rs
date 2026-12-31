@@ -141,10 +141,23 @@ fn check_mismatch_fails_decompression() {
 
 #[test]
 fn help_and_version_exit_zero() {
-    for args in [&["--help"], &["--version"], &["-h"], &["-V"]] {
+    for args in [&["--help"], &["--version"], &["-h"], &["-H"], &["-V"]] {
         let result = run(args, None);
         assert!(result.status.success(), "{args:?} should exit 0");
         assert!(!result.stdout.is_empty(), "{args:?} should print output");
+    }
+}
+
+#[test]
+fn version_output_is_crate_version() {
+    for args in [&["--version"], &["-V"]] {
+        let result = run(args, None);
+        assert!(result.status.success(), "{args:?} should exit 0");
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout),
+            "rustdz 0.1.0\n",
+            "{args:?} should print the crate version"
+        );
     }
 }
 
@@ -213,7 +226,11 @@ fn threads_roundtrip() {
 fn unknown_and_deferred_flags_fail() {
     for args in [&["--bogus"], &["--rsyncable"], &["--train-cover"]] {
         let result = run(args, Some(b"data"));
-        assert!(!result.status.success(), "{args:?} must fail");
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{args:?} must fail with clap parse-error exit 2"
+        );
     }
 }
 
@@ -226,7 +243,11 @@ fn memory_out_of_bounds_fails() {
         &["--memory=abc", "-c"],
     ] {
         let result = run(args, Some(b"data"));
-        assert!(!result.status.success(), "{args:?} must fail");
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{args:?} must fail with clap parse-error exit 2"
+        );
     }
 }
 
@@ -303,4 +324,123 @@ fn overwrite_requires_force() {
         Some(b"data"),
     );
     assert!(result.status.success(), "overwrite with -f must succeed");
+}
+
+#[test]
+fn fast_and_level_forms_roundtrip() {
+    let data = b"fast and level forms data fast and level forms data\n";
+    let cases: &[&[&str]] = &[
+        &["--fast", "-c"],
+        &["--fast=5", "-c"],
+        &["--level=-5", "-c"],
+        &["--level", "-5", "-c"],
+        &["--level", "3", "-c"],
+        &["--fast", "--level", "19", "-c"],
+        &["-19c"],
+        &["-1c"],
+        &["-22", "-c"],
+    ];
+    for args in cases {
+        assert_eq!(roundtrip(args, data), data.to_vec(), "level form {args:?}");
+    }
+}
+
+#[test]
+fn threads_and_memory_space_forms_roundtrip() {
+    let data = b"space form data space form data\n";
+    assert_eq!(roundtrip(&["--threads", "2", "-c"], data), data.to_vec());
+    let compressed = run(&["-c"], Some(data));
+    assert!(compressed.status.success(), "compress failed");
+    let decompressed = run(
+        &["-d", "-c", "--memory", "134217728"],
+        Some(&compressed.stdout),
+    );
+    assert!(decompressed.status.success(), "--memory space form failed");
+    assert_eq!(decompressed.stdout, data.to_vec());
+}
+
+#[test]
+fn flags_after_positional_and_double_dash() {
+    let data = b"positional flags data positional flags data\n";
+    let compressed = run(&["-c"], Some(data));
+    assert!(compressed.status.success(), "compress failed");
+    let decompressed = run(&["-", "-d", "-c"], Some(&compressed.stdout));
+    assert!(
+        decompressed.status.success(),
+        "flags after positional failed"
+    );
+    assert_eq!(decompressed.stdout, data.to_vec());
+    let via_dashdash = run(&["-c", "--", "-"], Some(data));
+    assert!(via_dashdash.status.success(), "-- terminator failed");
+    let decompressed = run(&["-d", "-c"], Some(&via_dashdash.stdout));
+    assert!(decompressed.status.success(), "decompress after -- failed");
+    assert_eq!(decompressed.stdout, data.to_vec());
+}
+
+#[test]
+fn fast_value_requires_equals() {
+    let result = run(&["--fast", "5", "-c"], Some(b"data"));
+    assert!(
+        !result.status.success(),
+        "--fast 5 must treat 5 as an input file, not a value"
+    );
+}
+
+#[test]
+fn no_check_wins_regardless_of_order() {
+    let dir = unique_dir("no-check-priority");
+    for (index, extra) in [
+        (0, &["--check", "--no-check"][..]),
+        (1, &["--no-check", "--check"][..]),
+    ] {
+        let output = dir.join(format!("out{index}.zst"));
+        let mut args: Vec<&str> = vec!["-o", output.to_str().expect("path")];
+        args.extend(extra);
+        args.push("-");
+        let result = run(&args, Some(b"no-check priority\n"));
+        assert!(result.status.success(), "compress {args:?} failed");
+        let listed = run(&["--list", output.to_str().expect("path")], None);
+        assert!(listed.status.success(), "--list failed");
+        let text = String::from_utf8_lossy(&listed.stdout);
+        assert!(
+            text.contains("None"),
+            "--no-check must win regardless of order, got: {text}"
+        );
+    }
+    let output = dir.join("checked.zst");
+    let result = run(
+        &["-o", output.to_str().expect("path"), "--check", "-"],
+        Some(b"checked\n"),
+    );
+    assert!(result.status.success(), "compress with --check failed");
+    let listed = run(&["--list", output.to_str().expect("path")], None);
+    assert!(listed.status.success(), "--list failed");
+    assert!(
+        String::from_utf8_lossy(&listed.stdout).contains("XXH64"),
+        "--check alone must produce a checksum"
+    );
+}
+
+#[test]
+fn train_wins_over_decompress() {
+    let dir = unique_dir("train-priority");
+    let samples: Vec<String> = (0..4)
+        .map(|index| {
+            let path = dir.join(format!("sample{index}.txt"));
+            std::fs::write(
+                &path,
+                format!("{} {index}", "train priority sample ".repeat(10)),
+            )
+            .expect("write sample");
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let dict = dir.join("dict");
+    let mut args: Vec<&str> = vec!["--train", "-d", "-o", dict.to_str().expect("path")];
+    for sample in &samples {
+        args.push(sample);
+    }
+    let result = run(&args, None);
+    assert!(result.status.success(), "--train must win over -d");
+    assert!(dict.exists(), "dictionary should be written");
 }

@@ -12,6 +12,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 rustdz = { path = "../core", features = ["parallel"] }
 
 [package.metadata.cargo-machete]

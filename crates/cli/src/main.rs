@@ -3,6 +3,7 @@
 //! Compresses and decompresses Zstandard frames, trains dictionaries, lists
 //! frames, and tests integrity. No compression algorithm lives here.
 
+use clap::{CommandFactory, Parser};
 use rustdz::cancel::NeverCancelled;
 use rustdz::compress::incremental::{
     EndDirective, IncrementalCompressor, IncrementalCompressorConfig,
@@ -14,7 +15,6 @@ use rustdz::format::magic::MAGIC;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const VERSION: &str = "1.6.0";
 const DEFAULT_LEVEL: i32 = 3;
 const MAX_LEVEL_NO_ULTRA: i32 = 19;
 const MAX_LEVEL: i32 = 22;
@@ -51,11 +51,10 @@ struct CompressionFlags {
     content_size: bool,
 }
 
-/// Output toggles: destination, overwrite permission, and input preservation.
+/// Output toggles: destination and overwrite permission.
 struct OutputFlags {
     stdout: bool,
     force: bool,
-    keep: bool,
 }
 
 struct Options {
@@ -111,127 +110,6 @@ impl CliError {
             Self::Usage(message) => message.clone(),
         }
     }
-}
-
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let program = args
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "rustdz".to_string());
-    let rest: &[String] = args.get(1..).unwrap_or(&[]);
-    let code = run(&program, rest);
-    ExitCode::from(u8::try_from(code).unwrap_or(1))
-}
-
-fn run(program: &str, args: &[String]) -> i32 {
-    let options = match parse_args(program, args) {
-        Ok(options) => options,
-        Err(code) => return code,
-    };
-    match do_run(&options) {
-        Ok(()) => 0,
-        Err(error) => {
-            if options.display_level >= 1 {
-                eprintln!("rustdz: {}", error.message());
-            }
-            error.exit_code()
-        }
-    }
-}
-
-fn print_version(display_level: i32) {
-    if display_level < 2 {
-        println!("{VERSION}");
-        return;
-    }
-    println!("*** Zstandard CLI (64-bit) v{VERSION}, by Yann Collet ***");
-    println!("*** supports: zstd");
-}
-
-fn print_usage(program: &str, advanced: bool) {
-    println!(
-        "Compress or decompress the INPUT file(s); reads from STDIN if INPUT is `-` or not provided."
-    );
-    println!();
-    println!("Usage: {program} [OPTIONS...] [INPUT... | -] [-o OUTPUT]");
-    println!();
-    println!("Options:");
-    println!("  -o OUTPUT                     Write output to a single file, OUTPUT.");
-    println!(
-        "  -c, --stdout                  Write to STDOUT (even if it is a console) and keep the INPUT file(s)."
-    );
-    println!("  -k, --keep                    Preserve INPUT file(s). [Default]");
-    println!();
-    println!(
-        "  -#                            Desired compression level, where `#` is a number between 1 and 22;"
-    );
-    println!(
-        "                                lower numbers provide faster compression, higher numbers yield"
-    );
-    println!(
-        "                                better compression ratios. [Default: {DEFAULT_LEVEL}]"
-    );
-    println!();
-    println!("  -d, --decompress             Perform decompression.");
-    println!(
-        "  -f, --force                   Disable input and output checks. Allows overwriting existing files."
-    );
-    println!();
-    println!("  -h                            Display short usage and exit.");
-    println!("  -H, --help                    Display full help and exit.");
-    println!("  -V, --version                 Display the program version and exit.");
-    println!();
-    if advanced {
-        println!("Advanced options:");
-        println!(
-            "  -v, --verbose                 Enable verbose output; pass multiple times to increase verbosity."
-        );
-        println!(
-            "  -q, --quiet                   Suppress warnings; pass twice to suppress errors."
-        );
-        println!("  --                            Treat remaining arguments after `--` as files.");
-        println!();
-        println!(
-            "  --[no-]check                  Add XXH64 integrity checksums during compression. [Default: Add, Validate]"
-        );
-        println!(
-            "  --[no-]content-size          Store the content size in the frame header. [Default: enabled]"
-        );
-        println!("  --ultra                       Enable levels beyond 19, up to 22.");
-        println!("  --fast[=#]                   Use a very fast compression level. [Default: -1]");
-        println!("  --best                       Compatibility alias for `-9`.");
-        println!(
-            "  --threads=#, -T#             Spawn # compression threads. [Default: 1; pass 0 for core count.]"
-        );
-        println!("  --auto-threads=physical|logical   Count cores for -T0. [Default: physical]");
-        println!("  --memory=#                   Maximum window size in bytes for decompression.");
-        println!("  --level=#                    Set the compression level.");
-        println!();
-        println!("Advanced decompression options:");
-        println!(
-            "  -l, --list                    Print information about Zstandard-compressed files."
-        );
-        println!("  -t, --test                    Test compressed file integrity.");
-        println!();
-        println!("Dictionary builder:");
-        println!(
-            "  --train                       Create a dictionary from a training set of files."
-        );
-        println!(
-            "  -o NAME                       Use NAME as dictionary name. [Default: dictionary]"
-        );
-    }
-}
-
-fn bad_usage(program: &str, parameter: &str, display_level: i32) -> i32 {
-    if display_level >= 1 {
-        eprintln!("Incorrect parameter: {parameter}");
-    }
-    if display_level >= 2 {
-        print_usage(program, false);
-    }
-    1
 }
 
 #[must_use]
@@ -297,327 +175,217 @@ fn parse_memory_value(value: &str) -> Option<u64> {
     Some(parsed)
 }
 
-fn parse_auto_threads(value: &str) -> AutoThreads {
-    // C `zstdcli.c` `--auto-threads`: only `logical` switches the default;
-    // any other value (including `physical`) is ignored, not an error.
-    if value == "logical" {
-        AutoThreads::Logical
-    } else {
-        AutoThreads::Physical
+fn parse_level_value(value: &str) -> Result<i32, String> {
+    parse_i32_value(value).ok_or_else(|| format!("invalid level: {value}"))
+}
+
+fn parse_memory_value_parser(value: &str) -> Result<u64, String> {
+    parse_memory_value(value).ok_or_else(|| format!("invalid --memory value: {value}"))
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one bool per CLI flag; clap derive needs a single struct"
+)]
+#[derive(clap::Parser)]
+#[command(
+    name = "rustdz",
+    version,
+    about = "Compress or decompress the INPUT file(s); reads from STDIN if INPUT is `-` or not provided."
+)]
+struct CliArgs {
+    #[arg(short = 'd', long = "decompress", alias = "uncompress")]
+    decompress: bool,
+    #[arg(short = 't', long = "test")]
+    test: bool,
+    #[arg(short = 'l', long = "list")]
+    list: bool,
+    #[arg(long = "train")]
+    train: bool,
+    #[arg(short = 'z', long = "compress")]
+    compress: bool,
+    #[arg(short = 'H', help = "Display full help and exit.")]
+    help_long: bool,
+    #[arg(short = 'c', long = "stdout")]
+    stdout: bool,
+    #[arg(short = 'f', long = "force")]
+    force: bool,
+    #[arg(short = 'k', long = "keep")]
+    keep: bool,
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    verbose: u8,
+    #[arg(short = 'q', long = "quiet", action = clap::ArgAction::Count)]
+    quiet: u8,
+    #[arg(long = "ultra")]
+    ultra: bool,
+    #[arg(long = "check")]
+    check: bool,
+    #[arg(long = "no-check")]
+    no_check: bool,
+    #[arg(long = "content-size")]
+    content_size: bool,
+    #[arg(long = "no-content-size")]
+    no_content_size: bool,
+    #[arg(long = "best")]
+    best: bool,
+    #[arg(
+        long = "level",
+        value_name = "LEVEL",
+        value_parser = parse_level_value,
+        allow_hyphen_values = true
+    )]
+    level: Option<i32>,
+    #[arg(
+        long = "fast",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "1",
+        value_name = "N"
+    )]
+    fast: Option<u32>,
+    #[arg(short = 'T', long = "threads", value_name = "N")]
+    threads: Option<u32>,
+    #[arg(long = "memory", value_name = "BYTES", value_parser = parse_memory_value_parser)]
+    memory: Option<u64>,
+    #[arg(long = "auto-threads", value_name = "MODE")]
+    auto_threads: Option<String>,
+    #[arg(short = 'o', value_name = "OUTPUT")]
+    output: Option<String>,
+    #[arg(value_name = "INPUT")]
+    inputs: Vec<String>,
+}
+
+fn level_from_flags(fast: Option<u32>, level: Option<i32>, best: bool) -> i32 {
+    if let Some(n) = fast {
+        return -i32::try_from(n.min(MAX_FAST as u32)).unwrap_or(0);
     }
-}
-
-enum FlagOutcome {
-    Continue,
-    FilesOnly,
-}
-
-fn take_next_value(
-    args: &[String],
-    index: &mut usize,
-    program: &str,
-    argument: &str,
-    display_level: i32,
-) -> Result<String, i32> {
-    match args.get(*index) {
-        Some(value) => {
-            *index += 1;
-            Ok(value.clone())
-        }
-        None => Err(bad_usage(program, argument, display_level)),
+    if let Some(level) = level {
+        return level;
     }
-}
-
-fn apply_long_value_flag(
-    program: &str,
-    args: &[String],
-    index: &mut usize,
-    options: &mut Options,
-    argument: &str,
-) -> Result<FlagOutcome, i32> {
-    if let Some(value) = argument.strip_prefix("--fast=") {
-        match parse_u32_value(value) {
-            Some(0) | None => return Err(bad_usage(program, argument, options.display_level)),
-            Some(n) => {
-                options.level = -i32::try_from(n.min(MAX_FAST as u32)).unwrap_or(0);
-            }
-        }
-    } else if let Some(value) = argument.strip_prefix("--threads=") {
-        match parse_u32_value(value) {
-            Some(n) => options.threads = Some(n),
-            None => return Err(bad_usage(program, argument, options.display_level)),
-        }
-    } else if argument == "--threads" {
-        let value = take_next_value(args, index, program, argument, options.display_level)?;
-        match parse_u32_value(&value) {
-            Some(n) => options.threads = Some(n),
-            None => return Err(bad_usage(program, argument, options.display_level)),
-        }
-    } else if let Some(value) = argument.strip_prefix("--level=") {
-        match parse_i32_value(value) {
-            Some(n) => options.level = n,
-            None => return Err(bad_usage(program, argument, options.display_level)),
-        }
-    } else if argument == "--level" {
-        let value = take_next_value(args, index, program, argument, options.display_level)?;
-        match parse_i32_value(&value) {
-            Some(n) => options.level = n,
-            None => return Err(bad_usage(program, argument, options.display_level)),
-        }
-    } else if let Some(value) = argument.strip_prefix("--memory=") {
-        match parse_memory_value(value) {
-            Some(n) => options.memory = Some(n),
-            None => return Err(bad_usage(program, argument, options.display_level)),
-        }
-    } else if argument == "--memory" {
-        let value = take_next_value(args, index, program, argument, options.display_level)?;
-        match parse_memory_value(&value) {
-            Some(n) => options.memory = Some(n),
-            None => return Err(bad_usage(program, argument, options.display_level)),
-        }
-    } else if let Some(value) = argument.strip_prefix("--auto-threads=") {
-        options.auto_threads = parse_auto_threads(value);
-    } else if argument == "--auto-threads" {
-        let value = take_next_value(args, index, program, argument, options.display_level)?;
-        options.auto_threads = parse_auto_threads(&value);
-    } else {
-        return Err(bad_usage(program, argument, options.display_level));
+    if best {
+        return 9;
     }
-    Ok(FlagOutcome::Continue)
+    DEFAULT_LEVEL
 }
 
-fn apply_long_flag(
-    program: &str,
-    args: &[String],
-    index: &mut usize,
-    options: &mut Options,
-    argument: &str,
-) -> Result<FlagOutcome, i32> {
-    match argument {
-        "--" => Ok(FlagOutcome::FilesOnly),
-        "--help" => {
-            print_usage(program, true);
-            Err(0)
-        }
-        "--version" => {
-            print_version(options.display_level);
-            Err(0)
-        }
-        "--list" => {
-            options.operation = Operation::List;
-            Ok(FlagOutcome::Continue)
-        }
-        "--compress" => {
-            options.operation = Operation::Compress;
-            Ok(FlagOutcome::Continue)
-        }
-        "--decompress" | "--uncompress" => {
-            options.operation = Operation::Decompress;
-            Ok(FlagOutcome::Continue)
-        }
-        "--force" => {
-            options.output_flags.force = true;
-            Ok(FlagOutcome::Continue)
-        }
-        "--stdout" => {
-            options.output_flags.stdout = true;
-            Ok(FlagOutcome::Continue)
-        }
-        "--ultra" => {
-            options.compression.ultra = true;
-            Ok(FlagOutcome::Continue)
-        }
-        "--check" => {
-            options.compression.checksum = true;
-            Ok(FlagOutcome::Continue)
-        }
-        "--no-check" => {
-            options.compression.checksum = false;
-            Ok(FlagOutcome::Continue)
-        }
-        "--test" => {
-            options.operation = Operation::Test;
-            Ok(FlagOutcome::Continue)
-        }
-        "--train" => {
-            options.operation = Operation::Train;
-            if options.output.is_none() {
-                options.output = Some("dictionary".to_string());
-            }
-            Ok(FlagOutcome::Continue)
-        }
-        "--keep" => {
-            options.output_flags.keep = true;
-            Ok(FlagOutcome::Continue)
-        }
-        "--content-size" => {
-            options.compression.content_size = true;
-            Ok(FlagOutcome::Continue)
-        }
-        "--no-content-size" => {
-            options.compression.content_size = false;
-            Ok(FlagOutcome::Continue)
-        }
-        "--best" => {
-            options.level = 9;
-            Ok(FlagOutcome::Continue)
-        }
-        "--verbose" => {
-            options.display_level += 1;
-            Ok(FlagOutcome::Continue)
-        }
-        "--quiet" => {
-            options.display_level -= 1;
-            Ok(FlagOutcome::Continue)
-        }
-        "--fast" => {
-            options.level = -1;
-            Ok(FlagOutcome::Continue)
-        }
-        _ => apply_long_value_flag(program, args, index, options, argument),
-    }
-}
-
-fn apply_short_flag(
-    program: &str,
-    args: &[String],
-    index: &mut usize,
-    options: &mut Options,
-    argument: &str,
-) -> Result<FlagOutcome, i32> {
-    let chars: Vec<char> = argument.chars().collect();
-    let mut pos = 1;
-    while pos < chars.len() {
-        let ch = chars[pos];
-        pos += 1;
-        match ch {
-            '0'..='9' => {
-                let mut digits = String::new();
-                digits.push(ch);
-                while pos < chars.len() && chars[pos].is_ascii_digit() {
-                    digits.push(chars[pos]);
-                    pos += 1;
-                }
-                match parse_u32_value(&digits) {
-                    Some(n) => options.level = i32::try_from(n).unwrap_or(i32::MAX),
-                    None => return Err(bad_usage(program, argument, options.display_level)),
-                }
-            }
-            'c' => options.output_flags.stdout = true,
-            'd' => options.operation = Operation::Decompress,
-            'f' => options.output_flags.force = true,
-            'k' => options.output_flags.keep = true,
-            'q' => options.display_level -= 1,
-            'v' => options.display_level += 1,
-            't' => options.operation = Operation::Test,
-            'h' => {
-                print_usage(program, false);
-                return Err(0);
-            }
-            'H' => {
-                print_usage(program, true);
-                return Err(0);
-            }
-            'V' => {
-                print_version(options.display_level);
-                return Err(0);
-            }
-            'l' => options.operation = Operation::List,
-            'z' => options.operation = Operation::Compress,
-            'C' => options.compression.checksum = true,
-            'o' => {
-                let Some(value) = take_inline_value(args, &mut *index, pos, &chars) else {
-                    return Err(bad_usage(program, argument, options.display_level));
-                };
-                options.output = Some(value);
-                break;
-            }
-            'T' => {
-                let Some(value) = take_inline_value(args, &mut *index, pos, &chars) else {
-                    return Err(bad_usage(program, argument, options.display_level));
-                };
-                match parse_u32_value(&value) {
-                    Some(n) => options.threads = Some(n),
-                    None => return Err(bad_usage(program, argument, options.display_level)),
-                }
-                break;
-            }
-            _ => return Err(bad_usage(program, &format!("-{ch}"), options.display_level)),
-        }
-    }
-    Ok(FlagOutcome::Continue)
-}
-
-fn apply_flag(
-    program: &str,
-    args: &[String],
-    index: &mut usize,
-    options: &mut Options,
-    argument: &str,
-) -> Result<FlagOutcome, i32> {
-    if argument.starts_with("--") {
-        apply_long_flag(program, args, index, options, argument)
-    } else {
-        apply_short_flag(program, args, index, options, argument)
-    }
-}
-
-fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
-    let mut options = Options {
-        operation: Operation::Compress,
-        level: DEFAULT_LEVEL,
-        compression: CompressionFlags {
-            ultra: false,
-            checksum: true,
-            content_size: true,
-        },
-        threads: None,
-        memory: None,
-        auto_threads: AutoThreads::Physical,
-        output_flags: OutputFlags {
-            stdout: false,
-            force: false,
-            keep: true,
-        },
-        output: None,
-        inputs: Vec::new(),
-        display_level: 2,
-    };
+/// Rewrite short clusters containing a digit run (`-19`, `-c19`, `-19c`)
+/// into `--level=<digits>` plus the remaining short cluster. `T`/`o` take
+/// the rest of the cluster as their value, so scanning stops there.
+fn normalize_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
     let mut files_only = false;
-    let mut index = 0;
-    while index < args.len() {
-        let argument = &args[index];
-        index += 1;
+    let mut expect_value = false;
+    for arg in args {
+        if expect_value {
+            out.push(arg.clone());
+            expect_value = false;
+            continue;
+        }
         if files_only {
-            options.inputs.push(argument.clone());
-            continue;
-        }
-        if argument == "-" {
-            options.inputs.push(argument.clone());
-            continue;
-        }
-        if !argument.starts_with('-') || argument == "-" {
-            options.inputs.push(argument.clone());
+            out.push(arg.clone());
             continue;
         }
         if matches!(
-            apply_flag(program, args, &mut index, &mut options, argument)?,
-            FlagOutcome::FilesOnly
+            arg.as_str(),
+            "--level" | "--threads" | "--memory" | "--auto-threads" | "-o" | "-T"
         ) {
+            expect_value = true;
+        }
+        if arg == "--" {
             files_only = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if arg == "-" || !arg.starts_with('-') || arg.starts_with("--") {
+            out.push(arg.clone());
+            continue;
+        }
+        let chars: Vec<char> = arg.chars().collect();
+        let mut cluster = String::new();
+        let mut index = 1;
+        while index < chars.len() {
+            let ch = chars[index];
+            index += 1;
+            if ch.is_ascii_digit() {
+                let mut digits = String::new();
+                digits.push(ch);
+                while index < chars.len() && chars[index].is_ascii_digit() {
+                    digits.push(chars[index]);
+                    index += 1;
+                }
+                out.push(format!("--level={digits}"));
+            } else if ch == 'T' || ch == 'o' {
+                cluster.push(ch);
+                cluster.extend(chars[index..].iter());
+                index = chars.len();
+            } else {
+                cluster.push(ch);
+            }
+        }
+        if !cluster.is_empty() {
+            out.push(format!("-{cluster}"));
         }
     }
-    if options.operation == Operation::Compress && options.level < -MAX_FAST {
-        return Err(bad_usage(program, "--level", options.display_level));
+    out
+}
+
+fn to_options(args: CliArgs) -> Result<Options, i32> {
+    let display_level = 2 + i32::from(args.verbose) - i32::from(args.quiet);
+    // `--check`/`--content-size`/`-k` only assert defaults already in effect;
+    // `--compress` is the default operation.
+    let _ = (args.compress, args.check, args.content_size, args.keep);
+    // Fixed priority, no last-wins: Train > Test > List > Decompress > Compress.
+    let operation = if args.train {
+        Operation::Train
+    } else if args.test {
+        Operation::Test
+    } else if args.list {
+        Operation::List
+    } else if args.decompress {
+        Operation::Decompress
+    } else {
+        Operation::Compress
+    };
+    let level = level_from_flags(args.fast, args.level, args.best);
+    let mut options = Options {
+        operation,
+        level,
+        compression: CompressionFlags {
+            ultra: args.ultra,
+            checksum: !args.no_check,
+            content_size: !args.no_content_size,
+        },
+        threads: args.threads,
+        memory: args.memory,
+        auto_threads: match args.auto_threads.as_deref() {
+            Some("logical") => AutoThreads::Logical,
+            _ => AutoThreads::Physical,
+        },
+        output_flags: OutputFlags {
+            stdout: args.stdout,
+            force: args.force,
+        },
+        output: args.output,
+        inputs: args.inputs,
+        display_level,
+    };
+    if operation == Operation::Train && options.output.is_none() {
+        options.output = Some("dictionary".to_string());
     }
-    if options.operation == Operation::Compress {
+    if operation == Operation::Compress && options.level < -MAX_FAST {
+        if display_level >= 1 {
+            eprintln!("Incorrect parameter: --level");
+        }
+        return Err(1);
+    }
+    if operation == Operation::Compress {
         let max = if options.compression.ultra {
             MAX_LEVEL
         } else {
             MAX_LEVEL_NO_ULTRA
         };
         if options.level > max {
-            if options.display_level >= 2 {
+            if display_level >= 2 {
                 eprintln!(
                     "Warning: compression level higher than max, reduced to {max}. Specify --ultra to raise the limit to 22."
                 );
@@ -626,6 +394,30 @@ fn parse_args(program: &str, args: &[String]) -> Result<Options, i32> {
         }
     }
     Ok(options)
+}
+
+fn main() -> ExitCode {
+    let mut argv = std::env::args();
+    let program = argv.next().unwrap_or_else(|| "rustdz".to_string());
+    let normalized = normalize_args(&argv.collect::<Vec<_>>());
+    let parsed = CliArgs::parse_from(std::iter::once(program).chain(normalized));
+    if parsed.help_long {
+        let _ = CliArgs::command().print_help();
+        return ExitCode::from(0);
+    }
+    let options = match to_options(parsed) {
+        Ok(options) => options,
+        Err(code) => return ExitCode::from(u8::try_from(code).unwrap_or(1)),
+    };
+    match do_run(&options) {
+        Ok(()) => ExitCode::from(0),
+        Err(error) => {
+            if options.display_level >= 1 {
+                eprintln!("rustdz: {}", error.message());
+            }
+            ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(1))
+        }
+    }
 }
 
 fn do_run(options: &Options) -> Result<(), CliError> {
@@ -705,22 +497,6 @@ fn check_same_file(input: &str, dest: &Dest) -> Result<(), CliError> {
         )));
     }
     Ok(())
-}
-
-fn take_inline_value(
-    args: &[String],
-    index: &mut usize,
-    pos: usize,
-    chars: &[char],
-) -> Option<String> {
-    if pos < chars.len() {
-        Some(chars[pos..].iter().collect())
-    } else {
-        args.get(*index).map(|value| {
-            *index += 1;
-            value.clone()
-        })
-    }
 }
 
 fn drain_remaining(
